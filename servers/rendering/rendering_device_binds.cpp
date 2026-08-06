@@ -198,11 +198,21 @@ Error RDShaderFile::parse_versions_from_text(const String &p_text, const String 
 				code = code.replace("VERSION_DEFINES", E.value);
 				String error;
 #ifdef MODULE_GLSLANG_ENABLED
-				RD::ShaderSpirvVersion spirv_version = RD::SHADER_SPIRV_VERSION_1_3;
-				if (i >= RD::SHADER_STAGE_RAYGEN && i <= RD::SHADER_STAGE_INTERSECTION) {
-					spirv_version = RD::SHADER_SPIRV_VERSION_1_4;
+				// Route through RenderingDevice when one exists, so the SPIR-V
+				// version comes from the active driver's shader container instead of
+				// being hardcoded. On WebGPU the container asks for 1.3 because Tint's
+				// SPIR-V reader validates against SPV_ENV_VULKAN_1_1; a hardcoded 1.4
+				// makes every project GLSL shader fail translation.
+				Vector<uint8_t> spirv;
+				if (RD::get_singleton() != nullptr) {
+					spirv = RD::get_singleton()->shader_compile_spirv_from_source(RD::ShaderStage(i), code, RD::SHADER_LANGUAGE_GLSL, &error);
+				} else {
+					RD::ShaderSpirvVersion spirv_version = RD::SHADER_SPIRV_VERSION_1_3;
+					if (i >= RD::SHADER_STAGE_RAYGEN && i <= RD::SHADER_STAGE_INTERSECTION) {
+						spirv_version = RD::SHADER_SPIRV_VERSION_1_4;
+					}
+					spirv = compile_glslang_shader(RD::ShaderStage(i), ShaderIncludeDB::parse_include_files(code), RD::SHADER_LANGUAGE_VULKAN_VERSION_1_1, spirv_version, &error);
 				}
-				Vector<uint8_t> spirv = compile_glslang_shader(RD::ShaderStage(i), ShaderIncludeDB::parse_include_files(code), RD::SHADER_LANGUAGE_VULKAN_VERSION_1_1, spirv_version, &error);
 				bytecode->set_stage_bytecode(RD::ShaderStage(i), spirv);
 #else
 				error = "Shader compilation is not supported because glslang was not enabled.";
