@@ -80,6 +80,9 @@ uint64_t RenderingDeviceDriver::api_trait_get(ApiTrait p_trait) {
 		case API_TRAIT_BUFFER_MAP_IS_CPU_SHADOW:
 			return false;
 		case API_TRAIT_UNIFORM_SET_PREPARE_IS_NOOP:
+		case API_TRAIT_CAN_USE_SECONDARY_COMMAND_BUFFERS:
+			return false;
+		case API_TRAIT_SCISSOR_AND_VIEWPORT_IN_SECONDARY_COMMAND_BUFFERS:
 			return false;
 		default:
 			ERR_FAIL_V(0);
