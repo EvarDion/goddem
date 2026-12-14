@@ -1,0 +1,151 @@
+# Godot 4.8 + WebGPU project plan
+
+## Current priority
+
+Get Hogdot's WebGPU rendering backend working in this Godot 4.8 fork first:
+build a WebGPU web export template and render a real 3D scene without breaking
+WebGL or native builds.
+
+The 2Dogs merge, .NET 10/11 runtime integration, .NET multithreading, RTS demo
+and GPU animation work are deliberately deferred until the WebGPU backend is
+usable. They are listed at the end so they are not lost.
+
+## Repositories
+
+| Path | Purpose |
+|---|---|
+| `W:\Work\Godot\godot-mt-webgpu` | Target fork, `EvarDion/godot-mt-webgpu` |
+| `W:\Work\Godot\hogdot` | WebGPU implementation reference, `hogdanish/hogdot` |
+| `W:\Work\Godot\godotwebgpu` | Original WebGPU implementation reference, `dwalter/godotwebgpu` |
+| `W:\Work\Godot\godot` | Existing 2Dogs 4.8 engine source, read-only for this phase |
+| `W:\Work\Godot\2dogMT` | Existing project and browser infrastructure, read-only for this phase |
+
+Branches in the target fork:
+
+- `master` - upstream mirror, not used for integration.
+- `godot-4.8-base` - clean Godot `4.8-stable` baseline.
+- `integration/webgpu` - active WebGPU port branch.
+- `integration/2dogs` - deferred 2Dogs engine integration.
+- `main` - created from the proven integrated result.
+
+Source references: Godot `4.8-stable` = `6b1d9928da`; Hogdot `main` =
+`8927aa079d`, 208 commits above Godot `4.7.2-stable` (`ed1daf0bf0`).
+
+## WebGPU phases
+
+### W0 - Workspace and branches
+
+- [x] Clone `godot-mt-webgpu`, `hogdot` and `godotwebgpu` under `W:\Work\Godot`.
+- [x] Add `upstream` and `twodogs` remotes to the target and fetch 4.8 history.
+- [x] Create `godot-4.8-base` at `4.8-stable`.
+- [x] Create `integration/webgpu` from `godot-4.8-base`.
+- [x] Create this plan in the fork.
+
+### W1 - WebGPU source analysis
+
+- [x] Identify the WebGPU commit range and changed files in Hogdot.
+- [x] Separate WebGPU engine changes from Hogdot game-specific changes.
+- [x] Check Tint and other third-party dependencies and their licences.
+- [x] Determine the Emscripten version and SCons options Hogdot uses for WebGPU.
+- [x] Compare the WebGPU hook points with Godot 4.8 and list conflicts.
+- [x] Record the import method (file set or commit series) before changing engine code.
+
+Findings:
+
+- Hogdot contains 208 commits above 4.7.2 with substantial unrelated game changes;
+  only its WebGPU port series and WebGPU-specific fixes are being imported.
+- The backend is `drivers/webgpu` (Dawn via Emscripten's `emdawnwebgpu` port),
+  Tint for SPIR-V to WGSL, SPIRV-Tools, and WebGPU-specific adaptations in the
+  RenderingDevice, Mobile renderer, shaders and web platform.
+- The source commit series is preserved with cherry-picks. 4.8 adaptations found
+  so far: RenderingDevice buffer allocation types, web RD enablement in
+  `SConstruct`, 4.8 renderer/shader renames, `Config.update` in `config.js`, and
+  area-light shader additions.
+- Hogdot builds WebGPU with `webgpu=yes opengl3=no threads=no arch=wasm32
+  use_closure_compiler=no` and Emscripten 6.0.8. This machine has the .NET 11
+  workload pack whose `emcc` reports 6.0.3; it includes the `emdawnwebgpu` port.
+  Version differences will be recorded in the build documentation.
+
+### W2 - Import and compile the WebGPU backend
+
+- [x] Add `drivers/webgpu` and its third-party dependencies to 4.8.
+- [x] Add the optional WebGPU build switch; default builds stay unchanged.
+- [x] Add web platform bootstrap, WebGPU detection and renderer selection.
+- [x] Port the RenderingDevice, storage, Mobile renderer and shader changes to 4.8.
+- [x] Compile a non-threaded web WebGPU template with no missing-symbol errors.
+- [ ] Keep a normal native build and a WebGL web build compiling.
+
+Verified build: `platform=web target=template_debug threads=no arch=wasm32
+webgpu=yes opengl3=no use_closure_compiler=no`. Produced
+`bin/godot.web.template_debug.wasm32.nothreads.zip` with Emscripten 6.0.3
+(emdawnwebgpu port) and linked Tint/SPIRV-Tools successfully.
+
+### W3 - First working WebGPU frame
+
+- [x] Initialize the browser WebGPU device and configure the canvas.
+- [x] Start a non-threaded WebGPU template and record the selected renderer.
+- [x] Render and verify a basic 3D scene (mesh, material, lighting, texture).
+- [x] Verify shader translation and pipeline creation.
+- [x] Verify clean shutdown and resource release.
+- [ ] Test in Chrome and Edge, then Firefox where available.
+
+First browser run (Edge, Windows, non-threaded debug template, smoke project in
+`W:\Work\Godot\webgpu-smoke`):
+
+- Engine reported `WebGPU 1.0 - Forward Mobile - Using Device #0`.
+- Game reported `WEBGPU_SMOKE_READY method=mobile driver=webgpu`.
+- Reached 60 rendered frames; screenshot verified three lit spheres, a 256-instance
+  MultiMesh, ground plane and 2D UI; no page exceptions or device loss.
+- Known messages: float32-filterable feature warning (fixed by the pending Hogdot
+  feature-query fix) and harmless Tint "unreachable code" warnings.
+
+### W4 - WebGPU feature validation
+
+- [ ] Compute shaders and storage buffers.
+- [ ] Instancing and multi-draw/indirect paths where supported.
+- [ ] Skeletal skinning and multiple animated characters.
+- [ ] Textures, samplers, MSAA and render targets.
+- [ ] Failure path: missing/disabled WebGPU logs an error and does not silently switch to WebGL.
+- [ ] WebGL fallback template remains independently usable.
+
+### W5 - Threaded WebGPU template
+
+- [ ] Establish which browser/thread combinations Hogdot supports.
+- [ ] Build the threaded WebGPU template and test canvas/device thread ownership.
+- [ ] Stress startup, rendering and teardown for deadlocks and lost contexts.
+- [ ] Measure and document worker/rendering-thread behavior.
+
+### W6 - Build artifacts and documentation
+
+- [ ] Reproducible WebGPU build script with pinned toolchain versions.
+- [ ] Windows editor, native export templates and WebGL templates continue to build.
+- [ ] WebGPU non-threaded and threaded export templates packaged separately.
+- [ ] Document build dependencies, options and known browser limitations.
+- [ ] Record all changes made to Godot engine internals.
+
+## Deferred work (after WebGPU)
+
+- [ ] Phase 1 report for 2Dogs and .NET runtime integration.
+- [ ] Merge the 2Dogs 4.8 engine changes (profiler, web adapter fixes).
+- [ ] Preserve .NET 10/11 runtime packs, browser hosting and worker tests.
+- [ ] Unified WebGPU + .NET MT build.
+- [ ] RTS demo regression and character benchmarks (100 to 5,000 characters).
+- [ ] External C# bone-transform batches, GPU skinning and instancing optimisation.
+- [ ] Native Vulkan parity checks across the same demo data.
+
+## Working rules
+
+- Preserve Hogdot's WebGPU implementation; adapt it to 4.8 rather than replacing it.
+- Do not import Hogdot's complete 4.7.2 tree or unrelated game changes.
+- WebGPU is optional and must not become a requirement for native or WebGL builds.
+- A renderer must never fall back silently after a requested WebGPU start fails.
+- Do not modify the existing 2Dogs engine/runtime working trees while doing W1-W6.
+- A compiling build is not a pass; a browser-rendered result is required.
+
+## Progress log
+
+- 2026-12-15: W0 complete. Target branch `integration/webgpu` created at
+  Godot `4.8-stable`; source references cloned.
+- 2026-12-15: W1 and W2 compile gate complete. WebGPU debug template built with
+  Emscripten 6.0.3; first 3D frame rendered in Edge via WebGPU Mobile. Remaining
+  adaptation notes are in `docs/webgpu-port.md`.
