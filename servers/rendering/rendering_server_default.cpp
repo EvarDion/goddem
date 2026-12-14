@@ -76,6 +76,12 @@ void RenderingServerDefault::request_frame_drawn_callback(const Callable &p_call
 
 void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step) {
 	RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_THREAD);
+	// Sequential CPU zones mirroring the GodotProfileZoneGrouped zones
+	// below, so rendering_thread exclusive splits into the phases that
+	// actually ran on this thread. GPU execution is covered separately
+	// by the RENDER_TIMESTAMP frame profile in the profiler blob.
+	RuntimeProfileGroupedScope _runtime_zone;
+	_runtime_zone.begin_subsystem(RuntimeProfiler::SUB_RENDERING_RASTERIZER_BEGIN);
 	GodotProfileZoneGroupedFirst(_profile_zone, "rasterizer->begin_frame");
 	RSG::rasterizer->begin_frame(frame_step);
 
@@ -94,25 +100,32 @@ void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step) {
 	}
 #endif // XR_DISABLED
 
+	_runtime_zone.switch_to(RuntimeProfiler::SUB_RENDERING_SCENE_UPDATE);
 	GodotProfileZoneGrouped(_profile_zone, "scene->update");
 	RSG::scene->update(); //update scenes stuff before updating instances
+	_runtime_zone.switch_to(RuntimeProfiler::SUB_RENDERING_CANVAS_UPDATE);
 	GodotProfileZoneGrouped(_profile_zone, "canvas->update");
 	RSG::canvas->update();
 
 	frame_setup_time = double(OS::get_singleton()->get_ticks_usec() - time_usec) / 1000.0;
 
+	_runtime_zone.switch_to(RuntimeProfiler::SUB_RENDERING_PARTICLES);
 	GodotProfileZoneGrouped(_profile_zone, "particles_storage->update_particles");
 	RSG::particles_storage->update_particles(); //need to be done after instances are updated (colliders and particle transforms), and colliders are rendered
 
+	_runtime_zone.switch_to(RuntimeProfiler::SUB_RENDERING_PROBES);
 	GodotProfileZoneGrouped(_profile_zone, "scene->render_probes");
 	RSG::scene->render_probes();
 
+	_runtime_zone.switch_to(RuntimeProfiler::SUB_RENDERING_VIEWPORT_DRAW);
 	GodotProfileZoneGrouped(_profile_zone, "viewport->draw_viewports");
 	RSG::viewport->draw_viewports(p_swap_buffers);
 
+	_runtime_zone.switch_to(RuntimeProfiler::SUB_RENDERING_CANVAS_RENDER_UPDATE);
 	GodotProfileZoneGrouped(_profile_zone, "canvas_render->update");
 	RSG::canvas_render->update();
 
+	_runtime_zone.switch_to(RuntimeProfiler::SUB_RENDERING_RASTERIZER_END);
 	GodotProfileZoneGrouped(_profile_zone, "rasterizer->end_frame");
 	RSG::rasterizer->end_frame(p_swap_buffers);
 
@@ -124,10 +137,12 @@ void RenderingServerDefault::_draw(bool p_swap_buffers, double frame_step) {
 	}
 #endif // XR_DISABLED
 
+	_runtime_zone.switch_to(RuntimeProfiler::SUB_RENDERING_VISIBILITY_NOTIFIERS);
 	GodotProfileZoneGrouped(_profile_zone, "update_visibility_notifiers");
 	RSG::canvas->update_visibility_notifiers();
 	RSG::scene->update_visibility_notifiers();
 
+	_runtime_zone.switch_to(RuntimeProfiler::SUB_RENDERING_POST_DRAW);
 	GodotProfileZoneGrouped(_profile_zone, "post_draw_steps");
 	if (create_thread) {
 		callable_mp(this, &RenderingServerDefault::_run_post_draw_steps).call_deferred();

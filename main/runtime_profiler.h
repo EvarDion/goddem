@@ -62,6 +62,21 @@ public:
 		SUB_WORKER_WAIT,
 		SUB_SCRIPT_FRAME,
 		SUB_AUDIO,
+		// Rendering pipeline phases. Appended after SUB_AUDIO on purpose:
+		// existing subsystem IDs/names must not shift.
+		SUB_RENDERING_RASTERIZER_BEGIN,
+		SUB_RENDERING_SCENE_UPDATE,
+		SUB_RENDERING_CANVAS_UPDATE,
+		SUB_RENDERING_PARTICLES,
+		SUB_RENDERING_PROBES,
+		SUB_RENDERING_VIEWPORT_DRAW,
+		SUB_RENDERING_CANVAS_RENDER_UPDATE,
+		SUB_RENDERING_RASTERIZER_END,
+		SUB_RENDERING_VISIBILITY_NOTIFIERS,
+		SUB_RENDERING_POST_DRAW,
+		SUB_RENDERING_GPU_WAIT,
+		SUB_RENDERING_UPLOAD,
+		SUB_RENDERING_PRESENT,
 		SUB_MAX,
 	};
 
@@ -120,6 +135,12 @@ private:
 	uint64_t _published_process_epoch = 0;
 	uint64_t _current_physics_epoch = 0;
 	uint64_t _published_physics_epoch = 0;
+
+	// True once set_frame_profiling_enabled(true) has been applied to the
+	// RenderingServer. Applied lazily from begin_frame() because the
+	// RenderingServer may not exist yet when set_enabled() is first called
+	// (the singleton is created during Main setup, before the server).
+	bool _render_frame_profiling_applied = false;
 
 	uint64_t _last_frame_time_us = 0;
 	uint64_t _last_process_us = 0;

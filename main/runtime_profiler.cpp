@@ -5,6 +5,7 @@
 #include "core/os/thread.h"
 #include "core/templates/hash_map.h"
 #include "scene/main/node.h"
+#include "servers/rendering/rendering_server.h"
 
 #include <algorithm>
 
@@ -31,6 +32,19 @@ static const char *subsystem_names[RuntimeProfiler::SUB_MAX] = {
 	"worker_wait",
 	"script_frame",
 	"audio",
+	"rendering_rasterizer_begin",
+	"rendering_scene_update",
+	"rendering_canvas_update",
+	"rendering_particles",
+	"rendering_probes",
+	"rendering_viewport_draw",
+	"rendering_canvas_render_update",
+	"rendering_rasterizer_end",
+	"rendering_visibility_notifiers",
+	"rendering_post_draw",
+	"rendering_gpu_wait",
+	"rendering_upload",
+	"rendering_present",
 };
 
 // Static display hierarchy. Runtime exclusive accounting always uses the
@@ -56,6 +70,19 @@ static const int32_t subsystem_parents[RuntimeProfiler::SUB_MAX] = {
 	-1, // worker_wait
 	RuntimeProfiler::SUB_FRAME, // script_frame
 	RuntimeProfiler::SUB_FRAME, // audio
+	RuntimeProfiler::SUB_RENDERING_THREAD, // rendering_rasterizer_begin
+	RuntimeProfiler::SUB_RENDERING_THREAD, // rendering_scene_update
+	RuntimeProfiler::SUB_RENDERING_THREAD, // rendering_canvas_update
+	RuntimeProfiler::SUB_RENDERING_THREAD, // rendering_particles
+	RuntimeProfiler::SUB_RENDERING_THREAD, // rendering_probes
+	RuntimeProfiler::SUB_RENDERING_THREAD, // rendering_viewport_draw
+	RuntimeProfiler::SUB_RENDERING_THREAD, // rendering_canvas_render_update
+	RuntimeProfiler::SUB_RENDERING_THREAD, // rendering_rasterizer_end
+	RuntimeProfiler::SUB_RENDERING_THREAD, // rendering_visibility_notifiers
+	RuntimeProfiler::SUB_RENDERING_THREAD, // rendering_post_draw
+	RuntimeProfiler::SUB_RENDERING_RASTERIZER_BEGIN, // rendering_gpu_wait
+	RuntimeProfiler::SUB_RENDERING_RASTERIZER_END, // rendering_upload
+	RuntimeProfiler::SUB_RENDERING_RASTERIZER_END, // rendering_present
 };
 
 void RuntimeProfiler::_bind_methods() {
@@ -109,6 +136,15 @@ int32_t RuntimeProfiler::_assign_thread_slot() {
 
 void RuntimeProfiler::set_enabled(bool p_enabled) {
 	_enabled.set_to(p_enabled);
+	// Frame-profile timestamps (RENDER_TIMESTAMP areas with CPU+GPU times)
+	// are the only source of GPU-phase data, so capture follows this flag.
+	// The RenderingServer may not exist yet (initial project-setting enable
+	// happens during Main setup); begin_frame() applies it lazily then.
+	RenderingServer *rs = RenderingServer::get_singleton();
+	if (rs != nullptr) {
+		rs->set_frame_profiling_enabled(p_enabled);
+		_render_frame_profiling_applied = p_enabled;
+	}
 }
 
 bool RuntimeProfiler::enter_subsystem(int32_t p_subsystem) {
@@ -252,6 +288,13 @@ void RuntimeProfiler::release_node_record(int32_t p_id, Node *p_expected_node) {
 
 void RuntimeProfiler::begin_frame() {
 	_current_process_epoch++;
+	if (_enabled.is_set() && !_render_frame_profiling_applied) {
+		RenderingServer *rs = RenderingServer::get_singleton();
+		if (rs != nullptr) {
+			rs->set_frame_profiling_enabled(true);
+			_render_frame_profiling_applied = true;
+		}
+	}
 }
 
 void RuntimeProfiler::begin_physics_step() {
@@ -386,7 +429,7 @@ Dictionary RuntimeProfiler::get_frame_profile_blob(double p_min_total_us, int64_
 	_compute_subtree_rollups(subtree_process, subtree_physics);
 
 	Dictionary blob;
-	blob["version"] = 1;
+	blob["version"] = 2;
 	blob["enabled"] = is_enabled();
 	blob["frame"] = (int64_t)_published_process_epoch;
 	blob["physics_frame"] = (int64_t)_published_physics_epoch;
@@ -395,7 +438,70 @@ Dictionary RuntimeProfiler::get_frame_profile_blob(double p_min_total_us, int64_
 	blob["physics_us"] = (int64_t)_last_physics_us;
 	blob["navigation_us"] = (int64_t)_last_navigation_us;
 	blob["physics_steps"] = _last_physics_steps;
-	blob["gpu"] = "unavailable";
+
+	// GPU/render frame profile. Source: the engine's RENDER_TIMESTAMP
+	// capture (RSG::utilities->capturing_timestamps, enabled together with
+	// this profiler). Areas are cumulative points; rows below report the
+	// delta to the NEXT point, i.e. cpu_us = CPU submission time spent
+	// after this marker, gpu_us = GPU time from this marker to the next
+	// (execution + starvation). Results lag the CPU blob frame by the
+	// renderer's in-flight frame count, so the profile carries its own
+	// frame number. On dummy/headless drivers (or drivers without
+	// timestamp queries) the profile is empty and gpu stays "unavailable"
+	// explicitly - never synthesized as zero times.
+	{
+		Dictionary gpu_info;
+		Array render_profile;
+		Dictionary render_counts;
+		bool gpu_available = false;
+		int64_t render_profile_frame = 0;
+
+		RenderingServer *rs = RenderingServer::get_singleton();
+		if (rs != nullptr) {
+			gpu_info["adapter_name"] = rs->get_video_adapter_name();
+			gpu_info["adapter_vendor"] = rs->get_video_adapter_vendor();
+			gpu_info["adapter_api"] = rs->get_video_adapter_api_version();
+			gpu_info["adapter_type"] = (int64_t)rs->get_video_adapter_type();
+
+			if (is_enabled() && _render_frame_profiling_applied) {
+				Vector<RenderingServerTypes::FrameProfileArea> profile = rs->get_frame_profile();
+				render_profile_frame = (int64_t)rs->get_frame_profile_frame();
+				for (int i = 0; i + 1 < profile.size(); i++) {
+					double cpu_delta_us = (profile[i + 1].cpu_msec - profile[i].cpu_msec) * 1000.0;
+					double gpu_delta_us = (profile[i + 1].gpu_msec - profile[i].gpu_msec) * 1000.0;
+					Dictionary row;
+					row["index"] = i;
+					row["name"] = profile[i].name;
+					row["cpu_us"] = (int64_t)(cpu_delta_us > 0.0 ? cpu_delta_us : 0.0);
+					row["gpu_us"] = (int64_t)(gpu_delta_us > 0.0 ? gpu_delta_us : 0.0);
+					render_profile.push_back(row);
+				}
+				gpu_available = profile.size() > 1 && profile[profile.size() - 1].gpu_msec > 0.0;
+			}
+
+			render_counts["objects_in_frame"] = (int64_t)rs->get_rendering_info(RenderingServerEnums::RENDERING_INFO_TOTAL_OBJECTS_IN_FRAME);
+			render_counts["primitives_in_frame"] = (int64_t)rs->get_rendering_info(RenderingServerEnums::RENDERING_INFO_TOTAL_PRIMITIVES_IN_FRAME);
+			render_counts["draw_calls_in_frame"] = (int64_t)rs->get_rendering_info(RenderingServerEnums::RENDERING_INFO_TOTAL_DRAW_CALLS_IN_FRAME);
+			render_counts["pipeline_compilations_canvas"] = (int64_t)rs->get_rendering_info(RenderingServerEnums::RENDERING_INFO_PIPELINE_COMPILATIONS_CANVAS);
+			render_counts["pipeline_compilations_mesh"] = (int64_t)rs->get_rendering_info(RenderingServerEnums::RENDERING_INFO_PIPELINE_COMPILATIONS_MESH);
+			render_counts["pipeline_compilations_surface"] = (int64_t)rs->get_rendering_info(RenderingServerEnums::RENDERING_INFO_PIPELINE_COMPILATIONS_SURFACE);
+			render_counts["pipeline_compilations_draw"] = (int64_t)rs->get_rendering_info(RenderingServerEnums::RENDERING_INFO_PIPELINE_COMPILATIONS_DRAW);
+			render_counts["pipeline_compilations_specialization"] = (int64_t)rs->get_rendering_info(RenderingServerEnums::RENDERING_INFO_PIPELINE_COMPILATIONS_SPECIALIZATION);
+		} else {
+			gpu_info["adapter_name"] = "";
+			gpu_info["adapter_vendor"] = "";
+			gpu_info["adapter_api"] = "";
+			gpu_info["adapter_type"] = (int64_t)0;
+		}
+
+		gpu_info["available"] = gpu_available;
+		gpu_info["frame"] = render_profile_frame;
+		blob["gpu"] = gpu_available ? "available" : "unavailable";
+		blob["gpu_info"] = gpu_info;
+		blob["render_profile_frame"] = render_profile_frame;
+		blob["render_profile"] = render_profile;
+		blob["render_counts"] = render_counts;
+	}
 
 	// Unattributed time: the frame scope's exclusive time on the main
 	// thread (frame wall time not inside any instrumented child scope).

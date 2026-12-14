@@ -49,6 +49,19 @@ TEST_CASE("[RuntimeProfiler] Subsystem inclusive/exclusive accounting") {
 	CHECK(int64_t(blob["frame_time_us"]) == 1000);
 	CHECK(String(blob["gpu"]) == "unavailable");
 
+	// Render-profile keys exist even when the renderer cannot report GPU
+	// timings, and the unavailable state is explicit rather than zero times.
+	REQUIRE(blob.has("gpu_info"));
+	Dictionary gpu_info = blob["gpu_info"];
+	CHECK(gpu_info.has("available"));
+	CHECK_FALSE(bool(gpu_info["available"]));
+	REQUIRE(blob.has("render_profile_frame"));
+	CHECK(int64_t(blob["render_profile_frame"]) == 0);
+	REQUIRE(blob.has("render_profile"));
+	CHECK((blob["render_profile"]).operator Array().is_empty());
+	REQUIRE(blob.has("render_counts"));
+	CHECK(blob["render_counts"].operator Dictionary().has("draw_calls_in_frame"));
+
 	Dictionary frame_row = find_subsystem_row(blob["subsystems"], "frame");
 	REQUIRE_FALSE(frame_row.is_empty());
 	Dictionary scene_row = find_subsystem_row(blob["subsystems"], "scene_tree_process");
@@ -112,6 +125,44 @@ TEST_CASE("[RuntimeProfiler] Node channels, hierarchy rollups and epoch zeroing"
 
 	memdelete(child);
 	memdelete(parent);
+	memdelete(profiler);
+}
+
+TEST_CASE("[RuntimeProfiler] Rendering phase scopes are reported") {
+	RuntimeProfiler *profiler = memnew(RuntimeProfiler);
+	profiler->set_enabled(true);
+
+	profiler->begin_frame();
+	{
+		RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_THREAD);
+		{
+			RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_GPU_WAIT);
+			spin_us(200);
+		}
+		{
+			RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_VIEWPORT_DRAW);
+			spin_us(400);
+		}
+	}
+	profiler->publish_frame(1000, 900, 0, 0, 0);
+
+	Dictionary blob = profiler->get_frame_profile_blob();
+	Dictionary wait_row = find_subsystem_row(blob["subsystems"], "rendering_gpu_wait");
+	REQUIRE_FALSE(wait_row.is_empty());
+	CHECK(int64_t(wait_row["inclusive_us"]) >= 200);
+	CHECK(int64_t(wait_row["exclusive_us"]) >= 200);
+	Dictionary draw_row = find_subsystem_row(blob["subsystems"], "rendering_viewport_draw");
+	REQUIRE_FALSE(draw_row.is_empty());
+	CHECK(int64_t(draw_row["exclusive_us"]) >= 400);
+	// The rendering_thread parent's inclusive time covers both children and
+	// its exclusive time is reduced by them.
+	Dictionary thread_row = find_subsystem_row(blob["subsystems"], "rendering_thread");
+	REQUIRE_FALSE(thread_row.is_empty());
+	int64_t thread_inclusive = int64_t(thread_row["inclusive_us"]);
+	int64_t thread_exclusive = int64_t(thread_row["exclusive_us"]);
+	CHECK(thread_inclusive >= int64_t(wait_row["inclusive_us"]) + int64_t(draw_row["inclusive_us"]));
+	CHECK(thread_exclusive < thread_inclusive);
+
 	memdelete(profiler);
 }
 

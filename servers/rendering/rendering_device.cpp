@@ -40,6 +40,7 @@
 #include "core/profiling/profiling.h"
 #include "core/templates/fixed_vector.h"
 #include "core/templates/hashfuncs.h"
+#include "main/runtime_profiler.h"
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
 #include "servers/rendering/rendering_device_binds.h"
 #include "servers/rendering/rendering_shader_container.h"
@@ -7766,6 +7767,7 @@ void RenderingDevice::_submit_transfer_worker(TransferWorker *p_transfer_worker,
 }
 
 void RenderingDevice::_wait_for_transfer_worker(TransferWorker *p_transfer_worker) {
+	RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_UPLOAD);
 	driver->fence_wait(p_transfer_worker->command_fence);
 	driver->command_pool_reset(p_transfer_worker->command_pool);
 	p_transfer_worker->staging_buffer_size_in_use = 0;
@@ -7831,6 +7833,7 @@ void RenderingDevice::_check_transfer_worker_index_array(IndexArray *p_index_arr
 }
 
 void RenderingDevice::_submit_transfer_workers(RDD::CommandBufferID p_draw_command_buffer) {
+	RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_UPLOAD);
 	MutexLock transfer_worker_lock(transfer_worker_pool_mutex);
 	for (uint32_t i = 0; i < transfer_worker_pool_size; i++) {
 		TransferWorker *worker = transfer_worker_pool[i];
@@ -8799,9 +8802,12 @@ void RenderingDevice::execute_chained_cmds(bool p_present_swap_chain, RenderingD
 			// Semaphores always need to be signaled if it's not the last command buffer.
 		}
 
-		driver->command_queue_execute_and_present(main_queue, wait_semaphores, command_buffer,
-				signal_semaphore ? signal_semaphore : VectorView<RDD::SemaphoreID>(), signal_fence,
-				swap_chains);
+		{
+			RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_PRESENT);
+			driver->command_queue_execute_and_present(main_queue, wait_semaphores, command_buffer,
+					signal_semaphore ? signal_semaphore : VectorView<RDD::SemaphoreID>(), signal_fence,
+					swap_chains);
+		}
 
 		// Make the next command buffer wait on the semaphore signaled by this one.
 		wait_semaphores.resize(1);
@@ -8841,6 +8847,7 @@ void RenderingDevice::_execute_frame(bool p_present) {
 
 	if (frame_can_present) {
 		if (separate_present_queue) {
+			RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_PRESENT);
 			// Issue the presentation separately if the presentation queue is different from the main queue.
 			driver->command_queue_execute_and_present(present_queue, frames[frame].semaphore, {}, {}, {}, frames[frame].swap_chains_to_present);
 		}
@@ -8853,6 +8860,7 @@ void RenderingDevice::_stall_for_frame(uint32_t p_frame) {
 	thread_local PackedByteArray packed_byte_array;
 
 	if (frames[p_frame].fence_signaled) {
+		RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_GPU_WAIT);
 		GodotProfileZoneGroupedFirst(_profile_zone, "driver->fence_wait");
 		driver->fence_wait(frames[p_frame].fence);
 		frames[p_frame].fence_signaled = false;
