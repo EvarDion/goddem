@@ -545,9 +545,19 @@ const GodotDisplay = {
 	godot_js_display_webgl_renderer_get__deps: ['$GL', '$GodotRuntime', 'emscripten_webgl_get_current_context'],
 	godot_js_display_webgl_renderer_get: function (p_ptr, p_ptr_max) {
 		let renderer = '';
+		let gl = null;
 		try {
 			const handle = _emscripten_webgl_get_current_context();
-			const gl = handle ? GL.getContext(handle) : null;
+			if (handle) {
+				gl = GL.getContext(handle);
+			}
+		} catch (e) { gl = null; }
+		try {
+			if (!gl && typeof GodotConfig !== 'undefined' && GodotConfig.canvas && GodotConfig.canvas.getContext) {
+				gl = GodotConfig.canvas.getContext('webgl2');
+			}
+		} catch (e) { gl = null; }
+		try {
 			if (gl) {
 				const info = gl.getExtension('WEBGL_debug_renderer_info');
 				renderer = info ? (gl.getParameter(info.UNMASKED_RENDERER_WEBGL) || '') : '';
@@ -555,7 +565,7 @@ const GodotDisplay = {
 					renderer = gl.getParameter(gl.RENDERER) || '';
 				}
 			}
-		} catch (e) { /* keep the empty string */ }
+		} catch (e) { renderer = ''; }
 		GodotRuntime.stringToHeap(renderer, p_ptr, p_ptr_max);
 	},
 
