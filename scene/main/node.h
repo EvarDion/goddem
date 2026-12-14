@@ -229,6 +229,7 @@ private:
 		List<Node *> owned;
 
 		Node *process_owner = nullptr;
+		int32_t runtime_profile_id = -1; // RuntimeProfiler slot, lazily assigned on first processed frame.
 		ProcessThreadGroup process_thread_group = PROCESS_THREAD_GROUP_INHERIT;
 		Node *process_thread_group_owner = nullptr;
 		int process_thread_group_order = 0;
@@ -559,6 +560,9 @@ public:
 		ERR_FAIL_NULL_V(data.tree, nullptr);
 		return data.tree;
 	}
+
+	_FORCE_INLINE_ int32_t get_runtime_profile_id() const { return data.runtime_profile_id; }
+	_FORCE_INLINE_ void set_runtime_profile_id(int32_t p_id) { data.runtime_profile_id = p_id; }
 
 	_FORCE_INLINE_ bool is_inside_tree() const { return data.tree; }
 	bool is_internal() const { return data.internal_mode != INTERNAL_MODE_DISABLED; }

@@ -239,6 +239,13 @@ opts.Add(
         True,
     )
 )
+opts.Add(
+    BoolVariable(
+        "runtime_profiler",
+        "Enable the runtime hierarchical profiler (RuntimeProfiler singleton). When disabled, all profiling scopes compile to no-ops.",
+        True,
+    )
+)
 opts.Add((
     "profiler_broadcast_address",
     "The broadcast IP address used for announcing the profiler application. In Tracy this configures TRACY_CLIENT_ADDRESS.",
@@ -608,6 +615,9 @@ if env.editor_build:
 
 if not env["deprecated"]:
     env.Append(CPPDEFINES=["DISABLE_DEPRECATED"])
+
+if env["runtime_profiler"]:
+    env.Append(CPPDEFINES=["RUNTIME_PROFILER_ENABLED"])
 
 if env["precision"] == "double":
     env.Append(CPPDEFINES=["REAL_T_IS_DOUBLE"])

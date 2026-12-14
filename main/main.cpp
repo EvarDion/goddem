@@ -63,6 +63,7 @@
 #include "main/app_icon.gen.h"
 #include "main/main_timer_sync.h"
 #include "main/performance.h"
+#include "main/runtime_profiler.h"
 #include "main/splash.gen.h"
 #include "scene/main/scene_tree.h"
 #include "scene/main/window.h"
@@ -169,6 +170,7 @@ static Input *input = nullptr;
 static InputMap *input_map = nullptr;
 static TranslationServer *translation_server = nullptr;
 static Performance *performance = nullptr;
+static RuntimeProfiler *runtime_profiler = nullptr;
 static PackedData *packed_data = nullptr;
 #ifdef MINIZIP_ENABLED
 static ZipArchive *zip_packed_data = nullptr;
@@ -1029,6 +1031,10 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 	performance = memnew(Performance);
 	GDREGISTER_CLASS(Performance);
 	engine->add_singleton(Engine::Singleton("Performance", performance));
+
+	runtime_profiler = memnew(RuntimeProfiler);
+	GDREGISTER_CLASS(RuntimeProfiler);
+	engine->add_singleton(Engine::Singleton("RuntimeProfiler", runtime_profiler));
 
 	// Only flush stdout in debug builds by default, as spamming `print()` will
 	// decrease performance if this is enabled.
@@ -2260,6 +2266,11 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 		OS::get_singleton()->set_delta_smoothing(GLOBAL_GET("application/run/delta_smoothing"));
 	}
 
+	GLOBAL_DEF("debug/runtime_profiler/enabled", false);
+	if (runtime_profiler != nullptr) {
+		runtime_profiler->set_enabled(bool(GLOBAL_GET("debug/runtime_profiler/enabled")));
+	}
+
 	GLOBAL_DEF("debug/settings/stdout/print_fps", false);
 	GLOBAL_DEF("debug/settings/stdout/print_gpu_profile", false);
 	GLOBAL_DEF("debug/settings/stdout/verbose_stdout", false);
@@ -3089,6 +3100,8 @@ error:
 
 	memdelete(performance);
 	performance = nullptr;
+	memdelete(runtime_profiler);
+	runtime_profiler = nullptr;
 	memdelete(input_map);
 	input_map = nullptr;
 	memdelete(translation_server);
@@ -4985,6 +4998,13 @@ static uint64_t navigation_process_max = 0;
 // will terminate the program. In case of failure, the OS exit code needs
 // to be set explicitly here (defaults to EXIT_SUCCESS).
 bool Main::iteration() {
+	RuntimeProfileScope _runtime_frame_scope(RuntimeProfiler::SUB_FRAME);
+	if (runtime_profiler != nullptr) {
+		runtime_profiler->begin_frame();
+	}
+	RuntimeProfileGroupedScope _runtime_profile_zone;
+	_runtime_profile_zone.begin_subsystem(RuntimeProfiler::SUB_PREPARE);
+
 	GodotProfileZone("Main::iteration");
 	GodotProfileZoneGroupedFirst(_profile_zone, "prepare");
 	iterating++;
@@ -5009,6 +5029,8 @@ bool Main::iteration() {
 	Engine::get_singleton()->_physics_interpolation_fraction = advance.interpolation_fraction;
 
 	uint64_t physics_process_ticks = 0;
+	uint64_t physics_total_ticks = 0;
+	int physics_steps_done = 0;
 	uint64_t process_ticks = 0;
 #if !defined(NAVIGATION_2D_DISABLED) || !defined(NAVIGATION_3D_DISABLED)
 	uint64_t navigation_process_ticks = 0;
@@ -5033,7 +5055,16 @@ bool Main::iteration() {
 #endif // XR_DISABLED
 
 	GodotProfileZoneGrouped(_profile_zone, "physics");
+	_runtime_profile_zone.switch_to(RuntimeProfiler::SUB_PHYSICS_LOOP);
 	for (int iters = 0; iters < advance.physics_steps; ++iters) {
+		if (iters > 0) {
+			// Close the previous step's tail segment under its own epoch
+			// before beginning the next physics step.
+			_runtime_profile_zone.switch_to(RuntimeProfiler::SUB_PHYSICS_LOOP);
+		}
+		if (runtime_profiler != nullptr) {
+			runtime_profiler->begin_physics_step();
+		}
 		GodotProfileZone("Physics Step");
 		GodotProfileZoneGroupedFirst(_physics_zone, "setup");
 		if (Input::get_singleton()->is_agile_input_event_flushing()) {
@@ -5052,17 +5083,20 @@ bool Main::iteration() {
 		OS::get_singleton()->get_main_loop()->iteration_prepare();
 
 #ifndef PHYSICS_3D_DISABLED
+		_runtime_profile_zone.switch_to(RuntimeProfiler::SUB_PHYSICS_3D_SYNC);
 		GodotProfileZoneGrouped(_physics_zone, "PhysicsServer3D::sync");
 		PhysicsServer3D::get_singleton()->sync();
 		PhysicsServer3D::get_singleton()->flush_queries();
 #endif // PHYSICS_3D_DISABLED
 
 #ifndef PHYSICS_2D_DISABLED
+		_runtime_profile_zone.switch_to(RuntimeProfiler::SUB_PHYSICS_2D_SYNC);
 		GodotProfileZoneGrouped(_physics_zone, "PhysicsServer2D::sync");
 		PhysicsServer2D::get_singleton()->sync();
 		PhysicsServer2D::get_singleton()->flush_queries();
 #endif // PHYSICS_2D_DISABLED
 
+		_runtime_profile_zone.switch_to(RuntimeProfiler::SUB_PHYSICS_LOOP);
 		GodotProfileZoneGrouped(_physics_zone, "physics_process");
 		if (OS::get_singleton()->get_main_loop()->physics_process(physics_step * time_scale)) {
 #ifndef PHYSICS_3D_DISABLED
@@ -5078,6 +5112,7 @@ bool Main::iteration() {
 		}
 
 #if !defined(NAVIGATION_2D_DISABLED) || !defined(NAVIGATION_3D_DISABLED)
+		_runtime_profile_zone.switch_to(RuntimeProfiler::SUB_NAVIGATION);
 		uint64_t navigation_begin = OS::get_singleton()->get_ticks_usec();
 
 #ifndef NAVIGATION_2D_DISABLED
@@ -5096,24 +5131,34 @@ bool Main::iteration() {
 #endif // !defined(NAVIGATION_2D_DISABLED) || !defined(NAVIGATION_3D_DISABLED)
 
 #ifndef PHYSICS_3D_DISABLED
+		_runtime_profile_zone.switch_to(RuntimeProfiler::SUB_PHYSICS_3D_STEP);
 		GodotProfileZoneGrouped(_profile_zone, "3D physics");
 		PhysicsServer3D::get_singleton()->end_sync();
 		PhysicsServer3D::get_singleton()->step(physics_step * time_scale);
 #endif // PHYSICS_3D_DISABLED
 
 #ifndef PHYSICS_2D_DISABLED
+		_runtime_profile_zone.switch_to(RuntimeProfiler::SUB_PHYSICS_2D_STEP);
 		GodotProfileZoneGrouped(_profile_zone, "2D physics");
 		PhysicsServer2D::get_singleton()->end_sync();
 		PhysicsServer2D::get_singleton()->step(physics_step * time_scale);
 #endif // PHYSICS_2D_DISABLED
 
+		_runtime_profile_zone.switch_to(RuntimeProfiler::SUB_PHYSICS_LOOP);
 		message_queue->flush();
 
 		GodotProfileZoneGrouped(_profile_zone, "main loop iteration end");
 		OS::get_singleton()->get_main_loop()->iteration_end();
 
-		physics_process_ticks = MAX(physics_process_ticks, OS::get_singleton()->get_ticks_usec() - physics_begin); // keep the largest one for reference
-		physics_process_max = MAX(OS::get_singleton()->get_ticks_usec() - physics_begin, physics_process_max);
+		uint64_t physics_step_elapsed = OS::get_singleton()->get_ticks_usec() - physics_begin;
+		physics_process_ticks = MAX(physics_process_ticks, physics_step_elapsed); // keep the largest one for reference
+		physics_process_max = MAX(physics_step_elapsed, physics_process_max);
+		physics_total_ticks += physics_step_elapsed;
+		physics_steps_done++;
+
+		if (runtime_profiler != nullptr) {
+			runtime_profiler->publish_physics_step();
+		}
 
 		Engine::get_singleton()->_in_physics = false;
 	}
@@ -5122,6 +5167,7 @@ bool Main::iteration() {
 		Input::get_singleton()->flush_buffered_events();
 	}
 
+	_runtime_profile_zone.switch_to(RuntimeProfiler::SUB_PREPARE);
 	uint64_t process_begin = OS::get_singleton()->get_ticks_usec();
 
 	GodotProfileZoneGrouped(_profile_zone, "process");
@@ -5131,6 +5177,7 @@ bool Main::iteration() {
 	message_queue->flush();
 
 #ifndef NAVIGATION_2D_DISABLED
+	_runtime_profile_zone.switch_to(RuntimeProfiler::SUB_NAVIGATION);
 	GodotProfileZoneGrouped(_profile_zone, "process 2D navigation");
 	NavigationServer2D::get_singleton()->process(process_step * time_scale);
 #endif // NAVIGATION_2D_DISABLED
@@ -5139,9 +5186,11 @@ bool Main::iteration() {
 	NavigationServer3D::get_singleton()->process(process_step * time_scale);
 #endif // NAVIGATION_3D_DISABLED
 
+	_runtime_profile_zone.switch_to(RuntimeProfiler::SUB_RENDERING_SYNC);
 	GodotProfileZoneGrouped(_profile_zone, "RenderingServer::sync");
 	RenderingServer::get_singleton()->sync(); //sync if still drawing from previous frames.
 
+	_runtime_profile_zone.switch_to(RuntimeProfiler::SUB_RENDERING_DRAW_SUBMIT);
 	GodotProfileZoneGrouped(_profile_zone, "RenderingServer::draw");
 #ifdef RD_ENABLED
 	const bool has_pending_resources_for_processing = RD::get_singleton() && RD::get_singleton()->has_pending_resources_for_processing();
@@ -5170,14 +5219,17 @@ bool Main::iteration() {
 	process_max = MAX(process_ticks, process_max);
 	uint64_t frame_time = OS::get_singleton()->get_ticks_usec() - ticks;
 
+	_runtime_profile_zone.switch_to(RuntimeProfiler::SUB_PREPARE);
 	GodotProfileZoneGrouped(_profile_zone, "GDExtensionManager::frame");
 	GDExtensionManager::get_singleton()->frame();
 
+	_runtime_profile_zone.switch_to(RuntimeProfiler::SUB_SCRIPT_FRAME);
 	GodotProfileZoneGrouped(_profile_zone, "ScriptServer::frame");
 	for (int i = 0; i < ScriptServer::get_language_count(); i++) {
 		ScriptServer::get_language(i)->frame();
 	}
 
+	_runtime_profile_zone.switch_to(RuntimeProfiler::SUB_AUDIO);
 	GodotProfileZoneGrouped(_profile_zone, "AudioServer::update");
 	AudioServer::get_singleton()->update();
 
@@ -5212,6 +5264,15 @@ bool Main::iteration() {
 
 		frame %= 1000000;
 		frames = 0;
+	}
+
+	_runtime_profile_zone.switch_to(RuntimeProfiler::SUB_PREPARE);
+	if (runtime_profiler != nullptr) {
+		uint64_t navigation_elapsed = 0;
+#if !defined(NAVIGATION_2D_DISABLED) || !defined(NAVIGATION_3D_DISABLED)
+		navigation_elapsed = navigation_process_ticks;
+#endif
+		runtime_profiler->publish_frame(frame_time, process_ticks, physics_total_ticks, navigation_elapsed, physics_steps_done);
 	}
 
 	iterating--;
@@ -5423,6 +5484,8 @@ void Main::cleanup(bool p_force) {
 	packed_data = nullptr;
 	memdelete(performance);
 	performance = nullptr;
+	memdelete(runtime_profiler);
+	runtime_profiler = nullptr;
 	memdelete(input_map);
 	input_map = nullptr;
 	memdelete(translation_server);

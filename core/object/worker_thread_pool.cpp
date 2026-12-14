@@ -36,6 +36,7 @@
 #include "core/os/os.h"
 #include "core/os/safe_binary_mutex.h"
 #include "core/os/thread_safe.h"
+#include "main/runtime_profiler.h"
 
 WorkerThreadPool::Task *const WorkerThreadPool::ThreadData::YIELDING = (Task *)1;
 
@@ -91,6 +92,7 @@ void WorkerThreadPool::_process_task(Task *p_task) {
 #endif
 
 	if (p_task->group) {
+		RuntimeProfileZone(RuntimeProfiler::SUB_WORKER_TASKS);
 		// Handling a group
 		bool do_post = false;
 
@@ -138,13 +140,16 @@ void WorkerThreadPool::_process_task(Task *p_task) {
 		task_mutex.lock();
 		task_allocator.free(p_task);
 	} else {
-		if (p_task->native_func) {
-			p_task->native_func(p_task->native_func_userdata);
-		} else if (p_task->template_userdata) {
-			p_task->template_userdata->callback();
-			memdelete(p_task->template_userdata);
-		} else {
-			p_task->callable.call();
+		{
+			RuntimeProfileZone(RuntimeProfiler::SUB_WORKER_TASKS);
+			if (p_task->native_func) {
+				p_task->native_func(p_task->native_func_userdata);
+			} else if (p_task->template_userdata) {
+				p_task->template_userdata->callback();
+				memdelete(p_task->template_userdata);
+			} else {
+				p_task->callable.call();
+			}
 		}
 
 		task_mutex.lock();
@@ -732,6 +737,7 @@ void WorkerThreadPool::wait_for_group_task_completion(GroupID p_group) {
 	}
 
 	{
+		RuntimeProfileZone(RuntimeProfiler::SUB_WORKER_WAIT);
 		Group *group = *groupp;
 
 		if (this == singleton) {

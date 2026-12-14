@@ -42,6 +42,7 @@ STATIC_ASSERT_INCOMPLETE_TYPE(class, RenderingServer);
 #include "core/object/worker_thread_pool.h"
 #include "core/os/os.h"
 #include "core/profiling/profiling.h"
+#include "main/runtime_profiler.h"
 #include "scene/animation/tween.h"
 #include "scene/audio/audio_stream_player.h"
 #include "scene/debugger/scene_debugger.h"
@@ -638,6 +639,7 @@ void SceneTree::iteration_prepare() {
 }
 
 bool SceneTree::physics_process(double p_time) {
+	RuntimeProfileZone(RuntimeProfiler::SUB_SCENE_TREE_PHYSICS);
 	current_frame++;
 
 	flush_transform_notifications();
@@ -658,8 +660,14 @@ bool SceneTree::physics_process(double p_time) {
 	_flush_ugc();
 	MessageQueue::get_singleton()->flush(); //small little hack
 
-	process_timers(p_time, true); //go through timers
-	process_tweens(p_time, true);
+	{
+		RuntimeProfileZone(RuntimeProfiler::SUB_TIMERS_TWEENS);
+		process_timers(p_time, true); //go through timers
+	}
+	{
+		RuntimeProfileZone(RuntimeProfiler::SUB_TIMERS_TWEENS);
+		process_tweens(p_time, true);
+	}
 
 	flush_transform_notifications();
 
@@ -687,6 +695,7 @@ void SceneTree::iteration_end() {
 }
 
 bool SceneTree::process(double p_time) {
+	RuntimeProfileZone(RuntimeProfiler::SUB_SCENE_TREE_PROCESS);
 	// First pass of scene tree fixed timestep interpolation.
 	if (get_scene_tree_fti().is_enabled()) {
 		// Special, we need to ensure RenderingServer is up to date
@@ -727,8 +736,14 @@ bool SceneTree::process(double p_time) {
 		_flush_scene_change();
 	}
 
-	process_timers(p_time, false); //go through timers
-	process_tweens(p_time, false);
+	{
+		RuntimeProfileZone(RuntimeProfiler::SUB_TIMERS_TWEENS);
+		process_timers(p_time, false); //go through timers
+	}
+	{
+		RuntimeProfileZone(RuntimeProfiler::SUB_TIMERS_TWEENS);
+		process_tweens(p_time, false);
+	}
 
 	flush_transform_notifications(); // Additional transforms after timers update.
 
@@ -1233,16 +1248,20 @@ void SceneTree::_process_group(ProcessGroup *p_group, bool p_physics) {
 
 		if (p_physics) {
 			if (n->is_physics_processing_internal()) {
+				RuntimeNodeProfileZone(_runtime_node_scope, n, RuntimeProfiler::CHANNEL_INTERNAL_PHYSICS_PROCESS);
 				n->notification(Node::NOTIFICATION_INTERNAL_PHYSICS_PROCESS);
 			}
 			if (n->is_physics_processing()) {
+				RuntimeNodeProfileZone(_runtime_node_scope, n, RuntimeProfiler::CHANNEL_PHYSICS_PROCESS);
 				n->notification(Node::NOTIFICATION_PHYSICS_PROCESS);
 			}
 		} else {
 			if (n->is_processing_internal()) {
+				RuntimeNodeProfileZone(_runtime_node_scope, n, RuntimeProfiler::CHANNEL_INTERNAL_PROCESS);
 				n->notification(Node::NOTIFICATION_INTERNAL_PROCESS);
 			}
 			if (n->is_processing()) {
+				RuntimeNodeProfileZone(_runtime_node_scope, n, RuntimeProfiler::CHANNEL_PROCESS);
 				n->notification(Node::NOTIFICATION_PROCESS);
 			}
 		}

@@ -46,6 +46,7 @@ STATIC_ASSERT_INCOMPLETE_TYPE(class, Engine);
 #include "core/object/message_queue.h"
 #include "core/object/script_language.h"
 #include "core/string/print_string.h"
+#include "main/runtime_profiler.h"
 #include "scene/animation/tween.h"
 #include "scene/main/instance_placeholder.h"
 #include "scene/main/multiplayer_api.h"
@@ -4174,6 +4175,14 @@ Node::Node() {
 }
 
 Node::~Node() {
+	if (data.runtime_profile_id >= 0) {
+		RuntimeProfiler *profiler = RuntimeProfiler::get_singleton();
+		if (profiler != nullptr) {
+			profiler->release_node_record(data.runtime_profile_id, this);
+		}
+		data.runtime_profile_id = -1;
+	}
+
 	data.grouped.clear();
 	data.owned.clear();
 	data.children.clear();

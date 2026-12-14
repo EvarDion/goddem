@@ -1,0 +1,621 @@
+#include "runtime_profiler.h"
+
+#include "core/object/class_db.h"
+#include "core/os/os.h"
+#include "core/os/thread.h"
+#include "core/templates/hash_map.h"
+#include "scene/main/node.h"
+
+#include <algorithm>
+
+RuntimeProfiler *RuntimeProfiler::singleton = nullptr;
+
+static const char *subsystem_names[RuntimeProfiler::SUB_MAX] = {
+	"frame",
+	"prepare",
+	"physics_loop",
+	"physics_server_3d_sync",
+	"physics_server_2d_sync",
+	"physics_server_3d_step",
+	"physics_server_2d_step",
+	"navigation",
+	"scene_tree_physics",
+	"scene_tree_process",
+	"timers_tweens",
+	"message_queue",
+	"rendering_sync",
+	"rendering_draw_submit",
+	"rendering_thread",
+	"animation_mixer",
+	"worker_tasks",
+	"worker_wait",
+	"script_frame",
+	"audio",
+};
+
+// Static display hierarchy. Runtime exclusive accounting always uses the
+// actual scope stack, not this table.
+static const int32_t subsystem_parents[RuntimeProfiler::SUB_MAX] = {
+	-1, // frame
+	RuntimeProfiler::SUB_FRAME, // prepare
+	RuntimeProfiler::SUB_FRAME, // physics_loop
+	RuntimeProfiler::SUB_PHYSICS_LOOP, // physics_server_3d_sync
+	RuntimeProfiler::SUB_PHYSICS_LOOP, // physics_server_2d_sync
+	RuntimeProfiler::SUB_PHYSICS_LOOP, // physics_server_3d_step
+	RuntimeProfiler::SUB_PHYSICS_LOOP, // physics_server_2d_step
+	RuntimeProfiler::SUB_FRAME, // navigation
+	RuntimeProfiler::SUB_PHYSICS_LOOP, // scene_tree_physics
+	RuntimeProfiler::SUB_FRAME, // scene_tree_process
+	RuntimeProfiler::SUB_SCENE_TREE_PROCESS, // timers_tweens
+	RuntimeProfiler::SUB_FRAME, // message_queue
+	RuntimeProfiler::SUB_FRAME, // rendering_sync
+	RuntimeProfiler::SUB_FRAME, // rendering_draw_submit
+	RuntimeProfiler::SUB_FRAME, // rendering_thread
+	RuntimeProfiler::SUB_SCENE_TREE_PROCESS, // animation_mixer
+	-1, // worker_tasks
+	-1, // worker_wait
+	RuntimeProfiler::SUB_FRAME, // script_frame
+	RuntimeProfiler::SUB_FRAME, // audio
+};
+
+void RuntimeProfiler::_bind_methods() {
+	ClassDB::bind_method(D_METHOD("get_frame_profile_blob", "min_total_us", "max_nodes", "include_path"), &RuntimeProfiler::get_frame_profile_blob, DEFVAL(0.0), DEFVAL(0), DEFVAL(false));
+	ClassDB::bind_method(D_METHOD("get_node_stats", "node"), &RuntimeProfiler::get_node_stats);
+	ClassDB::bind_method(D_METHOD("get_children_stats", "node"), &RuntimeProfiler::get_children_stats);
+	ClassDB::bind_method(D_METHOD("get_subtree_stats", "node"), &RuntimeProfiler::get_subtree_stats);
+	ClassDB::bind_method(D_METHOD("get_top_nodes", "count", "channel"), &RuntimeProfiler::get_top_nodes, DEFVAL(20), DEFVAL(StringName("all")));
+	ClassDB::bind_method(D_METHOD("get_subsystem_stats"), &RuntimeProfiler::get_subsystem_stats);
+	ClassDB::bind_method(D_METHOD("get_thread_stats"), &RuntimeProfiler::get_thread_stats);
+	ClassDB::bind_method(D_METHOD("set_enabled", "enabled"), &RuntimeProfiler::set_enabled);
+	ClassDB::bind_method(D_METHOD("is_enabled"), &RuntimeProfiler::is_enabled);
+}
+
+bool RuntimeProfiler::_subsystem_uses_physics_epoch(int32_t p_subsystem) const {
+	return p_subsystem == SUB_PHYSICS_LOOP || p_subsystem == SUB_PHYSICS_3D_SYNC || p_subsystem == SUB_PHYSICS_2D_SYNC || p_subsystem == SUB_PHYSICS_3D_STEP || p_subsystem == SUB_PHYSICS_2D_STEP || p_subsystem == SUB_SCENE_TREE_PHYSICS;
+}
+
+uint64_t RuntimeProfiler::_current_epoch_for_subsystem(int32_t p_subsystem) const {
+	return _subsystem_uses_physics_epoch(p_subsystem) ? _current_physics_epoch : _current_process_epoch;
+}
+
+uint64_t RuntimeProfiler::_published_epoch_for_subsystem(int32_t p_subsystem) const {
+	return _subsystem_uses_physics_epoch(p_subsystem) ? _published_physics_epoch : _published_process_epoch;
+}
+
+uint64_t RuntimeProfiler::_current_epoch_for_channel(int32_t p_channel) const {
+	return (p_channel == CHANNEL_PHYSICS_PROCESS || p_channel == CHANNEL_INTERNAL_PHYSICS_PROCESS) ? _current_physics_epoch : _current_process_epoch;
+}
+
+uint64_t RuntimeProfiler::_published_epoch_for_channel(int32_t p_channel) const {
+	return (p_channel == CHANNEL_PHYSICS_PROCESS || p_channel == CHANNEL_INTERNAL_PHYSICS_PROCESS) ? _published_physics_epoch : _published_process_epoch;
+}
+
+RuntimeProfiler::ThreadState &RuntimeProfiler::_get_thread_state() {
+	static thread_local ThreadState state;
+	if (state.slot == -1 && singleton != nullptr) {
+		state.slot = singleton->_assign_thread_slot();
+	}
+	return state;
+}
+
+int32_t RuntimeProfiler::_assign_thread_slot() {
+	int32_t slot = _next_thread_slot.postincrement();
+	if (slot < 0 || slot >= MAX_THREAD_SLOTS) {
+		return -1;
+	}
+	_thread_ids[slot] = Thread::get_caller_id();
+	return slot;
+}
+
+void RuntimeProfiler::set_enabled(bool p_enabled) {
+	_enabled.set_to(p_enabled);
+}
+
+bool RuntimeProfiler::enter_subsystem(int32_t p_subsystem) {
+	if (p_subsystem < 0 || p_subsystem >= SUB_MAX) {
+		return false;
+	}
+	ThreadState &state = _get_thread_state();
+	if (state.slot < 0 || state.depth >= MAX_SCOPE_DEPTH) {
+		return false;
+	}
+	ScopeFrame &frame = state.stack[state.depth++];
+	frame.kind = 0;
+	frame.id = p_subsystem;
+	frame.channel = 0;
+	frame.generation = 0;
+	frame.start_us = OS::get_singleton()->get_ticks_usec();
+	frame.child_us = 0;
+	return true;
+}
+
+bool RuntimeProfiler::enter_node(int32_t p_id, int32_t p_channel, uint32_t &r_generation) {
+	if (p_id < 0 || p_id >= (int32_t)_node_records.size() || p_channel < 0 || p_channel >= CHANNEL_MAX) {
+		return false;
+	}
+	const NodeRecord &record = _node_records[p_id];
+	if (!record.alive) {
+		return false;
+	}
+	r_generation = record.generation;
+	ThreadState &state = _get_thread_state();
+	if (state.slot < 0 || state.depth >= MAX_SCOPE_DEPTH) {
+		return false;
+	}
+	ScopeFrame &frame = state.stack[state.depth++];
+	frame.kind = 1;
+	frame.id = p_id;
+	frame.channel = p_channel;
+	frame.generation = r_generation;
+	frame.start_us = OS::get_singleton()->get_ticks_usec();
+	frame.child_us = 0;
+	return true;
+}
+
+void RuntimeProfiler::exit_scope() {
+	ThreadState &state = _get_thread_state();
+	if (state.depth <= 0) {
+		return;
+	}
+	ScopeFrame frame = state.stack[--state.depth];
+	uint64_t duration = OS::get_singleton()->get_ticks_usec() - frame.start_us;
+	if (state.depth > 0) {
+		state.stack[state.depth - 1].child_us += duration;
+	}
+	if (state.slot < 0) {
+		return;
+	}
+	if (frame.kind == 0) {
+		SubsystemAccum &accum = _subsystem_accums[state.slot][frame.id];
+		uint64_t epoch = _current_epoch_for_subsystem(frame.id);
+		if (accum.epoch != epoch) {
+			accum = SubsystemAccum();
+			accum.epoch = epoch;
+		}
+		accum.inclusive_us += duration;
+		accum.exclusive_us += duration >= frame.child_us ? duration - frame.child_us : 0;
+		accum.invocations++;
+	} else {
+		if (frame.id < 0 || frame.id >= (int32_t)_node_records.size()) {
+			return;
+		}
+		NodeRecord &record = _node_records[frame.id];
+		if (!record.alive || record.generation != frame.generation) {
+			return;
+		}
+		NodeChannelData &channel = record.channels[frame.channel];
+		uint64_t epoch = _current_epoch_for_channel(frame.channel);
+		if (channel.epoch != epoch) {
+			channel = NodeChannelData();
+			channel.epoch = epoch;
+		}
+		channel.total_us += duration;
+		channel.last_us = duration;
+		channel.invocations++;
+		record.thread_slot = state.slot;
+	}
+}
+
+int32_t RuntimeProfiler::ensure_node_record(Node *p_node) {
+	if (p_node == nullptr) {
+		return -1;
+	}
+	int32_t existing = p_node->get_runtime_profile_id();
+	if (existing >= 0 && existing < (int32_t)_node_records.size() && _node_records[existing].alive && _node_records[existing].node == p_node) {
+		return existing;
+	}
+	MutexLock lock(_registry_mutex);
+	existing = p_node->get_runtime_profile_id();
+	if (existing >= 0 && existing < (int32_t)_node_records.size() && _node_records[existing].alive && _node_records[existing].node == p_node) {
+		return existing;
+	}
+	int32_t id;
+	if (!_free_slots.is_empty()) {
+		id = _free_slots[_free_slots.size() - 1];
+		_free_slots.resize(_free_slots.size() - 1);
+	} else {
+		id = (int32_t)_node_records.size();
+		_node_records.push_back(NodeRecord());
+	}
+	NodeRecord &record = _node_records[id];
+	uint32_t generation = record.generation; // Bumped on release; preserved so stale scopes cannot match a reused slot.
+	record = NodeRecord();
+	record.generation = generation;
+	record.instance_id = p_node->get_instance_id();
+	record.node = p_node;
+	record.thread_slot = _get_thread_state().slot;
+	record.alive = true;
+	p_node->set_runtime_profile_id(id);
+	return id;
+}
+
+void RuntimeProfiler::release_node_record(int32_t p_id, Node *p_expected_node) {
+	if (p_id < 0) {
+		return;
+	}
+	MutexLock lock(_registry_mutex);
+	if (p_id >= (int32_t)_node_records.size()) {
+		return;
+	}
+	NodeRecord &record = _node_records[p_id];
+	if (!record.alive || (p_expected_node != nullptr && record.node != p_expected_node)) {
+		return;
+	}
+	record.alive = false;
+	record.node = nullptr;
+	record.instance_id = ObjectID();
+	record.parent_id = -1;
+	record.thread_slot = -1;
+	record.generation++;
+	_free_slots.push_back(p_id);
+}
+
+void RuntimeProfiler::begin_frame() {
+	_current_process_epoch++;
+}
+
+void RuntimeProfiler::begin_physics_step() {
+	_current_physics_epoch++;
+}
+
+void RuntimeProfiler::publish_physics_step() {
+	_published_physics_epoch = _current_physics_epoch;
+}
+
+void RuntimeProfiler::publish_frame(uint64_t p_frame_time_us, uint64_t p_process_us, uint64_t p_physics_us, uint64_t p_navigation_us, int64_t p_physics_steps) {
+	_last_frame_time_us = p_frame_time_us;
+	_last_process_us = p_process_us;
+	_last_physics_us = p_physics_us;
+	_last_navigation_us = p_navigation_us;
+	_last_physics_steps = p_physics_steps;
+	_published_process_epoch = _current_process_epoch;
+}
+
+int32_t RuntimeProfiler::_resolve_parent_id(int32_t p_id) const {
+	if (p_id < 0 || p_id >= (int32_t)_node_records.size()) {
+		return -1;
+	}
+	const NodeRecord &record = _node_records[p_id];
+	if (!record.alive || record.node == nullptr) {
+		return -1;
+	}
+	Node *parent = record.node->get_parent();
+	if (parent == nullptr) {
+		return -1;
+	}
+	int32_t parent_id = parent->get_runtime_profile_id();
+	if (parent_id < 0 || parent_id == p_id || parent_id >= (int32_t)_node_records.size()) {
+		return -1;
+	}
+	if (!_node_records[parent_id].alive || _node_records[parent_id].node != parent) {
+		return -1;
+	}
+	return parent_id;
+}
+
+uint64_t RuntimeProfiler::_channel_value(int32_t p_id, int32_t p_channel, bool p_last) const {
+	if (p_id < 0 || p_id >= (int32_t)_node_records.size() || p_channel < 0 || p_channel >= CHANNEL_MAX) {
+		return 0;
+	}
+	const NodeRecord &record = _node_records[p_id];
+	if (!record.alive) {
+		return 0;
+	}
+	const NodeChannelData &channel = record.channels[p_channel];
+	if (channel.epoch != _published_epoch_for_channel(p_channel)) {
+		return 0;
+	}
+	return p_last ? channel.last_us : channel.total_us;
+}
+
+void RuntimeProfiler::_compute_subtree_rollups(LocalVector<uint64_t> &r_subtree_process, LocalVector<uint64_t> &r_subtree_physics) const {
+	int32_t count = (int32_t)_node_records.size();
+	r_subtree_process.clear();
+	r_subtree_physics.clear();
+	// NOTE: LocalVector::resize() leaves trivially-constructible elements
+	// uninitialized; resize_initialized() value-initializes them to zero.
+	r_subtree_process.resize_initialized(count);
+	r_subtree_physics.resize_initialized(count);
+	for (int32_t i = 0; i < count; i++) {
+		if (!_node_records[i].alive) {
+			continue;
+		}
+		uint64_t own_process = _channel_value(i, CHANNEL_PROCESS, false) + _channel_value(i, CHANNEL_INTERNAL_PROCESS, false);
+		uint64_t own_physics = _channel_value(i, CHANNEL_PHYSICS_PROCESS, false) + _channel_value(i, CHANNEL_INTERNAL_PHYSICS_PROCESS, false);
+		int32_t current = i;
+		int32_t steps = 0;
+		while (current >= 0 && steps < 1024) {
+			r_subtree_process[current] += own_process;
+			r_subtree_physics[current] += own_physics;
+			current = _resolve_parent_id(current);
+			steps++;
+		}
+	}
+}
+
+Dictionary RuntimeProfiler::_make_node_dict(int32_t p_id, bool p_include_path, const LocalVector<uint64_t> *p_subtree_process, const LocalVector<uint64_t> *p_subtree_physics) const {
+	Dictionary dict;
+	if (p_id < 0 || p_id >= (int32_t)_node_records.size() || !_node_records[p_id].alive || _node_records[p_id].node == nullptr) {
+		dict["id"] = -1;
+		dict["parent_id"] = -1;
+		dict["name"] = "";
+		dict["class"] = "";
+		dict["thread_slot"] = -1;
+		dict["process_us"] = 0;
+		dict["process_last_us"] = 0;
+		dict["process_calls"] = 0;
+		dict["physics_us"] = 0;
+		dict["physics_last_us"] = 0;
+		dict["physics_calls"] = 0;
+		dict["internal_process_us"] = 0;
+		dict["internal_process_calls"] = 0;
+		dict["internal_physics_us"] = 0;
+		dict["internal_physics_calls"] = 0;
+		dict["subtree_process_us"] = 0;
+		dict["subtree_physics_us"] = 0;
+		return dict;
+	}
+	Node *node = _node_records[p_id].node;
+	dict["id"] = p_id;
+	dict["parent_id"] = _resolve_parent_id(p_id);
+	dict["name"] = String(node->get_name());
+	dict["class"] = String(node->get_class());
+	if (p_include_path) {
+		dict["path"] = String(node->get_path());
+	}
+	dict["thread_slot"] = _node_records[p_id].thread_slot;
+	dict["process_us"] = (int64_t)_channel_value(p_id, CHANNEL_PROCESS, false);
+	dict["process_last_us"] = (int64_t)_channel_value(p_id, CHANNEL_PROCESS, true);
+	dict["process_calls"] = _node_records[p_id].channels[CHANNEL_PROCESS].epoch == _published_epoch_for_channel(CHANNEL_PROCESS) ? (int64_t)_node_records[p_id].channels[CHANNEL_PROCESS].invocations : 0;
+	dict["physics_us"] = (int64_t)_channel_value(p_id, CHANNEL_PHYSICS_PROCESS, false);
+	dict["physics_last_us"] = (int64_t)_channel_value(p_id, CHANNEL_PHYSICS_PROCESS, true);
+	dict["physics_calls"] = _node_records[p_id].channels[CHANNEL_PHYSICS_PROCESS].epoch == _published_epoch_for_channel(CHANNEL_PHYSICS_PROCESS) ? (int64_t)_node_records[p_id].channels[CHANNEL_PHYSICS_PROCESS].invocations : 0;
+	dict["internal_process_us"] = (int64_t)_channel_value(p_id, CHANNEL_INTERNAL_PROCESS, false);
+	dict["internal_process_calls"] = _node_records[p_id].channels[CHANNEL_INTERNAL_PROCESS].epoch == _published_epoch_for_channel(CHANNEL_INTERNAL_PROCESS) ? (int64_t)_node_records[p_id].channels[CHANNEL_INTERNAL_PROCESS].invocations : 0;
+	dict["internal_physics_us"] = (int64_t)_channel_value(p_id, CHANNEL_INTERNAL_PHYSICS_PROCESS, false);
+	dict["internal_physics_calls"] = _node_records[p_id].channels[CHANNEL_INTERNAL_PHYSICS_PROCESS].epoch == _published_epoch_for_channel(CHANNEL_INTERNAL_PHYSICS_PROCESS) ? (int64_t)_node_records[p_id].channels[CHANNEL_INTERNAL_PHYSICS_PROCESS].invocations : 0;
+	dict["subtree_process_us"] = (p_subtree_process != nullptr && p_id < (int32_t)p_subtree_process->size()) ? (int64_t)(*p_subtree_process)[p_id] : (int64_t)_channel_value(p_id, CHANNEL_PROCESS, false) + (int64_t)_channel_value(p_id, CHANNEL_INTERNAL_PROCESS, false);
+	dict["subtree_physics_us"] = (p_subtree_physics != nullptr && p_id < (int32_t)p_subtree_physics->size()) ? (int64_t)(*p_subtree_physics)[p_id] : (int64_t)_channel_value(p_id, CHANNEL_PHYSICS_PROCESS, false) + (int64_t)_channel_value(p_id, CHANNEL_INTERNAL_PHYSICS_PROCESS, false);
+	return dict;
+}
+
+Dictionary RuntimeProfiler::get_frame_profile_blob(double p_min_total_us, int64_t p_max_nodes, bool p_include_path) {
+	ERR_FAIL_COND_V_MSG(!Thread::is_main_thread(), Dictionary(), "RuntimeProfiler snapshots must be called from the main thread.");
+	LocalVector<uint64_t> subtree_process;
+	LocalVector<uint64_t> subtree_physics;
+	_compute_subtree_rollups(subtree_process, subtree_physics);
+
+	Dictionary blob;
+	blob["version"] = 1;
+	blob["enabled"] = is_enabled();
+	blob["frame"] = (int64_t)_published_process_epoch;
+	blob["physics_frame"] = (int64_t)_published_physics_epoch;
+	blob["frame_time_us"] = (int64_t)_last_frame_time_us;
+	blob["process_us"] = (int64_t)_last_process_us;
+	blob["physics_us"] = (int64_t)_last_physics_us;
+	blob["navigation_us"] = (int64_t)_last_navigation_us;
+	blob["physics_steps"] = _last_physics_steps;
+	blob["gpu"] = "unavailable";
+
+	// Unattributed time: the frame scope's exclusive time on the main
+	// thread (frame wall time not inside any instrumented child scope).
+	uint64_t unattributed = 0;
+	if (_subsystem_accums[0][SUB_FRAME].epoch == _published_process_epoch) {
+		unattributed = _subsystem_accums[0][SUB_FRAME].exclusive_us;
+	}
+	blob["unattributed_us"] = (int64_t)unattributed;
+
+	blob["subsystems"] = get_subsystem_stats();
+	blob["threads"] = get_thread_stats();
+
+	Array nodes;
+	Dictionary by_class;
+	uint64_t min_total = p_min_total_us > 0.0 ? (uint64_t)p_min_total_us : 0;
+	int64_t written = 0;
+	for (int32_t i = 0; i < (int32_t)_node_records.size(); i++) {
+		if (!_node_records[i].alive) {
+			continue;
+		}
+		uint64_t total = _channel_value(i, CHANNEL_PROCESS, false) + _channel_value(i, CHANNEL_PHYSICS_PROCESS, false) + _channel_value(i, CHANNEL_INTERNAL_PROCESS, false) + _channel_value(i, CHANNEL_INTERNAL_PHYSICS_PROCESS, false);
+		if (total < min_total) {
+			continue;
+		}
+		// by_class aggregates every active node, regardless of blob limits.
+		if (total > 0 && _node_records[i].node != nullptr) {
+			String class_name = String(_node_records[i].node->get_class());
+			Dictionary entry;
+			if (by_class.has(class_name)) {
+				entry = by_class[class_name];
+			} else {
+				entry["class"] = class_name;
+				entry["count"] = 0;
+				entry["process_us"] = (int64_t)0;
+				entry["physics_us"] = (int64_t)0;
+			}
+			int64_t proc = (int64_t)_channel_value(i, CHANNEL_PROCESS, false) + (int64_t)_channel_value(i, CHANNEL_INTERNAL_PROCESS, false);
+			int64_t phys = (int64_t)_channel_value(i, CHANNEL_PHYSICS_PROCESS, false) + (int64_t)_channel_value(i, CHANNEL_INTERNAL_PHYSICS_PROCESS, false);
+			entry["count"] = (int64_t)entry["count"] + 1;
+			entry["process_us"] = (int64_t)entry["process_us"] + proc;
+			entry["physics_us"] = (int64_t)entry["physics_us"] + phys;
+			by_class[class_name] = entry;
+		}
+		if (p_max_nodes > 0 && written >= p_max_nodes) {
+			continue;
+		}
+		nodes.push_back(_make_node_dict(i, p_include_path, &subtree_process, &subtree_physics));
+		written++;
+	}
+	blob["nodes"] = nodes;
+	blob["by_class"] = by_class;
+	return blob;
+}
+
+Dictionary RuntimeProfiler::get_node_stats(Node *p_node) {
+	if (p_node == nullptr) {
+		return _make_node_dict(-1, false, nullptr, nullptr);
+	}
+	LocalVector<uint64_t> subtree_process;
+	LocalVector<uint64_t> subtree_physics;
+	_compute_subtree_rollups(subtree_process, subtree_physics);
+	return _make_node_dict(p_node->get_runtime_profile_id(), false, &subtree_process, &subtree_physics);
+}
+
+Dictionary RuntimeProfiler::get_subtree_stats(Node *p_node) {
+	Dictionary dict = get_node_stats(p_node);
+	int32_t root_id = p_node != nullptr ? p_node->get_runtime_profile_id() : -1;
+	int64_t descendants = 0;
+	if (root_id >= 0) {
+		for (int32_t i = 0; i < (int32_t)_node_records.size(); i++) {
+			if (i == root_id || !_node_records[i].alive) {
+				continue;
+			}
+			int32_t current = _resolve_parent_id(i);
+			int32_t steps = 0;
+			while (current >= 0 && steps < 1024) {
+				if (current == root_id) {
+					descendants++;
+					break;
+				}
+				current = _resolve_parent_id(current);
+				steps++;
+			}
+		}
+	}
+	dict["descendant_count"] = descendants;
+	return dict;
+}
+
+Array RuntimeProfiler::get_children_stats(Node *p_node) {
+	Array result;
+	if (p_node == nullptr) {
+		return result;
+	}
+	LocalVector<uint64_t> subtree_process;
+	LocalVector<uint64_t> subtree_physics;
+	_compute_subtree_rollups(subtree_process, subtree_physics);
+	for (int i = 0; i < p_node->get_child_count(); i++) {
+		Node *child = p_node->get_child(i);
+		int32_t id = child != nullptr ? child->get_runtime_profile_id() : -1;
+		Dictionary dict = _make_node_dict(id, false, &subtree_process, &subtree_physics);
+		if (id < 0 && child != nullptr) {
+			dict["name"] = String(child->get_name());
+			dict["class"] = String(child->get_class());
+		}
+		result.push_back(dict);
+	}
+	return result;
+}
+
+Array RuntimeProfiler::get_top_nodes(int64_t p_count, const String &p_channel) {
+	Array result;
+	if (p_count <= 0) {
+		return result;
+	}
+	int32_t channel = -1; // -1 = all channels.
+	if (p_channel == "process") {
+		channel = CHANNEL_PROCESS;
+	} else if (p_channel == "physics_process" || p_channel == "physics") {
+		channel = CHANNEL_PHYSICS_PROCESS;
+	} else if (p_channel == "internal_process") {
+		channel = CHANNEL_INTERNAL_PROCESS;
+	} else if (p_channel == "internal_physics_process" || p_channel == "internal_physics") {
+		channel = CHANNEL_INTERNAL_PHYSICS_PROCESS;
+	}
+	auto score_of = [this, channel](int32_t p_id) -> uint64_t {
+		if (channel >= 0) {
+			return _channel_value(p_id, channel, false);
+		}
+		return _channel_value(p_id, CHANNEL_PROCESS, false) + _channel_value(p_id, CHANNEL_PHYSICS_PROCESS, false) + _channel_value(p_id, CHANNEL_INTERNAL_PROCESS, false) + _channel_value(p_id, CHANNEL_INTERNAL_PHYSICS_PROCESS, false);
+	};
+	LocalVector<int32_t> ids;
+	for (int32_t i = 0; i < (int32_t)_node_records.size(); i++) {
+		if (_node_records[i].alive && score_of(i) > 0) {
+			ids.push_back(i);
+		}
+	}
+	std::sort(ids.ptr(), ids.ptr() + ids.size(), [&score_of](int32_t p_a, int32_t p_b) { return score_of(p_a) > score_of(p_b); });
+	LocalVector<uint64_t> subtree_process;
+	LocalVector<uint64_t> subtree_physics;
+	_compute_subtree_rollups(subtree_process, subtree_physics);
+	int64_t take = MIN(p_count, (int64_t)ids.size());
+	for (int64_t i = 0; i < take; i++) {
+		result.push_back(_make_node_dict(ids[i], false, &subtree_process, &subtree_physics));
+	}
+	return result;
+}
+
+Array RuntimeProfiler::get_subsystem_stats() {
+	Array result;
+	for (int32_t slot = 0; slot < MAX_THREAD_SLOTS; slot++) {
+		if (_thread_ids[slot] == 0) {
+			continue;
+		}
+		for (int32_t sub = 0; sub < SUB_MAX; sub++) {
+			const SubsystemAccum &accum = _subsystem_accums[slot][sub];
+			if (accum.epoch != _published_epoch_for_subsystem(sub) || accum.invocations == 0) {
+				continue;
+			}
+			Dictionary row;
+			row["name"] = subsystem_names[sub];
+			row["id"] = sub;
+			row["parent"] = subsystem_parents[sub] >= 0 ? subsystem_names[subsystem_parents[sub]] : "";
+			row["parent_id"] = subsystem_parents[sub];
+			row["thread_slot"] = slot;
+			row["inclusive_us"] = (int64_t)accum.inclusive_us;
+			row["exclusive_us"] = (int64_t)accum.exclusive_us;
+			row["invocations"] = (int64_t)accum.invocations;
+			result.push_back(row);
+		}
+	}
+	return result;
+}
+
+Array RuntimeProfiler::get_thread_stats() {
+	Array result;
+	for (int32_t slot = 0; slot < MAX_THREAD_SLOTS; slot++) {
+		if (_thread_ids[slot] == 0) {
+			continue;
+		}
+		uint64_t busy_us = 0;
+		uint64_t invocations = 0;
+		for (int32_t sub = 0; sub < SUB_MAX; sub++) {
+			if (_subsystem_uses_physics_epoch(sub)) {
+				continue;
+			}
+			const SubsystemAccum &accum = _subsystem_accums[slot][sub];
+			if (accum.epoch == _published_process_epoch) {
+				busy_us += accum.inclusive_us;
+				invocations += accum.invocations;
+			}
+		}
+		Dictionary row;
+		row["thread_slot"] = slot;
+		row["thread_id"] = (int64_t)_thread_ids[slot];
+		row["busy_us"] = (int64_t)busy_us;
+		row["invocations"] = (int64_t)invocations;
+		result.push_back(row);
+	}
+	return result;
+}
+
+RuntimeProfiler::RuntimeProfiler() {
+	ERR_FAIL_COND_MSG(singleton != nullptr, "RuntimeProfiler singleton already exists.");
+	singleton = this;
+	// Reserve up front so hot-path exits indexing _node_records do not race
+	// a reallocation in the common case. Growth beyond this is a cold,
+	// startup-time event and still guarded at registration.
+	_node_records.reserve(16384);
+	// Claim slot 0 for the main thread, which constructs the singleton.
+	ThreadState &state = _get_thread_state();
+	if (state.slot < 0) {
+		state.slot = _assign_thread_slot();
+	} else {
+		_thread_ids[state.slot] = Thread::get_caller_id();
+	}
+}
+
+RuntimeProfiler::~RuntimeProfiler() {
+	if (singleton == this) {
+		singleton = nullptr;
+	}
+}

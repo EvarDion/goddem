@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<class name="RuntimeProfiler" inherits="Object" api_type="core" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="../class.xsd">
+	<brief_description>
+		Lightweight runtime hierarchical profiler that reports where frame time went.
+	</brief_description>
+	<description>
+		This singleton instruments node processing callbacks and major engine subsystems continuously, but retains only the most recent completed frame. No historical samples are stored. Profiling is disabled by default and can be enabled with the project setting [code]debug/runtime_profiler/enabled[/code] or by calling [method set_enabled].
+		Snapshot methods are intended to be called on demand (for example once per second) from the main thread, and return plain [Dictionary] and [Array] data suitable for logging or further processing in scripts.
+		All times are in microseconds. Node entries distinguish their own (exclusive) callback times from [code]subtree_[/code] times, which are computed by summing descendants in the scene hierarchy; note that Godot dispatches node processing from a flat list, so a parent's own callback time does not include its children's callbacks. Subsystem entries report true call-stack inclusive and exclusive times per thread.
+		GPU execution time is not measured by this profiler; the frame blob reports [code]"gpu": "unavailable"[/code] explicitly rather than [code]0[/code].
+	</description>
+	<tutorials>
+	</tutorials>
+	<methods>
+		<method name="get_children_stats">
+			<return type="Array" />
+			<param index="0" name="node" type="Node" />
+			<description>
+				Returns per-frame statistics for the direct children of [param node], as an [Array] of [Dictionary] entries in the same format as [method get_node_stats]. Children that were never instrumented are included with zero times.
+			</description>
+		</method>
+		<method name="get_frame_profile_blob">
+			<return type="Dictionary" />
+			<param index="0" name="min_total_us" type="float" default="0.0" />
+			<param index="1" name="max_nodes" type="int" default="0" />
+			<param index="2" name="include_path" type="bool" default="false" />
+			<description>
+				Returns a single [Dictionary] describing the last completed frame: frame timings, subsystem rows, thread rows, per-node rows, and per-class aggregates. Node rows whose total measured time is below [param min_total_us] are omitted ([code]0[/code] includes all registered nodes). If [param max_nodes] is greater than [code]0[/code], at most that many node rows are included. Node subtree and per-class aggregates are always computed over all nodes, regardless of these filters. If [param include_path] is [code]true[/code], each node row also contains its full scene path.
+			</description>
+		</method>
+		<method name="get_node_stats">
+			<return type="Dictionary" />
+			<param index="0" name="node" type="Node" />
+			<description>
+				Returns the last completed frame's statistics for a single node instance: its own [code]process[/code], [code]physics_process[/code], [code]internal_process[/code] and [code]internal_physics_process[/code] times (microseconds), invocation counts, and computed subtree sums. Nodes that did not process in the last completed frame report zero. Reading stats never instruments the node.
+			</description>
+		</method>
+		<method name="get_subsystem_stats">
+			<return type="Array" />
+			<description>
+				Returns the last completed frame's engine subsystem timings as an [Array] of [Dictionary] rows with inclusive and exclusive times, keyed by thread slot so parallel work is never double-counted as wall time.
+			</description>
+		</method>
+		<method name="get_subtree_stats">
+			<return type="Dictionary" />
+			<param index="0" name="node" type="Node" />
+			<description>
+				Like [method get_node_stats], plus a [code]descendant_count[/code] of registered descendants.
+			</description>
+		</method>
+		<method name="get_thread_stats">
+			<return type="Array" />
+			<description>
+				Returns per-thread rows for the last completed frame: thread slot, engine thread ID, and total busy time across instrumented subsystems on that thread.
+			</description>
+		</method>
+		<method name="get_top_nodes">
+			<return type="Array" />
+			<param index="0" name="count" type="int" default="20" />
+			<param index="1" name="channel" type="StringName" default="&quot;all&quot;" />
+			<description>
+				Returns up to [param count] node entries with the largest times for the last completed frame, sorted descending. [param channel] selects which callback time is ranked: [code]&quot;process&quot;[/code], [code]&quot;physics_process&quot;[/code], [code]&quot;internal_process&quot;[/code], [code]&quot;internal_physics_process&quot;[/code], or [code]&quot;all&quot;[/code] (the sum of all channels).
+			</description>
+		</method>
+		<method name="is_enabled">
+			<return type="bool" />
+			<description>
+				Returns [code]true[/code] if runtime profiling instrumentation is currently recording.
+			</description>
+		</method>
+		<method name="set_enabled">
+			<return type="void" />
+			<param index="0" name="enabled" type="bool" />
+			<description>
+				Enables or disables runtime profiling instrumentation. The project setting [code]debug/runtime_profiler/enabled[/code] sets the initial state; this method toggles it at runtime, for example for before/after performance comparisons.
+			</description>
+		</method>
+	</methods>
+</class>
