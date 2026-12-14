@@ -77,7 +77,20 @@ public:
 		SUB_RENDERING_GPU_WAIT,
 		SUB_RENDERING_UPLOAD,
 		SUB_RENDERING_PRESENT,
+		// GLES3 skeletal pipeline phases. On web these are the expensive part of
+		// viewport draw: transform-feedback skinning and the frame commit.
+		SUB_RENDERING_SKINNING,
+		SUB_RENDERING_SKELETON_UPLOAD,
+		SUB_RENDERING_COMMIT,
 		SUB_MAX,
+	};
+
+	// Per-frame counters (durations alone cannot distinguish "many cheap skinning
+	// passes" from "few expensive ones"). Main-thread writes only.
+	enum FrameCounter {
+		COUNTER_SKINNED_MESH_INSTANCES = 0,
+		COUNTER_SKELETON_UPLOADS,
+		COUNTER_MAX,
 	};
 
 	static constexpr int MAX_THREAD_SLOTS = 128;
@@ -147,6 +160,8 @@ private:
 	uint64_t _last_physics_us = 0;
 	uint64_t _last_navigation_us = 0;
 	int64_t _last_physics_steps = 0;
+	uint32_t _frame_counters[COUNTER_MAX] = {};
+	uint32_t _published_counters[COUNTER_MAX] = {};
 
 	bool _subsystem_uses_physics_epoch(int32_t p_subsystem) const;
 	uint64_t _current_epoch_for_subsystem(int32_t p_subsystem) const;
@@ -183,6 +198,10 @@ public:
 	// Node registration (cold path, first processed frame only).
 	int32_t ensure_node_record(Node *p_node);
 	void release_node_record(int32_t p_id, Node *p_expected_node);
+
+	// Per-frame counter, e.g. how many mesh instances went through GLES3
+	// transform-feedback skinning this frame. Main thread only.
+	void record_frame_counter(int32_t p_counter, uint32_t p_amount = 1);
 
 	// Frame lifecycle, driven from Main::iteration().
 	void begin_frame();

@@ -38,8 +38,11 @@
 #include "core/io/image.h"
 #include "core/os/os.h"
 #include "drivers/gles3/rasterizer_util_gles3.h"
+#include "drivers/gles3/storage/utilities.h"
+#include "main/runtime_profiler.h"
 #include "servers/display/display_server.h"
 #include "servers/rendering/rendering_server.h"
+#include "servers/rendering/rendering_server_globals.h"
 #include "servers/rendering/rendering_server_types.h"
 
 #define _EXT_DEBUG_OUTPUT_SYNCHRONOUS_ARB 0x8242
@@ -123,11 +126,14 @@ void RasterizerGLES3::end_frame(bool p_swap_buffers) {
 }
 
 void RasterizerGLES3::gl_end_frame(bool p_swap_buffers) {
+	RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_COMMIT);
+	RENDER_TIMESTAMP("> Commit Frame");
 	if (p_swap_buffers) {
 		DisplayServer::get_singleton()->swap_buffers();
 	} else {
 		glFinish();
 	}
+	RENDER_TIMESTAMP("< Commit Frame");
 }
 
 #ifdef GL_DEBUG_CALLBACK

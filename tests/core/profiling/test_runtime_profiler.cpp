@@ -61,6 +61,9 @@ TEST_CASE("[RuntimeProfiler] Subsystem inclusive/exclusive accounting") {
 	CHECK((blob["render_profile"]).operator Array().is_empty());
 	REQUIRE(blob.has("render_counts"));
 	CHECK(blob["render_counts"].operator Dictionary().has("draw_calls_in_frame"));
+	REQUIRE(blob.has("counters"));
+	CHECK(blob["counters"].operator Dictionary().has("skinned_mesh_instances"));
+	CHECK(blob["counters"].operator Dictionary().has("skeleton_uploads"));
 
 	Dictionary frame_row = find_subsystem_row(blob["subsystems"], "frame");
 	REQUIRE_FALSE(frame_row.is_empty());
@@ -125,6 +128,32 @@ TEST_CASE("[RuntimeProfiler] Node channels, hierarchy rollups and epoch zeroing"
 
 	memdelete(child);
 	memdelete(parent);
+	memdelete(profiler);
+}
+
+TEST_CASE("[RuntimeProfiler] Frame counters publish with the completed frame") {
+	RuntimeProfiler *profiler = memnew(RuntimeProfiler);
+	profiler->set_enabled(true);
+
+	profiler->begin_frame();
+	profiler->record_frame_counter(RuntimeProfiler::COUNTER_SKINNED_MESH_INSTANCES, 3);
+	profiler->record_frame_counter(RuntimeProfiler::COUNTER_SKELETON_UPLOADS, 2);
+	profiler->publish_frame(1000, 900, 0, 0, 0);
+
+	Dictionary blob = profiler->get_frame_profile_blob();
+	Dictionary counters = blob["counters"];
+	CHECK(int64_t(counters["skinned_mesh_instances"]) == 3);
+	CHECK(int64_t(counters["skeleton_uploads"]) == 2);
+
+	// Counters reset per frame and a new frame publishes only its own values.
+	profiler->begin_frame();
+	profiler->record_frame_counter(RuntimeProfiler::COUNTER_SKELETON_UPLOADS, 1);
+	profiler->publish_frame(1000, 900, 0, 0, 0);
+	blob = profiler->get_frame_profile_blob();
+	counters = blob["counters"];
+	CHECK(int64_t(counters["skinned_mesh_instances"]) == 0);
+	CHECK(int64_t(counters["skeleton_uploads"]) == 1);
+
 	memdelete(profiler);
 }
 

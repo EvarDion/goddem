@@ -534,6 +534,32 @@ const GodotDisplay = {
 	},
 
 	/*
+	 * Returns the real GPU renderer for the *engine's live* WebGL context.
+	 * gl.getParameter(GL_RENDERER) is masked ("WebKit WebGL") in browsers, so
+	 * use WEBGL_debug_renderer_info when available and fall back to the masked
+	 * string otherwise. Written for the engine's adapter reporting and the
+	 * RuntimeProfiler gpu_info block.
+	 */
+	godot_js_display_webgl_renderer_get__proxy: 'sync',
+	godot_js_display_webgl_renderer_get__sig: 'vii',
+	godot_js_display_webgl_renderer_get__deps: ['$GL', '$GodotRuntime', 'emscripten_webgl_get_current_context'],
+	godot_js_display_webgl_renderer_get: function (p_ptr, p_ptr_max) {
+		let renderer = '';
+		try {
+			const handle = _emscripten_webgl_get_current_context();
+			const gl = handle ? GL.getContext(handle) : null;
+			if (gl) {
+				const info = gl.getExtension('WEBGL_debug_renderer_info');
+				renderer = info ? (gl.getParameter(info.UNMASKED_RENDERER_WEBGL) || '') : '';
+				if (!renderer) {
+					renderer = gl.getParameter(gl.RENDERER) || '';
+				}
+			}
+		} catch (e) { /* keep the empty string */ }
+		GodotRuntime.stringToHeap(renderer, p_ptr, p_ptr_max);
+	},
+
+	/*
 	 * Canvas
 	 */
 	godot_js_display_canvas_focus__proxy: 'sync',

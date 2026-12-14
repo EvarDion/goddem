@@ -35,8 +35,10 @@
 #include "drivers/gles3/storage/config.h"
 #include "drivers/gles3/storage/texture_storage.h"
 #include "drivers/gles3/storage/utilities.h"
+#include "main/runtime_profiler.h"
 #include "servers/rendering/renderer_viewport.h"
 #include "servers/rendering/rendering_server.h"
+#include "servers/rendering/rendering_server_globals.h"
 
 using namespace GLES3;
 
@@ -1354,6 +1356,9 @@ void MeshStorage::update_mesh_instances() {
 		return; //nothing to do
 	}
 
+	RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_SKINNING);
+	RENDER_TIMESTAMP("> Skinning");
+	uint32_t skinned_instances = 0;
 	glEnable(GL_RASTERIZER_DISCARD);
 	glBindFramebuffer(GL_FRAMEBUFFER, GLES3::TextureStorage::system_fbo);
 	// Process skeletons and blend shapes using transform feedback
@@ -1560,12 +1565,18 @@ void MeshStorage::update_mesh_instances() {
 		mi->dirty = false;
 		if (sk) {
 			mi->skeleton_version = sk->version;
+			skinned_instances++;
 		}
 		dirty_mesh_instance_arrays.remove(&mi->array_update_list);
 	}
 	glDisable(GL_RASTERIZER_DISCARD);
 	glBindBuffer(GL_ARRAY_BUFFER, 0);
 	glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, 0);
+	RuntimeProfiler *runtime_profiler = RuntimeProfiler::get_singleton();
+	if (runtime_profiler != nullptr) {
+		runtime_profiler->record_frame_counter(RuntimeProfiler::COUNTER_SKINNED_MESH_INSTANCES, skinned_instances);
+	}
+	RENDER_TIMESTAMP("< Skinning");
 }
 
 /* MULTIMESH API */
@@ -2529,6 +2540,12 @@ Transform2D MeshStorage::skeleton_bone_get_transform_2d(RID p_skeleton, int p_bo
 }
 
 void MeshStorage::_update_dirty_skeletons() {
+	if (!skeleton_dirty_list) {
+		return;
+	}
+	RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_SKELETON_UPLOAD);
+	RENDER_TIMESTAMP("> Skeleton Upload");
+	uint32_t skeleton_uploads = 0;
 	while (skeleton_dirty_list) {
 		Skeleton *skeleton = skeleton_dirty_list;
 
@@ -2536,6 +2553,7 @@ void MeshStorage::_update_dirty_skeletons() {
 			glBindTexture(GL_TEXTURE_2D, skeleton->transforms_texture);
 			glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, 256, skeleton->height, 0, GL_RGBA, GL_FLOAT, skeleton->data.ptr());
 			glBindTexture(GL_TEXTURE_2D, 0);
+			skeleton_uploads++;
 		}
 
 		skeleton_dirty_list = skeleton->dirty_list;
@@ -2549,6 +2567,11 @@ void MeshStorage::_update_dirty_skeletons() {
 	}
 
 	skeleton_dirty_list = nullptr;
+	RuntimeProfiler *runtime_profiler = RuntimeProfiler::get_singleton();
+	if (runtime_profiler != nullptr) {
+		runtime_profiler->record_frame_counter(RuntimeProfiler::COUNTER_SKELETON_UPLOADS, skeleton_uploads);
+	}
+	RENDER_TIMESTAMP("< Skeleton Upload");
 }
 
 void MeshStorage::skeleton_update_dependency(RID p_skeleton, DependencyTracker *p_instance) {

@@ -41,6 +41,10 @@
 #include "drivers/gles3/storage/particles_storage.h"
 #include "drivers/gles3/storage/texture_storage.h"
 
+#ifdef WEB_ENABLED
+#include "platform/web/godot_js.h"
+#endif
+
 #ifdef GL_API_ENABLED
 #include "drivers/gles3/rasterizer_util_gles3.h"
 #endif
@@ -458,6 +462,15 @@ uint64_t Utilities::get_rendering_info(RSE::RenderingInfo p_info) {
 }
 
 String Utilities::get_video_adapter_name() const {
+#ifdef WEB_ENABLED
+	// WebGL masks GL_RENDERER as "WebKit WebGL"; ask the page for the unmasked
+	// WEBGL_debug_renderer_info string of the engine's live context instead.
+	char webgl_renderer[256] = {};
+	godot_js_display_webgl_renderer_get(webgl_renderer, sizeof(webgl_renderer));
+	if (webgl_renderer[0] != '\0') {
+		return String::utf8(webgl_renderer);
+	}
+#endif
 	const String rendering_device_name = String::utf8((const char *)glGetString(GL_RENDERER));
 	// NVIDIA suffixes all GPU model names with "/PCIe/SSE2" in OpenGL (but not Vulkan). This isn't necessary to display nowadays, so it can be trimmed.
 	return rendering_device_name.trim_suffix("/PCIe/SSE2");

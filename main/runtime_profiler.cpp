@@ -45,6 +45,9 @@ static const char *subsystem_names[RuntimeProfiler::SUB_MAX] = {
 	"rendering_gpu_wait",
 	"rendering_upload",
 	"rendering_present",
+	"rendering_skinning",
+	"rendering_skeleton_upload",
+	"rendering_commit",
 };
 
 // Static display hierarchy. Runtime exclusive accounting always uses the
@@ -83,6 +86,9 @@ static const int32_t subsystem_parents[RuntimeProfiler::SUB_MAX] = {
 	RuntimeProfiler::SUB_RENDERING_RASTERIZER_BEGIN, // rendering_gpu_wait
 	RuntimeProfiler::SUB_RENDERING_RASTERIZER_END, // rendering_upload
 	RuntimeProfiler::SUB_RENDERING_RASTERIZER_END, // rendering_present
+	RuntimeProfiler::SUB_RENDERING_VIEWPORT_DRAW, // rendering_skinning
+	RuntimeProfiler::SUB_RENDERING_SCENE_UPDATE, // rendering_skeleton_upload
+	RuntimeProfiler::SUB_RENDERING_RASTERIZER_END, // rendering_commit
 };
 
 void RuntimeProfiler::_bind_methods() {
@@ -286,8 +292,18 @@ void RuntimeProfiler::release_node_record(int32_t p_id, Node *p_expected_node) {
 	_free_slots.push_back(p_id);
 }
 
+void RuntimeProfiler::record_frame_counter(int32_t p_counter, uint32_t p_amount) {
+	if (p_counter < 0 || p_counter >= COUNTER_MAX) {
+		return;
+	}
+	_frame_counters[p_counter] += p_amount;
+}
+
 void RuntimeProfiler::begin_frame() {
 	_current_process_epoch++;
+	for (int i = 0; i < COUNTER_MAX; i++) {
+		_frame_counters[i] = 0;
+	}
 	if (_enabled.is_set() && !_render_frame_profiling_applied) {
 		RenderingServer *rs = RenderingServer::get_singleton();
 		if (rs != nullptr) {
@@ -311,6 +327,9 @@ void RuntimeProfiler::publish_frame(uint64_t p_frame_time_us, uint64_t p_process
 	_last_physics_us = p_physics_us;
 	_last_navigation_us = p_navigation_us;
 	_last_physics_steps = p_physics_steps;
+	for (int i = 0; i < COUNTER_MAX; i++) {
+		_published_counters[i] = _frame_counters[i];
+	}
 	_published_process_epoch = _current_process_epoch;
 }
 
@@ -502,6 +521,11 @@ Dictionary RuntimeProfiler::get_frame_profile_blob(double p_min_total_us, int64_
 		blob["render_profile"] = render_profile;
 		blob["render_counts"] = render_counts;
 	}
+
+	Dictionary counters;
+	counters["skinned_mesh_instances"] = (int64_t)_published_counters[COUNTER_SKINNED_MESH_INSTANCES];
+	counters["skeleton_uploads"] = (int64_t)_published_counters[COUNTER_SKELETON_UPLOADS];
+	blob["counters"] = counters;
 
 	// Unattributed time: the frame scope's exclusive time on the main
 	// thread (frame wall time not inside any instrumented child scope).
