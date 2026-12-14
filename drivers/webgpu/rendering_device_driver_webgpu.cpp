@@ -1730,6 +1730,12 @@ static WGPUTextureFormat _get_srgb_view_format(WGPUTextureFormat p_format) {
 	}
 }
 
+RDD::TextureSamples RenderingDeviceDriverWebGPU::texture_get_nearest_supported_samples(const TextureFormat &p_format) {
+	// WebGPU only accepts sampleCount 1 or 4. Anything above 4 is clamped to 4,
+	// and 2x MSAA is not representable.
+	return (p_format.samples >= TEXTURE_SAMPLES_4) ? TEXTURE_SAMPLES_4 : TEXTURE_SAMPLES_1;
+}
+
 RDD::TextureID RenderingDeviceDriverWebGPU::texture_create(const TextureFormat &p_format, const TextureView &p_view) {
 	WGTexture *tex = new WGTexture();
 
