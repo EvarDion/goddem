@@ -2412,7 +2412,6 @@ Error RenderingDevice::_texture_initialize_layered(RID p_texture, const Vector<V
 	get_compressed_image_format_block_dimensions(texture->format, block_w, block_h);
 
 	uint32_t pixel_size = get_image_format_pixel_size(texture->format);
-	uint32_t pixel_rshift = get_compressed_image_format_pixel_rshift(texture->format);
 	uint32_t block_size = get_compressed_image_format_block_byte_size(texture->format);
 
 	// Driver may promote the format (e.g. R8 → R32Float on WebGPU storage).
@@ -2420,11 +2419,10 @@ Error RenderingDevice::_texture_initialize_layered(RID p_texture, const Vector<V
 	uint32_t staging_pixel_size = (gpu_pixel_size > 0) ? gpu_pixel_size : pixel_size;
 
 	// Aligned per-layer staging footprint (matches _texture_initialize math).
-	uint32_t pitch = (width * staging_pixel_size * block_w) >> pixel_rshift;
+	uint32_t pitch = get_compressed_image_format_pixels_shifted(texture->format, width * staging_pixel_size * block_w);
 	uint32_t pitch_step = driver->api_trait_get(RDD::API_TRAIT_TEXTURE_DATA_ROW_PITCH_STEP);
 	pitch = STEPIFY(pitch, pitch_step);
-	uint32_t per_layer_staging_size = pitch * height;
-	per_layer_staging_size >>= pixel_rshift;
+	uint32_t per_layer_staging_size = get_compressed_image_format_pixels_shifted(texture->format, pitch * height);
 
 	// Per-layer alignment within the shared staging buffer. Layers are
 	// packed back-to-back; if required_align > 0 we pad each layer's footprint
