@@ -159,7 +159,36 @@ Project-side export presets can point `custom_template/debug` and
   `WEBGPU_SMOKE_READY method=mobile driver=webgpu`, reached the 60-frame
   heartbeat, and produced a correct 3D screenshot (spheres, MultiMesh instances,
   shadows and UI).
-- Observed non-fatal messages: float32-filterable feature warning and Tint
-  unreachable-code warnings.
+- Observed non-fatal messages: float32-filterable feature warning (fixed by
+  source commit `a693b93c26`) and Tint unreachable-code warnings.
+
+## WebGPU vs WebGL smoke comparison
+
+Harness: Edge on Windows, headful, 1280x720, `--disable-gpu-vsync
+--disable-frame-rate-limit`, same `perf-webgpu`/`perf-webgl` smoke project
+(three animated spheres, 256-instance MultiMesh, ground plane, directional shadow,
+2D UI), 5-second sampling window after warmup. Only the web rendering method and
+the template differ. The desktop was reporting a 24 Hz refresh rate, so normal
+VSync-on runs cap both renderers at 24 FPS and are not useful for comparison.
+
+| Template | Renderer / method | Median avg FPS | Avg frame | p95 frame | Draws/frame | Primitives |
+|---|---|---|---:|---:|---:|---:|---:|
+| Release | WebGPU / Mobile | 350.7 | 2.85 ms | 4.19 ms | 7 | 54,656 |
+| Release | WebGL 2 / Compatibility | 1,283.1 | 0.78 ms | 1.12 ms | 20 | 54,676 |
+| Debug (one run) | WebGPU / Mobile | 116.2 | 8.61 ms | 11.11 ms | 7 | 54,656 |
+| Debug (one run) | WebGL 2 / Compatibility | 896.2 | 1.12 ms | 1.39 ms | 20 | 54,676 |
+
+Release trials: WebGPU 334.7 / 350.7 / 354.8 FPS; WebGL 1,257.2 / 1,283.1 /
+1,309.9 FPS. The WebGL release result is about 3.7x the WebGPU release result
+in this light scene. WebGPU already emits fewer draws, so the gap here is CPU /
+WASM-JS-GPU bridge and debug-build overhead rather than raw vertex throughput.
+This is a starting baseline; it is not the RTS character workload and does not
+measure GPU-bound scenes. The debug numbers must not be compared to release
+numbers.
+
+Visual check: both renders load in the OpenCode browser tab and in Edge with no
+page errors or device loss. The scene contents, lighting, shadows, MultiMesh
+instances and 2D overlay match; the screenshots differ slightly only because the
+animation state is sampled at a slightly different time.
 
 See `projectplan.md` for the current checklist.

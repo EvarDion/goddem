@@ -108,6 +108,38 @@ First browser run (Edge, Windows, non-threaded debug template, smoke project in
 - [ ] Failure path: missing/disabled WebGPU logs an error and does not silently switch to WebGL.
 - [ ] WebGL fallback template remains independently usable.
 
+### W3b - Renderer switching and comparison
+
+- [x] Provide one build script that selects WebGPU or WebGL at build time
+  (`tools/webgpu/build-web-template.ps1 -Renderer webgpu|webgl`).
+- [x] Copy each renderer's template into a renderer-specific artifact directory
+  so builds cannot overwrite one another.
+- [x] Open the WebGPU smoke scene in the OpenCode browser tab and capture it.
+- [x] Build a WebGL debug template from the same Godot source baseline.
+- [x] Run the same smoke scene on WebGPU and WebGL and compare FPS, frame time,
+  draw calls, primitives and visual output.
+- [x] Confirm the project-side rendering-method switch is documented and works
+  for both backends.
+
+First comparison (Edge, Windows, 1280x720, same smoke PCK except the web rendering
+method, VSync/frame-rate cap disabled, 5-second measurement window after warmup):
+
+| Template | Renderer / method | Median avg FPS | Avg frame | p95 frame | Draws/frame | Primitives |
+|---|---|---|---:|---:|---:|---:|---:|
+| Release | WebGPU / Mobile | 350.7 | 2.85 ms | 4.19 ms | 7 | 54,656 |
+| Release | WebGL 2 / Compatibility | 1,283.1 | 0.78 ms | 1.12 ms | 20 | 54,676 |
+| Debug (one run) | WebGPU / Mobile | 116.2 | 8.61 ms | 11.11 ms | 7 | 54,656 |
+| Debug (one run) | WebGL 2 / Compatibility | 896.2 | 1.12 ms | 1.39 ms | 20 | 54,676 |
+
+The release WebGPU result is three run median (334.7, 350.7, 354.8 FPS); the
+release WebGL result is three run median (1,257.2, 1,283.1, 1,309.9 FPS). The
+noisy Windows desktop was running at 24 Hz, so the uncapped browser benchmark
+flags were required; normal OpenCode-tab runs are VSync-limited to 24 FPS for
+both renderers. WebGPU uses fewer draws but currently has more CPU/JS-bridge
+cost per frame in this light scene; this is a baseline, not a GPU-bound RTS
+measurement. Both pages load in the OpenCode browser tab with zero console
+errors and match visually (spheres, MultiMesh, shadows, UI).
+
 ### W5 - Threaded WebGPU template
 
 - [ ] Establish which browser/thread combinations Hogdot supports.
@@ -117,11 +149,17 @@ First browser run (Edge, Windows, non-threaded debug template, smoke project in
 
 ### W6 - Build artifacts and documentation
 
-- [ ] Reproducible WebGPU build script with pinned toolchain versions.
-- [ ] Windows editor, native export templates and WebGL templates continue to build.
-- [ ] WebGPU non-threaded and threaded export templates packaged separately.
-- [ ] Document build dependencies, options and known browser limitations.
-- [ ] Record all changes made to Godot engine internals.
+- [x] Reproducible WebGPU/WebGL build scripts with pinned toolchain versions.
+- [ ] Windows editor and native export templates continue to build.
+- [x] Non-threaded debug/release WebGPU and WebGL templates build and run.
+- [ ] WebGPU/WebGL threaded export templates packaged separately.
+- [x] Build dependencies, renderer switch, options and current limitations documented.
+- [x] Record all changes made to Godot engine internals.
+
+Artifacts currently under `artifacts/<renderer>/<target>/`:
+
+- `webgpu/debug` and `webgpu/release` non-threaded templates (built and browser-tested).
+- `webgl/debug` and `webgl/release` non-threaded templates (built and browser-tested).
 
 ## Deferred work (after WebGPU)
 
@@ -149,3 +187,7 @@ First browser run (Edge, Windows, non-threaded debug template, smoke project in
 - 2026-12-15: W1 and W2 compile gate complete. WebGPU debug template built with
   Emscripten 6.0.3; first 3D frame rendered in Edge via WebGPU Mobile. Remaining
   adaptation notes are in `docs/webgpu-port.md`.
+- 2026-12-15: W3b complete. Non-threaded release templates built for both WebGPU
+  and WebGL; same-scene uncapped comparison and OpenCode-tab visual checks done.
+  WebGPU release median 350.7 FPS vs WebGL release 1,283.1 FPS on the light
+  smoke scene. Build-switch scripts and artifacts are recorded above.

@@ -50,7 +50,6 @@ if ($Renderer -eq 'webgl') {
     $sconsArgs += 'rendering_device=no'
 }
 
-$started = Get-Date
 Push-Location $repoRoot
 try {
     Write-Host "Building $Renderer $Target template" -ForegroundColor Cyan
@@ -63,8 +62,10 @@ try {
     Pop-Location
 }
 
+# SCons may leave an up-to-date archive untouched, so do not require its
+# timestamp to be newer than this invocation. Both renderers use the same
+# archive name in bin\; the newest matching archive is the one just built.
 $zip = Get-ChildItem (Join-Path $repoRoot 'bin') -Filter "godot.web.template_$Target*.zip" |
-    Where-Object { $_.LastWriteTime -ge $started.AddSeconds(-2) } |
     Sort-Object LastWriteTime -Descending | Select-Object -First 1
 if (-not $zip) {
     throw "Build succeeded but no template zip was found in $repoRoot\bin."
