@@ -191,4 +191,15 @@ page errors or device loss. The scene contents, lighting, shadows, MultiMesh
 instances and 2D overlay match; the screenshots differ slightly only because the
 animation state is sampled at a slightly different time.
 
+## Native regression check
+
+- Editor: `scons platform=windows target=editor arch=x86_64 accesskit=no d3d12=no`
+  (VS 2022 BuildTools 14.3, Windows SDK 10.0.26100.0) — built successfully.
+- Run: `godot.windows.editor.x86_64.console.exe --path W:\Work\Godot\perf-webgpu
+  --rendering-driver vulkan --rendering-method mobile --quit-after 600`.
+- Result: `Vulkan 1.4.351 - Forward Mobile - Using Device #0: NVIDIA - NVIDIA
+  GeForce RTX 3060`; game reported `driver=vulkan method=mobile`, reached the
+  60-frame marker and produced `SMOKE_PERF ... draws=7 primitives=54672` with no
+  engine errors. The 24 FPS reading is the desktop's 24 Hz VSync limit.
+
 See `projectplan.md` for the current checklist.

@@ -73,12 +73,22 @@ Findings:
 - [x] Add web platform bootstrap, WebGPU detection and renderer selection.
 - [x] Port the RenderingDevice, storage, Mobile renderer and shader changes to 4.8.
 - [x] Compile a non-threaded web WebGPU template with no missing-symbol errors.
-- [ ] Keep a normal native build and a WebGL web build compiling.
+- [x] Keep a normal native build and a WebGL web build compiling.
 
-Verified build: `platform=web target=template_debug threads=no arch=wasm32
-webgpu=yes opengl3=no use_closure_compiler=no`. Produced
-`bin/godot.web.template_debug.wasm32.nothreads.zip` with Emscripten 6.0.3
-(emdawnwebgpu port) and linked Tint/SPIRV-Tools successfully.
+Verified builds:
+
+- WebGPU: `platform=web target=template_debug threads=no arch=wasm32 webgpu=yes
+  opengl3=no use_closure_compiler=no`, then release with the same flags. Produced
+  the non-threaded WebGPU templates with Emscripten 6.0.3 (`emdawnwebgpu`) and
+  linked Tint/SPIRV-Tools.
+- WebGL: `platform=web target=template_debug threads=no arch=wasm32 webgpu=no
+  opengl3=yes rendering_device=no use_closure_compiler=no`, then release with the
+  same flags. Both templates built and ran the smoke scene.
+- Native Windows editor: `platform=windows target=editor arch=x86_64
+  accesskit=no d3d12=no` built with VS 2022 BuildTools 14.3 / Windows SDK
+  10.0.26100.0. Ran the smoke scene on Vulkan Forward Mobile (RTX 3060):
+  `RenderingServer` reported `Vulkan 1.4.351 - Forward Mobile`, 60 frames reached,
+  no errors (VSync-limited to the desktop's 24 Hz).
 
 ### W3 - First working WebGPU frame
 
