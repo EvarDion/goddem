@@ -52,6 +52,8 @@ static const char *subsystem_names[RuntimeProfiler::SUB_MAX] = {
 	"rendering_indexer_optimize",
 	"rendering_instance_aabb",
 	"rendering_update_instance",
+	"rendering_update_instance_bvh",
+	"rendering_update_instance_pair",
 };
 
 // Static display hierarchy. Runtime exclusive accounting always uses the
@@ -97,6 +99,8 @@ static const int32_t subsystem_parents[RuntimeProfiler::SUB_MAX] = {
 	RuntimeProfiler::SUB_RENDERING_SCENE_UPDATE, // rendering_indexer_optimize
 	RuntimeProfiler::SUB_RENDERING_DIRTY_INSTANCES, // rendering_instance_aabb
 	RuntimeProfiler::SUB_RENDERING_DIRTY_INSTANCES, // rendering_update_instance
+	RuntimeProfiler::SUB_RENDERING_UPDATE_INSTANCE, // rendering_update_instance_bvh
+	RuntimeProfiler::SUB_RENDERING_UPDATE_INSTANCE, // rendering_update_instance_pair
 };
 
 void RuntimeProfiler::_bind_methods() {

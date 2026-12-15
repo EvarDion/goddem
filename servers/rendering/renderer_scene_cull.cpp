@@ -1887,6 +1887,7 @@ void RendererSceneCull::_update_instance(Instance *p_instance) const {
 		p_instance->scenario->instance_aabbs.push_back(InstanceBounds(p_instance->transformed_aabb));
 		_update_instance_visibility_dependencies(p_instance);
 	} else {
+		RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_UPDATE_INSTANCE_BVH);
 		if ((1 << p_instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) {
 			p_instance->scenario->indexers[Scenario::INDEXER_GEOMETRY].update(p_instance->indexer_id, bvh_aabb);
 		} else {
@@ -1900,6 +1901,7 @@ void RendererSceneCull::_update_instance(Instance *p_instance) const {
 	}
 
 	//move instance and repair
+	RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_UPDATE_INSTANCE_PAIR);
 	pair_pass++;
 
 	PairInstances pair;
