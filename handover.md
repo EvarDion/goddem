@@ -23,6 +23,9 @@ integration, which has not started.
   when the owner asks.
 - Read `projectplan.md`, `benchmarks.md`, `docs/webgpu-port.md` and
   `W:\Work\Godot\AGENTS.md` before changing engine code or testing.
+- The detailed next-session plan (threaded debug builds, artifact rebuilds and
+  the 100-avatar WebGPU vs WebGL animation benchmark) is recorded in
+  "Plan for next session" below. It has not been executed yet.
 
 ## Repositories and workspace
 
@@ -493,35 +496,175 @@ commit after `de18317d03`.
 - **Git push:** nothing pushed. Do not push or rewrite branches without the
   owner's instruction.
 
-## Suggested next steps
+## Plan for next session: W6 artifacts + 100-avatar animation benchmark
 
-1. **W6 finish (threaded artifacts and packaging):**
-   - Build the threaded **debug** templates (`-Target debug -Threaded` for both
-     renderers) and test them the same way as the release threaded templates
-     (COOP/COEP server, `?hold` screenshot, repeated auto-quit runs).
-   - Rebuild the non-threaded debug/release templates and native editor/export
-     templates from `de18317d03` (or later) so all artifacts include the W5
-     fixes; update `artifacts\<renderer>\<target>\` and the artifact list in
-     `handover.md`.
-   - Optionally script native template packaging similarly to the web scripts.
-   - Re-run smoke/feature checks after rebuilds (one OpenCode tab at a time).
-2. **Threaded vs non-threaded performance:** extend the uncapped Edge/CDP
-   harness with COOP/COEP for threaded bundles and measure matching release
-   builds; keep the light smoke numbers as a baseline only and record browser,
-   flags, template type and run count in `benchmarks.md`. Worker-pool sizing is
-   `godotPoolSize`/`emscriptenPoolSize` in the web export config; keep it
-   configurable for later .NET MT integration.
-3. **Optional follow-ups:** decide whether to fix/import synchronous WebGPU
-   readback support (or document the polling requirement in user-facing docs);
-   import Hogdot's adapter-reporting commit (`a258085aa8`), depth back-buffer
-   copy fix (`e672bb45ef`) and optionally the perf/ring-buffer commit
-   (`052f063100`) with manual conflict resolution and revalidation; test Chrome
-   and Firefox where available.
-4. **Deferred 2Dogs/.NET integration:** start with the Phase 1 report from the
-   original specification. Read `W:\Work\Godot\2dogMT\AGENTS.md` and its
-   `handover.md` first. Preserve the existing runtime packs, browser hosting,
-   custom monitors/synchronisation fixes and local working tree; do not commit
-   or push `2dogMT` or runtime forks without owner verification.
-5. **RTS benchmarks:** only after threaded/unified integration, measure the
-   actual RTS demo at 100/500/1,000/2,500/5,000 characters across WebGPU,
-   WebGL and native Vulkan with identical scenes and VSync disabled.
+**Status:** plan only. No benchmark projects, builds or code changes have been
+made for this plan yet. It was prepared in Plan mode after read-only inspection
+of SurvivorDemo assets. Execute in a build/execution session.
+
+### Goal
+
+1. Finish the W6 release/debug artifact set from the current engine source
+   (`de18317d03`) and validate threaded debug templates.
+2. Measure and compare **WebGPU vs WebGL 2 animation/rendering performance for
+   100 animated avatars in a 10x10 grid**, using stock Godot scene-tree /
+   `AnimationPlayer` animation only — **no C#/.NET runtime and no custom
+   multithreaded animator**.
+3. Record results, methodology and screenshots in `benchmarks.md`,
+   `projectplan.md`, `docs/webgpu-port.md` and this handover.
+
+### Asset provenance and read-only findings (SurvivorDemo)
+
+Source project (do not modify):
+`W:\Work\Visual Studio\AlphiSoft\AlphiSoft.Simulation.SurvivorDemo`
+
+Copy only the needed model GLBs into the new benchmark projects; do not touch
+SurvivorDemo or Mixamo source files. Models:
+`Assets/Models/elf-hunter.glb`, `dwarf-knight.glb`, `dwarf-berserker.glb`,
+`human-priest.glb`.
+
+Findings from inspecting the GLBs:
+
+- Each model has a **22-joint skeleton** and **embedded `Idle`, `Walk`, `Run`
+  clips** (2.5 s Idle, 1.333 s Walk, 0.933 s Run; 44 channels = 22 translation +
+  22 rotation). No Mixamo clip GLBs are needed for the pure benchmark.
+- Each avatar is not one mesh: it has roughly **8–11 skinned garment meshes**
+  sharing one skeleton, plus an unskinned held prop (bow/shield/maul/etc.).
+  Therefore 100 as-imported avatars submit roughly **1,000–1,200 draws per
+  frame** — realistic for the demo and useful for exposing draw/submission
+  differences between WebGPU and WebGL.
+- SurvivorDemo's C# loader skips rig-mesh merging on web due to a GLES3
+  bone-AABB limitation. Use the **as-imported GLB scene** as the primary
+  benchmark, not a merged mesh. A merged-mesh arm can be an optional diagnostic
+  later.
+
+### Step 1 — Build and test threaded debug templates
+
+Build from the current engine HEAD (`de18317d03` + docs commits):
+
+```powershell
+.\tools\webgpu\build-web-template.ps1 -Renderer webgpu -Target debug -Threaded -Jobs 16
+.\tools\webgpu\build-web-template.ps1 -Renderer webgl  -Target debug -Threaded -Jobs 16
+```
+
+- Run sequentially (do not overlap SCons builds).
+- Test both with the W5 projects (`threaded-webgpu-features`,
+  `threaded-webgl-features`) using `.tmp\serve-isolated.py` for COOP/COEP and
+  the OpenCode built-in tab, one tab at a time:
+  - verify `crossOriginIsolated === true`, `FEATURES_DONE`, `worker_threads`,
+    screenshot and console errors;
+  - exercise held rendering (`?hold`) and repeated auto-quit runs.
+- Expected zips: `artifacts/webgpu/debug/godot.web.template_debug.wasm32.zip`
+  and `artifacts/webgl/debug/godot.web.template_debug.wasm32.zip` (no
+  `.nothreads` suffix), sitting beside the existing non-threaded debug zips.
+
+### Step 2 — Rebuild remaining artifacts from latest engine source
+
+Rebuild from `de18317d03` so all artifacts include the W5 thread-affinity and
+web-clamp fixes:
+
+1. WebGPU non-threaded debug + release templates
+2. WebGL 2 non-threaded debug + release templates
+3. Native Windows editor, debug export template and release export template
+   (`accesskit=no d3d12=no`)
+
+Run sequentially with logs under `W:\Work\Godot\.tmp`; copy into
+`artifacts\<renderer>\<target>\` without overwriting other name variants.
+After rebuilding, re-run smoke/feature checks for rebuilt non-threaded release
+templates in the OpenCode tab. Optionally run rebuilt native release once on
+Vulkan as a reference sanity check.
+
+### Step 3 — 100-avatar animation benchmark (WebGPU vs WebGL)
+
+Create mirrored benchmark projects outside the engine repo:
+
+- `W:\Work\Godot\animation-bench-webgpu`
+- `W:\Work\Godot\animation-bench-webgl`
+
+Each has copied `assets/avatars/*.glb`, `main.gd`, `main.tscn`, `project.godot`,
+`export_presets.cfg`, `capture.mjs` and icon; import GLBs offline with the
+rebuilt 4.8 editor before PCK export.
+
+#### Default scene and query switches
+
+- 100 avatars in a **10x10 grid**, 25 of each of the four models.
+- Stock Godot `AnimationPlayer` plays the selected clip looped with staggered
+  phase offsets on every avatar; find each `AnimationPlayer` and `Skeleton3D`.
+- Clean scene: ground plane, camera framing the whole grid, directional light
+  and environment; **shadows off by default**; optional `?shadows=1`.
+- No C#/.NET, no custom animator, no labels/terrain/foliage — pure Godot
+  baseline.
+- Optional query switches (read via `Engine.get_singleton("JavaScriptBridge")`
+  as in W5, so one PCK serves all arms):
+  - `?clip=Walk|Idle|Run` (default `Walk`)
+  - `?anim=0|1` (`?anim=0` = static/unanimated baseline)
+  - `?shadows=0|1`
+  - `?count=100`
+  - `?models=1|4` (default four models x 25)
+- Print `ANIM_BENCH_READY ...` and `ANIM_BENCH_RESULT ...` with avg FPS,
+  avg/p95/max frame ms, draws/frame, primitives/frame, instance count, active
+  animation players, `OS.has_feature("threads")` and optional `TIME_PROCESS`
+  metric. Use the existing smoke pattern: 2 s warmup + 5 s sample window.
+
+#### Harness and matrix
+
+Copy/extend `capture.mjs` for the benchmark bundle:
+
+- Serve with COOP/COEP/CORP headers (works for both threaded and non-threaded).
+- One headful Edge instance at a time with
+  `--disable-gpu-vsync --disable-frame-rate-limit`; fixed 1280x720 viewport via
+  CDP metrics override; record browser, flags and viewport.
+- Wait for `ANIM_BENCH_RESULT`, collect console/errors, save screenshot, close
+  browser/server cleanly.
+
+Primary matrix (rebuilt **release** templates, same PCK per renderer, 3 runs
+each; median reported):
+
+| Template | Renderer |
+|---|---|
+| WebGPU non-threaded | Mobile / WebGPU |
+| WebGPU threaded | Mobile / WebGPU |
+| WebGL 2 non-threaded | Compatibility / WebGL |
+| WebGL 2 threaded | Compatibility / WebGL |
+
+Primary scene: 100 avatars, 4 models x 25, `Walk`, shadows off.
+Secondary arms as time permits: `?anim=0` static baseline (quantify animation
+cost), `?shadows=1`, `?clip=Idle`, a debug-template single run, and an optional
+native Vulkan sanity reference with the rebuilt native release template.
+
+#### Deliverables
+
+- `benchmarks.md`: methodology, environment, build commit, template/thread
+  mode, browser/flags, viewport, scene config, asset provenance, results tables,
+  screenshots and caveats (no C#/.NET; 24 Hz desktop vs uncapped Edge;
+  threaded rendering remains main-thread; as-imported GLB draw counts).
+- Screenshots in each benchmark project; update `projectplan.md`,
+  `docs/webgpu-port.md` and `handover.md`.
+- This benchmark is the pure Godot/AnimationPlayer baseline for later
+  comparison against the C# multithreaded animator — not a C# measurement.
+
+#### Risks / notes
+
+- Build time dominates: switching web target/thread flags triggers large
+  rebuilds; expect roughly 10–15 min per full WebGPU web build and ~5–6 min per
+  WebGL build, plus native builds.
+- Do not run builds while taking browser performance measurements; close all
+  other tabs/Edge instances and keep one OpenCode tab for visual checks only.
+- Do not copy the whole SurvivorDemo asset kit; copy only the four model GLBs.
+  Benchmark projects stay outside the engine repo.
+
+## Optional / deferred follow-ups
+
+- **Optional Hogdot/WebGPU follow-ups:** decide whether to fix/import synchronous
+  WebGPU readback support (or document the polling requirement in user-facing
+  docs); import adapter-reporting (`a258085aa8`), depth back-buffer copy fix
+  (`e672bb45ef`) and optionally perf/ring-buffer (`052f063100`) with manual
+  conflict resolution and revalidation; test Chrome/Firefox where available.
+- **Deferred 2Dogs/.NET integration:** start with the Phase 1 report from the
+  original specification. Read `W:\Work\Godot\2dogMT\AGENTS.md` and its
+  `handover.md` first. Preserve the existing runtime packs, browser hosting,
+  custom monitors/synchronisation fixes and local working tree; do not commit
+  or push `2dogMT` or runtime forks without owner verification.
+- **RTS benchmarks:** only after threaded/unified integration, measure the
+  actual RTS demo at 100/500/1,000/2,500/5,000 characters across WebGPU,
+  WebGL and native Vulkan with identical scenes and VSync disabled.
