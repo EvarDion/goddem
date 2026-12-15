@@ -111,12 +111,47 @@ First browser run (Edge, Windows, non-threaded debug template, smoke project in
 
 ### W4 - WebGPU feature validation
 
-- [ ] Compute shaders and storage buffers.
-- [ ] Instancing and multi-draw/indirect paths where supported.
-- [ ] Skeletal skinning and multiple animated characters.
-- [ ] Textures, samplers, MSAA and render targets.
-- [ ] Failure path: missing/disabled WebGPU logs an error and does not silently switch to WebGL.
-- [ ] WebGL fallback template remains independently usable.
+- [x] Custom user GLSL spatial shader with a `sampler2D` uniform and generated
+  mipmapped texture.
+- [x] Compute shader and storage buffer write/readback (64 floats checked).
+- [x] Instancing path: 1024 colored `MultiMesh` instances with per-instance
+  transforms and colors.
+- [x] Multi-draw/indirect policy documented: WebGPU has no multi-draw-indirect
+  API (the driver loops indirect draws); no native multi-draw path is expected.
+- [x] Skeletal skinning and multiple animated characters (3-bone skinned mesh,
+  6 independently animated characters).
+- [x] Textures, samplers, MSAA and render targets (`ImageTexture`, 4x MSAA
+  `SubViewport` rendered to a texture and read back).
+- [x] Failure path: missing/disabled WebGPU logs an error and does not silently
+  switch to WebGL.
+- [x] WebGL fallback template remains independently usable.
+
+Validated 2026-12-15 in the OpenCode built-in browser tab with the release
+templates, one tab at a time, using `W:\Work\Godot\webgpu-features` and
+`W:\Work\Godot\webgl-features`:
+
+| Gate | WebGPU release | WebGL 2 release |
+|---|---|---|
+| user_shader | PASS | PASS |
+| textures_samplers | PASS | PASS |
+| skeletal_skinning | PASS | PASS |
+| instancing | PASS | PASS |
+| compute_storage | PASS (frame-deferred readback) | SKIP (no RD compute in gl_compatibility) |
+| msaa_render_target | PASS (4x MSAA + readback) | PASS |
+| multi_draw_indirect | SKIP (no WebGPU API) | SKIP (no WebGL API) |
+
+WebGPU console had zero errors; the only warnings were Tint unreachable-code
+warnings and the browser's Windows `powerPreference` notice. WebGL console had
+zero errors. Failure path was verified in the built-in tab by substituting
+`navigator.gpu` in a copy of the HTML shell: missing WebGPU shows the shell's
+"WebGPU (try Chrome, Edge, or Firefox)" notice, and a null adapter shows "WebGPU
+adapter not found"; neither page starts the engine or falls back to WebGL.
+
+Readback caveat: on the non-Asyncify WebGPU build, `RenderingDevice.buffer_get_data`,
+`ViewportTexture.get_image()` / `texture_get_data` are frame-deferred. The first
+call queues the copy/async map and returns empty or stale data; callers must poll
+across frames (compute readback completed on attempt 2; viewport readback after
+one frame). Synchronous single-call callers can still get empty results.
 
 ### W3b - Renderer switching and comparison
 
@@ -218,3 +253,10 @@ steps for the next agent. Read it together with this plan before resuming.
   template and release export template built; editor and both templates ran the
   smoke project on Vulkan Forward Mobile (RTX 3060) without engine errors.
 - 2026-12-15: Initial benchmark findings written to `benchmarks.md`.
+- 2026-12-15: W4 feature validation complete. WebGPU release passed user shader,
+  textures/samplers, skeletal skinning (6 animated characters), 1024-instance
+  colored MultiMesh, compute+storage readback and 4x MSAA render-target readback;
+  multi-draw is unsupported on WebGPU (driver loops indirect draws). WebGL
+  release passed all applicable gates. Missing-WebGPU and no-adapter failure
+  paths show errors and never fall back to WebGL. Frame-deferred readback caveat
+  recorded in `docs/webgpu-port.md`.

@@ -208,4 +208,50 @@ animation state is sampled at a slightly different time.
   reported Vulkan Forward Mobile / RTX 3060. The debug template measured ~12 FPS
   (debug build, 24 Hz desktop), the release template ~24 FPS (VSync-capped).
 
+## W4 feature validation
+
+Test projects (outside the engine repo):
+
+- `W:\Work\Godot\webgpu-features` — Mobile/WebGPU project, `main.gd` builds the
+  scene procedurally, runs the gates and prints `FEATURE <name>=<PASS|FAIL|SKIP>`
+  plus `FEATURES_DONE pass=N fail=N skip=N`.
+- `W:\Work\Godot\webgl-features` — same scene for the Compatibility/WebGL 2
+  template; omits RenderingDevice compute types, which are not compiled into a
+  `rendering_device=no` build.
+
+Validated 2026-12-15 in the OpenCode built-in browser tab with release templates,
+one tab open at a time (screenshots saved in each project's `screenshots/`):
+
+| Gate | WebGPU / Mobile | WebGL 2 / Compatibility |
+|---|---|---|
+| Custom GLSL spatial shader + sampler2D + mipmapped `ImageTexture` | PASS | PASS |
+| Textures/samplers (`StandardMaterial3D` + anisotropy) | PASS | PASS |
+| 3-bone skeletal skinning, 6 animated characters | PASS | PASS |
+| 1024-instance colored `MultiMesh` | PASS | PASS |
+| Compute shader + storage buffer readback (64/64 floats) | PASS (attempt 2) | SKIP (no RD compute) |
+| 4x MSAA `SubViewport` rendered to texture + readback | PASS | PASS |
+| Multi-draw/indirect | SKIP (WebGPU lacks API; driver loops indirect draws) | SKIP |
+
+- WebGPU run reported `WebGPU 1.0 - Forward Mobile`, `driver=webgpu`; console
+  errors = 0. Visualization checked: 6 visibly bending colored characters, both
+  textured spheres, user-shader sphere, orange torus on the SubViewport quad, and
+  the 1024-cube colored MultiMesh field.
+- WebGL run reported `OpenGL ES 3.0 ... Compatibility`, `driver=opengl3`, same
+  visual layout; console errors = 0.
+- Failure path tested in the built-in tab with a stub in `index.html` copy:
+  - `navigator.gpu` undefined -> shell displays missing-feature notice
+    "WebGPU (try Chrome, Edge, or Firefox)" and logs a console error; canvas
+    stays 300x150, no engine start, no fallback.
+  - `requestAdapter()` resolves null -> engine rejects startup and displays
+    "WebGPU adapter not found..." with a console error; no fallback.
+- Skeletal checkpoint: `Skin.add_bind()` takes inverse bind transforms (global
+  rest pose affine-inverted), matching `Skeleton3D::create_skin_from_rest_transforms()`.
+  Using forward global-rest poses made segments detach around the origin.
+- Readback caveat: first run showed `compute_storage=FAIL` and
+  `msaa_render_target=FAIL` because WebGPU `buffer_get_data_direct` /
+  `texture_get_data` are frame-deferred in this non-Asyncify port. Polling across
+  frames (2 frames for compute, 1+ for viewport) passes. Any synchronous caller
+  expecting immediate data (single-call `get_image()`/`buffer_get_data()`) can
+  receive empty/stale data.
+
 See `projectplan.md` for the current checklist.
