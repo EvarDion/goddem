@@ -436,3 +436,99 @@ the `AnimationPlayer` CPU callback. Details, exact phase tables, screenshots and
 raw JSON are in `benchmarks.md` and `benchmarks/w7-rtprof/`.
 
 See `projectplan.md` for the current checklist.
+
+## RD skinning profiler scopes + driver dispatch/submit counters (Plan A Phase 0)
+
+Instrumentation only; no rendering behavior change. Justification: the W7
+breakdown could not attribute animated-frame cost inside RD skinning
+(8,250 compute dispatches/frame at 1,000 avatars) because the RD path had no
+profiler scopes (only GLES3 did) and the WebGPU driver's `[PERF]` line had
+no dispatch/submit counts.
+
+- `servers/rendering/renderer_rd/storage_rd/mesh_storage.cpp`:
+  `RuntimeProfileZone(SUB_RENDERING_SKINNING)` around
+  `update_mesh_instances()` (existing subsystem, previously GLES3-only) and
+  `SUB_RENDERING_SKELETON_UPLOAD` around `_update_dirty_skeletons()`.
+- `main/runtime_profiler.h/.cpp`: new frame counter
+  `COUNTER_SKINNING_DISPATCHES` (appended; existing counter IDs unchanged),
+  published as `skinning_dispatches`; incremented once per compute dispatch
+  in `update_mesh_instances`.
+- `drivers/webgpu/rendering_device_driver_webgpu.{h,cpp}`: `[PERF]` counters
+  `compute_dispatches` (in `command_compute_dispatch`) and `queue_submits`
+  (frame submit in `command_queue_execute_and_present`, push-constant ring
+  overflow submit, encoder-isolation submit); logged as `Disp/f`, `Sub/f`.
+
+Acceptance: rebuild non-threaded release WebGPU template; rerun
+`animation-bench-webgpu` at 100/1000 avatars (`anim=0/1`, `profile=1`) via
+`capture.mjs`; expect `skinning_dispatches` ≈ skinned surfaces animated,
+0 static; `rendering_skinning`/`rendering_skeleton_upload` rows present;
+FPS within noise of the clean-reread baseline (16.79 FPS at 1,000).
+
+Measured first run (1,000 avatars): `Disp/f=8250`, `Sub/f=9` animated
+(1 frame submit + 4 push-constant ring overflows + 4 encoder-isolation
+splits) vs `Disp/f=0`, `Sub/f=5` static; `rendering_skinning` ≈6.4 ms,
+`rendering_skeleton_upload` ≈2.1 ms (2 calls), `rendering_scene_update`
+≈12 ms animated vs ~0 static. New sub-scopes `SUB_RENDERING_DIRTY_INSTANCES`
+and `SUB_RENDERING_INDEXER_OPTIMIZE` (appended subsystem IDs) attribute the
+scene-update cost: dirty instances ≈10.6 ms, indexer <0.15 ms.
+
+### Compute dispatch dedupe + precomputed skeleton-space bone AABBs (Plan A Phase 1.2/1.5)
+
+- `drivers/webgpu`: redundancy cache for the compute pass in
+  `WGCommandBuffer` (`bound_compute_bind_groups`, `bound_compute_pipeline`
+  in `webgpu_objects.h`): skip `SetPipeline` and identical non-push-constant
+  `SetBindGroup` calls within a pass; invalidated on pass begin, encoder
+  isolation, and push-constant ring-overflow restart. The skeleton atlas
+  bind group and pipeline are identical for all 8,250 skinning dispatches.
+  Push-constant group is never cached (dynamic offset changes per dispatch).
+- `servers/rendering/renderer_rd/storage_rd/mesh_storage.{h,cpp}`:
+  per-surface precomputed `bone_aabbs_skeleton_space` and cached inverse
+  transform, computed once at surface creation (unused-bone sentinel
+  preserved). `mesh_get_aabb()` previously re-transformed every bone AABB
+  by `mesh_to_skeleton_xform` and recomputed `affine_inverse()` on every
+  call — 8,250 calls/frame for animated rigs because the (RID, version)
+  cache can never hit across instances sharing a mesh resource with
+  different skeletons. Results are mathematically identical (same
+  transforms, evaluated once); quality gate is identical draw census +
+  screenshot parity + `rendering_dirty_instances` scope delta.
+
+Measured (1,000 avatars, Walk, shadows off, uncapped Edge/CDP, release
+non-threaded): baseline clean median 16.79 FPS / 59.54 ms; with dedupe +
+AABB precompute: 17.14 / 17.75 / 17.93 FPS (median **17.75 / 56.35 ms**,
+draws identical at 10,252, screenshot verified). `rendering_dirty_instances`
+8.79 ms (was 10.64 ms excl. with the old per-call transforms; single-frame
+snapshots, treat as indicative).
+
+Also in the working tree (Plan A isolation pass):
+
+- `scene/3d/skeleton_3d.cpp`: adjacent skin bindings sharing (skeleton RID, Skin) write
+  identical bone transforms — one-entry cache removes ~7 of every 8 redundant writes per
+  rig per frame (stock AnimationPlayer path only; PA RenderServer mode bypasses
+  Skeleton3D). Measured: 17.48/17.12 FPS vs 16.99/16.59 session baseline, screenshot
+  verified, draws identical.
+- Driver `[PERF]` gains `CPipe/f` / `CBG/f` compute bind counters (dedupe verification:
+  CPipe/f=1, CBG/f=16505 = 2 per dispatch vs 3 before dedupe).
+
+Ablation results (diagnostic builds, reverted; wall FPS, back-to-back runs):
+skipping all skinning dispatches: 19.93 FPS (dispatch path total incl. record+translate
+≈ 9–11 ms); skipping skeleton-bones AABB queueing: 17.66/17.95 vs 16.99/16.59 baseline
+(AABB queueing ≈ 3 ms wall; the 10.6 ms `rendering_dirty_instances` scope overstates it
+because part of that bucket is prop/other-instance updates that queue independently).
+
+Same driver change set, synchronous creation-shadow readback (Plan A Phase 2.1 enabler):
+`buffer_create_with_data` now also keeps a CPU shadow (`WGBuffer::shadow_current`);
+`buffer_get_data_direct` answers synchronously from it while current. Invalidated (and
+freed) on direct writes, copy destinations, and any buffer bound in a compute uniform set
+(`bound_buffers` recorded at uniform-set creation). This makes `Mesh.SurfaceGetArrays()`
+work at load time on WebGPU, which the C# rig-merging depends on (measured on the 2dogMT
+stack where the merge lives: 12.3 → 29.1 FPS at 1,000 avatars). Ported to 2dogMT as the
+`buffer_try_get_data_shadow` driver virtual consulted by `_buffer_get_data_cached`.
+
+Negative results (do not re-litigate without new evidence):
+
+- Push-constant ring 512 KB -> 4 MB: `RingOF/f` 4->0, `Sub/f` 9->5, FPS
+  unchanged (17.67/17.80 vs 17.75 median). Ring kept at 512 KB.
+- Encoder isolation disabled (`#if 0` experiment): `Sub/f` 9->6, FPS
+  unchanged (17.38 single run), no validation errors. Isolation kept as a
+  safety measure; Hogdot `052f063100` submit-once import is not justified
+  by this scene (its 65-submit scene was SubViewport-heavy).

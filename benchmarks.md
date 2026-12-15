@@ -546,6 +546,63 @@ The separate recreated C# benchmark (SurvivorDemo DLL, 1000 avatars, same scene)
 `W:\Work\Visual Studio\AlphiSoft\AlphiSoft.Simulation.SurvivorDemo\benchmarks.md` with WebGPU,
 WebGL, native desktop, all backends, PA apply/worker/applied-per-frame telemetry and low-FPS
 warning verification.
+## Plan A Phase 0/1: RD skinning instrumentation + dedupe/AABB quick wins (2026-12-16)
+
+Instrumentation (see `docs/webgpu-port.md` "RD skinning profiler scopes"):
+`rendering_skinning` / `rendering_skeleton_upload` scopes in RD storage,
+`rendering_dirty_instances` / `rendering_indexer_optimize` sub-scopes,
+`skinning_dispatches` frame counter, driver `Disp/f` + `Sub/f` counters.
+Attribution at 1,000 avatars, animated minus static (single profile
+snapshots; wall FPS from full runs):
+
+| Bucket | Animated | Static | Δ |
+|---|---:|---:|---:|
+| `animation_mixer` + skeleton deferred (scene-tree excl. delta) | ~14.8 ms incl. | ~2.1 ms | ~+12.7 ms |
+| `rendering_scene_update` (incl. skeleton upload 2.1 ms) | 10.0–12.0 ms | ~0 ms | ~+12 ms |
+| └ `rendering_dirty_instances` (skinned-AABB recompute) | 10.6 ms before fix | — | 8.8 ms after |
+| `rendering_viewport_draw` excl. (incl. skinning record 6.4 ms) | 18.7 ms | 9.1 ms | ~+9.6 ms |
+| `rendering_rasterizer_end` (dispatch translation) | 19.8 ms | 8.1 ms | ~+11.7 ms |
+| dispatches / submits (driver counters) | 8,250 / 9 | 0 / 5 | 4 isolation + 4 ring-overflow submits animated |
+
+Quick wins shipped in the working tree (uncommitted, owner verification
+pending): compute-pass redundancy cache in the WebGPU driver, and
+per-surface precomputed skeleton-space bone AABBs in `mesh_get_aabb()`
+(mathematically identical transforms, evaluated once at creation).
+
+| Arm (1,000 avatars, Walk, shadows off) | FPS | Frame |
+|---|---:|---:|
+| Clean baseline median (3 runs) | 16.79 | 59.54 ms |
+| + instrumentation only | 16.66 | 60.01 ms |
+| + dedupe cache | 16.67 | 60.00 ms |
+| + AABB precompute (3-run median) | **17.75** | **56.35 ms** |
+| final artifact spot run | 18.09 | 55.29 ms |
+
+Draws identical (10,252), screenshot verified correct. Negative results:
+push-constant ring 512 KB → 4 MB and encoder-isolation disable both gave
+zero FPS change (submits are cheap on this scene); ring size and isolation
+restored. Details and code sites in `docs/webgpu-port.md`.
+
+Isolation follow-up (same day; ablations reverted after measuring; wall FPS,
+back-to-back runs, 1,000 avatars):
+
+| Ablation | Result | Interpretation |
+|---|---:|---|
+| Skip all skinning dispatches | 19.93 FPS | Whole dispatch path (record + translate + submit) ≈ 9–11 ms |
+| Skip skeleton-bones AABB queueing | 17.66/17.95 vs 16.99/16.59 baseline | AABB queueing ≈ 3 ms wall (scope reads higher; prop/other instance updates queue independently) |
+| Adjacent-binding Skeleton3D write dedupe (kept) | 17.48/17.12 | ~2 ms, screenshot-identical |
+
+New sub-scopes split `rendering_dirty_instances`: `rendering_instance_aabb`
+6.6 ms (10,250 calls) + `rendering_update_instance` 10.0 ms (BVH leaf update,
+pair queueing, aabb quantize) + skeleton upload ~2.1 ms + residual. The aabb
+quantize size now uses exact `frexp` math instead of `log/pow/ceil` per instance.
+
+The synchronous creation-shadow readback in the WebGPU driver (see
+`docs/webgpu-port.md`) additionally unblocks C# rig-merging on WebGPU; measured
+on the 2dogMT C# bench (same RD/driver code): merge arm **29.13 FPS / 34.3 ms,
+3,002 draws** vs 12.3 FPS / ~80 ms unmerged — the dispatch/draw-count hypothesis
+(H1) confirmed. Single-frame profiler snapshots vary ±30% under machine load;
+wall FPS medians are the promotion numbers, scopes are for attribution only.
+
 ## Measurement limitations
 
 - The desktop is a 24 Hz display; uncapped numbers are requestAnimationFrame
