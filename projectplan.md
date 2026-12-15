@@ -262,10 +262,41 @@ Key W6 result (uncapped Edge 159, 1280x720, 100 animated avatars, 1,027 draws):
 | WebGL 2 threaded release | 8.50 | 117.65 ms | 274.02 |
 
 WebGPU is ~19.9x WebGL on the animated scene; thread mode makes no difference.
-The static baseline shows the gap comes from the per-frame animation/skeleton
-update path (~114 ms/frame on WebGL vs ~3.3 ms on WebGPU). Next investigation:
-profile/fix the WebGL Compatibility animation update path and compare the
-deferred C#/worker-threaded animator on the same scene.
+The static baseline shows the gap comes from the animated path (~114 ms/frame
+on WebGL vs ~3.3 ms on WebGPU), not from static skinned rendering. W7 refined
+where that time goes (WebGL commit/GL submission rather than AnimationPlayer
+CPU); see below.
+
+### W7 - RuntimeProfiler instrumentation and 100/1000-avatar breakdown
+
+- [x] Cherry-pick the four `RuntimeProfiler` commits from the `4.8-patches`
+  Godot clone onto `integration/webgpu`
+  (`0e2c155dc4` -> `b02edb4a2a`, `04e065f82b` -> `58960f3636`,
+  `cfcce6ff1b` -> `919d9ef21d`, `36d35f5b5d` -> `683ad2fd7f`). Resolve the
+  single `rendering_device.cpp` include conflict by keeping both
+  `hashfuncs.h` and `runtime_profiler.h`.
+- [x] Build non-threaded release WebGPU and WebGL 2 templates with the profiler;
+  native `[RuntimeProfiler]` doctests pass (5 cases / 47 assertions).
+- [x] Add `?profile=1`, `?profile_nodes=`, `?profile_min_us=` to the avatar
+  benchmark; emit `ANIM_BENCH_PROFILE` with the full `RuntimeProfiler` blob and
+  top nodes; scale camera/ground for 1000-avatar grids.
+- [x] Run 3 instrumented runs for 100 and 1000 avatars on WebGPU and WebGL,
+  plus profiler-disabled baselines and supplementary WebGL `anim=0` runs.
+- [x] Save raw JSON under `benchmarks/w7-rtprof/` and full tables/findings in
+  `benchmarks.md`.
+
+| Config | WebGPU median (profile on) | WebGL 2 median (profile on) | Key WebGL phase |
+|---|---:|---:|---|
+| 100 avatars | 168.67 FPS / 5.93 ms | 8.75 FPS / 114.24 ms | `Commit Frame` 105.8 ms = 93.8% |
+| 1000 avatars | 16.31 FPS / 61.33 ms | 0.93 FPS / 1071.80 ms | viewport-draw exclusive 893 ms = 83.3% (depth 463 ms + opaque 419 ms) |
+
+Profiler-disabled baselines: WebGPU 170.72 / 16.81 FPS, WebGL 8.75 / 0.95 FPS.
+Supplementary WebGL `anim=0`: 275.13 FPS at 100, 20.84 FPS at 1000. WebGL at
+100 is GPU/compositor-wait-bound (AnimationPlayer ~1 ms, skinning ~0.9 ms); at
+1000 it is GL-submission-bound, with skinning ~120 ms. WebGPU remains
+roughly linear and its animation share is ~11-12% at both counts. WebGPU GPU
+timestamps remain unavailable by design; profiler data is CPU submission and
+renderer phase timing.
 
 ## Deferred work (after WebGPU)
 
@@ -333,6 +364,13 @@ steps for the next agent. Read it together with this plan before resuming.
 - 2026-12-15: W6b 100-avatar animation benchmark complete (no C#/.NET, stock
   `AnimationPlayer`, 100 avatars x 4 models, uncapped Edge). WebGPU release
   median 169.39 FPS vs WebGL 8.53 FPS (~19.9x); static baseline 386.39 vs
-  287.46 FPS. WebGL animation update costs ~114 ms/frame vs ~3.3 ms on WebGPU;
+  287.46 FPS. WebGL animation costs ~114 ms/frame vs ~3.3 ms on WebGPU;
   threaded templates match non-threaded within noise. Full tables, secondary
   arms and screenshots are in `benchmarks.md` and each benchmark project.
+- 2026-12-15: W7 runtime instrumentation complete. Imported the four
+  `RuntimeProfiler` commits from `4.8-patches`, built profiled release WebGPU and
+  WebGL templates, and recorded 100/1000-avatar breakdowns. WebGPU 168.67 /
+  16.31 FPS; WebGL 8.75 / 0.93 FPS (profile on). WebGL 100 is 93.8% `Commit
+  Frame` (GPU/compositor wait), while WebGL 1000 is 83.3% viewport-draw
+  exclusive (depth 463 ms + opaque 419 ms) plus 120 ms skinning. Raw JSON in
+  `benchmarks/w7-rtprof/`, details in `benchmarks.md`.

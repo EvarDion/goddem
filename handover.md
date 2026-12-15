@@ -4,24 +4,22 @@ Date: 2026-12-15
 
 ## TL;DR
 
-The Hogdot WebGPU backend runs on Godot 4.8 in this fork. All W6 artifacts are
-built and tested from engine source `de18317d03`: WebGPU and WebGL non-threaded
-and threaded debug/release web templates, feature gates, and the native Windows
-editor plus debug/release export templates on Vulkan. W4/W5 gates pass. The W6
-100-avatar animation benchmark (stock `AnimationPlayer`, no C#/.NET) is
-complete: uncapped Edge median is **169.39 FPS on WebGPU vs 8.53 FPS on WebGL**
-(non-threaded release); with animation paused the same scene is 386.39 vs
-287.46 FPS. WebGL's animated path adds ~114 ms/frame vs ~3.3 ms on WebGPU;
-threaded templates are within noise of non-threaded. Next work is profiling /
-fixing the WebGL Compatibility animation/skeleton update path and the deferred
-2Dogs/.NET integration (including comparing a C# worker-threaded animator on
-this scene).
+The Hogdot WebGPU backend runs on Godot 4.8 in this fork. W6 built and tested
+the main artifacts; W7 imported the runtime-profiler instrumentation from the
+`4.8-patches` Godot clone and recorded exact 100/1000-avatar frame breakdowns.
+WebGPU remains roughly linear with avatar count (168.67 FPS at 100, 16.31 FPS
+at 1000, profiler on). WebGL 2 is 8.75 FPS at 100 and 0.93 FPS at 1000. The
+profiler shows WebGL 100 is **93.8% `Commit Frame`** (browser/GL present wait,
+not AnimationPlayer CPU), while WebGL 1000 is **83.3% viewport-draw exclusive**
+(depth prepass 463 ms + opaque pass 419 ms) plus 120 ms GLES3 skinning. Next
+work is reducing WebGL animated skinned-draw submission/commit cost and the
+deferred 2Dogs/.NET integration (including a C# worker-threaded animator).
 
 - Source of truth: `W:\Work\Godot\godot-mt-webgpu`
 - Branch: `integration/webgpu`
-- Engine source last changed at `de18317d03` (W5 shader-cache thread fix).
-  Earlier engine baseline was `9f86654ed4`; later commits are threading fixes,
-  build scripts, docs, benchmarks and handover.
+- Engine source last changed at `683ad2fd7f` (W7 instrumentation import).
+  Earlier engine source was `de18317d03` (W5 shader-cache thread fix); later
+  commits are W6/W7 benchmarks, build scripts, docs and handover.
 - Working tree was clean before this handover commit.
 - Nothing has been pushed to `origin` (`EvarDion/godot-mt-webgpu`). Push only
   when the owner asks.
@@ -74,12 +72,16 @@ Its own `AGENTS.md` forbids commits/pushes there without owner verification.
 
 ### Build outputs verified
 
-- **WebGPU web** non-threaded debug + release templates: rebuilt from
+- **WebGPU web** non-threaded debug + release templates: W6 rebuilt from
   `de18317d03`, packaged, browser-tested (feature gates: `pass=6 fail=0 skip=1`
-  on release, zero console errors).
-- **WebGL web** non-threaded debug + release templates: rebuilt from
+  on release, zero console errors). The **release non-threaded template was
+  rebuilt again from W7 source** (`683ad2fd7f`) with `RuntimeProfiler`; it
+  boots the 100/1000-avatar benchmark and emits complete profiler blobs.
+- **WebGL web** non-threaded debug + release templates: W6 rebuilt from
   `de18317d03`, packaged, browser-tested (feature gates: `pass=5 fail=0 skip=2`
-  on release, zero console errors).
+  on release, zero console errors). The **release non-threaded template was
+  rebuilt again from W7 source** with the profiler and GLES3 skinning/commit
+  scopes; W7 benchmark runs pass with zero page exceptions.
 - **WebGPU web threaded release + debug templates**: built from `de18317d03`,
   tested with COOP/COEP in the OpenCode tab; release `FEATURES_DONE pass=7
   fail=0 skip=1`; debug held render + 3 auto-quit runs all `pass=7 fail=0
@@ -91,7 +93,9 @@ Its own `AGENTS.md` forbids commits/pushes there without owner verification.
 - **Native Windows editor + debug/release export templates**: all rebuilt from
   `de18317d03` (`accesskit=no d3d12=no`); rebuilt editor imported/exported the
   benchmark PCKs; native release template ran the 100-avatar benchmark on Vulkan
-  and exited 0 (VSync-capped ~24 FPS sanity only).
+  and exited 0 (VSync-capped ~24 FPS sanity only). W7 additionally built a
+  `tests=yes` native editor; `[RuntimeProfiler]` doctests pass (5 cases / 47
+  assertions). The `tests=yes` editor was not copied into `artifacts/native`.
 
 Native builds used:
 
@@ -121,14 +125,21 @@ Artifacts are local and ignored by git (`/artifacts/` in `.gitignore`):
 - `artifacts/native/windows/godot.windows.template_debug.x86_64[.console].exe`
 - `artifacts/native/windows/godot.windows.template_release.x86_64[.console].exe`
 
-**All artifacts now in `artifacts/` were rebuilt from engine source
-`de18317d03`** (build/doc HEAD `67ba77a2e8`): non-threaded and threaded zips
-exist beside each other in both `debug/` and `release/` for both renderers, and
-native binaries are current. Threaded zips have no `.nothreads` suffix.
-Debug threaded and non-threaded templates were built and browser-tested; only
-release templates were used for performance measurements. W4 results in older
-sections were measured with the old `9f86654ed4` templates and remain valid
-for that earlier baseline; W6 results use the rebuilt `de18317d03` templates.
+**W6 artifacts in `artifacts/` were rebuilt from engine source `de18317d03`**
+(build/doc HEAD `67ba77a2e8`): non-threaded and threaded zips exist beside each
+other in both `debug/` and `release/` for both renderers. Threaded zips have no
+`.nothreads` suffix. Debug threaded and non-threaded templates were built and
+browser-tested; only release templates were used for performance measurements.
+W4 results in older sections were measured with the old `9f86654ed4` templates
+and remain valid for that earlier baseline; W6 results use the rebuilt
+`de18317d03` templates.
+
+**W7 rebuilt only the non-threaded release zips** from `683ad2fd7f` with
+`RuntimeProfiler` (`artifacts/webgpu/release/...nothreads.zip`,
+`artifacts/webgl/release/...nothreads.zip`). The debug, threaded and native
+artifacts still predate the W7 instrumentation; rebuild them before final
+packaging if profiler data is needed there. W7 raw profiler JSON is checked in
+under `benchmarks/w7-rtprof/` (not in `artifacts/`).
 
 ### Browser verification
 
@@ -348,8 +359,8 @@ All are outside the engine repo and were left on disk.
 | `W:\Work\Godot\webgl-features` | W4 WebGL feature-gate project (compute omitted), PCK, `bundle-webgl/`, screenshots |
 | `W:\Work\Godot\threaded-webgpu-features` | W5 threaded WebGPU feature + `thread_stress.gd` project, PCK, release + debug bundles, screenshots |
 | `W:\Work\Godot\threaded-webgl-features` | W5 threaded WebGL feature + `thread_stress.gd` project (compute omitted), PCK, release + debug bundles, screenshots |
-| `W:\Work\Godot\animation-bench-webgpu` | W6 100-avatar benchmark (Mobile/WebGPU), 4 copied SurvivorDemo GLBs, PCK, release non-threaded/threaded + debug bundles, `capture.mjs`, screenshots |
-| `W:\Work\Godot\animation-bench-webgl` | W6 100-avatar benchmark (Compatibility/WebGL 2), same 4 GLBs, PCK, release non-threaded/threaded + debug bundles, `capture.mjs`, screenshots |
+| `W:\Work\Godot\animation-bench-webgpu` | W6/W7 avatar benchmark (Mobile/WebGPU), 4 copied SurvivorDemo GLBs, PCK, release non-threaded/threaded + debug bundles, `capture.mjs`, screenshots; supports `?count=`, `?anim=`, `?profile=1` |
+| `W:\Work\Godot\animation-bench-webgl` | W6/W7 avatar benchmark (Compatibility/WebGL 2), same 4 GLBs, PCK, release non-threaded/threaded + debug bundles, `capture.mjs`, screenshots; supports `?count=`, `?anim=`, `?profile=1` |
 
 All smoke projects use the same `main.gd` scene: three animated spheres, a
 256-instance MultiMesh, ground plane, directional shadow, environment and a
@@ -391,11 +402,13 @@ PCK:
    `threaded-webgl-features\bundle-threaded-webgl` (+ debug bundle), and the
    avatar benchmark projects' `bundle-release-*-nothreads`, `bundle-release-*-threads`
    and `bundle-debug-*-nothreads` directories.
-   W6 helpers (temporary, workspace `.tmp`):
+   W6/W7 helpers (temporary, workspace `.tmp`):
    `assemble-bench-bundle.ps1` (threaded/non-threaded HTML config),
    `export-animb-pcks.ps1` (rebuilds PCKs with the rebuilt 4.8 editor and
-   assembles all six benchmark bundles), `run-animb-matrix.ps1` (sequential
-   uncapped Edge runs), and `build-w6-web.cmd` / `build-w6-native.cmd`.
+   assembles all six benchmark bundles), `run-animb-matrix.ps1` and
+   `run-rtprof-matrix.ps1` (sequential uncapped Edge runs),
+   `summarize-rtprof.mjs` (median tables from the profiler logs), and
+   `build-w6-web.cmd` / `build-w6-native.cmd`.
 
 ### Running tests
 
@@ -441,9 +454,19 @@ query, 5th arg timeout ms; env overrides `BENCH_HTTP_PORT`, `BENCH_CDP_PORT`,
 ```powershell
 cd W:\Work\Godot\animation-bench-webgpu
 node capture.mjs bundle-release-webgpu-nothreads screenshots/foo.png "clip=Walk&anim=1&shadows=0&count=100&models=4"
+node capture.mjs bundle-release-webgpu-nothreads screenshots/foo-profile.png "clip=Walk&anim=1&shadows=0&count=1000&models=4&profile=1&profile_nodes=250"
 cd W:\Work\Godot\animation-bench-webgl
 node capture.mjs bundle-release-webgl-nothreads screenshots/foo.png "clip=Walk&anim=1&shadows=0&count=100&models=4"
+node capture.mjs bundle-release-webgl-nothreads screenshots/foo-profile.png "clip=Walk&anim=1&shadows=0&count=1000&models=4&profile=1&profile_nodes=250"
 ```
+
+`?profile=1` enables `RuntimeProfiler` and prints one `ANIM_BENCH_PROFILE`
+JSON line before `ANIM_BENCH_RESULT`. `?profile_nodes=` caps node rows
+(default 250); subsystem, thread, `by_class`, `render_profile`, counter and
+render-count sections are always included. `?profile_min_us=` filters node rows.
+The profiler is one last-completed-frame snapshot, not an average; use
+`profile=0` for final FPS. WebGPU GPU timestamps remain unavailable; WebGL
+exposes CPU marker deltas but no GPU query values.
 
 It waits for `ANIM_BENCH_RESULT`, prints console logs including
 `ANIM_BENCH_READY`/`ANIM_BENCH_RESULT`, reports `isolated`/`sab`, and saves a
@@ -491,18 +514,44 @@ models x 25 as-imported SurvivorDemo GLBs, 100 skeletons / 825 skinned meshes /
 Key findings: both renderers render the scene correctly (OpenCode-tab visual
 checks + 1280x720 uncapped screenshots, zero release page exceptions); WebGPU
 is ~20x faster when the 100 animation players update; the static skinned scene
-is fast on both (386 vs 287 FPS), so **WebGL Compatibility's animation/skeleton
-update path adds ~114 ms/frame vs ~3.3 ms on WebGPU** and is the main bottleneck
-for 100 avatars. Clip choice (Idle/Run/Walk) barely changes it; shadows reduce
-WebGPU to ~119 FPS and WebGL to ~7.4 FPS (2,053 / 3,592 draws, ~1.81M
-primitives); threaded templates give no gain on the main-thread-bound scene.
-Native release sanity: 23.97 FPS, 41.72 ms avg, 1,027 draws, 515,406 primitives
-(VSync-capped at 24 Hz, not comparable). Full tables, per-run FPS, query
-switches, screenshots and caveats are in `benchmarks.md`.
+is fast on both (386 vs 287 FPS), so the animated path adds ~114 ms/frame on
+WebGL vs ~3.3 ms on WebGPU. Clip choice (Idle/Run/Walk) barely changes it;
+shadows reduce WebGPU to ~119 FPS and WebGL to ~7.4 FPS (2,053 / 3,592 draws,
+~1.81M primitives); threaded templates give no gain on the main-thread-bound
+scene. Native release sanity: 23.97 FPS, 41.72 ms avg, 1,027 draws, 515,406
+primitives (VSync-capped at 24 Hz, not comparable). Full tables, per-run FPS,
+query switches, screenshots and caveats are in `benchmarks.md`.
+
+### W7 100/1000-avatar runtime-profiler breakdown
+
+The four `RuntimeProfiler` commits from `4.8-patches` were imported and both
+release non-threaded templates were rebuilt. The benchmark now supports
+`?profile=1` and prints the full `RuntimeProfiler` blob as `ANIM_BENCH_PROFILE`.
+Three instrumented runs per config, uncapped Edge 1280x720, Walk, animated,
+shadows off:
+
+| Config | WebGPU median | WebGL 2 median | WebGL dominant phase |
+|---|---:|---:|---|
+| 100 avatars | 168.67 FPS / 5.93 ms | 8.75 FPS / 114.24 ms | `Commit Frame` 105.8 ms = 93.8% |
+| 1000 avatars | 16.31 FPS / 61.33 ms | 0.93 FPS / 1071.80 ms | viewport-draw excl. 893 ms = 83.3% (depth 463 + opaque 419 ms) |
+
+Profiler-disabled baselines: WebGPU 170.72 / 16.81 FPS; WebGL 8.75 / 0.95 FPS.
+Supplementary WebGL `anim=0`: 275.13 FPS at 100, 20.84 FPS at 1000. At 100,
+WebGL is GPU/compositor-wait-bound (`AnimationPlayer` ~1 ms, skinning ~0.9 ms);
+at 1000 it is GL-submission-bound (skinning ~120 ms, commit only ~32 ms). WebGPU
+remains roughly linear and animation is ~11-12% of its frame at both counts.
+WebGPU GPU timestamps are unavailable by design; profiler data is CPU
+submission/blocking, not hardware GPU time. Raw JSON is in
+`benchmarks/w7-rtprof/`; full tables are in `benchmarks.md`.
 
 ## Current repository history (newest first)
 
 ```text
+683ad2fd7f Web adapter helper: fall back to GodotConfig canvas when the current context handle is unavailable
+919d9ef21d RuntimeProfiler: GLES3 skinning/upload/commit scopes, frame counters, web adapter name
+58960f3636 RuntimeProfiler: surface renderer frame profile and rendering phase scopes
+b02edb4a2a Add runtime hierarchical profiler (RuntimeProfiler singleton)
+bece8d38af docs: record W6 artifacts and 100-avatar animation benchmark
 67ba77a2e8 docs: record next-session artifact and avatar benchmark plan
 95f4a096e6 docs: record W5 threaded template validation and thread model fixes
 de18317d03 fix(rd): keep cached shader creation on the render thread for WebGPU
@@ -523,9 +572,9 @@ b9e680495f docs: add initial WebGPU vs WebGL benchmark findings
 Older commits on the branch are the Hogdot port series and 4.8 adaptation
 commits; their source hashes and adaptations are listed in
 `docs/webgpu-port.md`. That file is the change ledger for engine modifications.
-This handover update (and the W6 docs updates in `benchmarks.md`,
-`projectplan.md`, `docs/webgpu-port.md`) is a docs-only commit after
-`67ba77a2e8`; no engine source changed after `de18317d03`.
+W7 adds the four `RuntimeProfiler` commits above (source clone `4.8-patches`
+hash in each subject/body) and a following docs/benchmark commit; engine source
+after W7 is `683ad2fd7f`.
 
 ## Known gaps, pitfalls and unimported upstream fixes
 
@@ -549,17 +598,21 @@ This handover update (and the W6 docs updates in `benchmarks.md`,
   4.8 parallel cache-load task that previously created shader modules from
   workers; fixed in `de18317d03`. If you see worker `createShaderModule` errors
   on startup, check this path and whether the template includes the fix.
-- **All artifacts are current** (rebuilt from `de18317d03`, build/doc HEAD
-  `67ba77a2e8`). W4 results in the older sections were measured at the earlier
-  `9f86654ed4` template baseline; W6 results use the rebuilt templates. If
-  engine source changes again, rebuild all web variants and native binaries.
-- **WebGL Compatibility animation bottleneck:** the W6 100-avatar benchmark
-  shows WebGL 2 at ~8.5 FPS animated vs ~287 FPS static, while WebGPU is ~169
-  vs ~386 FPS. In the same scene the WebGL animation/skeleton update adds
-  ~114 ms/frame vs ~3.3 ms on WebGPU. This is the main performance lead for
-  100+ avatar demos; profile `AnimationPlayer`/`Skeleton3D`/
-  `RenderingServer` skeleton updates and the Compatibility skinning path before
-  attempting large avatar counts on WebGL.
+- **Artifact currency:** W6 artifacts were rebuilt from `de18317d03`. W7 then
+  rebuilt only the non-threaded release WebGPU/WebGL zips from `683ad2fd7f`
+  with `RuntimeProfiler`; debug/threaded/native artifacts still predate W7.
+  W4 results in the older sections were measured at the earlier `9f86654ed4`
+  template baseline; W6 results use the `de18317d03` templates. If engine source
+  changes again, rebuild all web variants and native binaries.
+- **WebGL Compatibility animation bottleneck (W7 refinement):** at 100 avatars
+  WebGL 2 is **93.8% `Commit Frame`** (105.8 ms of 112.8 ms; browser/GL present
+  wait), not AnimationPlayer/skeleton CPU (`animation_mixer` ~1 ms,
+  `rendering_skinning` ~0.9 ms). At 1000 avatars WebGL is GL-submission-bound:
+  viewport draw exclusive 893 ms (depth prepass 463 ms + opaque 419 ms), plus
+  skinning 120 ms and commit 32 ms. Static WebGL runs at 275 FPS (100) and
+  20.84 FPS (1000), so animated skinned rendering is the cost. Focus on reducing
+  animated skinned draw submission/state changes (instancing, batching, fewer
+  meshes/passes, GPU-skinning path), not just the script animator.
 - **Benchmark timing pitfalls:** use wall-clock `Time.get_ticks_usec()` frame
   intervals for low-FPS runs; engine `delta` under-reported wall time in the
   built-in tab at ~1-2 FPS. Require a minimum warmup frame count (the initial
@@ -802,15 +855,15 @@ native Vulkan sanity reference with the rebuilt native release template.
 
 ## Optional / deferred follow-ups
 
-- **Priority: profile/fix WebGL Compatibility avatar animation:** investigate
-  why 100 animated 22-joint avatars add ~114 ms/frame on WebGL 2 vs ~3.3 ms on
-  WebGPU even though the static skinned scene runs at ~287 FPS. Possible leads
-  (profile before assuming): `AnimationPlayer`/`Skeleton3D` update cost in
-  Compatibility/WebGL builds, RenderingServer skeleton-update/bone-buffer upload
-  path, software-vs-GPU skinning, and per-mesh skinning/uniform updates. Use the
-  W6 benchmark projects (`?anim=0` vs `?anim=1`, `?models=1`, `?count=`) to
-  isolate. This is the actionable lead for the owner's 100+ avatar performance
-  issue.
+- **Priority: reduce WebGL Compatibility animated skinned rendering cost.**
+  W7 already profiled it: at 100 avatars `Commit Frame` is 93.8% of the frame
+  (GPU/compositor wait), while at 1000 the depth prepass + opaque pass inside
+  `rendering_viewport_draw` take 881 ms and GLES3 skinning adds 120 ms.
+  AnimationPlayer/skeleton CPU is small (~1 ms / ~7 ms). Next steps: test fewer
+  meshes per avatar, instancing/batching, merged skinned meshes, a GPU-skinning
+  path, and reduced pass/draw state churn; use `?count=100`/`1000`,
+  `?anim=0|1`, `?profile=1` to re-measure. This is the actionable lead for the
+  owner's 100+ avatar performance issue.
 - **C#/worker-threaded animator comparison:** once the deferred 2Dogs/.NET
   integration is ready (or in a separate pure test), compare a custom
   multithreaded/C# bone animator against the stock `AnimationPlayer` baseline

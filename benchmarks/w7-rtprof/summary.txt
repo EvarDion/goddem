@@ -1,0 +1,342 @@
+RUNTIME PROFILER BENCHMARK SUMMARY
+uncapped Edge, 1280x720, release non-threaded templates, Walk, animated, shadows off
+3 profile=1 runs per config; median values unless noted; profile represented by median-FPS run
+
+====================================================================================================
+webgpu-100: median 168.67 FPS, 5.93 ms avg, 7.36 ms p95 (runs: 168.67, 165.97, 169.14 FPS)
+profile frame 5130 us = 5.13 ms; process 5125 us; unattributed 5 us; gpu=unavailable
+adapter=WebGPU Device | vendor=Unknown | api=1.0
+counters: skinned_mesh_instances=0 skeleton_uploads=0
+render_counts: objects=1157 primitives=515412 draws=1027
+
+Subsystem breakdown (median over 3 runs, sorted by inclusive):
+  name                                     inclusive_us  %frame  exclusive_us  %frame  calls
+  frame                                            5135   100.1             5     0.1  1
+  rendering_draw_submit                            3920    76.4             5     0.1  1
+  rendering_thread                                 3915    76.3             5     0.1  1
+  rendering_viewport_draw                          1740    33.9          1715    33.4  1
+  rendering_rasterizer_end                         1390    27.1          1370    26.7  1
+  scene_tree_process                               1205    23.5           515    10.0  1
+  rendering_scene_update                            775    15.1           775    15.1  1
+  animation_mixer                                   555    10.8           555    10.8  100
+  worker_tasks                                       25     0.5            25     0.5  1
+  physics_loop                                       20     0.4             0     0.0  4
+  rendering_present                                  20     0.4            20     0.4  2
+  scene_tree_physics                                 15     0.3            15     0.3  1
+  physics_server_3d_sync                              5     0.1             5     0.1  1
+  rendering_post_draw                                 5     0.1             5     0.1  1
+  physics_server_2d_sync                              0     0.0             0     0.0  1
+  physics_server_3d_step                              0     0.0             0     0.0  1
+  physics_server_2d_step                              0     0.0             0     0.0  1
+  navigation                                          0     0.0             0     0.0  2
+  timers_tweens                                       0     0.0             0     0.0  4
+  rendering_sync                                      0     0.0             0     0.0  1
+  script_frame                                        0     0.0             0     0.0  1
+  audio                                               0     0.0             0     0.0  1
+  rendering_rasterizer_begin                          0     0.0             0     0.0  1
+  rendering_canvas_update                             0     0.0             0     0.0  1
+  rendering_particles                                 0     0.0             0     0.0  1
+  rendering_probes                                    0     0.0             0     0.0  1
+  rendering_canvas_render_update                      0     0.0             0     0.0  1
+  rendering_visibility_notifiers                      0     0.0             0     0.0  1
+  rendering_gpu_wait                                  0     0.0             0     0.0  1
+  rendering_upload                                    0     0.0             0     0.0  1
+
+RENDER_TIMESTAMP CPU profile (median over 3 runs, only nonzero deltas):
+  name                                     cpu_us  %frame
+  Prepare Render Frame                          800    15.6
+  > Render Viewports                              5     0.1
+  > Render 3D Scene                               5     0.1
+  Cull 3D Scene                                 264     5.1
+  Render 3D Scene                                 4     0.1
+  Setup 3D Scene                                560    10.9
+  Setup Shadows                                   5     0.1
+  Render Opaque + Transparent                   310     6.0
+  Tonemap                                        10     0.2
+  Cull CanvasItem Tree                            5     0.1
+  Render CanvasItems                              4     0.1
+  Cull CanvasItem Tree                            5     0.1
+  Render CanvasItems                            495     9.6
+  < Render Canvas 1                               4     0.1
+
+Per-class aggregates (median-FPS run):
+  class                                    count   process_us  physics_us
+  AnimationPlayer                              88          605           0
+  Skeleton3D                                   10           50           0
+  Node3D                                        1           10           0
+
+Top nodes (median-FPS run, get_top_nodes 64):
+  class                          name                     process_us  subtree_us  calls  internal_us
+  Node3D                         Main                             10          10      1           0
+  AnimationPlayer                AnimationPlayer                   0          10      0          10
+  AnimationPlayer                AnimationPlayer                   0          10      0          10
+  AnimationPlayer                AnimationPlayer                   0          10      0          10
+  AnimationPlayer                AnimationPlayer                   0          10      0          10
+  AnimationPlayer                AnimationPlayer                   0          10      0          10
+  AnimationPlayer                AnimationPlayer                   0          10      0          10
+  AnimationPlayer                AnimationPlayer                   0          10      0          10
+  AnimationPlayer                AnimationPlayer                   0          10      0          10
+  AnimationPlayer                AnimationPlayer                   0          10      0          10
+  AnimationPlayer                AnimationPlayer                   0          10      0          10
+  AnimationPlayer                AnimationPlayer                   0          10      0          10
+
+====================================================================================================
+webgpu-1000: median 16.31 FPS, 61.33 ms avg, 67.29 ms p95 (runs: 16.05, 16.50, 16.31 FPS)
+profile frame 58575 us = 58.58 ms; process 58505 us; unattributed 5 us; gpu=unavailable
+adapter=WebGPU Device | vendor=Unknown | api=1.0
+counters: skinned_mesh_instances=0 skeleton_uploads=0
+render_counts: objects=10384 primitives=3529402 draws=10252
+
+Subsystem breakdown (median over 3 runs, sorted by inclusive):
+  name                                     inclusive_us  %frame  exclusive_us  %frame  calls
+  frame                                           58590   100.0             5     0.0  1
+  rendering_draw_submit                           42965    73.4             5     0.0  1
+  rendering_thread                                42960    73.3             5     0.0  1
+  rendering_rasterizer_end                        16550    28.3         16515    28.2  1
+  scene_tree_process                              15915    27.2          7785    13.3  1
+  rendering_viewport_draw                         14555    24.8         14320    24.4  1
+  rendering_scene_update                          12335    21.1         12335    21.1  1
+  animation_mixer                                  6780    11.6          6780    11.6  1000
+  worker_tasks                                      235     0.4           235     0.4  1
+  rendering_present                                  35     0.1            35     0.1  2
+  rendering_rasterizer_begin                         10     0.0            10     0.0  1
+  rendering_post_draw                                10     0.0            10     0.0  1
+  physics_loop                                        5     0.0             5     0.0  3
+  audio                                               5     0.0             5     0.0  1
+  rendering_canvas_update                             5     0.0             5     0.0  1
+  rendering_visibility_notifiers                      5     0.0             5     0.0  1
+  physics_server_3d_sync                              0     0.0             0     0.0  1
+  physics_server_2d_sync                              0     0.0             0     0.0  1
+  physics_server_3d_step                              0     0.0             0     0.0  1
+  physics_server_2d_step                              0     0.0             0     0.0  1
+  scene_tree_physics                                  0     0.0             0     0.0  1
+  rendering_sync                                      0     0.0             0     0.0  1
+  script_frame                                        0     0.0             0     0.0  1
+  rendering_particles                                 0     0.0             0     0.0  1
+  rendering_probes                                    0     0.0             0     0.0  1
+  rendering_canvas_render_update                      0     0.0             0     0.0  1
+  rendering_gpu_wait                                  0     0.0             0     0.0  1
+  rendering_upload                                    0     0.0             0     0.0  1
+
+RENDER_TIMESTAMP CPU profile (median over 3 runs, only nonzero deltas):
+  name                                     cpu_us  %frame
+  Frame Begin                                     5     0.0
+  Prepare Render Frame                        12729    21.7
+  > Render Viewports                              9     0.0
+  > Render Viewport 0                             5     0.0
+  > Render 3D Scene                               9     0.0
+  Update Occlusion Buffer                         9     0.0
+  Cull 3D Scene                                5105     8.7
+  Render 3D Scene                                 9     0.0
+  Prepare 3D Scene                                4     0.0
+  Setup 3D Scene                               3205     5.5
+  Setup Shadows                                   9     0.0
+  Render Opaque + Transparent                  5289     9.0
+  Tonemap                                         5     0.0
+  Tonemap                                        19     0.0
+  Cull 2D Lights                                  4     0.0
+  Cull CanvasItem Tree                            9     0.0
+  Render CanvasItems                             10     0.0
+  Cull CanvasItem Tree                            9     0.0
+  Render CanvasItems                            525     0.9
+  < Render Canvas 1                              10     0.0
+
+Per-class aggregates (median-FPS run):
+  class                                    count   process_us  physics_us
+  AnimationPlayer                             972         7830           0
+  Skeleton3D                                  141          710           0
+  Node3D                                        1           35           0
+
+Top nodes (median-FPS run, get_top_nodes 64):
+  class                          name                     process_us  subtree_us  calls  internal_us
+  Node3D                         Main                             35          35      1           0
+  AnimationPlayer                AnimationPlayer                   0          35      0          35
+  AnimationPlayer                AnimationPlayer                   0          25      0          25
+  AnimationPlayer                AnimationPlayer                   0          20      0          20
+  AnimationPlayer                AnimationPlayer                   0          20      0          20
+  AnimationPlayer                AnimationPlayer                   0          20      0          20
+  AnimationPlayer                AnimationPlayer                   0          15      0          15
+  AnimationPlayer                AnimationPlayer                   0          15      0          15
+  AnimationPlayer                AnimationPlayer                   0          15      0          15
+  AnimationPlayer                AnimationPlayer                   0          15      0          15
+  AnimationPlayer                AnimationPlayer                   0          15      0          15
+  AnimationPlayer                AnimationPlayer                   0          15      0          15
+
+====================================================================================================
+webgl-100: median 8.75 FPS, 114.24 ms avg, 117.53 ms p95 (runs: 8.69, 8.78, 8.75 FPS)
+profile frame 112830 us = 112.83 ms; process 112655 us; unattributed 35 us; gpu=unavailable
+adapter=WebKit WebGL | vendor=WebKit | api=OpenGL ES 3.0 (WebGL 2.0 (OpenGL ES 3.0 Chromium))
+counters: skinned_mesh_instances=825 skeleton_uploads=100
+render_counts: objects=1192 primitives=515432 draws=1027
+
+Subsystem breakdown (median over 3 runs, sorted by inclusive):
+  name                                     inclusive_us  %frame  exclusive_us  %frame  calls
+  frame                                          112845   100.0            35     0.0  1
+  rendering_draw_submit                          110210    97.7             0     0.0  1
+  rendering_thread                               110210    97.7             0     0.0  1
+  rendering_viewport_draw                        109050    96.6          2065     1.8  1
+  rendering_commit                               105805    93.8        105805    93.8  1
+  scene_tree_process                               2170     1.9           950     0.8  1
+  animation_mixer                                   995     0.9           995     0.9  100
+  rendering_scene_update                            965     0.9           630     0.6  1
+  rendering_skinning                                945     0.8           945     0.8  1
+  rendering_skeleton_upload                         335     0.3           335     0.3  1
+  worker_tasks                                       30     0.0            30     0.0  1
+  rendering_post_draw                                20     0.0            20     0.0  1
+  rendering_rasterizer_begin                         10     0.0            10     0.0  1
+  physics_loop                                        5     0.0             0     0.0  3
+  physics_server_3d_sync                              5     0.0             5     0.0  1
+  audio                                               5     0.0             5     0.0  1
+  rendering_canvas_update                             5     0.0             5     0.0  1
+  rendering_particles                                 5     0.0             5     0.0  1
+  rendering_canvas_render_update                      5     0.0             5     0.0  1
+  rendering_visibility_notifiers                      5     0.0             5     0.0  1
+  physics_server_2d_sync                              0     0.0             0     0.0  1
+  physics_server_3d_step                              0     0.0             0     0.0  1
+  physics_server_2d_step                              0     0.0             0     0.0  1
+  scene_tree_physics                                  0     0.0             0     0.0  1
+  rendering_sync                                      0     0.0             0     0.0  1
+  script_frame                                        0     0.0             0     0.0  1
+  rendering_probes                                    0     0.0             0     0.0  1
+  rendering_rasterizer_end                            0     0.0             0     0.0  1
+
+RENDER_TIMESTAMP CPU profile (median over 3 runs, only nonzero deltas):
+  name                                     cpu_us  %frame
+  Prepare Render Frame                          655     0.6
+  > Skeleton Upload                             345     0.3
+  < Skeleton Upload                              10     0.0
+  > Render Viewport 0                             5     0.0
+  > Render 3D Scene                               5     0.0
+  Update Occlusion Buffer                         5     0.0
+  Cull 3D Scene                                  50     0.0
+  > Skinning                                    934     0.8
+  < Skinning                                      4     0.0
+  Setup 3D Scene                                130     0.1
+  Depth Prepass                                 899     0.8
+  Render Opaque Pass                            864     0.8
+  Render 3D Transparent Pass                     30     0.0
+  < Render 3D Scene                               4     0.0
+  Cull 2D Lights                                  4     0.0
+  Cull CanvasItem Tree                            9     0.0
+  Render CanvasItems                             40     0.0
+  Cull CanvasItem Tree                            9     0.0
+  Render CanvasItems                             35     0.0
+  < Render Canvas 1                               9     0.0
+  > Commit Frame                             106089    94.0
+  < Commit Frame                                 10     0.0
+  < Render Viewport 0                             4     0.0
+  < Render Viewports                              4     0.0
+
+Per-class aggregates (median-FPS run):
+  class                                    count   process_us  physics_us
+  AnimationPlayer                             100         1090           0
+  Skeleton3D                                   15           75           0
+  Node3D                                        1           45           0
+
+Top nodes (median-FPS run, get_top_nodes 64):
+  class                          name                     process_us  subtree_us  calls  internal_us
+  AnimationPlayer                AnimationPlayer                   0          50      0          50
+  Node3D                         Main                             45          45      1           0
+  AnimationPlayer                AnimationPlayer                   0          35      0          35
+  AnimationPlayer                AnimationPlayer                   0          20      0          20
+  AnimationPlayer                AnimationPlayer                   0          20      0          20
+  AnimationPlayer                AnimationPlayer                   0          20      0          20
+  AnimationPlayer                AnimationPlayer                   0          20      0          20
+  AnimationPlayer                AnimationPlayer                   0          20      0          20
+  AnimationPlayer                AnimationPlayer                   0          15      0          15
+  AnimationPlayer                AnimationPlayer                   0          15      0          15
+  AnimationPlayer                AnimationPlayer                   0          15      0          15
+  AnimationPlayer                AnimationPlayer                   0          15      0          15
+
+====================================================================================================
+webgl-1000: median 0.93 FPS, 1071.80 ms avg, 1086.11 ms p95 (runs: 0.93, 0.93, 0.94 FPS)
+profile frame 1072460 us = 1072.46 ms; process 1072320 us; unattributed 25 us; gpu=unavailable
+adapter=WebKit WebGL | vendor=WebKit | api=OpenGL ES 3.0 (WebGL 2.0 (OpenGL ES 3.0 Chromium))
+counters: skinned_mesh_instances=8250 skeleton_uploads=1000
+render_counts: objects=10644 primitives=3529878 draws=10252
+
+Subsystem breakdown (median over 3 runs, sorted by inclusive):
+  name                                     inclusive_us  %frame  exclusive_us  %frame  calls
+  frame                                         1072490   100.0            25     0.0  1
+  rendering_draw_submit                         1055995    98.5             5     0.0  1
+  rendering_thread                              1055995    98.5             5     0.0  1
+  rendering_viewport_draw                       1046095    97.5        893260    83.3  1
+  rendering_skinning                             120365    11.2        120365    11.2  1
+  rendering_commit                                32205     3.0         32205     3.0  1
+  scene_tree_process                              16320     1.5          8350     0.8  1
+  rendering_scene_update                          10510     1.0          6785     0.6  1
+  animation_mixer                                  6860     0.6          6860     0.6  1000
+  rendering_skeleton_upload                        3560     0.3          3560     0.3  1
+  worker_tasks                                      265     0.0           265     0.0  1
+  rendering_post_draw                                15     0.0            15     0.0  1
+  audio                                              10     0.0            10     0.0  1
+  rendering_rasterizer_begin                         10     0.0            10     0.0  1
+  physics_loop                                        5     0.0             5     0.0  3
+  scene_tree_physics                                  5     0.0             5     0.0  1
+  rendering_canvas_update                             5     0.0             5     0.0  1
+  rendering_rasterizer_end                            5     0.0             5     0.0  1
+  rendering_visibility_notifiers                      5     0.0             5     0.0  1
+  physics_server_3d_sync                              0     0.0             0     0.0  1
+  physics_server_2d_sync                              0     0.0             0     0.0  1
+  physics_server_3d_step                              0     0.0             0     0.0  1
+  physics_server_2d_step                              0     0.0             0     0.0  1
+  rendering_sync                                      0     0.0             0     0.0  1
+  script_frame                                        0     0.0             0     0.0  1
+  rendering_particles                                 0     0.0             0     0.0  1
+  rendering_probes                                    0     0.0             0     0.0  1
+  rendering_canvas_render_update                      0     0.0             0     0.0  1
+
+RENDER_TIMESTAMP CPU profile (median over 3 runs, only nonzero deltas):
+  name                                     cpu_us  %frame
+  Prepare Render Frame                         6900     0.6
+  > Skeleton Upload                            3754     0.4
+  < Skeleton Upload                               9     0.0
+  > Render Viewports                              4     0.0
+  > Render Viewport 0                             5     0.0
+  > Render 3D Scene                               4     0.0
+  Update Occlusion Buffer                         9     0.0
+  Cull 3D Scene                                 410     0.0
+  > Skinning                                 118835    11.1
+  < Skinning                                      4     0.0
+  Setup 3D Scene                                954     0.1
+  Depth Prepass                              462939    43.2
+  Render Opaque Pass                         418880    39.1
+  Render 3D Transparent Pass                   1445     0.1
+  Cull 2D Lights                                  9     0.0
+  Cull CanvasItem Tree                           14     0.0
+  Render CanvasItems                             84     0.0
+  < Render Canvas 0                               4     0.0
+  Cull CanvasItem Tree                           15     0.0
+  Render CanvasItems                             89     0.0
+  < Render Canvas 1                              29     0.0
+  > Commit Frame                              31835     3.0
+  < Render Viewport 0                             4     0.0
+  < Render Viewports                              5     0.0
+
+Per-class aggregates (median-FPS run):
+  class                                    count   process_us  physics_us
+  AnimationPlayer                             971         7490           0
+  Skeleton3D                                  110          550           0
+  Node3D                                        1           30           0
+
+Top nodes (median-FPS run, get_top_nodes 64):
+  class                          name                     process_us  subtree_us  calls  internal_us
+  AnimationPlayer                AnimationPlayer                   0          35      0          35
+  Node3D                         Main                             30          30      1           0
+  AnimationPlayer                AnimationPlayer                   0          25      0          25
+  AnimationPlayer                AnimationPlayer                   0          15      0          15
+  AnimationPlayer                AnimationPlayer                   0          15      0          15
+  AnimationPlayer                AnimationPlayer                   0          15      0          15
+  AnimationPlayer                AnimationPlayer                   0          15      0          15
+  AnimationPlayer                AnimationPlayer                   0          15      0          15
+  AnimationPlayer                AnimationPlayer                   0          15      0          15
+  AnimationPlayer                AnimationPlayer                   0          15      0          15
+  AnimationPlayer                AnimationPlayer                   0          15      0          15
+  AnimationPlayer                AnimationPlayer                   0          15      0          15
+
+====================================================================================================
+PROFILER DISABLED BASELINE (1 run each)
+webgpu-100-baseline: 170.72 FPS, 5.86 ms avg, 7.82 ms p95, draws=1027 primitives=515414
+webgpu-1000-baseline: 16.81 FPS, 59.48 ms avg, 66.34 ms p95, draws=10252 primitives=3529404
+webgl-100-baseline: 8.75 FPS, 114.30 ms avg, 119.53 ms p95, draws=1027 primitives=515434
+webgl-1000-baseline: 0.95 FPS, 1055.01 ms avg, 1059.29 ms p95, draws=10252 primitives=3529880

@@ -379,8 +379,8 @@ one tab open at a time (screenshots saved in each project's `screenshots/`):
   - WebGL 2 threaded: 8.50 FPS, 117.65 ms avg, 122.23 ms p95.
   - Static `anim=0` baselines: WebGPU 386.39 FPS non-threaded / 377.72
     threaded; WebGL 287.46 / 274.02. The animated WebGL path adds ~114 ms/frame
-    vs ~3.3 ms on WebGPU, identifying the Compatibility animation/skeleton
-    update path as the main bottleneck for 100 avatars.
+    vs ~3.3 ms on WebGPU. W7 later showed that this cost is mostly GPU/commit
+    wait rather than CPU `AnimationPlayer`/skeleton update; see W7 below.
   - Secondary arms (Idle, Run, shadows=1, debug, native Vulkan sanity) and full
     tables are in `benchmarks.md`.
 - Note: one headless rebuilt-editor `--import` invocation exited with
@@ -390,5 +390,49 @@ one tab open at a time (screenshots saved in each project's `screenshots/`):
   not imported); browser matrix is Edge only; native reference was VSync-capped
   at ~24 FPS; threaded rendering and stock AnimationPlayer updates remain on the
   main thread.
+
+## W7 runtime-profiler instrumentation and 100/1000-avatar benchmark
+
+The runtime-profiler instrumentation from the separate Godot `4.8-patches`
+clone (`W:\Work\Godot\godot`) was cherry-picked onto `integration/webgpu`:
+
+| Source `4.8-patches` | Local `integration/webgpu` | Content |
+|---|---|---|
+| `0e2c155dc4` | `b02edb4a2a` | `RuntimeProfiler` singleton, node/subsystem scopes, `runtime_profiler` SCons option, doctests |
+| `04e065f82b` | `58960f3636` | Renderer frame profile (blob v2), `gpu_info`, `render_counts`, grouped rendering phases, RenderingDevice wait/upload/present scopes |
+| `cfcce6ff1b` | `919d9ef21d` | GLES3 skinning/skeleton-upload/commit scopes, frame counters, WebGL unmasked adapter helper |
+| `36d35f5b5d` | `683ad2fd7f` | WebGL adapter helper canvas fallback |
+
+- Only `servers/rendering/rendering_device.cpp` conflicted, at the include
+  block. The fork's `core/templates/hashfuncs.h` include is preserved and
+  `main/runtime_profiler.h` is added beside it. All other hunks applied cleanly.
+- `git range-diff` shows the three other patches identical; the RenderingDevice
+  patch differs only by the retained `hashfuncs.h` context line.
+- Native doctests pass: `[RuntimeProfiler]` 5 cases / 47 assertions.
+- Rebuilt non-threaded release WebGPU and WebGL 2 templates with the profiler.
+  Both boot the avatar benchmark and emit a complete
+  `get_frame_profile_blob()` payload with `?profile=1`.
+- WebGPU GPU timestamp readback remains disabled by the driver, so
+  `gpu="unavailable"` and `render_profile.gpu_us=0`; CPU rendering phases,
+  render counts and thread rows are available. WebGL has no GPU query values on
+  web but exposes CPU `RENDER_TIMESTAMP` deltas.
+- The benchmark project now supports `?profile=1`, `?profile_nodes=N`,
+  `?profile_min_us=N`, scales its camera/ground to the avatar grid, and prints
+  `ANIM_BENCH_PROFILE` with the full blob plus `get_top_nodes(64)`.
+
+W7 result summary (release, non-threaded, uncapped Edge, Walk, animated,
+shadows off, 3 instrumented runs per config):
+
+| Config | WebGPU median | WebGL 2 median | WebGL breakdown |
+|---|---:|---:|---|
+| 100 avatars | 168.67 FPS / 5.93 ms | 8.75 FPS / 114.24 ms | 93.8% `Commit Frame` (105.8 ms); animation CPU ~1 ms; skinning ~0.9 ms |
+| 1000 avatars | 16.31 FPS / 61.33 ms | 0.93 FPS / 1071.80 ms | 83.3% viewport-draw exclusive (893 ms): depth prepass 463 ms + opaque 419 ms; skinning 120 ms; commit 32 ms |
+
+Profiler-disabled runs were 170.72 / 16.81 FPS (WebGPU 100/1000) and 8.75 /
+0.95 FPS (WebGL 100/1000), so instrumentation overhead is ~1-3%. Supplementary
+WebGL `anim=0` runs were 275.13 FPS at 100 and 20.84 FPS at 1000, confirming
+that animated skinned rendering/GL submission and compositor wait dominate, not
+the `AnimationPlayer` CPU callback. Details, exact phase tables, screenshots and
+raw JSON are in `benchmarks.md` and `benchmarks/w7-rtprof/`.
 
 See `projectplan.md` for the current checklist.

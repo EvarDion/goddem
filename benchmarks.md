@@ -6,8 +6,9 @@ This is the initial bring-up baseline for the Godot 4.8 WebGPU fork. It compares
 the first working non-threaded WebGPU template with the WebGL 2 fallback on one
 identical smoke scene. It is **not** the RTS character benchmark and should not
 be read as a GPU-throughput verdict. The W6 **100-avatar animation benchmark**
-(WebGPU vs WebGL, stock `AnimationPlayer`, no C#/.NET) is documented in its own
-section below.
+(WebGPU vs WebGL, stock `AnimationPlayer`, no C#/.NET) and the W7
+**runtime-profiler 100/1000-avatar breakdown** are documented in their own
+sections below.
 
 - Engine: Godot `4.8.stable` plus `integration/webgpu`, benchmarked at commit
   `9f86654ed4` (`v4.8.stable.custom_build.9f86654ed`).
@@ -314,6 +315,209 @@ and exited 0:
    updates, bone buffer upload/software-vs-GPU skinning) and test the same
    scene with a custom multithreaded/C# animator on WebGPU after the deferred
    2Dogs/.NET integration. Chrome/Firefox remain untested.
+
+**W7 correction:** the runtime-profiler breakdown below shows that at 100
+avatars the WebGL cost is **not** the CPU `AnimationPlayer`/skeleton update
+(`animation_mixer` ~1 ms, `rendering_skinning` ~0.9 ms). It is the
+`Commit Frame`/browser-GL present wait (~106 ms of the 113 ms frame). See
+"W7 100/1000-avatar runtime-profiler benchmark" for the exact phases.
+
+## W7 100/1000-avatar runtime-profiler benchmark (2026-12-15)
+
+### Goal and scope
+
+The W6 benchmark measured end-to-end FPS and inferred the animation cost from a
+static baseline. W7 imports the `RuntimeProfiler` instrumentation from the
+`4.8-patches` Godot clone and records the actual per-frame breakdown for:
+
+- **100 avatars** (10x10 grid, 4 models x 25) and **1000 avatars**
+  (32x32 grid, 4 models x 250) with stock `AnimationPlayer`, Walk clip,
+  animations enabled, shadows off.
+- Both **WebGPU/Mobile** and **WebGL 2/Compatibility** release templates.
+- 3 instrumented (`profile=1`) runs per configuration plus one profiler-disabled
+  baseline run, all uncapped Edge at 1280x720.
+
+The benchmark project now enables `RuntimeProfiler` with `?profile=1`, prints
+the full `get_frame_profile_blob()` payload as `ANIM_BENCH_PROFILE`, and
+includes a sorted `get_top_nodes(64)` list. `profile_nodes=250` caps the node
+rows; subsystem, thread, class-aggregate, counter, render-profile and render-
+count sections are complete. Raw JSON is in
+`godot-mt-webgpu/benchmarks/w7-rtprof/`; raw console logs are in
+`W:\Work\Godot\.tmp\rtprof-*.log`.
+
+### Build, scene and harness
+
+- Engine source: instrumentation cherry-picked onto `integration/webgpu` as
+  `b02edb4a2a`, `58960f3636`, `919d9ef21d`, `683ad2fd7f`; the only conflict was
+  the `RenderingDevice` include context (both `hashfuncs.h` and
+  `runtime_profiler.h` are retained). Source clone commits:
+  `0e2c155dc4`, `04e065f82b`, `cfcce6ff1b`, `36d35f5b5d`
+  (`4.8-patches`, based on `6b1d9928da`).
+- Templates: rebuilt **non-threaded release** WebGPU (`webgpu=yes opengl3=no`)
+  and WebGL 2 (`webgpu=no opengl3=yes rendering_device=no`) with the imported
+  instrumentation. Native doctests pass (`[RuntimeProfiler]`: 5 cases / 47
+  assertions).
+- Browser/harness: same as W6: headful Edge 159, one instance at a time,
+  `--disable-gpu-vsync --disable-frame-rate-limit`, CDP viewport 1280x720,
+  COOP/COEP server, wall-clock sample.
+- Scene census:
+  - 100: 100 skeletons, 825 skinned meshes, 1,025 mesh instances, 1,027 draws,
+    ~515,412 primitives.
+  - 1000: 1,000 skeletons, 8,250 skinned meshes, 10,250 mesh instances, 10,252
+    draws, ~3,529,402 primitives.
+  - The camera and ground scale with the grid so all 1000 avatars remain in
+    frame; screenshots confirm the full 32x32 layout is visible.
+- Sampling: 2 s / 10-frame warmup, 5 s / 5-frame sample. WebGL at 1000 avatars
+  produced only 5 frames per run (0.93 FPS), so its p95 is effectively the
+  slowest of 5 wall-clock frames; treat it as a single-frame-scale result.
+- Profiler is a single last-completed-frame snapshot. Subsystem values below
+  are medians across the three instrumented runs; `render_profile` values are
+  medians of the nonzero `RENDER_TIMESTAMP` CPU deltas from the median-FPS run.
+  GPU execution remains unavailable on both web renderers (WebGPU timestamp
+  readback is disabled; WebGL has no `glQueryCounter` on web), so these are CPU
+  submission/blocking breakdowns, not hardware GPU timestamps.
+- Profiler overhead is small in these runs:
+
+| Config | Profiler enabled median | Profiler disabled run | Delta |
+|---|---:|---:|---:|
+| WebGPU 100 | 168.67 FPS / 5.93 ms | 170.72 FPS / 5.86 ms | -1.2% FPS |
+| WebGPU 1000 | 16.31 FPS / 61.33 ms | 16.81 FPS / 59.48 ms | -3.0% FPS |
+| WebGL 100 | 8.75 FPS / 114.24 ms | 8.75 FPS / 114.30 ms | flat |
+| WebGL 1000 | 0.93 FPS / 1071.80 ms | 0.95 FPS / 1055.01 ms | -2.1% FPS |
+
+### Results
+
+| Config | Renderer | Profile median FPS | Avg frame | p95 frame | Profile frame | Draws | Primitives |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 100 | WebGPU / Mobile | **168.67** | 5.93 ms | 7.36 ms | 5.13 ms | 1,027 | 515,412 |
+| 100 | WebGL 2 / Compatibility | **8.75** | 114.24 ms | 117.53 ms | 112.83 ms | 1,027 | 515,432 |
+| 1000 | WebGPU / Mobile | **16.31** | 61.33 ms | 67.29 ms | 58.58 ms | 10,252 | 3,529,402 |
+| 1000 | WebGL 2 / Compatibility | **0.93** | 1071.80 ms | 1086.11 ms | 1072.46 ms | 10,252 | 3,529,878 |
+
+All runs rendered correctly with zero release-page exceptions; screenshots are
+in each benchmark project's `screenshots/` (the W7 matrix is
+`webgpu-100-profile-run*.png`, `webgpu-1000-profile-run*.png`, etc.).
+
+### Exact breakdown: WebGPU
+
+Subsystem rows are inclusive/exclusive CPU time per frame; `% frame` uses the
+profiler frame time. Nested rows (e.g. `rendering_viewport_draw` inside
+`rendering_thread`) overlap by design.
+
+| Subsystem | 100 inclusive (exclusive) | 100 % frame | 1000 inclusive (exclusive) | 1000 % frame |
+|---|---:|---:|---:|---:|
+| `frame` | 5,135 us (5) | 100.1% | 58,590 us (5) | 100.0% |
+| `rendering_draw_submit` | 3,920 us (5) | 76.4% | 42,965 us (5) | 73.4% |
+| `rendering_thread` | 3,915 us (5) | 76.3% | 42,960 us (5) | 73.3% |
+| `rendering_viewport_draw` | 1,740 us (1,715) | 33.9% | 14,555 us (14,320) | 24.8% |
+| `rendering_rasterizer_end` | 1,390 us (1,370) | 27.1% | 16,550 us (16,515) | 28.3% |
+| `scene_tree_process` | 1,205 us (515) | 23.5% | 15,915 us (7,785) | 27.2% |
+| `rendering_scene_update` | 775 us (775) | 15.1% | 12,335 us (12,335) | 21.1% |
+| `animation_mixer` | 555 us (555), 100 calls | 10.8% | 6,780 us (6,780), 1000 calls | 11.6% |
+| `worker_tasks` | 25 us | 0.5% | 235 us | 0.4% |
+| `rendering_present` | 20 us | 0.4% | 35 us | 0.1% |
+
+WebGPU `RENDER_TIMESTAMP` CPU markers (median run, nonzero rows):
+
+| Marker | 100 cpu (share) | 1000 cpu (share) |
+|---|---:|---:|
+| Prepare Render Frame | 800 us (15.6%) | 12,729 us (21.7%) |
+| Cull 3D Scene | 264 us (5.1%) | 5,105 us (8.7%) |
+| Setup 3D Scene | 560 us (10.9%) | 3,205 us (5.5%) |
+| Render Opaque + Transparent | 310 us (6.0%) | 5,289 us (9.0%) |
+| Render CanvasItems (main UI) | 495 us (9.6%) | 525 us (0.9%) |
+| Render CanvasItems (benchmark label) | 4-5 us | ~10 us |
+
+`gpu_info` still reports `WebGPU Device`; `gpu` is explicitly `"unavailable"`
+and `render_profile.gpu_us` is zero because WebGPU timestamp readback is
+disabled in this fork.
+
+### Exact breakdown: WebGL 2
+
+| Subsystem | 100 inclusive (exclusive) | 100 % frame | 1000 inclusive (exclusive) | 1000 % frame |
+|---|---:|---:|---:|---:|
+| `frame` | 112,845 us (35) | 100.0% | 1,072,490 us (25) | 100.0% |
+| `rendering_draw_submit` | 110,210 us (0) | 97.7% | 1,055,995 us (5) | 98.5% |
+| `rendering_thread` | 110,210 us (0) | 97.7% | 1,055,995 us (5) | 98.5% |
+| `rendering_viewport_draw` | 109,050 us (2,065) | 96.6% | 1,046,095 us (893,260) | 97.5% |
+| `rendering_commit` | **105,805 us (105,805)** | **93.8%** | 32,205 us (32,205) | 3.0% |
+| `rendering_skinning` | 945 us (945) | 0.8% | 120,365 us (120,365) | 11.2% |
+| `rendering_skeleton_upload` | 335 us (335) | 0.3% | 3,560 us (3,560) | 0.3% |
+| `animation_mixer` | 995 us (995), 100 calls | 0.9% | 6,860 us (6,860), 1000 calls | 0.6% |
+| `scene_tree_process` | 2,170 us (950) | 1.9% | 16,320 us (8,350) | 1.5% |
+| `scene->update` | 965 us (630) | 0.9% | 10,510 us (6,785) | 1.0% |
+
+WebGL `RENDER_TIMESTAMP` CPU markers (median run, nonzero rows):
+
+| Marker | 100 cpu (share) | 1000 cpu (share) |
+|---|---:|---:|
+| Skeleton Upload | 345 us (0.3%) | 3,754 us (0.4%) |
+| Skinning | 934 us (0.8%) | 118,835 us (11.1%) |
+| Depth Prepass | 899 us (0.8%) | 462,939 us (43.2%) |
+| Render Opaque Pass | 864 us (0.8%) | 418,880 us (39.1%) |
+| Render 3D Transparent Pass | 30 us | 1,445 us (0.1%) |
+| Commit Frame | **106,089 us (94.0%)** | 31,835 us (3.0%) |
+| Render CanvasItems (main UI) | ~40 us | 84 us |
+| Render CanvasItems (label) | ~35 us | 89 us |
+
+GLES3 counters confirm the animated workload: 100 avatars -> **825 skinned
+mesh instances and 100 skeleton uploads**; 1000 -> **8,250 skinned mesh
+instances and 1,000 skeleton uploads**. They are zero on WebGPU (not applicable
+to the RD path).
+
+### Supplementary static comparison (WebGL 2)
+
+To separate "animated skinned rendering" from "the same scene with players
+paused", two `?anim=0&profile=1` runs were recorded. They are supplementary, not
+part of the primary animated matrix:
+
+| Config | FPS | Avg frame | Profile frame | Viewport draw excl. | Commit | Depth prepass | Opaque pass |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| WebGL 100 static | 275.13 | 3.63 ms | 3.60 ms | 1.53 ms | 1.83 ms | <1 ms | <1 ms |
+| WebGL 1000 static | 20.84 | 47.99 ms | 50.44 ms | 34.75 ms | 11.90 ms | 9.59 ms | 20.15 ms |
+
+Animation costs WebGL roughly **109 ms/frame at 100 avatars** (112.8 animated
+vs 3.6 static) and **~1,022 ms/frame at 1000** (1,072 animated vs 50 static).
+The cost is not the `AnimationPlayer` CPU callback (about 1 ms at 100 and 7 ms
+at 1000); it is the animated skinned rendering/GL submission path and the
+browser compositor.
+
+### W7 findings
+
+1. **WebGPU scales close to linearly with avatar count.** 100 -> 1000 avatars
+   drops 168.67 -> 16.31 FPS (10.3x fewer FPS for 10x the avatars) and raises
+   the average frame from 5.93 to 61.33 ms. Animation remains ~11-12% of the
+   profile at both sizes; draw submission, viewport draw, rasterizer end,
+   scene update and scene-tree processing share the rest.
+2. **WebGL at 100 avatars is GPU/compositor-wait-bound, not animation-CPU
+   bound.** `Commit Frame` (the `DisplayServer::swap_buffers()` /
+   `emscripten_webgl_commit_frame` point) is **105.8 ms of a 112.8 ms frame
+   (93.8%)**. `AnimationPlayer` processing is ~1 ms and GLES3 skinning is
+   ~0.9 ms. The same scene with players paused runs at 275 FPS / 3.6 ms, so the
+   wait is caused by the animated GPU workload being presented, not by scene
+   tree or animation callbacks.
+3. **WebGL at 1000 avatars changes regime: it is GL-submission-bound before
+   commit.** Depth prepass (463 ms) + opaque pass (419 ms) inside
+   `rendering_viewport_draw` dominate; `rendering_skinning` adds 120 ms and
+   `Commit Frame` is only 32 ms because the CPU is already far behind the GPU.
+   Static 1000 runs at 20.84 FPS (48 ms), so animation increases frame time by
+   ~22x. The actionable optimization is reducing animated skinned-draw
+   submission/state changes (instancing, batching, fewer meshes/passes, GPU
+   skinning path), not just making `AnimationPlayer` faster.
+4. **Threading still cannot help this path.** Rendering and the stock
+   `AnimationPlayer` updates run on the browser main thread; W6's threaded
+   results were already within noise. A worker/C# animator could remove the
+   CPU animation cost, but it would not remove WebGL draw submission or the
+   commit wait shown here.
+5. **Profiling overhead is acceptable for diagnosis.** Enabled-vs-disabled
+   deltas are -1.2% to -3.0% FPS (WebGL 100 is flat), so these breakdowns are
+   representative; still use the profiler-disabled numbers for final FPS.
+6. **WebGPU hardware GPU timing remains unavailable.** The WebGPU driver
+   deliberately disables timestamp readback, so `render_profile.gpu_us` is zero
+   and `gpu` is `"unavailable"`; CPU phase scopes and render counts are still
+   complete. The WebGL adapter string remains `WebKit WebGL` in this Edge run
+   even with the new unmasked-renderer helper; WebGPU still reports the
+   placeholder `WebGPU Device`.
 
 ## Measurement limitations
 
