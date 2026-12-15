@@ -5,15 +5,17 @@ Date: 2026-12-15
 ## TL;DR
 
 The Hogdot WebGPU backend now runs on Godot 4.8 in this fork. Non-threaded
-WebGPU and WebGL debug/release web templates build and run the smoke scene, and
-the native Windows editor plus debug/release export templates build and ran the
-same scene on Vulkan. WebGL/.NET/2Dogs integration and the threaded templates
-have not started.
+WebGPU and WebGL debug/release web templates build and run the smoke scene, the
+W4 feature gates pass on WebGPU (and all applicable gates on WebGL), and the
+native Windows editor plus debug/release export templates build and ran the same
+scene on Vulkan. The next code milestone is the threaded templates (W5);
+WebGL/.NET/2Dogs integration has not started.
 
 - Source of truth: `W:\Work\Godot\godot-mt-webgpu`
 - Branch: `integration/webgpu`
 - Engine code is unchanged since commit `9f86654ed4`; later commits are build
-  scripts, docs, `benchmarks.md` and this handover.
+  scripts, docs, `benchmarks.md`, this handover and `de1fe8489b` (W4 validation
+  docs).
 - Working tree was clean before this handover commit.
 - Nothing has been pushed to `origin` (`EvarDion/godot-mt-webgpu`). Push only
   when the owner asks.
@@ -110,6 +112,58 @@ made at the docs commits afterward, but engine source was unchanged.
   `a693b93c26`.
 - Edge was the only browser tested. Chrome/Firefox/Safari are still pending.
 
+### W4 feature validation (2026-12-15)
+
+Feature-gate projects were added outside the engine repo:
+
+- `W:\Work\Godot\webgpu-features` — WebGPU/Mobile project. `main.gd` builds the
+  scene procedurally, prints `FEATURE <name>=<PASS|FAIL|SKIP>` and
+  `FEATURES_DONE pass=N fail=N skip=N`; screenshots in `screenshots/`.
+- `W:\Work\Godot\webgl-features` — WebGL 2/Compatibility variant of the same
+  scene (no RenderingDevice compute types, which are not compiled into a
+  `rendering_device=no` template); screenshots in `screenshots/`.
+- Bundles are under `webgpu-features\bundle-webgpu` and
+  `webgl-features\bundle-webgl`; the failure-path HTML copies are
+  `failure-no-webgpu.html` and `failure-no-adapter.html` in the WebGPU bundle.
+  Assembled with `.tmp\assemble-features-bundle.ps1` and exported with
+  `.tmp\export-feature-bundles.ps1` (both temporary helper scripts).
+
+Validated in the OpenCode built-in browser tab with the non-threaded release
+templates, one tab at a time:
+
+| Gate | WebGPU / Mobile | WebGL 2 / Compatibility |
+|---|---|---|
+| Custom GLSL spatial shader + sampler2D + mipmapped `ImageTexture` | PASS | PASS |
+| Textures/samplers (`StandardMaterial3D` + anisotropic filtering) | PASS | PASS |
+| 3-bone skeletal skinning, 6 animated characters | PASS | PASS |
+| 1024-instance colored `MultiMesh` | PASS | PASS |
+| Compute shader + storage buffer readback (64/64 floats) | PASS (attempt 2) | SKIP (no RD compute) |
+| 4x MSAA `SubViewport` rendered to texture + readback | PASS | PASS |
+| Multi-draw/indirect | SKIP (no WebGPU API; driver loops indirect draws) | SKIP |
+
+- WebGPU run reported `WebGPU 1.0 - Forward Mobile`, `driver=webgpu`; console
+  errors = 0 (only Tint unreachable-code warnings and the browser's Windows
+  `powerPreference` notice). Screenshot visually checked: 6 visibly bending
+  colored characters, user-shader sphere, textured sphere, orange torus on the
+  SubViewport quad, and the 1024-cube colored MultiMesh field.
+- WebGL run reported `OpenGL ES 3.0 ... Compatibility`, `driver=opengl3`; same
+  visual layout; console errors = 0.
+- Failure path tested in the built-in tab by stubbing `navigator.gpu` in HTML
+  copies: missing `navigator.gpu` shows the shell's "WebGPU (try Chrome, Edge,
+  or Firefox)" notice and console error; null `requestAdapter()` shows "WebGPU
+  adapter not found. Your GPU may not support WebGPU." Both leave the canvas at
+  300x150, never start the engine and never fall back to WebGL.
+- **Readback caveat:** on this non-Asyncify WebGPU port, buffer/texture readbacks
+  are frame-deferred. `buffer_get_data()` / `ViewportTexture.get_image()` queue
+  the copy/async map on the first call and return empty or stale data; callers
+  must poll across frames (compute readback took 2 attempts; viewport readback
+  completed after one frame). Single-call synchronous callers can receive empty
+  results. This currently affects `RenderingDevice.buffer_get_data`,
+  `texture_get_data`/`get_image`, and user-facing screenshot-style captures.
+- `Skin.add_bind()` expects inverse bind transforms (global rest pose inverted),
+  matching `Skeleton3D::create_skin_from_rest_transforms()`; using forward rest
+  poses visually detaches skinned mesh segments from the skeleton.
+
 ## Build switching and toolchain
 
 ### Scripts
@@ -174,6 +228,8 @@ All are outside the engine repo and were left on disk.
 | `W:\Work\Godot\perf-webgpu` | Clean benchmark project with WebGPU settings, PCK, debug `bundle/`, release `bundle-release/`, trial screenshots |
 | `W:\Work\Godot\perf-webgl` | Same clean benchmark project with WebGL settings, PCK, debug/release bundles, trial screenshots |
 | `W:\Work\Godot\webgl-smoke` | Earlier WebGL copy (superseded by `perf-webgl`) |
+| `W:\Work\Godot\webgpu-features` | W4 WebGPU feature-gate project, PCK, `bundle-webgpu/`, screenshots; `bundle-webgpu/` also has failure-path HTML copies |
+| `W:\Work\Godot\webgl-features` | W4 WebGL feature-gate project (compute omitted), PCK, `bundle-webgl/`, screenshots |
 
 All smoke projects use the same `main.gd` scene: three animated spheres, a
 256-instance MultiMesh, ground plane, directional shadow, environment and a
@@ -262,6 +318,8 @@ uncapped comparison table.
 ## Current repository history (newest first)
 
 ```text
+de1fe8489b docs: record W4 WebGPU and WebGL feature validation
+e9fe8ba9e1 docs: add handover and browser testing protocol reference
 24c0b342e2 chore: ignore generated build artifacts directory
 0383136684 docs: complete native Windows template verification
 d7ed294977 docs: record native Windows editor and Vulkan regression check
@@ -274,6 +332,7 @@ b9e680495f docs: add initial WebGPU vs WebGL benchmark findings
 Older commits on the branch are the Hogdot port series and 4.8 adaptation
 commits; their source hashes and adaptations are listed in
 `docs/webgpu-port.md`. That file is the change ledger for engine modifications.
+This handover update is a docs-only commit after `de1fe8489b`.
 
 ## Known gaps, pitfalls and unimported upstream fixes
 
@@ -282,10 +341,13 @@ commits; their source hashes and adaptations are listed in
   assume threading configuration matches Hogdot's CI. The 2Dogs worker threading
   is separate from Godot 4.8 experimental web threading; keep the two concepts
   separate when integrating later.
-- **Feature validation is not done:** compute shaders/storage buffers, custom
-  user shaders, MSAA/render targets, GPU skeletal skinning and multi-character
-  stress, explicit WebGPU-unavailable failure path, and WebGL fallback
-  independence all remain unchecked in `projectplan.md`.
+- **W4 feature validation is complete**, but note the **frame-deferred WebGPU
+  readback caveat** above (poll `buffer_get_data` / `get_image` across frames;
+  single-call synchronous captures can be empty). Multi-draw-indirect is not a
+  WebGPU API feature; the driver loops indirect draws. Chrome/Firefox/Safari are
+  still untested. The feature projects are local test harnesses, not part of the
+  engine repo; extend them for any additional feature gates (e.g. particles,
+  decals, fog, HDR, export-baked shaders).
 - **Adapter name is a placeholder:** the engine reports `WebGPU Device` on
   WebGPU. Hogdot's adapter-reporting commit (`a258085aa8`) has not been imported,
   so the adapter is only confirmed by the host OS (RTX 3060).
@@ -315,19 +377,22 @@ commits; their source hashes and adaptations are listed in
 
 ## Suggested next steps
 
-1. **W4 feature validation:** add feature-gate scenes/tests and verify in one
-   OpenCode tab at a time, with a screenshot and console/error capture for each:
-   - user-written spatial shader (checks `RDShaderFile`/GLSL→SPIR-V→Tint path),
-   - compute shader + storage buffer readback,
-   - textures/samplers, MSAA and render targets,
-   - Skeleton3D/MeshInstance3D skinning with multiple animated instances,
-   - WebGPU-unavailable/failure path (must log and fail, never silently use WebGL).
-2. **W5 threaded templates:** investigate Hogdot's thread/canvas/device model,
-   then build/test `threads=yes` WebGPU and WebGL templates; verify device/queue
-   ownership and stress startup/shutdown. Keep worker-pool sizing configurable
-   for the later .NET MT integration.
-3. **W6 finish:** remaining threaded artifacts, possibly script native builds and
-   packaging, update docs/benchmarks.
+1. **W5 threaded templates:** investigate Hogdot's thread/canvas/device model
+   (`db2b45b1d3` render-thread device work is noted as unimported; check against
+   4.8 before importing), then build/test `threads=yes` WebGPU and WebGL
+   templates with `tools\webgpu\build-web-template.ps1 -Threaded`; verify
+   device/queue/canvas ownership, serve with COOP/COEP headers, and stress
+   startup/rendering/teardown for deadlocks and lost contexts. Keep worker-pool
+   sizing configurable for the later .NET MT integration. Record one-tab-at-a-time
+   screenshot/console results in the built-in browser tab.
+2. **W6 finish:** remaining threaded artifacts under
+   `artifacts\<renderer>\<target>\`, packaging/scripting for native builds if
+   useful, update `benchmarks.md`/`projectplan.md`/`webgpu-port.md`.
+3. **Optional follow-ups after W4:** decide whether to fix/import synchronous
+   readback support (or document polling requirement in user-facing docs),
+   import Hogdot's adapter-reporting commit (`a258085aa8`) and depth back-buffer
+   copy fix (`e672bb45ef`) with manual conflict resolution, and test Chrome /
+   Firefox where available.
 4. **Deferred 2Dogs/.NET integration:** start with the Phase 1 report from the
    original specification. Read `W:\Work\Godot\2dogMT\AGENTS.md` and its
    `handover.md` first. Preserve the existing runtime packs, browser hosting,
