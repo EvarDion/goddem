@@ -635,6 +635,14 @@ void ShaderRD::_load_variant_from_cache(uint32_t p_variant, CompileData p_data) 
 		return; // Variant is disabled, return.
 	}
 
+	if (!RD::get_singleton()->is_multithreaded_resource_creation_supported()) {
+		// WebGPU cannot create shader modules from a worker thread (the GPUDevice
+		// belongs to the browser main thread's JS realm). The cache bytes were
+		// already loaded on the calling thread; _compile_version_end() creates
+		// the RIDs serially after the group task completes.
+		return;
+	}
+
 	RID shader = RD::get_singleton()->shader_create_from_bytecode_with_samplers(p_data.version->variant_data[variant], p_data.version->variants[variant], immutable_samplers);
 
 	if (shader.is_null()) {
@@ -778,7 +786,20 @@ void ShaderRD::_compile_version_end(Version *p_version, int p_group) {
 			if (!variants_enabled[variant_id] || p_version->variant_data[variant_id].is_empty()) {
 				continue;
 			}
-			p_version->variants.write[variant_id] = RD::get_singleton()->shader_create_from_bytecode_with_samplers(p_version->variant_data[variant_id], p_version->variants[variant_id], immutable_samplers);
+			RID shader = RD::get_singleton()->shader_create_from_bytecode_with_samplers(p_version->variant_data[variant_id], p_version->variants[variant_id], immutable_samplers);
+			if (shader.is_null() && p_version->group_loaded_from_cache[p_group]) {
+				// Cached bytecode failed to create; recompile this variant on the
+				// calling thread and try once more.
+				p_version->group_loaded_from_cache.write[p_group] = false;
+				CompileData compile_data;
+				compile_data.version = p_version;
+				compile_data.group = p_group;
+				_compile_variant(i, compile_data);
+				if (!p_version->variant_data[variant_id].is_empty()) {
+					shader = RD::get_singleton()->shader_create_from_bytecode_with_samplers(p_version->variant_data[variant_id], p_version->variants[variant_id], immutable_samplers);
+				}
+			}
+			p_version->variants.write[variant_id] = shader;
 		}
 	}
 
