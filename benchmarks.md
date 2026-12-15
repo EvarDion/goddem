@@ -603,6 +603,21 @@ on the 2dogMT C# bench (same RD/driver code): merge arm **29.13 FPS / 34.3 ms,
 (H1) confirmed. Single-frame profiler snapshots vary ±30% under machine load;
 wall FPS medians are the promotion numbers, scopes are for attribution only.
 
+`_update_instance` split (2026-12-16): two appended sub-scopes,
+`rendering_update_instance_bvh` (steady-state indexer `update()` + instance-AABB
+write) and `rendering_update_instance_pair` (pair-mask setup +
+`PairInstances::pair()`), measured on the unmerged GDScript bench (1,000 avatars,
+animated, one snapshot): `rendering_update_instance` inclusive 18.7 ms over 10,250
+calls = BVH ≤4.5 ms + pair ≤2.4 ms + residual ≥9 ms (geometry `set_transform`,
+shadow-dirty marking, aabb quantize). BVH/pair headroom is therefore small; the
+residual is irreducible per-instance work whose lever is instance count — already
+taken by rig merging (10,250 → ~3,000 instances). No further engine work justified
+here. Caveat measured the same day: with the profiler ENABLED, per-instance zones
+cost ~0.3 µs per enter/exit on web (millisecond clock crosses the JS boundary);
+the 4-zone split bundle ran 11.86 FPS profiled vs 16.93 unprofiled back-to-back,
+so `profile=1` snapshots are attribution-only and their per-instance totals include
+zone overhead. Disabled zones cost one atomic load (unprofiled FPS unchanged).
+
 ## Measurement limitations
 
 - The desktop is a 24 Hz display; uncapped numbers are requestAnimationFrame

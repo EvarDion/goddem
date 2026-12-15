@@ -524,6 +524,20 @@ work at load time on WebGPU, which the C# rig-merging depends on (measured on th
 stack where the merge lives: 12.3 → 29.1 FPS at 1,000 avatars). Ported to 2dogMT as the
 `buffer_try_get_data_shadow` driver virtual consulted by `_buffer_get_data_cached`.
 
+`_update_instance` split (Plan A follow-up, 2026-12-16): appended sub-scopes
+`SUB_RENDERING_UPDATE_INSTANCE_BVH` (steady-state indexer `update()` + instance-AABB
+write) and `SUB_RENDERING_UPDATE_INSTANCE_PAIR` (pair-mask setup +
+`PairInstances::pair()` through function end) under `SUB_RENDERING_UPDATE_INSTANCE`.
+At 1,000 avatars unmerged the parent reads 18.7 ms inclusive = BVH ≤4.5 ms + pair
+≤2.4 ms + residual ≥9 ms (geometry `set_transform`, shadow-dirty marking, quantize),
+so there is no cheap BVH/pair win; instance-count reduction (rig merging) is the
+lever and is already taken. Caveat: enabled per-instance zones cost ~0.3 µs per
+enter/exit on web (the millisecond clock crosses the JS boundary), so `profile=1`
+runs are attribution-only (split bundle: 11.86 FPS profiled vs 16.93 unprofiled);
+disabled zones are one atomic load. Ported to 2dogMT with the two base scopes its
+Phase 0/1 port had missed (`_INSTANCE_AABB` / `_UPDATE_INSTANCE`); see ledger #5
+Amendment 2 there.
+
 Negative results (do not re-litigate without new evidence):
 
 - Push-constant ring 512 KB -> 4 MB: `RingOF/f` 4->0, `Sub/f` 9->5, FPS

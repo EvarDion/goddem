@@ -152,7 +152,10 @@ restamp with `build-survivor-lib.ps1 -Band 10`, publish **from `demos/`**
 -p:MtdemoBand=10 -p:EmscriptenSdkToolsPath=...`), or run the full
 `build-corelib-seam.ps1` from the repo root for the seam-stamped bundle.
 Then the same `capture.mjs` against `AppBundle` with
-`svbench=1&backend=pa-raw-render&merge=1`.
+`svbench=1&backend=pa-raw-render&merge=1`. RuntimeProfiler is **off** unless
+`&profile=1` is added (Program.cs gates `SetEnabled` on it since the
+`_update_instance` split: enabled per-instance zones cost ~0.3 µs/op on web —
+attribution runs pass it, FPS runs don't).
 
 Native tests: build `AlphiSoft.Simulation.SurvivorDemo.UnitTests` Debug,
 then `run_tests.bat --test PerformanceAnimator_Tests` from that folder
@@ -169,19 +172,30 @@ then `run_tests.bat --test PerformanceAnimator_Tests` from that folder
    bone-matrix texture fed from PA `BindBuffers`; must pass shadow-pass,
    prop, Tint and palette-upload checks before scaling. Merge already
    captured most of the structural win (dispatches 8,250 → 1,000).
-3. **`_update_instance` internals** (~10 ms at 1K unmerged; ~3,000 instances
-   merged): BVH leaf update + pair queueing per dirty instance. Sub-scope
-   exists (`rendering_update_instance`); next step is splitting BVH update
-   vs pair queueing.
+3. **`_update_instance` internals — split measured (2026-12-16), closed.**
+   New appended sub-scopes `rendering_update_instance_bvh` /
+   `_pair` (both forks; 2dogMT also gained the `_INSTANCE_AABB` /
+   `_UPDATE_INSTANCE` scopes its Phase 0/1 port had claimed but not landed —
+   ledger #5 Amendment 2). At 1K unmerged: inclusive 18.7 ms = BVH ≤4.5 ms +
+   pair ≤2.4 ms + residual ≥9 ms. No cheap BVH/pair win; the lever was
+   instance count (merge), already taken. Caveat: enabled per-instance zones
+   cost ~0.3 µs/op on web — `profile=1` runs are attribution-only (11.9 vs
+   16.9 FPS same binary). Numbers in this repo's `benchmarks.md`.
 4. **Shadow-readback hardening:** the sync-shadow fast path is conservative
    (invalidated on any compute bind), but render-pass writable storage
    binds are not instrumented — audit if new sync-readback callers appear.
    Memory: shadows duplicate creation data until first invalidation.
 5. **Artifact rebuild:** debug/threaded/native templates in `artifacts/`
    predate Plan A; rebuild all variants from `5db25d8c4d` before packaging.
-6. **2,000-avatar scale test** with declared LOD arm (E7/E10), then
-   shadows-on promotion run (E8) — merge arm promotion currently rests on
-   shadows-off + screenshot; shadows-on verification is still owed.
+6. **E7/E8 verification done (2026-12-16).** Merged+shadows median 26.23 FPS
+   / 38.13 ms (3 runs) vs 11.69 unmerged+shadows — promotion gate passes;
+   screenshot-verified correct shadows from merged rigs (+3,001 draws, same
+   1,000 dispatches; shadows cost ~+2 ms on the merged arm). E7 curve
+   100→2,000 (merged, shadows off) is smooth/linear, no cliff: 127.6 FPS @100
+   → 27.6 @1,000 → 14.8 @2,000. Numbers in SurvivorDemo `benchmarks.md`
+   (Plan A E8+E7 section). Still owed: **E10 LOD runs** (quality-gated axis;
+   2K targets need the pose-delta gate first — apply bone writes alone are
+   10.5 ms @2K, so the pocketed bulk API is now worth ~2x its 1K prize).
 7. AOT remains a twodog.engine host project (loader path), not a flag.
 
 ## Pitfalls learned (do not rediscover)
