@@ -57,6 +57,26 @@ Additional WebGPU/RenderingDevice fixes imported after the first browser run:
   route user GLSL through the active driver's SPIR-V version and fix the
   script binding for `draw_list_draw`'s `first_instance` parameter.
 
+Threading and lifecycle fixes imported for W5:
+
+- `ffc1189309` (Hogdot `db2b45b1d3`) — keep device-touching work on the render
+  thread for WebGPU: add `RenderingDeviceDriver::is_multithreaded_resource_creation_supported()`
+  (WebGPU returns false), gate `ShaderRD::_compile_variant` RID creation,
+  `PipelineHashMapRD::compile_pipeline`, `PipelineDeferredRD::_start`, and
+  `RendererCompositorRD::can_create_resources_async`. Shader RIDs are created
+  serially in `ShaderRD::_compile_version_end` after parallel byte compilation.
+- `1548a9f945` (Hogdot `1455d9c15e`) — clamp `rendering/driver/threads/thread_model`
+  to Single-Safe on web (warn and set to 0) instead of spawning an unsupported
+  render thread that aborts on the first WebGPU call.
+- `de18317d03` (4.8-specific follow-up) — 4.8's shader cache loader
+  (`ShaderRD::_load_variant_from_cache`) runs as a `WorkerThreadPool` group
+  task, unlike the 4.7 branch. On threaded WebGPU a warm shader cache (persisted
+  in browser IndexedDB) therefore called `wgpuDeviceCreateShaderModule` from a
+  worker on the second load and aborted. `_load_variant_from_cache` now skips
+  device work when the driver says resource creation must stay on the calling
+  thread; `_compile_version_end` creates cached shader RIDs serially and falls
+  back to recompiling on the calling thread if cached bytecode fails.
+
 ## Godot 4.8 adaptations
 
 These are changes made while applying the imported commits to 4.8, rather than
@@ -253,5 +273,66 @@ one tab open at a time (screenshots saved in each project's `screenshots/`):
   frames (2 frames for compute, 1+ for viewport) passes. Any synchronous caller
   expecting immediate data (single-call `get_image()`/`buffer_get_data()`) can
   receive empty/stale data.
+
+## W5 threaded templates
+
+- Source/browsers: Chromium-based browsers (Edge 159 and the OpenCode built-in
+  tab) with real COOP/COEP cross-origin isolation (`crossOriginIsolated=true`,
+  `SharedArrayBuffer` available). Threaded templates cannot start without those
+  headers. `proxy_to_pthread=yes` and a separate render thread are unsupported
+  on web; the engine clamps `rendering/driver/threads/thread_model=2` with a
+  warning and keeps rendering on the browser main thread. Game worker threads
+  run in Emscripten workers; the GPUDevice belongs to the main JS realm.
+- Builds (release, `threads=yes`):
+  - WebGPU: `tools/webgpu/build-web-template.ps1 -Renderer webgpu -Target release -Threaded`
+    -> `artifacts/webgpu/release/godot.web.template_release.wasm32.zip`
+  - WebGL 2: `tools/webgpu/build-web-template.ps1 -Renderer webgl -Target release -Threaded`
+    -> `artifacts/webgl/release/godot.web.template_release.wasm32.zip`
+  - No `.nothreads` suffix distinguishes the threaded archive from the
+    non-threaded one; both live beside each other in `artifacts/<renderer>/release/`.
+  - Threaded debug templates have not been built yet.
+- Browser serving: use COOP/COEP headers. The temporary helper
+  `W:\Work\Godot\.tmp\serve-isolated.py <port> <bundle-dir>` serves a bundle with
+  `Cross-Origin-Opener-Policy: same-origin`,
+  `Cross-Origin-Embedder-Policy: require-corp` and CORP/Cache-Control.
+- Test projects (outside the engine repo):
+  - `W:\Work\Godot\threaded-webgpu-features`
+  - `W:\Work\Godot\threaded-webgl-features`
+  - Each contains the W4 feature-gate scene plus `thread_stress.gd` (adapted
+    from Hogdot `9408c046eb`) and sets `thread_model=2` to verify the clamp.
+    Bundles: `bundle-threaded-webgpu/`, `bundle-threaded-webgl/`; screenshots in
+    `screenshots/`.
+- Results in the OpenCode built-in browser tab (release templates, one tab at a
+  time):
+  - WebGPU: `WebGPU 1.0 - Forward Mobile`, `Build configuration: Emscripten 6.0.3,
+    multi-threaded`; all gates PASS (user shader, textures, skinning, instancing,
+    compute+storage readback on attempt 2, MSAA SubViewport readback) and
+    `worker_threads=PASS`; `FEATURES_DONE pass=7 fail=0 skip=1` (multi-draw
+    skipped).
+  - WebGL 2: `OpenGL ES 3.0 ... Compatibility`, multi-threaded build; same
+    applicable gates PASS; `FEATURES_DONE pass=6 fail=0 skip=2` (compute and
+    multi-draw skipped).
+  - Worker thread evidence: `WorkerThreadPool` group task ran on 4 distinct
+    worker ids off the caller (caller id 1) with ~3.4–3.9x speedup over serial
+    on WebGPU (observed 3.42x/3.47x/3.85x/3.86x) and ~3.5–5.9x on WebGL;
+    two raw `Thread`s ran off-caller at ~1.6–1.9x. `OS.get_processor_count()`
+    reports 2 on web (upstream clamp); the configured pools are
+    `godotPoolSize=4`, `emscriptenPoolSize=8`. Do not spawn more raw threads
+    than the remainder of the Emscripten pool (RL-044: main-thread join
+    exhaustion deadlocks the tab).
+  - Startup/teardown stress: each threaded bundle was opened three times
+    sequentially in auto-quit mode (`THREADED_TEST_TEARDOWN_QUIT`) plus held for
+    screenshot; zero uncaught console errors/device loss after the cache fix.
+    The `Multi-Threaded rendering is not supported... falling back to
+    Single-Safe` engine warning is expected with `thread_model=2` and appears at
+    error level in the browser console because Godot prints warnings to stderr.
+  - Regression found and fixed during W5: the 4.8 parallel shader cache load path
+    created WebGPU shader modules on worker threads on the second run once the
+    first run had populated the browser's IndexedDB shader cache. Fixed by
+    `de18317d03`; both cold-cache and warm-cache starts were then verified,
+    including repeated auto-quit runs.
+- Limits: threaded templates need COOP/COEP hosting; rendering remains on the
+  main thread by design; threaded FPS comparisons and debug threaded templates
+  are not yet done; Chrome/Firefox remain untested (Edge/OpenCode Chromium only).
 
 See `projectplan.md` for the current checklist.

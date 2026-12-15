@@ -6,16 +6,18 @@ Date: 2026-12-15
 
 The Hogdot WebGPU backend now runs on Godot 4.8 in this fork. Non-threaded
 WebGPU and WebGL debug/release web templates build and run the smoke scene, the
-W4 feature gates pass on WebGPU (and all applicable gates on WebGL), and the
-native Windows editor plus debug/release export templates build and ran the same
-scene on Vulkan. The next code milestone is the threaded templates (W5);
-WebGL/.NET/2Dogs integration has not started.
+W4 feature gates pass on WebGPU (and all applicable gates on WebGL), threaded
+release WebGPU and WebGL templates build and pass their feature/worker-thread
+tests (W5), and the native Windows editor plus debug/release export templates
+build and ran the same scene on Vulkan. Remaining work is threaded debug
+templates and optional benchmarks (W6), then the deferred 2Dogs/.NET
+integration, which has not started.
 
 - Source of truth: `W:\Work\Godot\godot-mt-webgpu`
 - Branch: `integration/webgpu`
-- Engine code is unchanged since commit `9f86654ed4`; later commits are build
-  scripts, docs, `benchmarks.md`, this handover and `de1fe8489b` (W4 validation
-  docs).
+- Engine source last changed at `de18317d03` (W5 shader-cache thread fix).
+  Earlier engine baseline was `9f86654ed4`; later commits are threading fixes,
+  build scripts, docs, benchmarks and handover.
 - Working tree was clean before this handover commit.
 - Nothing has been pushed to `origin` (`EvarDion/godot-mt-webgpu`). Push only
   when the owner asks.
@@ -64,11 +66,18 @@ Its own `AGENTS.md` forbids commits/pushes there without owner verification.
 
 ### Build outputs verified
 
-- **WebGPU web** debug + release templates: built, packaged, browser-tested.
-- **WebGL web** debug + release templates: built, packaged, browser-tested.
-- **Native Windows editor**: built and ran the smoke scene on Vulkan.
+- **WebGPU web** non-threaded debug + release templates: built, packaged,
+  browser-tested.
+- **WebGL web** non-threaded debug + release templates: built, packaged,
+  browser-tested.
+- **WebGPU web threaded release template**: built from engine source at
+  `de18317d03`, tested with COOP/COEP in the OpenCode tab.
+- **WebGL 2 web threaded release template**: built from `de18317d03`, tested
+  with COOP/COEP in the OpenCode tab.
+- **Native Windows editor**: built and ran the smoke scene on Vulkan (pre-W5
+  engine source; thread fixes do not alter native Vulkan behaviour).
 - **Native Windows debug + release export templates**: built; each ran the
-  smoke PCK on Vulkan and exited 0.
+  smoke PCK on Vulkan and exited 0 (pre-W5 engine source).
 
 Native builds used:
 
@@ -90,12 +99,19 @@ Artifacts are local and ignored by git (`/artifacts/` in `.gitignore`):
 - `artifacts/webgpu/release/godot.web.template_release.wasm32.nothreads.zip`
 - `artifacts/webgl/debug/godot.web.template_debug.wasm32.nothreads.zip`
 - `artifacts/webgl/release/godot.web.template_release.wasm32.nothreads.zip`
+- `artifacts/webgpu/release/godot.web.template_release.wasm32.zip` (threaded)
+- `artifacts/webgl/release/godot.web.template_release.wasm32.zip` (threaded)
 - `artifacts/native/windows/godot.windows.editor.x86_64[.console].exe`
 - `artifacts/native/windows/godot.windows.template_debug.x86_64[.console].exe`
 - `artifacts/native/windows/godot.windows.template_release.x86_64[.console].exe`
 
-Web templates were built from engine code at `9f86654ed4`; native builds were
-made at the docs commits afterward, but engine source was unchanged.
+Non-threaded web templates were built from engine code at `9f86654ed4` and
+native builds at the subsequent docs-only commits (engine source unchanged
+then). Threaded release templates and the W5 engine fixes are newer
+(`de18317d03`); **non-threaded and native artifacts predate the W5 engine
+changes** and should be rebuilt when packaging a final set (the W5 changes are
+WebGPU thread-affinity gating and a web render-thread clamp). Threaded debug
+templates are not built yet.
 
 ### Browser verification
 
@@ -164,6 +180,75 @@ templates, one tab at a time:
   matching `Skeleton3D::create_skin_from_rest_transforms()`; using forward rest
   poses visually detaches skinned mesh segments from the skeleton.
 
+### W5 threaded templates (2026-12-15)
+
+Engine changes:
+
+- `ffc1189309` (Hogdot `db2b45b1d3`): keep device-touching work on the render
+  thread for WebGPU via `RenderingDeviceDriver::is_multithreaded_resource_creation_supported()`
+  (WebGPU returns false), gating `ShaderRD`, `PipelineHashMapRD`,
+  `PipelineDeferredRD` and `RendererCompositorRD::can_create_resources_async`.
+- `1548a9f945` (Hogdot `1455d9c15e`): on web, clamp
+  `rendering/driver/threads/thread_model` to Single-Safe with
+  `WARN_PRINT("Multi-Threaded rendering is not supported on the web ... falling
+  back to Single-Safe.")` instead of spawning an unsupported render thread.
+  The warning is printed to stderr and shows at `[error]` level in the browser
+  console; it is expected and non-fatal.
+- `de18317d03` (4.8-specific): 4.8 added a parallel shader-cache loader
+  (`ShaderRD::_load_variant_from_cache` group task). On threaded WebGPU a warm
+  shader cache persisted in IndexedDB made the second page load call
+  `wgpuDeviceCreateShaderModule` from a worker and crash with
+  `Cannot read properties of undefined (reading 'createShaderModule')`.
+  Cached shader creation is now serial on the calling thread with recompile
+  fallback.
+
+Threaded test projects (outside engine repo):
+
+- `W:\Work\Godot\threaded-webgpu-features`
+- `W:\Work\Godot\threaded-webgl-features`
+- Both reuse the W4 procedural feature scene plus `thread_stress.gd` (adapted
+  from Hogdot `9408c046eb`) and set `driver/threads/thread_model=2` to verify
+  the web clamp. `main.gd` prints `FEATURES_DONE`, `THREAD_STRESS_RESULT`, and
+  in non-`?hold` mode `THREADED_TEST_TEARDOWN_QUIT` before `get_tree().quit()`.
+- Bundles: `threaded-webgpu-features\bundle-threaded-webgpu`,
+  `threaded-webgl-features\bundle-threaded-webgl`; screenshots in each project's
+  `screenshots\threaded-*-feature-gates.jpeg`.
+- Helpers: `.tmp\assemble-threaded-bundle.ps1` (sets
+  `GODOT_THREADS_ENABLED=true`, `godotPoolSize=4`, `emscriptenPoolSize=8`) and
+  `.tmp\serve-isolated.py <port> <dir>` (COOP/COEP/CORP headers). Both are
+  temporary workspace scripts.
+
+Validated in the OpenCode built-in browser tab (release templates, one tab at a
+time, `crossOriginIsolated === true`, `SharedArrayBuffer` available):
+
+| Gate | Threaded WebGPU release | Threaded WebGL 2 release |
+|---|---|---|
+| Feature gates (W4 scene) | PASS (compute+storage, MSAA, skinning, shader, textures, instancing) | PASS (applicable gates; compute skipped) |
+| `worker_threads` | PASS: 4 worker ids off caller, ~3.4–3.9× over serial; raw 2 threads ~1.9× | PASS: 4 worker ids off caller, ~3.5–5.9×; raw 2 threads ~1.6–1.9× |
+| `FEATURES_DONE` | `pass=7 fail=0 skip=1` | `pass=6 fail=0 skip=2` |
+| Console errors | 0 after cache fix (excluding expected clamp warning) | 0 after cache fix (excluding expected clamp warning) |
+| Startup/teardown stress | held render + 3 sequential auto-quit runs, no deadlock/device loss | held render + 3 sequential auto-quit runs, no deadlock/device loss |
+
+Thread model findings:
+
+- Rendering and the WebGPU `GPUDevice` are pinned to the browser main thread;
+  worker pthreads have their own JS realm and cannot call `wgpu*` functions.
+  `proxy_to_pthread=yes` and a separate render thread are unsupported on web.
+- `WorkerThreadPool` group tasks run on 4 worker ids off caller (ids 5–8
+  observed, caller id 1) with high priority; low-priority group tasks are capped
+  to one thread by `WorkerThreadPool::init`. `OS.get_processor_count()` reports
+  **2** on web (upstream clamp); pools are `godotPoolSize=4` and
+  `emscriptenPoolSize=8`. Do not spawn more raw `Thread`s than the remaining
+  Emscripten pool (RL-044: main-thread `wait_to_finish()` exhaustion deadlocks
+  the tab; 2 raw threads are safe).
+- Threaded exports require COOP/COEP headers; `python -m http.server` does not
+  send them, so use `.tmp\serve-isolated.py`.
+- Build commands for release threaded templates:
+  `tools\webgpu\build-web-template.ps1 -Renderer webgpu -Target release -Threaded`
+  and `-Renderer webgl`; output zips have no `.nothreads` suffix.
+  Cold WebGPU threaded release build was ~14m46s; WebGL threaded release ~5–6m.
+- Threaded FPS comparison against non-threaded templates is not done yet.
+
 ## Build switching and toolchain
 
 ### Scripts
@@ -230,6 +315,8 @@ All are outside the engine repo and were left on disk.
 | `W:\Work\Godot\webgl-smoke` | Earlier WebGL copy (superseded by `perf-webgl`) |
 | `W:\Work\Godot\webgpu-features` | W4 WebGPU feature-gate project, PCK, `bundle-webgpu/`, screenshots; `bundle-webgpu/` also has failure-path HTML copies |
 | `W:\Work\Godot\webgl-features` | W4 WebGL feature-gate project (compute omitted), PCK, `bundle-webgl/`, screenshots |
+| `W:\Work\Godot\threaded-webgpu-features` | W5 threaded WebGPU feature + `thread_stress.gd` project, PCK, `bundle-threaded-webgpu/`, screenshots |
+| `W:\Work\Godot\threaded-webgl-features` | W5 threaded WebGL feature + `thread_stress.gd` project (compute omitted), PCK, `bundle-threaded-webgl/`, screenshots |
 
 All smoke projects use the same `main.gd` scene: three animated spheres, a
 256-instance MultiMesh, ground plane, directional shadow, environment and a
@@ -259,11 +346,15 @@ PCK:
    - `"canvasResizePolicy":2`, `"focusCanvas":true`, `"gdextensionLibs":[]`,
      `"args":[]`, `"fileSizes":{}`,
      `"ensureCrossOriginIsolationHeaders":false`, `"experimentalVK":false`
-   - `$GODOT_URL` = `godot.js`, `$GODOT_THREADS_ENABLED` = `false`
+   - `$GODOT_URL` = `godot.js`, `$GODOT_THREADS_ENABLED` = `false` (set `true`
+     for threaded bundles; also include `"godotPoolSize": 4` and
+     `"emscriptenPoolSize": 8` if not relying on defaults).
    - title/splash/head include placeholders replaced with plain values.
    Working bundles already exist under `perf-webgpu\bundle`,
    `perf-webgpu\bundle-release`, `perf-webgl\bundle`, `perf-webgl\bundle-release`,
-   and `webgpu-smoke\bundle`.
+   `webgpu-smoke\bundle`, `webgpu-features\bundle-webgpu`,
+   `webgl-features\bundle-webgl`, `threaded-webgpu-features\bundle-threaded-webgpu`
+   and `threaded-webgl-features\bundle-threaded-webgl`.
 
 ### Running tests
 
@@ -272,12 +363,20 @@ PCK:
 
 1. Start a static server for the bundle, e.g.
    `python -m http.server 8185 --bind 127.0.0.1 --directory W:\Work\Godot\perf-webgpu\bundle`
-   (the server used earlier was stopped).
+   for non-threaded bundles, or
+   `python W:\Work\Godot\.tmp\serve-isolated.py 8189 <bundle-dir>` for threaded
+   bundles. Threaded exports require COOP/COEP headers and
+   `crossOriginIsolated === true`; verify it in the tab before blaming the
+   engine if a threaded page fails to boot. Servers used at handover were
+   stopped.
 2. Call `tools.browser.tabs.list` and close every existing tab. Only one tab is
    allowed at a time: extra/background tabs still render and invalidate
    performance numbers.
-3. Open the URL in one tab, wait, take a screenshot, inspect it visually, and
-   read console/errors via the browser tools.
+3. Open the URL in one tab, wait for the completion marker (`FEATURES_DONE` /
+   `SMOKE_PERF`), take a screenshot, inspect it visually, and read
+   console/errors via the browser tools. For W5 threaded projects use `?hold`
+   to keep rendering; without it the project prints
+   `THREADED_TEST_TEARDOWN_QUIT` and calls `quit()`.
 4. Close the tab before opening the other renderer or finishing.
 
 **Uncapped FPS (supplementary Edge/CDP harness):**
@@ -318,6 +417,10 @@ uncapped comparison table.
 ## Current repository history (newest first)
 
 ```text
+de18317d03 fix(rd): keep cached shader creation on the render thread for WebGPU
+1548a9f945 fix(web): clamp Multi-Threaded rendering instead of aborting on the first frame
+ffc1189309 fix(rd): keep device-touching work on the render thread for WebGPU
+29d9158972 docs: update handover with W4 validation and next steps
 de1fe8489b docs: record W4 WebGPU and WebGL feature validation
 e9fe8ba9e1 docs: add handover and browser testing protocol reference
 24c0b342e2 chore: ignore generated build artifacts directory
@@ -332,14 +435,17 @@ b9e680495f docs: add initial WebGPU vs WebGL benchmark findings
 Older commits on the branch are the Hogdot port series and 4.8 adaptation
 commits; their source hashes and adaptations are listed in
 `docs/webgpu-port.md`. That file is the change ledger for engine modifications.
-This handover update is a docs-only commit after `de1fe8489b`.
+This handover update (and the other W5 documentation updates) is a docs-only
+commit after `de18317d03`.
 
 ## Known gaps, pitfalls and unimported upstream fixes
 
-- **Threaded templates are not built or tested.** `build-web-template.ps1
-  -Threaded` only constructs `threads=yes`; it has not been validated. Do not
-  assume threading configuration matches Hogdot's CI. The 2Dogs worker threading
-  is separate from Godot 4.8 experimental web threading; keep the two concepts
+- **Threaded templates:** release templates for both renderers are built and
+  tested (see W5 above); **debug threaded templates are not built yet**.
+  Threaded exports require COOP/COEP; rendering stays on the main thread on web;
+  `proxy_to_pthread=yes` and `thread_model=2` (separate render thread) are
+  unsupported on web (the latter is clamped with a warning). The 2Dogs worker
+  threading is separate from Godot 4.8 web threading; keep the two concepts
   separate when integrating later.
 - **W4 feature validation is complete**, but note the **frame-deferred WebGPU
   readback caveat** above (poll `buffer_get_data` / `get_image` across frames;
@@ -348,6 +454,15 @@ This handover update is a docs-only commit after `de1fe8489b`.
   still untested. The feature projects are local test harnesses, not part of the
   engine repo; extend them for any additional feature gates (e.g. particles,
   decals, fog, HDR, export-baked shaders).
+- **Shader cache is enabled by default in 4.8 and persists in browser
+  IndexedDB** for `user://shader_cache`. Threaded WebGPU warm-cache loads hit a
+  4.8 parallel cache-load task that previously created shader modules from
+  workers; fixed in `de18317d03`. If you see worker `createShaderModule` errors
+  on startup, check this path and whether the template includes the fix.
+- **Old nothreads/native artifacts are from `9f86654ed4`** and do not include
+  the W5 fixes; rebuild them from `de18317d03` (or later) before final
+  packaging/benchmarking. W4 results were measured with the old release
+  templates and remain valid for that engine baseline.
 - **Adapter name is a placeholder:** the engine reports `WebGPU Device` on
   WebGPU. Hogdot's adapter-reporting commit (`a258085aa8`) has not been imported,
   so the adapter is only confirmed by the host OS (RTX 3060).
@@ -355,12 +470,15 @@ This handover update is a docs-only commit after `de1fe8489b`.
   back-buffer copy fix; a cherry-pick was attempted and aborted because of
   conflicts in `drivers/webgpu/rendering_device_driver_webgpu.cpp`—not applied),
   `a258085aa8` (adapter reporting/WGSL feature),
-  `7335386963` (Tint error containment), `db2b45b1d3` (render-thread device
-  work), `5cb03c4fb6` (`tint_convert.wasm`), `052f063100` (perf/ring buffer),
-  HDR and export-baking work. Check them against the current 4.8 branch before
-  importing; do not blindly cherry-pick.
-- **WebGL worktree is stale** at `9f86654ed4`; if engine code changes, rebuild
-  WebGL from the main fork (or update/recreate the worktree).
+  `7335386963` (Tint error containment), `5cb03c4fb6` (`tint_convert.wasm`),
+  `052f063100` (perf: flush written ranges, submit once per frame, defer
+  pipeline creation), HDR and export-baking work. (`db2b45b1d3` and
+  `1455d9c15e` are now imported as `ffc1189309` / `1548a9f945`.) Check remaining
+  commits against the current 4.8 branch before importing; do not blindly
+  cherry-pick.
+- **WebGL worktree is stale** at `9f86654ed4`; it was not used for W5 (WebGL
+  threaded release was built directly from the main fork). If engine code
+  changes, rebuild WebGL from the main fork (or update/recreate the worktree).
 - **Native binaries were built with `accesskit=no d3d12=no`.** Do not treat
   D3D12/AccessKit absence as a regression. Native release template has no
   project-path override support; it expects a PCK beside the executable with the
@@ -369,30 +487,36 @@ This handover update is a docs-only commit after `de1fe8489b`.
 - **No release packaging automation yet:** artifacts were copied manually into
   ignored `artifacts/` after building; build scripts currently cover web
   templates only.
-- **OpenCode browser tabs:** none left open at handover, and the previous
-  localhost static servers on 8185/8186 were stopped. Follow
+- **OpenCode browser tabs:** none left open at handover, and localhost static
+  servers (including W4/W5 isolated servers) were stopped. Follow
   `W:\Work\Godot\AGENTS.md`; never keep more than one tab open.
 - **Git push:** nothing pushed. Do not push or rewrite branches without the
   owner's instruction.
 
 ## Suggested next steps
 
-1. **W5 threaded templates:** investigate Hogdot's thread/canvas/device model
-   (`db2b45b1d3` render-thread device work is noted as unimported; check against
-   4.8 before importing), then build/test `threads=yes` WebGPU and WebGL
-   templates with `tools\webgpu\build-web-template.ps1 -Threaded`; verify
-   device/queue/canvas ownership, serve with COOP/COEP headers, and stress
-   startup/rendering/teardown for deadlocks and lost contexts. Keep worker-pool
-   sizing configurable for the later .NET MT integration. Record one-tab-at-a-time
-   screenshot/console results in the built-in browser tab.
-2. **W6 finish:** remaining threaded artifacts under
-   `artifacts\<renderer>\<target>\`, packaging/scripting for native builds if
-   useful, update `benchmarks.md`/`projectplan.md`/`webgpu-port.md`.
-3. **Optional follow-ups after W4:** decide whether to fix/import synchronous
-   readback support (or document polling requirement in user-facing docs),
-   import Hogdot's adapter-reporting commit (`a258085aa8`) and depth back-buffer
-   copy fix (`e672bb45ef`) with manual conflict resolution, and test Chrome /
-   Firefox where available.
+1. **W6 finish (threaded artifacts and packaging):**
+   - Build the threaded **debug** templates (`-Target debug -Threaded` for both
+     renderers) and test them the same way as the release threaded templates
+     (COOP/COEP server, `?hold` screenshot, repeated auto-quit runs).
+   - Rebuild the non-threaded debug/release templates and native editor/export
+     templates from `de18317d03` (or later) so all artifacts include the W5
+     fixes; update `artifacts\<renderer>\<target>\` and the artifact list in
+     `handover.md`.
+   - Optionally script native template packaging similarly to the web scripts.
+   - Re-run smoke/feature checks after rebuilds (one OpenCode tab at a time).
+2. **Threaded vs non-threaded performance:** extend the uncapped Edge/CDP
+   harness with COOP/COEP for threaded bundles and measure matching release
+   builds; keep the light smoke numbers as a baseline only and record browser,
+   flags, template type and run count in `benchmarks.md`. Worker-pool sizing is
+   `godotPoolSize`/`emscriptenPoolSize` in the web export config; keep it
+   configurable for later .NET MT integration.
+3. **Optional follow-ups:** decide whether to fix/import synchronous WebGPU
+   readback support (or document the polling requirement in user-facing docs);
+   import Hogdot's adapter-reporting commit (`a258085aa8`), depth back-buffer
+   copy fix (`e672bb45ef`) and optionally the perf/ring-buffer commit
+   (`052f063100`) with manual conflict resolution and revalidation; test Chrome
+   and Firefox where available.
 4. **Deferred 2Dogs/.NET integration:** start with the Phase 1 report from the
    original specification. Read `W:\Work\Godot\2dogMT\AGENTS.md` and its
    `handover.md` first. Preserve the existing runtime packs, browser hosting,

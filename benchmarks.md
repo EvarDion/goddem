@@ -105,6 +105,38 @@ Per-trial average frame times:
    float32-filterable warning disappeared after
    `a693b93c26` (feature queried by name).
 
+## Threaded template observations (W5)
+
+The W5 threaded release templates (`threads=yes`, WebGPU/Mobile and WebGL
+2/Compatibility) were checked with a fixed integer workload in
+`threaded-webgpu-features` / `threaded-webgl-features` (`thread_stress.gd`,
+32 tasks × 900,000 iterations) in the OpenCode built-in browser tab, not as a
+renderer FPS benchmark:
+
+| Template | WorkerThreadPool (4 worker ids) | Raw 2 threads |
+|---|---:|---:|
+| WebGPU threaded release | 3.42–3.86× over serial | ~1.89–1.95× |
+| WebGL 2 threaded release | 3.52–5.87× over serial | ~1.64× observed |
+
+- `OS.get_processor_count()` reports **2** on web (upstream clamp), independent
+  of the pool sizing (`godotPoolSize=4`, `emscriptenPoolSize=8`).
+- Group tasks must be high priority to use the full pool; low-priority group
+  tasks are capped to one thread by `WorkerThreadPool::init`, so a low-priority
+  benchmark would measure ~1× and mislead.
+- Spawning too many raw `Thread`s deadlocks the tab when the Emscripten worker
+  pool is exhausted and the main thread joins; two raw threads are safe in the
+  default 8-worker pool.
+- Rendering is pinned to the browser main thread; `thread_model=2` is clamped to
+  Single-Safe on web with a warning. `proxy_to_pthread` and separate-thread
+  rendering are unsupported on web.
+- COOP/COEP headers are required to serve threaded exports
+  (`crossOriginIsolated === true`, `SharedArrayBuffer` available).
+- No uncapped FPS comparison of threaded vs non-threaded templates has been
+  measured yet. The light smoke scene remains CPU/submission-bound and is not a
+  representative threaded throughput result. Timings above come from the same
+  page and are indicative only; browser/OS scheduling and warm shader caches
+  affect them.
+
 ## Measurement limitations
 
 - The desktop is a 24 Hz display; uncapped numbers are requestAnimationFrame

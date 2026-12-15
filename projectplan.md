@@ -188,10 +188,31 @@ errors and match visually (spheres, MultiMesh, shadows, UI).
 
 ### W5 - Threaded WebGPU template
 
-- [ ] Establish which browser/thread combinations Hogdot supports.
-- [ ] Build the threaded WebGPU template and test canvas/device thread ownership.
-- [ ] Stress startup, rendering and teardown for deadlocks and lost contexts.
-- [ ] Measure and document worker/rendering-thread behavior.
+- [x] Establish which browser/thread combinations Hogdot supports.
+  - Chromium-based browsers (Edge 159 and OpenCode built-in tab) with COOP/COEP
+    (`crossOriginIsolated=true`, `SharedArrayBuffer`).
+  - WorkerThreadPool and GDScript `Thread`s run in Emscripten workers; the
+    WebGPU `GPUDevice` and all rendering stay on the browser main thread.
+  - `proxy_to_pthread=yes` and a separate render thread are unsupported on web;
+    `thread_model=2` is clamped to Single-Safe with a warning.
+- [x] Build the threaded WebGPU template and test canvas/device thread ownership.
+- [x] Build and test the threaded WebGL 2 template as well.
+- [x] Stress startup, rendering and teardown for deadlocks and lost contexts.
+  - Held rendering run + screenshot and 3 sequential auto-quit runs per renderer
+    in the OpenCode tab; zero uncaught console errors/device loss after fixes.
+- [x] Measure and document worker/rendering-thread behavior.
+  - WorkerThreadPool group task ran off-caller on 4 worker ids: ~3.4–3.9× over
+    serial on WebGPU, ~3.5–5.9× on WebGL; two raw Threads ~1.6–1.9×.
+  - `OS.get_processor_count()` reports 2 on web; pools
+    `godotPoolSize=4`, `emscriptenPoolSize=8`; low-priority group tasks cap to
+    one thread; spawning too many raw threads can deadlock main-thread join.
+  - Engine fixes imported/added: `ffc1189309`, `1548a9f945`, and the 4.8
+    parallel shader-cache-load fix `de18317d03`.
+
+Threaded test projects: `W:\Work\Godot\threaded-webgpu-features` and
+`W:\Work\Godot\threaded-webgl-features`. Threaded bundles require COOP/COEP
+headers (`.tmp\serve-isolated.py`); screenshots are in each project's
+`screenshots/`. Detailed notes are in `docs/webgpu-port.md` and `handover.md`.
 
 ### W6 - Build artifacts and documentation
 
@@ -199,15 +220,24 @@ errors and match visually (spheres, MultiMesh, shadows, UI).
 - [x] Windows editor and native export templates continue to build.
 - [x] Non-threaded debug/release WebGPU and WebGL templates build and run.
 - [ ] WebGPU/WebGL threaded export templates packaged separately.
+  - Release threaded WebGPU and WebGL templates are built, packaged beside the
+    non-threaded zips (`godot.web.template_release.wasm32.zip`) and browser-tested.
+  - Threaded debug templates have not been built yet.
 - [x] Build dependencies, renderer switch, options and current limitations documented.
 - [x] Record all changes made to Godot engine internals.
 
 Artifacts currently under `artifacts/<renderer>/<target>/`:
 
-- `webgpu/debug` and `webgpu/release` non-threaded templates (built and browser-tested).
-- `webgl/debug` and `webgl/release` non-threaded templates (built and browser-tested).
-- `native/windows`: editor, debug export template and release export template (built;
-  debug and release templates both ran the smoke project on Vulkan).
+- `webgpu/debug` and `webgpu/release` non-threaded templates (built at
+  `9f86654ed4` and browser-tested).
+- `webgl/debug` and `webgl/release` non-threaded templates (built at
+  `9f86654ed4` and browser-tested).
+- `webgpu/release/godot.web.template_release.wasm32.zip` and
+  `webgl/release/godot.web.template_release.wasm32.zip`: threaded release
+  templates built from engine source at `de18317d03` and browser-tested.
+- `native/windows`: editor, debug export template and release export template
+  (built at the pre-W5 engine source; debug and release templates both ran the
+  smoke project on Vulkan).
 
 ## Deferred work (after WebGPU)
 
@@ -260,3 +290,11 @@ steps for the next agent. Read it together with this plan before resuming.
   release passed all applicable gates. Missing-WebGPU and no-adapter failure
   paths show errors and never fall back to WebGL. Frame-deferred readback caveat
   recorded in `docs/webgpu-port.md`.
+- 2026-12-15: W5 threaded release templates complete for WebGPU and WebGL 2.
+  Imported Hogdot thread-affinity fixes (`ffc1189309`, `1548a9f945`) and fixed
+  4.8's parallel shader-cache load touching WebGPU from worker threads
+  (`de18317d03`). Both templates require COOP/COEP, keep rendering on the main
+  thread, clamp `thread_model=2` to Single-Safe, and pass all applicable feature
+  gates plus live worker-thread evidence (`FEATURES_DONE pass=7 ...` WebGPU /
+  `pass=6 ...` WebGL) across held rendering and repeated auto-quit runs.
+  Threaded debug templates and threaded FPS benchmarks remain for W6.
