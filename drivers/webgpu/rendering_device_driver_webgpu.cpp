@@ -1073,6 +1073,18 @@ RDD::BufferID RenderingDeviceDriverWebGPU::buffer_create(uint64_t p_size, BitFie
 	return BufferID(buf);
 }
 
+// Drops a buffer's creation shadow: GPU-side writes after creation make it stale.
+// Frees the shadow so buffer_map()/flush paths (which null-check) stay consistent.
+static void _invalidate_buffer_shadow(WGBuffer *p_buf) {
+	if (p_buf != nullptr && p_buf->shadow_current) {
+		p_buf->shadow_current = false;
+		if (p_buf->shadow_map != nullptr) {
+			memfree(p_buf->shadow_map);
+			p_buf->shadow_map = nullptr;
+		}
+	}
+}
+
 RDD::BufferID RenderingDeviceDriverWebGPU::buffer_create_with_data(uint64_t p_size, BitField<BufferUsageBits> p_usage, MemoryAllocationType p_allocation_type, const uint8_t *p_data, uint64_t p_data_size) {
 	WGBuffer *buf = new WGBuffer();
 
@@ -1104,6 +1116,19 @@ RDD::BufferID RenderingDeviceDriverWebGPU::buffer_create_with_data(uint64_t p_si
 		}
 	}
 	wgpuBufferUnmap(buf->handle);
+
+	// Keep a CPU shadow of the creation data so buffer_get_data_direct() can
+	// answer synchronously while the shadow is current (Plan A Phase 2.1:
+	// Mesh.SurfaceGetArrays at load time needs this — the async readback
+	// otherwise returns empty until a later frame). Invalidated by every
+	// GPU-side write path (direct writes, copies into this buffer, compute
+	// binds); see _invalidate_buffer_shadow call sites.
+	buf->shadow_map = (uint8_t *)memalloc(aligned_size);
+	if (buf->shadow_map != nullptr) {
+		memset(buf->shadow_map, 0, aligned_size);
+		memcpy(buf->shadow_map, p_data, p_data_size);
+		buf->shadow_current = true;
+	}
 
 	return BufferID(buf);
 }
@@ -1334,6 +1359,7 @@ void RenderingDeviceDriverWebGPU::buffer_flush(BufferID p_buffer) {
 void RenderingDeviceDriverWebGPU::buffer_write_direct(BufferID p_buffer, uint64_t p_offset, uint64_t p_size, const void *p_data) {
 	WGBuffer *buf = (WGBuffer *)(p_buffer.id);
 	ERR_FAIL_NULL(buf);
+	_invalidate_buffer_shadow(buf);
 	uint64_t aligned_size = (p_size + 3) & ~3ULL;
 	wgpuQueueWriteBuffer(queue, buf->handle, p_offset, p_data, aligned_size);
 }
@@ -1595,6 +1621,15 @@ void RenderingDeviceDriverWebGPU::_readback_map_cb(WGPUMapAsyncStatus p_status, 
 bool RenderingDeviceDriverWebGPU::buffer_get_data_direct(BufferID p_buffer, uint64_t p_offset, uint64_t p_size, Vector<uint8_t> &r_data) {
 	WGBuffer *buf = (WGBuffer *)(p_buffer.id);
 	ERR_FAIL_NULL_V(buf, false);
+
+	// Synchronous path: creation shadow still current (no GPU-side write since
+	// creation). This is exact for static buffers (mesh vertex/skin data) and
+	// is what Mesh.SurfaceGetArrays() needs at load time.
+	if (buf->shadow_map != nullptr && buf->shadow_current && p_offset + p_size <= buf->size) {
+		r_data.resize(p_size);
+		memcpy(r_data.ptrw(), buf->shadow_map + p_offset, p_size);
+		return true;
+	}
 
 	uint64_t key = (uint64_t)(uintptr_t)buf;
 	ReadbackEntry *entry = nullptr;
@@ -2955,6 +2990,7 @@ Error RenderingDeviceDriverWebGPU::command_queue_execute_and_present(CommandQueu
 		}
 
 		wgpuQueueSubmit(queue, wgpu_cmd_buffers.size(), wgpu_cmd_buffers.ptr());
+		perf.queue_submits++;
 		// Diagnostic: log submit count for the first few frames.
 #ifdef WEBGPU_VERBOSE
 		static int _submit_log = 0;
@@ -5278,6 +5314,7 @@ RDD::UniformSetID RenderingDeviceDriverWebGPU::uniform_set_create(VectorView<Bou
 					entry.buffer = buf->handle;
 					entry.size = buf->size;
 				}
+				us->bound_buffers[entry.binding] = buf;
 				entries.push_back(entry);
 			} break;
 
@@ -5298,6 +5335,7 @@ RDD::UniformSetID RenderingDeviceDriverWebGPU::uniform_set_create(VectorView<Bou
 				} else {
 					entry.size = buf->size;
 				}
+				us->bound_buffers[entry.binding] = buf;
 				entries.push_back(entry);
 			} break;
 
@@ -5311,6 +5349,7 @@ RDD::UniformSetID RenderingDeviceDriverWebGPU::uniform_set_create(VectorView<Bou
 				entry.buffer = buf->handle;
 				entry.offset = 0;
 				entry.size = buf->size;
+				us->bound_buffers[entry.binding] = buf;
 				entries.push_back(entry);
 			} break;
 
@@ -5322,6 +5361,7 @@ RDD::UniformSetID RenderingDeviceDriverWebGPU::uniform_set_create(VectorView<Bou
 				entry.buffer = buf->handle;
 				entry.offset = 0;
 				entry.size = buf->size;
+				us->bound_buffers[entry.binding] = buf;
 				entries.push_back(entry);
 			} break;
 
@@ -5800,6 +5840,7 @@ void RenderingDeviceDriverWebGPU::command_copy_buffer(CommandBufferID p_cmd_buff
 	}
 
 	cmd->end_active_encoder();
+	_invalidate_buffer_shadow(dst);
 
 	for (uint32_t i = 0; i < p_regions.size(); i++) {
 		const BufferCopyRegion &region = p_regions[i];
@@ -6570,6 +6611,7 @@ void RenderingDeviceDriverWebGPU::_flush_push_constants(WGCommandBuffer *p_cmd_b
 			WGPUCommandBuffer finished = wgpuCommandEncoderFinish(p_cmd_buf->encoder, nullptr);
 			if (finished) {
 				wgpuQueueSubmit(queue, 1, &finished);
+				perf.queue_submits++;
 				wgpuCommandBufferRelease(finished);
 			}
 			wgpuCommandEncoderRelease(p_cmd_buf->encoder);
@@ -6610,7 +6652,9 @@ void RenderingDeviceDriverWebGPU::_flush_push_constants(WGCommandBuffer *p_cmd_b
 			// Invalidate redundancy caches.
 			for (uint32_t i = 0; i < WGCommandBuffer::MAX_BIND_GROUPS; i++) {
 				p_cmd_buf->bound_bind_groups[i] = nullptr;
+				p_cmd_buf->bound_compute_bind_groups[i] = nullptr;
 			}
+			p_cmd_buf->bound_compute_pipeline = nullptr;
 		} else if (was_render) {
 			// 6b. Restart render pass with LoadOp::Load to preserve framebuffer content.
 			WGRenderPass *rp = p_cmd_buf->render_state.render_pass;
@@ -6900,6 +6944,10 @@ void RenderingDeviceDriverWebGPU::command_begin_render_pass(CommandBufferID p_cm
 	// intra-pass sync scope conflict. Split the encoder BEFORE the pass so
 	// previous rendering work is preserved even if this pass's command
 	// buffer gets invalidated by the conflict.
+	// Plan A Phase 1.3 pricing experiment (2026-12-16): disabling this block
+	// dropped Sub/f 9->6 with zero FPS change (17.38 vs 17.75 median) and no
+	// validation errors on the avatar bench; submits are cheap on this scene,
+	// so the isolation safety is kept. Revisit only for SubViewport-heavy scenes.
 	{
 		bool has_dual_usage = false;
 		for (uint32_t i = 0; i < cmd->render_state.current_pass_attachment_count; i++) {
@@ -6932,6 +6980,7 @@ void RenderingDeviceDriverWebGPU::command_begin_render_pass(CommandBufferID p_cm
 			WGPUCommandBuffer finished = wgpuCommandEncoderFinish(cmd->encoder, nullptr);
 			if (finished) {
 				wgpuQueueSubmit(queue, 1, &finished);
+				perf.queue_submits++;
 				wgpuCommandBufferRelease(finished);
 			}
 			wgpuCommandEncoderRelease(cmd->encoder);
@@ -8483,17 +8532,26 @@ void RenderingDeviceDriverWebGPU::command_bind_compute_pipeline(CommandBufferID 
 		WGPUComputePassDescriptor pass_desc = {};
 		cmd->compute_encoder = wgpuCommandEncoderBeginComputePass(cmd->encoder, &pass_desc);
 		cmd->active_encoder = WGCommandBuffer::COMPUTE;
-	}
-
-	wgpuComputePassEncoderSetPipeline(cmd->compute_encoder, pw->compute_handle);
-	cmd->render_state.current_pipeline = pw;
-
-	// Pre-bind empty bind groups at pipeline layout gap slots.
-	if (pw->shader) {
-		for (uint32_t gap_idx : pw->shader->gap_bind_group_indices) {
-			wgpuComputePassEncoderSetBindGroup(cmd->compute_encoder, gap_idx, empty_bind_group, 0, nullptr);
+		// Fresh pass: cached pipeline/bind groups from a previous pass are void.
+		cmd->bound_compute_pipeline = nullptr;
+		for (uint32_t cache_idx = 0; cache_idx < WGCommandBuffer::MAX_BIND_GROUPS; cache_idx++) {
+			cmd->bound_compute_bind_groups[cache_idx] = nullptr;
 		}
 	}
+
+	if (cmd->bound_compute_pipeline != pw) {
+		wgpuComputePassEncoderSetPipeline(cmd->compute_encoder, pw->compute_handle);
+		perf.compute_set_pipeline_calls++;
+		cmd->bound_compute_pipeline = pw;
+
+		// Pre-bind empty bind groups at pipeline layout gap slots.
+		if (pw->shader) {
+			for (uint32_t gap_idx : pw->shader->gap_bind_group_indices) {
+				wgpuComputePassEncoderSetBindGroup(cmd->compute_encoder, gap_idx, empty_bind_group, 0, nullptr);
+			}
+		}
+	}
+	cmd->render_state.current_pipeline = pw;
 }
 
 void RenderingDeviceDriverWebGPU::command_bind_compute_uniform_sets(CommandBufferID p_cmd_buffer, VectorView<UniformSetID> p_uniform_sets, ShaderID p_shader, uint32_t p_first_set_index, uint32_t p_set_count, uint32_t p_dynamic_offsets) {
@@ -8502,6 +8560,19 @@ void RenderingDeviceDriverWebGPU::command_bind_compute_uniform_sets(CommandBuffe
 	ERR_FAIL_COND(!cmd->compute_encoder);
 
 	WGShader *pipeline_shader = cmd->render_state.current_pipeline ? cmd->render_state.current_pipeline->shader : nullptr;
+
+	// Conservative shadow invalidation: any buffer bound for compute may be
+	// written by the dispatch, so its creation shadow stops being authoritative.
+	// (Readonly source buffers such as mesh skin data lose sync-readback after
+	// their first compute bind — SurfaceGetArrays at load time runs before that.)
+	for (uint32_t invalidate_idx = 0; invalidate_idx < p_set_count; invalidate_idx++) {
+		WGUniformSet *inv_us = (WGUniformSet *)(p_uniform_sets[invalidate_idx].id);
+		if (inv_us != nullptr) {
+			for (const KeyValue<uint32_t, WGBuffer *> &kv : inv_us->bound_buffers) {
+				_invalidate_buffer_shadow(kv.value);
+			}
+		}
+	}
 
 	// Task 7.5: mirror the render path's dynamic offset unpacking.
 	static constexpr uint32_t MAX_DYNAMIC_BUFFERS = 8;
@@ -8541,13 +8612,27 @@ void RenderingDeviceDriverWebGPU::command_bind_compute_uniform_sets(CommandBuffe
 				}
 				cmd->current_pc_bind_group = bg_to_bind;
 				wgpuComputePassEncoderSetBindGroup(cmd->compute_encoder, set_idx, bg_to_bind, num_dyn, set_dyn_offsets);
+				perf.compute_set_bind_group_calls++;
 			} else if (pipeline_shader && pipeline_shader->push_constant_size > 0 &&
 					set_idx == pipeline_shader->push_constant_bind_group) {
 				cmd->current_pc_bind_group = nullptr;
 				cmd->pc_group_material_dyn_count = 0;
 				wgpuComputePassEncoderSetBindGroup(cmd->compute_encoder, set_idx, bg_to_bind, num_dyn, num_dyn ? set_dyn_offsets : nullptr);
+			} else if (num_dyn == 0 && set_idx < WGCommandBuffer::MAX_BIND_GROUPS &&
+					cmd->bound_compute_bind_groups[set_idx] == bg_to_bind) {
+				// Redundancy cache hit: identical bind group already bound in this
+				// compute pass (the common case for the skeleton atlas set across
+				// per-surface skinning dispatches). last_bound_state already
+				// holds this group from when it was first bound.
+				continue;
 			} else {
 				wgpuComputePassEncoderSetBindGroup(cmd->compute_encoder, set_idx, bg_to_bind, num_dyn, num_dyn ? set_dyn_offsets : nullptr);
+				perf.compute_set_bind_group_calls++;
+				if (num_dyn == 0 && set_idx < WGCommandBuffer::MAX_BIND_GROUPS) {
+					cmd->bound_compute_bind_groups[set_idx] = bg_to_bind;
+				} else if (set_idx < WGCommandBuffer::MAX_BIND_GROUPS) {
+					cmd->bound_compute_bind_groups[set_idx] = nullptr;
+				}
 			}
 			// Save full state for mid-pass restart on ring overflow.
 			if (set_idx < WGCommandBuffer::MAX_BIND_GROUPS) {
@@ -8566,6 +8651,7 @@ void RenderingDeviceDriverWebGPU::command_compute_dispatch(CommandBufferID p_cmd
 	WGCommandBuffer *cmd = (WGCommandBuffer *)(p_cmd_buffer.id);
 	ERR_FAIL_NULL(cmd);
 	ERR_FAIL_COND(!cmd->compute_encoder);
+	perf.compute_dispatches++;
 
 	if (cmd->render_state.current_pipeline) {
 		_flush_push_constants(cmd, cmd->render_state.current_pipeline->shader);
@@ -8915,11 +9001,17 @@ void RenderingDeviceDriverWebGPU::begin_segment(uint32_t p_frame_index, uint32_t
 				' RP/f=' + $4 +
 				' SetVB/f=' + $5 +
 				' FI/f=' + $6 +
-				' RingOF/f=' + $7);
+				' RingOF/f=' + $7 +
+				' Disp/f=' + $8 +
+				' Sub/f=' + $9 +
+				' CPipe/f=' + $10 +
+				' CBG/f=' + $11);
 		}, fps, perf.draw_calls / f, perf.set_bind_group_calls / f,
 				perf.push_constant_writes / f, perf.render_passes / f,
 				perf.set_vertex_buffer_calls / f, perf.first_instance_draws / f,
-				perf.ring_overflows / f);
+				perf.ring_overflows / f, perf.compute_dispatches / f,
+				perf.queue_submits / f, perf.compute_set_pipeline_calls / f,
+				perf.compute_set_bind_group_calls / f);
 		perf.reset();
 		perf.frames_since_log = 0;
 		perf.last_log_time = now;

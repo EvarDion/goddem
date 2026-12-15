@@ -389,6 +389,14 @@ void Skeleton3D::_notification(int p_what) {
 
 			// Update skins.
 			RenderingServer *rs = RenderingServer::get_singleton();
+			// Adjacent bindings sharing (skeleton RID, Skin) write byte-identical bone
+			// transforms — every mesh instance of one rig registers its own binding
+			// against the same skeleton, so a rig with N meshes otherwise writes its
+			// skeleton N times per frame (Plan A Phase 1.4). Bindings of one rig are
+			// registered consecutively, so a one-entry cache removes most duplicates;
+			// a binding whose skin or skeleton differs always writes.
+			RID last_written_skeleton;
+			const Skin *last_written_skin = nullptr;
 			for (SkinReference *E : skin_bindings) {
 				const Skin *skin = E->skin.operator->();
 				RID skeleton = E->skeleton;
@@ -437,6 +445,10 @@ void Skeleton3D::_notification(int p_what) {
 					E->skeleton_version = version;
 				}
 
+				if (skeleton == last_written_skeleton && skin == last_written_skin) {
+					continue;
+				}
+
 				for (uint32_t i = 0; i < bind_count; i++) {
 					uint32_t bone_index = E->skin_bone_indices_ptrs[i];
 					ERR_CONTINUE(bone_index >= (uint32_t)len);
@@ -446,6 +458,8 @@ void Skeleton3D::_notification(int p_what) {
 					}
 					rs->skeleton_bone_set_transform(skeleton, i, bonesptr[bone_index].global_pose * bind_pose_transform);
 				}
+				last_written_skeleton = skeleton;
+				last_written_skin = skin;
 			}
 
 			if (!modifiers.is_empty()) {

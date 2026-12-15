@@ -47,6 +47,12 @@ struct WGBuffer {
 	uint64_t size = 0;
 	WGPUBufferUsage usage = 0;
 	uint8_t *shadow_map = nullptr; // For CPU-side mapping emulation.
+	// True while shadow_map holds an exact copy of the GPU buffer contents
+	// (set at creation-with-data; cleared by any GPU-side write path).
+	// buffer_get_data_direct() serves synchronously from the shadow only
+	// while current — this unblocks Mesh.SurfaceGetArrays() at load time
+	// (Plan A Phase 2.1 merge blocker).
+	bool shadow_current = false;
 	bool map_dirty = false;
 	bool is_readback = false;      // True for staging buffers that need GPU→CPU readback.
 	bool map_complete = false;     // Set by async map callback.
@@ -297,6 +303,10 @@ struct WGUniformSet {
 	// to create compatible views when the target BGL has a different dimension.
 	HashMap<uint32_t, WGTexture *> bound_textures;
 
+	// Maps binding index -> WGBuffer* for buffer entries, used to invalidate
+	// creation shadows when a buffer is bound for compute (Plan A Phase 2.1).
+	HashMap<uint32_t, WGBuffer *> bound_buffers;
+
 	// Dynamic buffers in binding order (Task 7.5). Populated by uniform_set_create
 	// whenever a UNIFORM_TYPE_*_BUFFER_DYNAMIC binding resolves to a WGBuffer with
 	// is_dynamic()==true. command_bind_*_uniform_sets walks this list in order to
@@ -414,6 +424,14 @@ struct WGCommandBuffer {
 	WGPUBindGroup bound_bind_groups[MAX_BIND_GROUPS] = {};
 	WGShader *bound_shader = nullptr; // Shader whose BGL the bound groups were created for.
 
+	// Compute-pass redundancy cache (Plan A Phase 1.2). Separate from the render
+	// cache above: the skinning compute pass rebinds the same pipeline and
+	// skeleton-atlas bind group for every surface dispatch (8,250/frame at
+	// 1,000 avatars), and WebGPU has no implicit state dedupe. The push-constant
+	// group is never cached here (its dynamic offset changes per dispatch).
+	WGPUBindGroup bound_compute_bind_groups[MAX_BIND_GROUPS] = {};
+	WGPipelineWrapper *bound_compute_pipeline = nullptr;
+
 	// Full bind group state for mid-pass restart (push constant ring overflow).
 	// Stores the resolved bind group + dynamic offsets for each slot so we can
 	// rebind everything after ending/restarting the render pass.
@@ -428,7 +446,9 @@ struct WGCommandBuffer {
 	void invalidate_bind_groups() {
 		for (uint32_t i = 0; i < MAX_BIND_GROUPS; i++) {
 			bound_bind_groups[i] = nullptr;
+			bound_compute_bind_groups[i] = nullptr;
 		}
+		bound_compute_pipeline = nullptr;
 		bound_shader = nullptr;
 		current_pc_bind_group = nullptr;
 		last_flushed_pc_offset = 0;

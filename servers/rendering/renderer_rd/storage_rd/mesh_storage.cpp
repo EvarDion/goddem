@@ -30,6 +30,7 @@
 
 #include "mesh_storage.h"
 
+#include "main/runtime_profiler.h"
 #include "servers/rendering/renderer_viewport.h"
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/rendering_server_types.h"
@@ -547,6 +548,16 @@ void MeshStorage::mesh_add_surface(RID p_mesh, const RenderingServerTypes::Surfa
 	s->aabb = new_surface.aabb;
 	s->bone_aabbs = new_surface.bone_aabbs; //only really useful for returning them.
 	s->mesh_to_skeleton_xform = p_surface.mesh_to_skeleton_xform;
+	{
+		// Precompute skeleton-space bone AABBs + cached inverse (see header).
+		// The (-1,-1,-1) "unused bone" sentinel must be preserved verbatim.
+		s->bone_aabbs_skeleton_space.resize(s->bone_aabbs.size());
+		for (int i = 0; i < s->bone_aabbs.size(); i++) {
+			const AABB &baabb = s->bone_aabbs[i];
+			s->bone_aabbs_skeleton_space.write[i] = (baabb.size == Vector3(-1, -1, -1)) ? baabb : s->mesh_to_skeleton_xform.xform(baabb);
+		}
+		s->skeleton_to_mesh_xform = s->mesh_to_skeleton_xform.affine_inverse();
+	}
 
 	s->uv_scale = new_surface.uv_scale;
 
@@ -864,7 +875,11 @@ AABB MeshStorage::mesh_get_aabb(RID p_mesh, RID p_skeleton) {
 		const Mesh::Surface &surface = *mesh->surfaces[i];
 		if ((surface.format & RSE::ARRAY_FORMAT_BONES) && surface.bone_aabbs.size()) {
 			int bs = surface.bone_aabbs.size();
-			const AABB *skbones = surface.bone_aabbs.ptr();
+			// Prefer the skeleton-space AABBs precomputed at surface creation;
+			// fall back to transforming on the fly for surfaces created before
+			// this cache existed (size mismatch).
+			const bool use_precomputed_bone_aabbs = surface.bone_aabbs_skeleton_space.size() == bs;
+			const AABB *skbones = use_precomputed_bone_aabbs ? surface.bone_aabbs_skeleton_space.ptr() : surface.bone_aabbs.ptr();
 
 			int sbs = skeleton->size;
 			ERR_CONTINUE(bs > sbs);
@@ -891,7 +906,7 @@ AABB MeshStorage::mesh_get_aabb(RID p_mesh, RID p_skeleton) {
 					mtx.origin.y = dataptr[7];
 
 					// Transform bounds to skeleton's space before applying animation data.
-					AABB baabb = surface.mesh_to_skeleton_xform.xform(skbones[j]);
+					AABB baabb = use_precomputed_bone_aabbs ? skbones[j] : surface.mesh_to_skeleton_xform.xform(skbones[j]);
 					baabb = mtx.xform(baabb);
 
 					if (!found_bone_aabb) {
@@ -925,7 +940,7 @@ AABB MeshStorage::mesh_get_aabb(RID p_mesh, RID p_skeleton) {
 					mtx.origin.z = dataptr[11];
 
 					// Transform bounds to skeleton's space before applying animation data.
-					AABB baabb = surface.mesh_to_skeleton_xform.xform(skbones[j]);
+					AABB baabb = use_precomputed_bone_aabbs ? skbones[j] : surface.mesh_to_skeleton_xform.xform(skbones[j]);
 					baabb = mtx.xform(baabb);
 
 					if (!found_bone_aabb) {
@@ -939,7 +954,7 @@ AABB MeshStorage::mesh_get_aabb(RID p_mesh, RID p_skeleton) {
 
 			if (found_bone_aabb) {
 				// Transform skeleton bounds back to mesh's space if any animated AABB applied.
-				laabb = surface.mesh_to_skeleton_xform.affine_inverse().xform(laabb);
+				laabb = (use_precomputed_bone_aabbs ? surface.skeleton_to_mesh_xform : surface.mesh_to_skeleton_xform.affine_inverse()).xform(laabb);
 			}
 
 			if (laabb.size == Vector3()) {
@@ -1283,6 +1298,8 @@ void MeshStorage::mesh_instance_set_canvas_item_transform(RID p_mesh_instance, c
 }
 
 void MeshStorage::update_mesh_instances() {
+	RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_SKINNING);
+	uint32_t skinning_dispatches = 0;
 	while (dirty_mesh_instance_weights.first()) {
 		MeshInstance *mi = dirty_mesh_instance_weights.first()->self();
 
@@ -1389,6 +1406,7 @@ void MeshStorage::update_mesh_instances() {
 
 			//dispatch without barrier, so all is done at the same time
 			RD::get_singleton()->compute_list_dispatch_threads(compute_list, push_constant.vertex_count, 1, 1);
+			skinning_dispatches++;
 		}
 
 		mi->dirty = false;
@@ -1399,6 +1417,11 @@ void MeshStorage::update_mesh_instances() {
 	}
 
 	RD::get_singleton()->compute_list_end();
+
+	RuntimeProfiler *runtime_profiler = RuntimeProfiler::get_singleton();
+	if (runtime_profiler != nullptr) {
+		runtime_profiler->record_frame_counter(RuntimeProfiler::COUNTER_SKINNING_DISPATCHES, skinning_dispatches);
+	}
 }
 
 RD::VertexFormatID MeshStorage::_mesh_surface_generate_vertex_format(uint64_t p_surface_format, uint64_t p_input_mask, bool p_instanced_surface, bool p_input_motion_vectors, bool p_point_size_emulated, uint32_t &r_position_stride) {
@@ -2656,6 +2679,7 @@ void MeshStorage::skeleton_set_base_transform_2d(RID p_skeleton, const Transform
 }
 
 void MeshStorage::_update_dirty_skeletons() {
+	RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_SKELETON_UPLOAD);
 	if (!skeleton_dirty_list) {
 		return;
 	}

@@ -64,6 +64,10 @@ class RenderingDeviceDriverWebGPU : public RenderingDeviceDriver {
 		uint32_t gap_bind_group_calls = 0;
 		uint32_t first_instance_draws = 0;
 		uint32_t ring_overflows = 0;
+		uint32_t compute_dispatches = 0;
+		uint32_t queue_submits = 0;
+		uint32_t compute_set_pipeline_calls = 0;
+		uint32_t compute_set_bind_group_calls = 0;
 		double last_log_time = 0;
 		uint32_t frames_since_log = 0;
 		void reset() {
@@ -78,6 +82,10 @@ class RenderingDeviceDriverWebGPU : public RenderingDeviceDriver {
 			gap_bind_group_calls = 0;
 			first_instance_draws = 0;
 			ring_overflows = 0;
+			compute_dispatches = 0;
+			queue_submits = 0;
+			compute_set_pipeline_calls = 0;
+			compute_set_bind_group_calls = 0;
 		}
 	} perf;
 
@@ -110,7 +118,7 @@ class RenderingDeviceDriverWebGPU : public RenderingDeviceDriver {
 	// --- Push Constant Emulation ---
 	// Ring buffer for push constant data. Each slot is 256-byte aligned.
 	WGPUBuffer push_constant_ring_buffer = nullptr;
-	static constexpr uint32_t PUSH_CONSTANT_RING_SIZE = 512 * 1024; // 512KB = 2048 draw calls at 256B/slot
+	static constexpr uint32_t PUSH_CONSTANT_RING_SIZE = 512 * 1024; // 512KB = 2048 draw calls at 256B/slot. Plan A Phase 1.1 experiment: 4MB eliminated all ring overflows (RingOF 4->0, Sub/f 9->5) with zero FPS change (17.67/17.80 vs 17.75 median), so the smaller ring is kept.
 	static constexpr uint32_t PUSH_CONSTANT_SLOT_ALIGNMENT = 256;
 	// Binding slot used for the PC ring buffer inside group 3.
 	// Must match the binding used in spirv_preprocess::convert_push_constants_to_uniforms().

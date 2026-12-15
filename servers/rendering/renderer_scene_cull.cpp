@@ -35,6 +35,7 @@
 #include "core/math/geometry_3d.h"
 #include "core/object/callable_mp.h"
 #include "core/object/worker_thread_pool.h"
+#include "main/runtime_profiler.h"
 #include "servers/rendering/rendering_light_culler.h"
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/rendering_server_default.h"
@@ -1784,7 +1785,14 @@ void RendererSceneCull::_update_instance(Instance *p_instance) const {
 
 		if (motion_longest_axis < longest_axis * 2) {
 			//moved but not a lot, use motion aabb quantizing
-			float quantize_size = Math::pow(2.0, Math::ceil(Math::log(motion_longest_axis) / Math::log(2.0))) * 0.5; //one fifth
+			// Exact pow2 ceiling via frexp (this runs per dirty instance per frame;
+			// log/pow measured as a measurable slice of _update_instance on web).
+			// frexp: motion = frac * 2^exp, frac in [0.5, 1), so ceil(log2(motion))
+			// is exp when frac > 0.5 and exp - 1 when frac == 0.5 (exact pow2).
+			int exp = 0;
+			float frac = std::frexp(motion_longest_axis, &exp);
+			int ceil_log2 = (frac > 0.5f) ? exp : (exp - 1);
+			float quantize_size = Math::pow(2.0, double(ceil_log2)) * 0.5f; //one fifth
 			bvh_aabb.quantize(quantize_size);
 		}
 	}
@@ -4180,6 +4188,7 @@ void RendererSceneCull::render_particle_colliders() {
 
 void RendererSceneCull::_update_dirty_instance(Instance *p_instance) const {
 	if (p_instance->update_aabb) {
+		RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_INSTANCE_AABB);
 		_update_instance_aabb(p_instance);
 	}
 
@@ -4375,7 +4384,10 @@ void RendererSceneCull::_update_dirty_instance(Instance *p_instance) const {
 
 	_instance_update_list.remove(&p_instance->update_item);
 
-	_update_instance(p_instance);
+	{
+		RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_UPDATE_INSTANCE);
+		_update_instance(p_instance);
+	}
 
 	p_instance->teleported = false;
 	p_instance->update_aabb = false;
@@ -4397,13 +4409,19 @@ void RendererSceneCull::update() {
 	uint32_t rid_count = scenario_owner.get_rid_count();
 	RID *rids = (RID *)alloca(sizeof(RID) * rid_count);
 	scenario_owner.fill_owned_buffer(rids);
-	for (uint32_t i = 0; i < rid_count; i++) {
-		Scenario *s = scenario_owner.get_or_null(rids[i]);
-		s->indexers[Scenario::INDEXER_GEOMETRY].optimize_incremental(indexer_update_iterations);
-		s->indexers[Scenario::INDEXER_VOLUMES].optimize_incremental(indexer_update_iterations);
+	{
+		RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_INDEXER_OPTIMIZE);
+		for (uint32_t i = 0; i < rid_count; i++) {
+			Scenario *s = scenario_owner.get_or_null(rids[i]);
+			s->indexers[Scenario::INDEXER_GEOMETRY].optimize_incremental(indexer_update_iterations);
+			s->indexers[Scenario::INDEXER_VOLUMES].optimize_incremental(indexer_update_iterations);
+		}
 	}
 	scene_render->update();
-	update_dirty_instances();
+	{
+		RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_DIRTY_INSTANCES);
+		update_dirty_instances();
+	}
 	render_particle_colliders();
 }
 

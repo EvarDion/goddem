@@ -134,6 +134,14 @@ private:
 			// As bone AABBs are saved in Mesh space, but bones animation is in Skeleton space.
 			Transform3D mesh_to_skeleton_xform;
 
+			// Precomputed at surface creation (Plan A Phase 1.5): bone_aabbs
+			// already transformed into skeleton space, and the inverse of
+			// mesh_to_skeleton_xform. mesh_get_aabb() otherwise redoes both
+			// transforms per bone per call — 8,250 calls/frame at 1,000
+			// animated avatars, measured ~10 ms/frame on WebGPU.
+			Vector<AABB> bone_aabbs_skeleton_space;
+			Transform3D skeleton_to_mesh_xform;
+
 			Vector4 uv_scale;
 
 			RID blend_shape_buffer;

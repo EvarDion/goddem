@@ -48,6 +48,10 @@ static const char *subsystem_names[RuntimeProfiler::SUB_MAX] = {
 	"rendering_skinning",
 	"rendering_skeleton_upload",
 	"rendering_commit",
+	"rendering_dirty_instances",
+	"rendering_indexer_optimize",
+	"rendering_instance_aabb",
+	"rendering_update_instance",
 };
 
 // Static display hierarchy. Runtime exclusive accounting always uses the
@@ -89,6 +93,10 @@ static const int32_t subsystem_parents[RuntimeProfiler::SUB_MAX] = {
 	RuntimeProfiler::SUB_RENDERING_VIEWPORT_DRAW, // rendering_skinning
 	RuntimeProfiler::SUB_RENDERING_SCENE_UPDATE, // rendering_skeleton_upload
 	RuntimeProfiler::SUB_RENDERING_RASTERIZER_END, // rendering_commit
+	RuntimeProfiler::SUB_RENDERING_SCENE_UPDATE, // rendering_dirty_instances
+	RuntimeProfiler::SUB_RENDERING_SCENE_UPDATE, // rendering_indexer_optimize
+	RuntimeProfiler::SUB_RENDERING_DIRTY_INSTANCES, // rendering_instance_aabb
+	RuntimeProfiler::SUB_RENDERING_DIRTY_INSTANCES, // rendering_update_instance
 };
 
 void RuntimeProfiler::_bind_methods() {
@@ -525,6 +533,7 @@ Dictionary RuntimeProfiler::get_frame_profile_blob(double p_min_total_us, int64_
 	Dictionary counters;
 	counters["skinned_mesh_instances"] = (int64_t)_published_counters[COUNTER_SKINNED_MESH_INSTANCES];
 	counters["skeleton_uploads"] = (int64_t)_published_counters[COUNTER_SKELETON_UPLOADS];
+	counters["skinning_dispatches"] = (int64_t)_published_counters[COUNTER_SKINNING_DISPATCHES];
 	blob["counters"] = counters;
 
 	// Unattributed time: the frame scope's exclusive time on the main
