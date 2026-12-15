@@ -121,7 +121,8 @@ First browser run (Edge, Windows, non-threaded debug template, smoke project in
 - [x] Confirm the project-side rendering-method switch is documented and works
   for both backends.
 
-First comparison (Edge, Windows, 1280x720, same smoke PCK except the web rendering
+Detailed notes and limitations are in `benchmarks.md`. Summary of the first
+comparison (Edge, Windows, 1280x720, same smoke PCK except the web rendering
 method, VSync/frame-rate cap disabled, 5-second measurement window after warmup):
 
 | Template | Renderer / method | Median avg FPS | Avg frame | p95 frame | Draws/frame | Primitives |
