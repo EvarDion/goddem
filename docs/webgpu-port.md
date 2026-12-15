@@ -45,6 +45,18 @@ Initial stability fixes are imported in source order as well (bind-group
 visibility, depth texture fetch, SPIR-V preprocessing, varying limits, fog and
 HDR sanitisation, skeleton atlas slot reuse).
 
+Additional WebGPU/RenderingDevice fixes imported after the first browser run:
+
+- `a693b93c26` — query float32-filterable/blendable by feature name.
+- `fed7b78011` — clamp scissor to the render area edge (positional shadows).
+- `ef0f495876` — reject raytracing stages before indexing stage arrays.
+- `f90fccda08` — guard the staging-buffer unmap loop behind a WebGPU ApiTrait
+  so native Vulkan/Metal do not unmap their persistent staging mappings; keep
+  persistent-dynamic buffers out of the mapped-at-creation fast path.
+- `2a68be70e4` — apply stencil state only to formats with a stencil aspect;
+  route user GLSL through the active driver's SPIR-V version and fix the
+  script binding for `draw_list_draw`'s `first_instance` parameter.
+
 ## Godot 4.8 adaptations
 
 These are changes made while applying the imported commits to 4.8, rather than
@@ -108,6 +120,36 @@ Two Windows-specific workarounds are required with this workload pack:
 
 With those two settings the link succeeds and builds `libemdawnwebgpu` into the
 cache.
+
+### Build scripts and switching renderers
+
+- `tools/webgpu/emsdk-env.ps1` activates either an `emcc` already on PATH or the
+  .NET 11 workload's Emscripten 6.0.2 pack, stages a writable cache, writes the
+  Emscripten config with `FROZEN_CACHE = False`, and creates the same-drive
+  junction when needed. Dot-source it to keep the environment in the current
+  PowerShell session.
+- `tools/webgpu/build-web-template.ps1 -Renderer webgpu|webgl [-Target debug|release] [-Threaded] [-Jobs N]`
+  builds the selected backend and copies the archive into
+  `artifacts\<renderer>\<target>\`. The two renderers therefore never overwrite
+  each other's template.
+- `tools/webgpu/build-webgpu.ps1` is a convenience wrapper with the renderer
+  fixed to `webgpu` and the same target/thread/jobs switches.
+
+The only flag difference between browser renderers is the backend pair:
+
+| Renderer | SCons flags |
+|---|---|
+| WebGPU (Mobile renderer) | `webgpu=yes opengl3=no` |
+| WebGL 2 (Compatibility renderer) | `webgpu=no opengl3=yes rendering_device=no` |
+
+Both use `platform=web arch=wasm32 threads=no` for the non-threaded template
+and `threads=yes` for a threaded template. The project needs the matching web
+rendering method: `mobile` (with `rendering/rendering_device/driver.web=webgpu`)
+for a WebGPU build and `gl_compatibility` for a WebGL build.
+
+Project-side export presets can point `custom_template/debug` and
+`custom_template/release` at the matching files under
+`artifacts\webgpu\<target>\` or `artifacts\webgl\<target>\`.
 
 ## Verification log
 
