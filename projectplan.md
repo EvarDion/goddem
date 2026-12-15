@@ -2,13 +2,16 @@
 
 ## Current priority
 
-Get Hogdot's WebGPU rendering backend working in this Godot 4.8 fork first:
-build a WebGPU web export template and render a real 3D scene without breaking
-WebGL or native builds.
+The Hogdot WebGPU backend is usable on Godot 4.8, the W6 artifact/benchmark set
+is complete, and W7 added `RuntimeProfiler` plus exact 100/1000-avatar
+breakdowns. Next: reduce WebGL Compatibility animated skinned-draw submission
+and commit/present cost (100 avatars: 93.8% commit wait; 1000: 83.3% viewport
+draw, mainly depth prepass + opaque pass), then proceed with the deferred
+2Dogs/.NET integration and its worker-threaded animator comparison.
 
 The 2Dogs merge, .NET 10/11 runtime integration, .NET multithreading, RTS demo
-and GPU animation work are deliberately deferred until the WebGPU backend is
-usable. They are listed at the end so they are not lost.
+and GPU animation work remain deferred until that integration starts. They are
+listed at the end so they are not lost.
 
 ## Repositories
 

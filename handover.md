@@ -547,6 +547,7 @@ submission/blocking, not hardware GPU time. Raw JSON is in
 ## Current repository history (newest first)
 
 ```text
+517ff99c70 docs: record W7 runtime profiler instrumentation and 100/1000-avatar breakdowns
 683ad2fd7f Web adapter helper: fall back to GodotConfig canvas when the current context handle is unavailable
 919d9ef21d RuntimeProfiler: GLES3 skinning/upload/commit scopes, frame counters, web adapter name
 58960f3636 RuntimeProfiler: surface renderer frame profile and rendering phase scopes
@@ -573,7 +574,7 @@ Older commits on the branch are the Hogdot port series and 4.8 adaptation
 commits; their source hashes and adaptations are listed in
 `docs/webgpu-port.md`. That file is the change ledger for engine modifications.
 W7 adds the four `RuntimeProfiler` commits above (source clone `4.8-patches`
-hash in each subject/body) and a following docs/benchmark commit; engine source
+hash in each subject/body) and docs/benchmark commit `517ff99c70`; engine source
 after W7 is `683ad2fd7f`.
 
 ## Known gaps, pitfalls and unimported upstream fixes
