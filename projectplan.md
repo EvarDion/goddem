@@ -219,25 +219,53 @@ headers (`.tmp\serve-isolated.py`); screenshots are in each project's
 - [x] Reproducible WebGPU/WebGL build scripts with pinned toolchain versions.
 - [x] Windows editor and native export templates continue to build.
 - [x] Non-threaded debug/release WebGPU and WebGL templates build and run.
-- [ ] WebGPU/WebGL threaded export templates packaged separately.
+- [x] WebGPU/WebGL threaded export templates packaged separately.
   - Release threaded WebGPU and WebGL templates are built, packaged beside the
     non-threaded zips (`godot.web.template_release.wasm32.zip`) and browser-tested.
-  - Threaded debug templates have not been built yet.
+  - Threaded debug templates are built, packaged beside the non-threaded debug
+    zips (`godot.web.template_debug.wasm32.zip`) and browser-tested: WebGPU
+    `FEATURES_DONE pass=7 fail=0 skip=1`, WebGL `pass=6 fail=0 skip=2`, held
+    render + 3 auto-quit runs, off-caller workers ~3.7-4.0x.
 - [x] Build dependencies, renderer switch, options and current limitations documented.
 - [x] Record all changes made to Godot engine internals.
 
-Artifacts currently under `artifacts/<renderer>/<target>/`:
+Artifacts currently under `artifacts/<renderer>/<target>/` (all rebuilt from
+engine source `de18317d03` / build HEAD `67ba77a2e8`):
 
-- `webgpu/debug` and `webgpu/release` non-threaded templates (built at
-  `9f86654ed4` and browser-tested).
-- `webgl/debug` and `webgl/release` non-threaded templates (built at
-  `9f86654ed4` and browser-tested).
-- `webgpu/release/godot.web.template_release.wasm32.zip` and
-  `webgl/release/godot.web.template_release.wasm32.zip`: threaded release
-  templates built from engine source at `de18317d03` and browser-tested.
-- `native/windows`: editor, debug export template and release export template
-  (built at the pre-W5 engine source; debug and release templates both ran the
-  smoke project on Vulkan).
+- `webgpu/debug` and `webgpu/release`: both non-threaded (`.nothreads.zip`) and
+  threaded (`.zip`) templates, browser-tested (feature gates re-run for
+  rebuilt release: WebGPU `pass=6 fail=0 skip=1`; WebGL `pass=5 fail=0 skip=2`,
+  zero console errors).
+- `webgl/debug` and `webgl/release`: both non-threaded (`.nothreads.zip`) and
+  threaded (`.zip`) templates.
+- `native/windows`: rebuilt editor, debug export template and release export
+  template from `de18317d03`; native release benchmark sanity run on Vulkan exit
+  0; headless editor export/import used successfully for the W6 benchmark PCKs.
+
+### W6b - 100-avatar animation benchmark (WebGPU vs WebGL)
+
+- [x] Create `animation-bench-webgpu` / `animation-bench-webgl` projects with
+  SurvivorDemo avatar GLBs, 10x10 grid, stock `AnimationPlayer`, query switches,
+  wall-clock 2s warmup + 5s sample, uncapped Edge/CDP capture harness.
+- [x] Run primary matrix (release WebGPU/WebGL x non-threaded/threaded, 100
+  avatars, Walk, shadows off, 3 runs each) and secondary arms (static, Idle, Run,
+  shadows, debug, native Vulkan sanity).
+- [x] Record methodology, results, screenshots and caveats in `benchmarks.md`.
+
+Key W6 result (uncapped Edge 159, 1280x720, 100 animated avatars, 1,027 draws):
+
+| Template | Median FPS | Median avg frame | Static baseline median FPS |
+|---|---:|---:|---:|
+| WebGPU non-threaded release | 169.39 | 5.90 ms | 386.39 |
+| WebGPU threaded release | 166.60 | 6.00 ms | 377.72 |
+| WebGL 2 non-threaded release | 8.53 | 117.23 ms | 287.46 |
+| WebGL 2 threaded release | 8.50 | 117.65 ms | 274.02 |
+
+WebGPU is ~19.9x WebGL on the animated scene; thread mode makes no difference.
+The static baseline shows the gap comes from the per-frame animation/skeleton
+update path (~114 ms/frame on WebGL vs ~3.3 ms on WebGPU). Next investigation:
+profile/fix the WebGL Compatibility animation update path and compare the
+deferred C#/worker-threaded animator on the same scene.
 
 ## Deferred work (after WebGPU)
 
@@ -297,4 +325,14 @@ steps for the next agent. Read it together with this plan before resuming.
   thread, clamp `thread_model=2` to Single-Safe, and pass all applicable feature
   gates plus live worker-thread evidence (`FEATURES_DONE pass=7 ...` WebGPU /
   `pass=6 ...` WebGL) across held rendering and repeated auto-quit runs.
-  Threaded debug templates and threaded FPS benchmarks remain for W6.
+- 2026-12-15: W6 artifacts complete. Built and tested threaded debug templates
+  for both renderers, rebuilt all non-threaded debug/release web templates and
+  native Windows binaries from `de18317d03`; re-ran feature gates on rebuilt
+  release templates with zero console errors. Threaded debug runs passed held
+  rendering + 3 auto-quit runs per renderer.
+- 2026-12-15: W6b 100-avatar animation benchmark complete (no C#/.NET, stock
+  `AnimationPlayer`, 100 avatars x 4 models, uncapped Edge). WebGPU release
+  median 169.39 FPS vs WebGL 8.53 FPS (~19.9x); static baseline 386.39 vs
+  287.46 FPS. WebGL animation update costs ~114 ms/frame vs ~3.3 ms on WebGPU;
+  threaded templates match non-threaded within noise. Full tables, secondary
+  arms and screenshots are in `benchmarks.md` and each benchmark project.

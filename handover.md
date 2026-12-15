@@ -4,14 +4,18 @@ Date: 2026-12-15
 
 ## TL;DR
 
-The Hogdot WebGPU backend now runs on Godot 4.8 in this fork. Non-threaded
-WebGPU and WebGL debug/release web templates build and run the smoke scene, the
-W4 feature gates pass on WebGPU (and all applicable gates on WebGL), threaded
-release WebGPU and WebGL templates build and pass their feature/worker-thread
-tests (W5), and the native Windows editor plus debug/release export templates
-build and ran the same scene on Vulkan. Remaining work is threaded debug
-templates and optional benchmarks (W6), then the deferred 2Dogs/.NET
-integration, which has not started.
+The Hogdot WebGPU backend runs on Godot 4.8 in this fork. All W6 artifacts are
+built and tested from engine source `de18317d03`: WebGPU and WebGL non-threaded
+and threaded debug/release web templates, feature gates, and the native Windows
+editor plus debug/release export templates on Vulkan. W4/W5 gates pass. The W6
+100-avatar animation benchmark (stock `AnimationPlayer`, no C#/.NET) is
+complete: uncapped Edge median is **169.39 FPS on WebGPU vs 8.53 FPS on WebGL**
+(non-threaded release); with animation paused the same scene is 386.39 vs
+287.46 FPS. WebGL's animated path adds ~114 ms/frame vs ~3.3 ms on WebGPU;
+threaded templates are within noise of non-threaded. Next work is profiling /
+fixing the WebGL Compatibility animation/skeleton update path and the deferred
+2Dogs/.NET integration (including comparing a C# worker-threaded animator on
+this scene).
 
 - Source of truth: `W:\Work\Godot\godot-mt-webgpu`
 - Branch: `integration/webgpu`
@@ -23,9 +27,10 @@ integration, which has not started.
   when the owner asks.
 - Read `projectplan.md`, `benchmarks.md`, `docs/webgpu-port.md` and
   `W:\Work\Godot\AGENTS.md` before changing engine code or testing.
-- The detailed next-session plan (threaded debug builds, artifact rebuilds and
-  the 100-avatar WebGPU vs WebGL animation benchmark) is recorded in
-  "Plan for next session" below. It has not been executed yet.
+- The W6 artifact + 100-avatar benchmark plan from the previous session has
+  been executed; results and remaining follow-ups are recorded below (see
+  "W6 artifacts and 100-avatar animation benchmark" and "Optional / deferred
+  follow-ups").
 
 ## Repositories and workspace
 
@@ -69,18 +74,24 @@ Its own `AGENTS.md` forbids commits/pushes there without owner verification.
 
 ### Build outputs verified
 
-- **WebGPU web** non-threaded debug + release templates: built, packaged,
-  browser-tested.
-- **WebGL web** non-threaded debug + release templates: built, packaged,
-  browser-tested.
-- **WebGPU web threaded release template**: built from engine source at
-  `de18317d03`, tested with COOP/COEP in the OpenCode tab.
-- **WebGL 2 web threaded release template**: built from `de18317d03`, tested
-  with COOP/COEP in the OpenCode tab.
-- **Native Windows editor**: built and ran the smoke scene on Vulkan (pre-W5
-  engine source; thread fixes do not alter native Vulkan behaviour).
-- **Native Windows debug + release export templates**: built; each ran the
-  smoke PCK on Vulkan and exited 0 (pre-W5 engine source).
+- **WebGPU web** non-threaded debug + release templates: rebuilt from
+  `de18317d03`, packaged, browser-tested (feature gates: `pass=6 fail=0 skip=1`
+  on release, zero console errors).
+- **WebGL web** non-threaded debug + release templates: rebuilt from
+  `de18317d03`, packaged, browser-tested (feature gates: `pass=5 fail=0 skip=2`
+  on release, zero console errors).
+- **WebGPU web threaded release + debug templates**: built from `de18317d03`,
+  tested with COOP/COEP in the OpenCode tab; release `FEATURES_DONE pass=7
+  fail=0 skip=1`; debug held render + 3 auto-quit runs all `pass=7 fail=0
+  skip=1`, off-caller workers ~3.7-4.0x, no unexpected errors.
+- **WebGL 2 web threaded release + debug templates**: built from
+  `de18317d03`, tested with COOP/COEP; release `pass=6 fail=0 skip=2`; debug
+  held render + 3 auto-quit runs all `pass=6 fail=0 skip=2`, off-caller workers
+  ~3.6-4.0x, no unexpected errors.
+- **Native Windows editor + debug/release export templates**: all rebuilt from
+  `de18317d03` (`accesskit=no d3d12=no`); rebuilt editor imported/exported the
+  benchmark PCKs; native release template ran the 100-avatar benchmark on Vulkan
+  and exited 0 (VSync-capped ~24 FPS sanity only).
 
 Native builds used:
 
@@ -102,19 +113,22 @@ Artifacts are local and ignored by git (`/artifacts/` in `.gitignore`):
 - `artifacts/webgpu/release/godot.web.template_release.wasm32.nothreads.zip`
 - `artifacts/webgl/debug/godot.web.template_debug.wasm32.nothreads.zip`
 - `artifacts/webgl/release/godot.web.template_release.wasm32.nothreads.zip`
+- `artifacts/webgpu/debug/godot.web.template_debug.wasm32.zip` (threaded)
+- `artifacts/webgl/debug/godot.web.template_debug.wasm32.zip` (threaded)
 - `artifacts/webgpu/release/godot.web.template_release.wasm32.zip` (threaded)
 - `artifacts/webgl/release/godot.web.template_release.wasm32.zip` (threaded)
 - `artifacts/native/windows/godot.windows.editor.x86_64[.console].exe`
 - `artifacts/native/windows/godot.windows.template_debug.x86_64[.console].exe`
 - `artifacts/native/windows/godot.windows.template_release.x86_64[.console].exe`
 
-Non-threaded web templates were built from engine code at `9f86654ed4` and
-native builds at the subsequent docs-only commits (engine source unchanged
-then). Threaded release templates and the W5 engine fixes are newer
-(`de18317d03`); **non-threaded and native artifacts predate the W5 engine
-changes** and should be rebuilt when packaging a final set (the W5 changes are
-WebGPU thread-affinity gating and a web render-thread clamp). Threaded debug
-templates are not built yet.
+**All artifacts now in `artifacts/` were rebuilt from engine source
+`de18317d03`** (build/doc HEAD `67ba77a2e8`): non-threaded and threaded zips
+exist beside each other in both `debug/` and `release/` for both renderers, and
+native binaries are current. Threaded zips have no `.nothreads` suffix.
+Debug threaded and non-threaded templates were built and browser-tested; only
+release templates were used for performance measurements. W4 results in older
+sections were measured with the old `9f86654ed4` templates and remain valid
+for that earlier baseline; W6 results use the rebuilt `de18317d03` templates.
 
 ### Browser verification
 
@@ -214,8 +228,10 @@ Threaded test projects (outside engine repo):
   the web clamp. `main.gd` prints `FEATURES_DONE`, `THREAD_STRESS_RESULT`, and
   in non-`?hold` mode `THREADED_TEST_TEARDOWN_QUIT` before `get_tree().quit()`.
 - Bundles: `threaded-webgpu-features\bundle-threaded-webgpu`,
-  `threaded-webgl-features\bundle-threaded-webgl`; screenshots in each project's
-  `screenshots\threaded-*-feature-gates.jpeg`.
+  `threaded-webgl-features\bundle-threaded-webgl` (release) and
+  `bundle-threaded-debug-webgpu` / `bundle-threaded-debug-webgl` (debug);
+  screenshots in each project's `screenshots\` (`threaded-*-feature-gates.jpeg`
+  for release, `debug-threaded-*.jpeg` for debug).
 - Helpers: `.tmp\assemble-threaded-bundle.ps1` (sets
   `GODOT_THREADS_ENABLED=true`, `godotPoolSize=4`, `emscriptenPoolSize=8`) and
   `.tmp\serve-isolated.py <port> <dir>` (COOP/COEP/CORP headers). Both are
@@ -231,6 +247,15 @@ time, `crossOriginIsolated === true`, `SharedArrayBuffer` available):
 | `FEATURES_DONE` | `pass=7 fail=0 skip=1` | `pass=6 fail=0 skip=2` |
 | Console errors | 0 after cache fix (excluding expected clamp warning) | 0 after cache fix (excluding expected clamp warning) |
 | Startup/teardown stress | held render + 3 sequential auto-quit runs, no deadlock/device loss | held render + 3 sequential auto-quit runs, no deadlock/device loss |
+
+Threaded **debug** templates were built later from `de18317d03` and tested the
+same way in the OpenCode tab (`crossOriginIsolated === true`, `SharedArrayBuffer`
+available):
+
+| Check | Threaded WebGPU debug | Threaded WebGL 2 debug |
+|---|---|---|
+| Held render (`?hold`) | `FEATURES_DONE pass=7 fail=0 skip=1`; screenshot checked; off-caller workers 4 ids, ~4.0x | `FEATURES_DONE pass=6 fail=0 skip=2`; screenshot checked; off-caller workers ~3.9x |
+| 3 sequential auto-quit runs | all `pass=7 fail=0 skip=1`, speeds 3.92x / 3.70x / 4.04x, no unexpected errors | all `pass=6 fail=0 skip=2`, speeds 4.02x / 3.56x / 4.05x, no unexpected errors |
 
 Thread model findings:
 
@@ -250,7 +275,10 @@ Thread model findings:
   `tools\webgpu\build-web-template.ps1 -Renderer webgpu -Target release -Threaded`
   and `-Renderer webgl`; output zips have no `.nothreads` suffix.
   Cold WebGPU threaded release build was ~14m46s; WebGL threaded release ~5–6m.
-- Threaded FPS comparison against non-threaded templates is not done yet.
+- Threaded vs non-threaded uncapped FPS was measured in W6 on the 100-avatar
+  benchmark: threaded templates are within noise of non-threaded (WebGPU 166.60
+  vs 169.39 median FPS; WebGL 8.50 vs 8.53), because rendering and stock
+  `AnimationPlayer` updates stay on the main thread. See W6 below.
 
 ## Build switching and toolchain
 
@@ -318,8 +346,10 @@ All are outside the engine repo and were left on disk.
 | `W:\Work\Godot\webgl-smoke` | Earlier WebGL copy (superseded by `perf-webgl`) |
 | `W:\Work\Godot\webgpu-features` | W4 WebGPU feature-gate project, PCK, `bundle-webgpu/`, screenshots; `bundle-webgpu/` also has failure-path HTML copies |
 | `W:\Work\Godot\webgl-features` | W4 WebGL feature-gate project (compute omitted), PCK, `bundle-webgl/`, screenshots |
-| `W:\Work\Godot\threaded-webgpu-features` | W5 threaded WebGPU feature + `thread_stress.gd` project, PCK, `bundle-threaded-webgpu/`, screenshots |
-| `W:\Work\Godot\threaded-webgl-features` | W5 threaded WebGL feature + `thread_stress.gd` project (compute omitted), PCK, `bundle-threaded-webgl/`, screenshots |
+| `W:\Work\Godot\threaded-webgpu-features` | W5 threaded WebGPU feature + `thread_stress.gd` project, PCK, release + debug bundles, screenshots |
+| `W:\Work\Godot\threaded-webgl-features` | W5 threaded WebGL feature + `thread_stress.gd` project (compute omitted), PCK, release + debug bundles, screenshots |
+| `W:\Work\Godot\animation-bench-webgpu` | W6 100-avatar benchmark (Mobile/WebGPU), 4 copied SurvivorDemo GLBs, PCK, release non-threaded/threaded + debug bundles, `capture.mjs`, screenshots |
+| `W:\Work\Godot\animation-bench-webgl` | W6 100-avatar benchmark (Compatibility/WebGL 2), same 4 GLBs, PCK, release non-threaded/threaded + debug bundles, `capture.mjs`, screenshots |
 
 All smoke projects use the same `main.gd` scene: three animated spheres, a
 256-instance MultiMesh, ground plane, directional shadow, environment and a
@@ -355,9 +385,17 @@ PCK:
    - title/splash/head include placeholders replaced with plain values.
    Working bundles already exist under `perf-webgpu\bundle`,
    `perf-webgpu\bundle-release`, `perf-webgl\bundle`, `perf-webgl\bundle-release`,
-   `webgpu-smoke\bundle`, `webgpu-features\bundle-webgpu`,
-   `webgl-features\bundle-webgl`, `threaded-webgpu-features\bundle-threaded-webgpu`
-   and `threaded-webgl-features\bundle-threaded-webgl`.
+   `webgpu-smoke\bundle`, `webgpu-features\bundle-webgpu` (plus `bundle-w6-webgpu`),
+   `webgl-features\bundle-webgl` (plus `bundle-w6-webgl`),
+   `threaded-webgpu-features\bundle-threaded-webgpu` (+ debug bundle),
+   `threaded-webgl-features\bundle-threaded-webgl` (+ debug bundle), and the
+   avatar benchmark projects' `bundle-release-*-nothreads`, `bundle-release-*-threads`
+   and `bundle-debug-*-nothreads` directories.
+   W6 helpers (temporary, workspace `.tmp`):
+   `assemble-bench-bundle.ps1` (threaded/non-threaded HTML config),
+   `export-animb-pcks.ps1` (rebuilds PCKs with the rebuilt 4.8 editor and
+   assembles all six benchmark bundles), `run-animb-matrix.ps1` (sequential
+   uncapped Edge runs), and `build-w6-web.cmd` / `build-w6-native.cmd`.
 
 ### Running tests
 
@@ -395,6 +433,26 @@ the screenshot. It must not run concurrently with another browser/test.
 The desktop is 24 Hz; without those flags both renderers are VSync-capped at
 24 FPS in the OpenCode tab.
 
+Avatar benchmark capture (per-project `capture.mjs`, default HTTP port 8195,
+CDP port 9371, profile `W:\Work\Godot\.tmp\edge-cdp-animb`; optional 4th arg
+query, 5th arg timeout ms; env overrides `BENCH_HTTP_PORT`, `BENCH_CDP_PORT`,
+`BENCH_PROFILE`):
+
+```powershell
+cd W:\Work\Godot\animation-bench-webgpu
+node capture.mjs bundle-release-webgpu-nothreads screenshots/foo.png "clip=Walk&anim=1&shadows=0&count=100&models=4"
+cd W:\Work\Godot\animation-bench-webgl
+node capture.mjs bundle-release-webgl-nothreads screenshots/foo.png "clip=Walk&anim=1&shadows=0&count=100&models=4"
+```
+
+It waits for `ANIM_BENCH_RESULT`, prints console logs including
+`ANIM_BENCH_READY`/`ANIM_BENCH_RESULT`, reports `isolated`/`sab`, and saves a
+1280x720 screenshot via CDP `Emulation.setDeviceMetricsOverride`. The in-page
+benchmark uses wall-clock frame intervals (warmup 2 s + min 10 frames, sample
+5 s + min 5 frames), not engine delta, so low-FPS WebGL timing is accurate.
+Use the OpenCode tab only for visual/correctness checks; the built-in tab was
+VSync-limited/throttled for WebGL and is not used for benchmark numbers.
+
 ## Benchmark summary
 
 Full methodology and tables are in `benchmarks.md`. Release, Edge, 1280×720,
@@ -417,9 +475,36 @@ Native Vulkan sanity runs: editor and release template ~24 FPS (VSync-capped),
 debug template ~12 FPS; 7 draws, 54,672 primitives. These are not part of the
 uncapped comparison table.
 
+### W6 100-avatar animation benchmark (no C#/.NET, stock AnimationPlayer)
+
+Release templates rebuilt from `de18317d03`, Edge 159 uncapped, 1280x720, 4
+models x 25 as-imported SurvivorDemo GLBs, 100 skeletons / 825 skinned meshes /
+1,027 draws / ~515k primitives, 3-run medians (Walk, animated, shadows off):
+
+| Template | WebGPU median FPS | WebGL 2 median FPS | Ratio |
+|---|---:|---:|---:|
+| Non-threaded release | 169.39 (5.90 ms avg, 7.77 ms p95) | 8.53 (117.23 ms avg, 126.43 ms p95) | ~19.9x |
+| Threaded release | 166.60 (6.00 ms avg, 7.62 ms p95) | 8.50 (117.65 ms avg, 122.23 ms p95) | ~19.6x |
+| Static baseline (`anim=0`) non-threaded | 386.39 (2.59 ms avg) | 287.46 (3.48 ms avg) | ~1.34x |
+| Static baseline (`anim=0`) threaded | 377.72 (2.65 ms avg) | 274.02 (3.65 ms avg) | ~1.38x |
+
+Key findings: both renderers render the scene correctly (OpenCode-tab visual
+checks + 1280x720 uncapped screenshots, zero release page exceptions); WebGPU
+is ~20x faster when the 100 animation players update; the static skinned scene
+is fast on both (386 vs 287 FPS), so **WebGL Compatibility's animation/skeleton
+update path adds ~114 ms/frame vs ~3.3 ms on WebGPU** and is the main bottleneck
+for 100 avatars. Clip choice (Idle/Run/Walk) barely changes it; shadows reduce
+WebGPU to ~119 FPS and WebGL to ~7.4 FPS (2,053 / 3,592 draws, ~1.81M
+primitives); threaded templates give no gain on the main-thread-bound scene.
+Native release sanity: 23.97 FPS, 41.72 ms avg, 1,027 draws, 515,406 primitives
+(VSync-capped at 24 Hz, not comparable). Full tables, per-run FPS, query
+switches, screenshots and caveats are in `benchmarks.md`.
+
 ## Current repository history (newest first)
 
 ```text
+67ba77a2e8 docs: record next-session artifact and avatar benchmark plan
+95f4a096e6 docs: record W5 threaded template validation and thread model fixes
 de18317d03 fix(rd): keep cached shader creation on the render thread for WebGPU
 1548a9f945 fix(web): clamp Multi-Threaded rendering instead of aborting on the first frame
 ffc1189309 fix(rd): keep device-touching work on the render thread for WebGPU
@@ -438,18 +523,20 @@ b9e680495f docs: add initial WebGPU vs WebGL benchmark findings
 Older commits on the branch are the Hogdot port series and 4.8 adaptation
 commits; their source hashes and adaptations are listed in
 `docs/webgpu-port.md`. That file is the change ledger for engine modifications.
-This handover update (and the other W5 documentation updates) is a docs-only
-commit after `de18317d03`.
+This handover update (and the W6 docs updates in `benchmarks.md`,
+`projectplan.md`, `docs/webgpu-port.md`) is a docs-only commit after
+`67ba77a2e8`; no engine source changed after `de18317d03`.
 
 ## Known gaps, pitfalls and unimported upstream fixes
 
-- **Threaded templates:** release templates for both renderers are built and
-  tested (see W5 above); **debug threaded templates are not built yet**.
-  Threaded exports require COOP/COEP; rendering stays on the main thread on web;
-  `proxy_to_pthread=yes` and `thread_model=2` (separate render thread) are
-  unsupported on web (the latter is clamped with a warning). The 2Dogs worker
-  threading is separate from Godot 4.8 web threading; keep the two concepts
-  separate when integrating later.
+- **Threaded templates:** both release and debug templates for both renderers
+  are built and tested (see W5/W6 above). Threaded exports require COOP/COEP;
+  rendering stays on the main thread on web; `proxy_to_pthread=yes` and
+  `thread_model=2` (separate render thread) are unsupported on web (the latter
+  is clamped with a warning). The 2Dogs worker threading is separate from
+  Godot 4.8 web threading; keep the two concepts separate when integrating
+  later. Threaded templates did not improve the 100-avatar AnimationPlayer
+  benchmark because scene/animation processing is also main-thread-bound.
 - **W4 feature validation is complete**, but note the **frame-deferred WebGPU
   readback caveat** above (poll `buffer_get_data` / `get_image` across frames;
   single-call synchronous captures can be empty). Multi-draw-indirect is not a
@@ -462,10 +549,35 @@ commit after `de18317d03`.
   4.8 parallel cache-load task that previously created shader modules from
   workers; fixed in `de18317d03`. If you see worker `createShaderModule` errors
   on startup, check this path and whether the template includes the fix.
-- **Old nothreads/native artifacts are from `9f86654ed4`** and do not include
-  the W5 fixes; rebuild them from `de18317d03` (or later) before final
-  packaging/benchmarking. W4 results were measured with the old release
-  templates and remain valid for that engine baseline.
+- **All artifacts are current** (rebuilt from `de18317d03`, build/doc HEAD
+  `67ba77a2e8`). W4 results in the older sections were measured at the earlier
+  `9f86654ed4` template baseline; W6 results use the rebuilt templates. If
+  engine source changes again, rebuild all web variants and native binaries.
+- **WebGL Compatibility animation bottleneck:** the W6 100-avatar benchmark
+  shows WebGL 2 at ~8.5 FPS animated vs ~287 FPS static, while WebGPU is ~169
+  vs ~386 FPS. In the same scene the WebGL animation/skeleton update adds
+  ~114 ms/frame vs ~3.3 ms on WebGPU. This is the main performance lead for
+  100+ avatar demos; profile `AnimationPlayer`/`Skeleton3D`/
+  `RenderingServer` skeleton updates and the Compatibility skinning path before
+  attempting large avatar counts on WebGL.
+- **Benchmark timing pitfalls:** use wall-clock `Time.get_ticks_usec()` frame
+  intervals for low-FPS runs; engine `delta` under-reported wall time in the
+  built-in tab at ~1-2 FPS. Require a minimum warmup frame count (the initial
+  WebGPU startup pipeline-compile stall can exceed the 2 s wall window and
+  produce a zero-frame sample). The OpenCode built-in tab is for visual checks
+  only; it is VSync-limited and was much slower/throttled for WebGL. Use the
+  per-project `capture.mjs` uncapped Edge harness for numbers. WebGPU first-run
+  FPS can be lower (cache warm-up); use multi-run medians. `Performance.TIME_PROCESS`
+  is logged but not used for conclusions (it did not correlate consistently
+  with wall frame time on uncapped WebGPU).
+- **Headless editor import flake:** one rebuilt-editor `--headless --import`
+  exited with `0xC0000005` on first attempt; an immediate retry exited 0 and
+  all later import/export runs were clean. Retry once before debugging.
+- **Self-contained benchmark PCK caveat:** the W6 benchmark PCK includes the
+  four avatar GLB resources and `main.gd/main.tscn`; screenshots and bundles
+  live beside it in the projects. Re-export PCKs with
+  `.tmp\export-animb-pcks.ps1` if `main.gd` or assets change, then re-run
+  `.tmp\run-animb-matrix.ps1` (sequential; one Edge at a time).
 - **Adapter name is a placeholder:** the engine reports `WebGPU Device` on
   WebGPU. Hogdot's adapter-reporting commit (`a258085aa8`) has not been imported,
   so the adapter is only confirmed by the host OS (RTX 3060).
@@ -496,13 +608,48 @@ commit after `de18317d03`.
 - **Git push:** nothing pushed. Do not push or rewrite branches without the
   owner's instruction.
 
-## Plan for next session: W6 artifacts + 100-avatar animation benchmark
+## W6 artifacts + 100-avatar animation benchmark (completed)
 
-**Status:** plan only. No benchmark projects, builds or code changes have been
-made for this plan yet. It was prepared in Plan mode after read-only inspection
-of SurvivorDemo assets. Execute in a build/execution session.
+**Status:** executed 2026-12-15 on engine source `de18317d03` (build/doc HEAD
+`67ba77a2e8`). All artifacts built/tested, both benchmark projects created, PCKs
+exported with the rebuilt 4.8 editor, primary/secondary matrix and native
+sanity run completed. Results are summarized in the W6 section above and fully
+in `benchmarks.md`. The original plan is retained below as a record.
 
-### Goal
+### Completion summary
+
+- Step 1: WebGPU threaded debug build ~12m32s; WebGL threaded debug built
+  incrementally. Both tested in OpenCode tab with COOP/COEP: WebGPU
+  `FEATURES_DONE pass=7 fail=0 skip=1`, WebGL `pass=6 fail=0 skip=2`, off-caller
+  workers ~3.6-4.0x, held screenshots and 3 sequential auto-quit runs each with
+  no unexpected errors. Debug zips copied to `artifacts/<renderer>/debug/`.
+- Step 2: Rebuilt WebGPU non-threaded debug (~2m15s) / release (~2m42s), WebGL
+  non-threaded debug (~7m50s) / release (~8m07s), and native editor/debug/release
+  (incremental, ~1m each) from `de18317d03`; copied all into `artifacts/`.
+  Feature gates re-run on rebuilt non-threaded release: WebGPU `pass=6 fail=0
+  skip=1`, WebGL `pass=5 fail=0 skip=2`, zero console errors.
+- Step 3: Created `animation-bench-webgpu` / `animation-bench-webgl` with the
+  four copied SurvivorDemo GLBs, 10x10 grid, stock `AnimationPlayer`, query
+  switches, wall-clock timing and per-project `capture.mjs`. Exported PCKs
+  (`animation-bench-webgpu.pck`, `animation-bench-webgl.pck`) with the rebuilt
+  editor and assembled release non-threaded/threaded plus debug non-threaded
+  bundles. Key results (release, 3-run median, uncapped Edge 1280x720, Walk,
+  shadows off): WebGPU 169.39 FPS non-threaded / 166.60 threaded; WebGL 8.53 /
+  8.50; static baseline 386.39 / 287.46. Draws 1,027, primitives ~515k; 100
+  skeletons, 825 skinned meshes, 1,025 mesh instances. Secondary arms (Idle,
+  Run, shadows, debug) and native Vulkan sanity (23.97 FPS VSync-capped) are in
+  `benchmarks.md`. Screenshots are in both benchmark projects' `screenshots/`.
+- Build logs: `W:\Work\Godot\.tmp\webgpu-threaded-debug-build.log`,
+  `webgl-threaded-debug-build.log`, `webgpu-debug-build.log`,
+  `webgpu-release-build.log`, `webgl-debug-build.log`, `webgl-release-build.log`,
+  `native-w6-build.log`; benchmark raw results `animb-results.txt` and
+  `animb-*.log`.
+- W6 results were recorded in `benchmarks.md`, `projectplan.md`,
+  `docs/webgpu-port.md` and this handover; no engine source was changed in W6.
+
+### Original plan record
+
+#### Goal
 
 1. Finish the W6 release/debug artifact set from the current engine source
    (`de18317d03`) and validate threaded debug templates.
@@ -655,6 +802,21 @@ native Vulkan sanity reference with the rebuilt native release template.
 
 ## Optional / deferred follow-ups
 
+- **Priority: profile/fix WebGL Compatibility avatar animation:** investigate
+  why 100 animated 22-joint avatars add ~114 ms/frame on WebGL 2 vs ~3.3 ms on
+  WebGPU even though the static skinned scene runs at ~287 FPS. Possible leads
+  (profile before assuming): `AnimationPlayer`/`Skeleton3D` update cost in
+  Compatibility/WebGL builds, RenderingServer skeleton-update/bone-buffer upload
+  path, software-vs-GPU skinning, and per-mesh skinning/uniform updates. Use the
+  W6 benchmark projects (`?anim=0` vs `?anim=1`, `?models=1`, `?count=`) to
+  isolate. This is the actionable lead for the owner's 100+ avatar performance
+  issue.
+- **C#/worker-threaded animator comparison:** once the deferred 2Dogs/.NET
+  integration is ready (or in a separate pure test), compare a custom
+  multithreaded/C# bone animator against the stock `AnimationPlayer` baseline
+  on the same 100-avatar scene, primarily on WebGPU (and WebGL if the
+  Compatibility animation path is not fixed). Keep the current W6 numbers as
+  the baseline; note stock `AnimationPlayer` is serial, not GPU-driven.
 - **Optional Hogdot/WebGPU follow-ups:** decide whether to fix/import synchronous
   WebGPU readback support (or document the polling requirement in user-facing
   docs); import adapter-reporting (`a258085aa8`), depth back-buffer copy fix
