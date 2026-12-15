@@ -192,6 +192,16 @@ Artifacts currently under `artifacts/<renderer>/<target>/`:
 - A renderer must never fall back silently after a requested WebGPU start fails.
 - Do not modify the existing 2Dogs engine/runtime working trees while doing W1-W6.
 - A compiling build is not a pass; a browser-rendered result is required.
+- Browser testing follows `W:\Work\Godot\AGENTS.md`: use the OpenCode built-in
+  browser tab as the primary test surface, take and inspect screenshots, and
+  keep at most one tab open. Close the tab before opening the next renderer's
+  page so background tabs cannot invalidate performance numbers.
+
+## Handover
+
+`handover.md` records the exact repository state, build commands, toolchain
+workarounds, smoke projects, benchmark harness, known limitations and next
+steps for the next agent. Read it together with this plan before resuming.
 
 ## Progress log
 
