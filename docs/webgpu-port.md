@@ -201,5 +201,11 @@ animation state is sampled at a slightly different time.
   GeForce RTX 3060`; game reported `driver=vulkan method=mobile`, reached the
   60-frame marker and produced `SMOKE_PERF ... draws=7 primitives=54672` with no
   engine errors. The 24 FPS reading is the desktop's 24 Hz VSync limit.
+- Native export templates: `target=template_release` and `target=template_debug`
+  (same Windows flags) both built. Each was copied beside `smoke.pck` as
+  `native-smoke.exe` and launched with `--rendering-driver vulkan
+  --rendering-method mobile --quit-after 600 --log-file ...`; both exited 0 and
+  reported Vulkan Forward Mobile / RTX 3060. The debug template measured ~12 FPS
+  (debug build, 24 Hz desktop), the release template ~24 FPS (VSync-capped).
 
 See `projectplan.md` for the current checklist.

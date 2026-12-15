@@ -161,7 +161,7 @@ errors and match visually (spheres, MultiMesh, shadows, UI).
 ### W6 - Build artifacts and documentation
 
 - [x] Reproducible WebGPU/WebGL build scripts with pinned toolchain versions.
-- [ ] Windows editor and native export templates continue to build.
+- [x] Windows editor and native export templates continue to build.
 - [x] Non-threaded debug/release WebGPU and WebGL templates build and run.
 - [ ] WebGPU/WebGL threaded export templates packaged separately.
 - [x] Build dependencies, renderer switch, options and current limitations documented.
@@ -171,6 +171,8 @@ Artifacts currently under `artifacts/<renderer>/<target>/`:
 
 - `webgpu/debug` and `webgpu/release` non-threaded templates (built and browser-tested).
 - `webgl/debug` and `webgl/release` non-threaded templates (built and browser-tested).
+- `native/windows`: editor, debug export template and release export template (built;
+  debug and release templates both ran the smoke project on Vulkan).
 
 ## Deferred work (after WebGPU)
 
@@ -202,3 +204,7 @@ Artifacts currently under `artifacts/<renderer>/<target>/`:
   and WebGL; same-scene uncapped comparison and OpenCode-tab visual checks done.
   WebGPU release median 350.7 FPS vs WebGL release 1,283.1 FPS on the light
   smoke scene. Build-switch scripts and artifacts are recorded above.
+- 2026-12-15: Native regression check complete. Windows editor, debug export
+  template and release export template built; editor and both templates ran the
+  smoke project on Vulkan Forward Mobile (RTX 3060) without engine errors.
+- 2026-12-15: Initial benchmark findings written to `benchmarks.md`.
