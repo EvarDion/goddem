@@ -7,8 +7,13 @@ Date: 2026-12-15
 The Hogdot WebGPU backend runs on Godot 4.8 in this fork. W6 built and tested
 the main artifacts; W7 imported the runtime-profiler instrumentation from the
 `4.8-patches` Godot clone and recorded exact 100/1000-avatar frame breakdowns.
-WebGPU remains roughly linear with avatar count (168.67 FPS at 100, 16.31 FPS
-at 1000, profiler on). WebGL 2 is 8.75 FPS at 100 and 0.93 FPS at 1000. The
+**2026-12-15 WebGPU measurement verification:** the 1000-avatar benchmark was
+re-audited with independent engine frame counters and three fresh WebGPU-only
+runs: **17.15 / 16.79 / 15.16 FPS (median 16.79 FPS clean reread)**, `counter_ok=true` on
+all three. The original GDScript measurement was real (`_process` + wall clock);
+the old W7 16.31 FPS is not reproduced on the current rerun and old W6/W7
+WebGPU numbers remain provisional until rerun. Live HUD benchmark left open on
+port 8100; details in `benchmarks.md` "WebGPU measurement verification". The
 profiler shows WebGL 100 is **93.8% `Commit Frame`** (browser/GL present wait,
 not AnimationPlayer CPU), while WebGL 1000 is **83.3% viewport-draw exclusive**
 (depth prepass 463 ms + opaque pass 419 ms) plus 120 ms GLES3 skinning. Next

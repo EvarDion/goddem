@@ -293,7 +293,10 @@ CPU); see below.
 | 100 avatars | 168.67 FPS / 5.93 ms | 8.75 FPS / 114.24 ms | `Commit Frame` 105.8 ms = 93.8% |
 | 1000 avatars | 16.31 FPS / 61.33 ms | 0.93 FPS / 1071.80 ms | viewport-draw exclusive 893 ms = 83.3% (depth 463 ms + opaque 419 ms) |
 
-Profiler-disabled baselines: WebGPU 170.72 / 16.81 FPS, WebGL 8.75 / 0.95 FPS.
+Profiler-disabled baselines (W7, provisional until rerun): WebGPU 170.72 / 16.81 FPS,
+WebGL 8.75 / 0.95 FPS. **2026-12-15 verification rerun (WebGPU-only, 1000 avatars,
+profiler off): median 16.79 FPS (17.15/16.79/15.16 clean reread), `counter_ok=true` on all
+three; see `benchmarks.md` "WebGPU measurement verification".**
 Supplementary WebGL `anim=0`: 275.13 FPS at 100, 20.84 FPS at 1000. WebGL at
 100 is GPU/compositor-wait-bound (AnimationPlayer ~1 ms, skinning ~0.9 ms); at
 1000 it is GL-submission-bound, with skinning ~120 ms. WebGPU remains
@@ -377,3 +380,10 @@ steps for the next agent. Read it together with this plan before resuming.
   Frame` (GPU/compositor wait), while WebGL 1000 is 83.3% viewport-draw
   exclusive (depth 463 ms + opaque 419 ms) plus 120 ms skinning. Raw JSON in
   `benchmarks/w7-rtprof/`, details in `benchmarks.md`.
+- 2026-12-15: WebGPU measurement verification. Added live wall-clock FPS HUD and
+  `Engine.get_process_frames()`/`get_frames_drawn()` cross-checks; capture harness
+  rejects unverified results. Clean WebGPU-only 1000-avatar runs: 17.15,
+  16.79, 15.16 FPS (median 16.79), `counter_ok=true` on all. Old W7 16.31 FPS is
+  not reproduced; old W6/W7 WebGPU numbers remain provisional. Live WebGPU
+  1000-avatar benchmark left open on `http://localhost:8100/`; details in
+  `benchmarks.md` "WebGPU measurement verification".

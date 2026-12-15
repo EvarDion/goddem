@@ -519,6 +519,33 @@ browser compositor.
    even with the new unmasked-renderer helper; WebGPU still reports the
    placeholder `WebGPU Device`.
 
+## WebGPU measurement verification - 1000-avatar clean reread (2026-12-16)
+
+The original benchmark (`animation-bench-webgpu/main.gd`) counts `_process` frames with
+`Time.get_ticks_usec()` and now also cross-checks counted frames against
+`Engine.get_process_frames()` and `Engine.get_frames_drawn()`, computes FPS from the wall-clock
+sample window, displays a live FPS HUD, and `capture.mjs` rejects mismatched results.
+
+An external GPU-using app was open during earlier diagnostic runs; the clean reread below was run
+with that app closed (Edge/CDP, 1280x720, vsync disabled, release WebGPU non-threaded template,
+`clip=Walk&anim=1&shadows=0&count=1000&models=4`, 1000 skeletons / 8250 skinned meshes / 10252 draws):
+
+| Run | Frames / sample | Verified FPS | Avg frame | counter_ok | Log |
+|---|---:|---:|---:|---|---|
+| clean-orig-webgpu-1000 | 86 / 5.014 s | 17.15 | 58.30 ms | true | `W:\Work\Godot\.tmp\clean-orig-webgpu-1000.log` |
+| clean-orig-webgpu-1000-run2 | 84 / 5.002 s | 16.79 | 59.54 ms | true | `W:\Work\Godot\.tmp\clean-orig-webgpu-1000-run2.log` |
+| clean-orig-webgpu-1000-run3 | 76 / 5.014 s | 15.16 | 65.97 ms | true | `W:\Work\Godot\.tmp\clean-orig-webgpu-1000-run3.log` |
+| clean-orig-webgpu-static | 237 / 5.021 s | 47.20 | 21.19 ms | true | `W:\Work\Godot\.tmp\clean-orig-webgpu-static.log` |
+| clean-orig-webgl-1000 | 5 / 5.0 s | 0.97 | 1027.62 ms | n/a (original WebGL script) | `W:\Work\Godot\.tmp\clean-orig-webgl-1000.log` |
+
+**Clean WebGPU median: 16.79 FPS / 59.54 ms** (runs 17.15, 16.79, 15.16); static floor 47.20 FPS /
+21.19 ms. The clean WebGL reference is 0.97 FPS / 1027.62 ms. Earlier 14.24 FPS readings were
+taken while the external GPU app was active and are superseded by this clean reread.
+
+The separate recreated C# benchmark (SurvivorDemo DLL, 1000 avatars, same scene) is documented in
+`W:\Work\Visual Studio\AlphiSoft\AlphiSoft.Simulation.SurvivorDemo\benchmarks.md` with WebGPU,
+WebGL, native desktop, all backends, PA apply/worker/applied-per-frame telemetry and low-FPS
+warning verification.
 ## Measurement limitations
 
 - The desktop is a 24 Hz display; uncapped numbers are requestAnimationFrame
