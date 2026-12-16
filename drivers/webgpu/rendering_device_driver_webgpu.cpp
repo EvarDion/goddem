@@ -5805,6 +5805,8 @@ void RenderingDeviceDriverWebGPU::command_clear_buffer(CommandBufferID p_cmd_buf
 	ERR_FAIL_NULL(buf);
 
 	cmd->end_active_encoder();
+	// GPU-side fill: the creation shadow no longer matches the buffer contents.
+	_invalidate_buffer_shadow(buf);
 
 	uint64_t size = (p_size == BUFFER_WHOLE_SIZE) ? (buf->size - p_offset) : p_size;
 	size = (size + 3) & ~3ULL; // Must be multiple of 4.
