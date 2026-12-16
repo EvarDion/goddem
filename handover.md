@@ -246,11 +246,25 @@ Design/audit/hook-map: `docs/gpu-transaction-profiler.md`. C#:
 `GpuTransactionCapture` (SurvivorDemo library, by-name singleton).
 Validated: TU compiles native+web, compile-out checked, runtime smoke
 (dispatch=0 static known-answer, frozen capture E2E), overhead A/B at
-2,000 boxes within noise (1,976 vs 1,977 FPS). Avatar-rate validation
-(8,250-dispatch census, web overhead) still pending. 2dogMT port: ledger
-entry #6 drafted in the superproject ledger; port + threaded rebuild +
-bench verification still to run - no 2dogMT/AlphiSoft commits until the
-owner verifies (mt + AlphiSoft commits made at owner instruction).
+2,000 boxes within noise (1,976 vs 1,977 FPS).
+
+2dogMT portal (ledger #6, uncommitted): ported + threaded --webgpu
+instrumented build validated in the browser at the canonical arm:
+`dispatch=8250` (matches skinned surfaces), `draw_indexed=8512 + 1 draw`,
+`skinned_meshes=8250`, `skinned_meshes`-slash census `draws=10252`,
+`skeleton_upload_bytes=1056000` (one atlas direct upload),
+`driver_dispatch_est_us=5056` (~0.61 us/dispatch est), instrumented
+12.37 FPS vs default 12.65 FPS single runs (within noise; attribution
+only). Default release bundle clean (no profiler symbols; bench logs
+`GPU_TXN_BENCH unavailable (engine built without GpuTransactionProfiler)`).
+
+C# access note: `Engine.GetSingleton("GpuTransactionProfiler")` returns
+null from C# (GodotSharp can only wrap classes in its glue;
+`Constructors.Invoke` throws "Wrapper class not found"; glue regen is
+pocketed). Fixed by bridge: `RuntimeProfiler` gained `gpu_txn_*` methods
+(compiled/bound only with the profiler); `GpuTransactionCapture` calls
+those; `IsAvailable` checks `HasMethod("gpu_txn_available")`. Details in
+`docs/gpu-transaction-profiler.md`.
 
 ## Pending / next (in rough value order)
 

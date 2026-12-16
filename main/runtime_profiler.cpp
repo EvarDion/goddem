@@ -1,5 +1,9 @@
 #include "runtime_profiler.h"
 
+#ifdef GPU_TRANSACTION_PROFILER_ENABLED
+#include "gpu_transaction_profiler.h"
+#endif
+
 #include "core/object/class_db.h"
 #include "core/os/os.h"
 #include "core/os/thread.h"
@@ -113,7 +117,67 @@ void RuntimeProfiler::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_thread_stats"), &RuntimeProfiler::get_thread_stats);
 	ClassDB::bind_method(D_METHOD("set_enabled", "enabled"), &RuntimeProfiler::set_enabled);
 	ClassDB::bind_method(D_METHOD("is_enabled"), &RuntimeProfiler::is_enabled);
+#ifdef GPU_TRANSACTION_PROFILER_ENABLED
+	ClassDB::bind_method(D_METHOD("gpu_txn_available"), &RuntimeProfiler::gpu_txn_available);
+	ClassDB::bind_method(D_METHOD("gpu_txn_set_enabled", "enabled"), &RuntimeProfiler::gpu_txn_set_enabled);
+	ClassDB::bind_method(D_METHOD("gpu_txn_is_enabled"), &RuntimeProfiler::gpu_txn_is_enabled);
+	ClassDB::bind_method(D_METHOD("gpu_txn_capture_next_frame"), &RuntimeProfiler::gpu_txn_capture_next_frame);
+	ClassDB::bind_method(D_METHOD("gpu_txn_clear_frozen"), &RuntimeProfiler::gpu_txn_clear_frozen);
+	ClassDB::bind_method(D_METHOD("gpu_txn_get_frame_summary"), &RuntimeProfiler::gpu_txn_get_frame_summary);
+	ClassDB::bind_method(D_METHOD("gpu_txn_get_events", "category", "max_count"), &RuntimeProfiler::gpu_txn_get_events, DEFVAL(1024));
+	ClassDB::bind_method(D_METHOD("gpu_txn_get_resource_details", "resource_id"), &RuntimeProfiler::gpu_txn_get_resource_details);
+	ClassDB::bind_method(D_METHOD("gpu_txn_get_snapshot_json", "max_events_per_category"), &RuntimeProfiler::gpu_txn_get_snapshot_json, DEFVAL(256));
+#endif
 }
+
+#ifdef GPU_TRANSACTION_PROFILER_ENABLED
+bool RuntimeProfiler::gpu_txn_available() const {
+	return GPUTxnProfiler::get_singleton() != nullptr;
+}
+
+void RuntimeProfiler::gpu_txn_set_enabled(bool p_enabled) {
+	if (GPUTxnProfiler *p = GPUTxnProfiler::get_singleton()) {
+		p->set_enabled(p_enabled);
+	}
+}
+
+bool RuntimeProfiler::gpu_txn_is_enabled() const {
+	GPUTxnProfiler *p = GPUTxnProfiler::get_singleton();
+	return p != nullptr && p->is_enabled();
+}
+
+void RuntimeProfiler::gpu_txn_capture_next_frame() {
+	if (GPUTxnProfiler *p = GPUTxnProfiler::get_singleton()) {
+		p->capture_next_frame();
+	}
+}
+
+void RuntimeProfiler::gpu_txn_clear_frozen() {
+	if (GPUTxnProfiler *p = GPUTxnProfiler::get_singleton()) {
+		p->clear_frozen();
+	}
+}
+
+Dictionary RuntimeProfiler::gpu_txn_get_frame_summary() {
+	GPUTxnProfiler *p = GPUTxnProfiler::get_singleton();
+	return p != nullptr ? p->get_frame_summary() : Dictionary();
+}
+
+Array RuntimeProfiler::gpu_txn_get_events(const StringName &p_category, int32_t p_max_count) {
+	GPUTxnProfiler *p = GPUTxnProfiler::get_singleton();
+	return p != nullptr ? p->get_events(p_category, p_max_count) : Array();
+}
+
+Dictionary RuntimeProfiler::gpu_txn_get_resource_details(uint64_t p_resource_id) {
+	GPUTxnProfiler *p = GPUTxnProfiler::get_singleton();
+	return p != nullptr ? p->get_resource_details(p_resource_id) : Dictionary();
+}
+
+String RuntimeProfiler::gpu_txn_get_snapshot_json(int32_t p_max_events_per_category) {
+	GPUTxnProfiler *p = GPUTxnProfiler::get_singleton();
+	return p != nullptr ? p->get_frame_snapshot_json(p_max_events_per_category) : String();
+}
+#endif
 
 bool RuntimeProfiler::_subsystem_uses_physics_epoch(int32_t p_subsystem) const {
 	return p_subsystem == SUB_PHYSICS_LOOP || p_subsystem == SUB_PHYSICS_3D_SYNC || p_subsystem == SUB_PHYSICS_2D_SYNC || p_subsystem == SUB_PHYSICS_3D_STEP || p_subsystem == SUB_PHYSICS_2D_STEP || p_subsystem == SUB_SCENE_TREE_PHYSICS;

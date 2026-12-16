@@ -226,6 +226,24 @@ public:
 	Array get_subsystem_stats();
 	Array get_thread_stats();
 
+#ifdef GPU_TRANSACTION_PROFILER_ENABLED
+	// GPU Transaction Profiler bridge. The profiler has its own singleton
+	// (GpuTransactionProfiler), but GodotSharp can only wrap classes present
+	// in its generated glue; RuntimeProfiler is in that glue in both forks,
+	// so C# reaches the GPU profiler through these forwarding methods.
+	// Compiled out with the profiler: in a default release build these
+	// methods do not exist at all.
+	bool gpu_txn_available() const;
+	void gpu_txn_set_enabled(bool p_enabled);
+	bool gpu_txn_is_enabled() const;
+	void gpu_txn_capture_next_frame();
+	void gpu_txn_clear_frozen();
+	Dictionary gpu_txn_get_frame_summary();
+	Array gpu_txn_get_events(const StringName &p_category, int32_t p_max_count = 1024);
+	Dictionary gpu_txn_get_resource_details(uint64_t p_resource_id);
+	String gpu_txn_get_snapshot_json(int32_t p_max_events_per_category = 256);
+#endif
+
 	RuntimeProfiler();
 	~RuntimeProfiler();
 };

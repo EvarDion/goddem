@@ -123,15 +123,30 @@ are not re-recorded. Texture create-with-data is counted once via
 ## C# API
 
 `GpuTransactionCapture` (SurvivorDemo library) mirrors `FrameProfileCapture`:
-by-name singleton calls, `IsAvailable` false + explanatory
-`UnavailableMessage` string when the engine was built without the profiler
-(the Release behaviour). Methods: `SetEnabled`, `IsEnabled`,
-`CaptureNextFrame`, `ClearFrozen`, `TrySummary`, `TryEvents`,
-`GetSnapshotJson`, `TryResourceDetails`. No typed GodotSharp glue (still
-pocketed); singleton name is `GpuTransactionProfiler`.
+by-name calls, `IsAvailable` false + explanatory `UnavailableMessage` string
+when the engine was built without the profiler (the Release behaviour).
+Methods: `SetEnabled`, `IsEnabled`, `CaptureNextFrame`, `ClearFrozen`,
+`TrySummary`, `TryEvents`, `GetSnapshotJson`, `TryResourceDetails`.
 
-Engine-side bound methods: `set_enabled`, `is_enabled`,
-`set_detail_enabled`, `capture_next_frame`, `clear_frozen`,
+**GodotSharp bridge (found in the 2dogMT port, 2026-12-16 evening).**
+`Engine.GetSingleton("GpuTransactionProfiler")` returns null from C# even
+when `HasSingleton` is true: GodotSharp can only wrap native classes present
+in its generated glue (`Constructors.Invoke` throws "Wrapper class not found
+for type", caught -> null), and glue regeneration is pocketed. The
+`RuntimeProfiler` class IS in the glue in both forks, so the C# API calls
+`gpu_txn_*` forwarding methods on the `RuntimeProfiler` singleton
+(`gpu_txn_available`, `gpu_txn_set_enabled`, `gpu_txn_is_enabled`,
+`gpu_txn_capture_next_frame`, `gpu_txn_clear_frozen`,
+`gpu_txn_get_frame_summary`, `gpu_txn_get_events`,
+`gpu_txn_get_resource_details`, `gpu_txn_get_snapshot_json`). Those bridge
+methods are declared and bound **only** under
+`GPU_TRANSACTION_PROFILER_ENABLED`: a default release build has none of
+them, so the C# `IsAvailable` check (`HasMethod("gpu_txn_available")` +
+call) returns false with no stub code present. Engine-side GDScript can
+still use the dedicated `GpuTransactionProfiler` singleton directly.
+
+Engine-side bound methods on `GpuTransactionProfiler`: `set_enabled`,
+`is_enabled`, `set_detail_enabled`, `capture_next_frame`, `clear_frozen`,
 `set_event_limit`, `set_backend_name`, `set_config_label`,
 `get_frame_summary`, `get_events(category, max_count)`,
 `get_resource_details(resource_id)`, `get_frame_snapshot_json`.
@@ -168,16 +183,40 @@ Done (2026-12-16 evening):
   detail-off (aggregates-only) mode exists for attribution runs that must
   stay close to clean timing. Profiled numbers remain attribution-only.
 
+Avatar-rate validation on the 2dogMT web fork (ledger #6, 2026-12-16
+evening; threaded template_release, WebGPU, Mobile renderer, 1,000
+unmerged avatars, 1280x720, vsync disabled):
+
+- Canonical default bundle (`gpu_profiler=auto` -> release compiled out):
+  `godot.wasm` has no `GpuTransactionProfiler` / `get_frame_summary` /
+  `gpu_txn_available` symbols; bench report logs `GPU_TXN_BENCH unavailable
+  (engine built without GpuTransactionProfiler)` (C# API stays callable,
+  explanatory message); `ANIM_BENCH_RESULT` 12.65 FPS, draws=10252,
+  primitives=3530058, counter_ok=true, sample verified.
+- Instrumented bundle (`gpu_profiler=yes`): `GPU_TXN_BENCH frame=86
+  backend=WebGPU config=template-release-instrumented complete=false
+  event_count=8192 overflow=33453 draw=1 draw_indexed=8512 dispatch=8250
+  bind_pipeline=10 bind_uniform_sets=8274 buffer_update=5
+  buffer_update_bytes=12464 buffer_update_direct_bytes=1056000
+  submit=2 sync_wait=1 skeleton_upload_calls=1 skeleton_upload_bytes=1056000
+  indices=8430213 driver_dispatch_est_us=5056 driver_dispatch_est_calls=8256
+  driver_draw_est_us=4096 driver_draw_est_calls=8512 driver_submit_est_us=24
+  driver_graph_est_us=555`. Known-answer: dispatch = 8,250 matches the
+  skinned surface count; RD-level draws = 8,512 indexed + 1 non-indexed
+  (the higher-level RenderingServer census of 10,252 is unchanged from
+  pre-port, as are primitives and screenshot). Skeleton upload is the
+  atlas path: one 1,056,000-byte direct upload. The detail ring overflows
+  as predicted at this rate (aggregates still complete).
+- Overhead at the avatar rate: instrumented 12.37 FPS vs default 12.65 FPS
+  single runs (within run noise; attribution-only comparison, never a
+  promotion result; detail-off mode exists for closer-to-clean runs).
+
 Pending:
 
-- Avatar-rate runs (GDScript bench / SurvivorDemo): dispatch = 8,250 at
-  1,000 unmerged; skeleton_upload_bytes vs the known atlas/legacy paths;
-  overhead at that event rate.
+- WebGL runtime capture (GLES3 hooks compiled, not yet run); Android/Mobile
+  device capability report when hardware is in the loop.
 - Memory-flat RSS check over a long run (fixed-size by construction:
   2 slots + 1 frozen slot + fixed registry; no post-construction
   allocation on the record path).
-- Default release template symbol/string scan (full template link).
-- Web captures (WebGPU + WebGL) via `capture.mjs`; Android/Mobile device
-  capability report when hardware is in the loop.
-- 2dogMT ledger port (entry #6 drafted; owner approval given 2026-12-16
-  evening, port + threaded rebuild + bench still to run).
+- mt fork's own GDScript bench run with the profiler (same code, GDScript
+  side validated on native smoke).

@@ -590,3 +590,19 @@ target; `no` = nothing). Full audit/design/hook-map/validation list:
 Not yet in 2dogMT: port requires a ledger #5 amendment + owner approval
 first. Runtime validation (full link + known-scene smoke + overhead A/B)
 pending the editor rebuild.
+
+Follow-up (2026-12-16 evening, after the mt-first port to 2dogMT under
+ledger #6): found that C# cannot wrap the dedicated singleton -
+`Engine.GetSingleton("GpuTransactionProfiler")` returns null because
+GodotSharp only wraps classes in its generated glue (`Constructors.Invoke`
+throws "Wrapper class not found"); glue regen is pocketed. Added
+`gpu_txn_*` bridge methods to `RuntimeProfiler` (which IS in the glue in
+both forks), compiled and bound only under
+`GPU_TRANSACTION_PROFILER_ENABLED`; the C# wrapper (`GpuTransactionCapture`)
+calls those; default release builds have none of them (verified: default
+bundle `godot.wasm` has no `gpu_txn_available`/`GpuTransactionProfiler`
+symbols and the bench logs `GPU_TXN_BENCH unavailable (engine built without
+GpuTransactionProfiler)`). Instrumented web benchmark (ledger #6):
+`dispatch=8250`, `draw_indexed=8512`, `skeleton_upload_bytes=1056000`,
+`driver_dispatch_est_us=5056` at the canonical 1,000-avatar arm; details
+in `docs/gpu-transaction-profiler.md`.
