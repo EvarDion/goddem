@@ -575,3 +575,18 @@ not a repro scene. Verification same evening: patched webgpu release template GD
 screenshot parity) and 2dogMT threaded build merged capture (29.14 FPS single run, draws
 3,002, `counter_ok=true`, screenshot parity). All artifact variants rebuilt from the patched
 tree. Pending owner verification; nothing committed yet.
+
+## GPU Transaction Profiler (2026-12-16 evening, mt fork)
+
+New debug-first instrumentation: frame-level GPU transaction counts/bytes
+(draws, dispatches, uploads, binds, copies, allocs, submits, barriers,
+sync waits), per-pass rollups, top buffer-upload offenders, skeleton-upload
+stats, sampled WebGPU driver record timings — tiered (complete aggregates +
+bounded 8,192-event detail ring × 2 slots), compiled out entirely unless
+`gpu_profiler` enables it (`auto` = editor/debug targets; `yes` forces any
+target; `no` = nothing). Full audit/design/hook-map/validation list:
+`docs/gpu-transaction-profiler.md`. C# side: `GpuTransactionCapture`
+(AlphiSoft SurvivorDemo library, by-name singleton pattern).
+Not yet in 2dogMT: port requires a ledger #5 amendment + owner approval
+first. Runtime validation (full link + known-scene smoke + overhead A/B)
+pending the editor rebuild.

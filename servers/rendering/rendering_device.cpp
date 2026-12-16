@@ -41,6 +41,10 @@
 #include "core/templates/fixed_vector.h"
 #include "core/templates/hashfuncs.h"
 #include "main/runtime_profiler.h"
+#include "main/gpu_transaction_profiler.h"
+#ifdef GPU_TRANSACTION_PROFILER_ENABLED
+#include "core/os/time.h"
+#endif
 #include "servers/rendering/renderer_rd/uniform_set_cache_rd.h"
 #include "servers/rendering/rendering_device_binds.h"
 #include "servers/rendering/rendering_shader_container.h"
@@ -1247,12 +1251,14 @@ Error RenderingDevice::buffer_update(RID p_buffer, uint32_t p_offset, uint32_t p
 	ERR_FAIL_NULL_V_MSG(buffer, ERR_INVALID_PARAMETER, "Buffer argument is not a valid buffer of any type.");
 	ERR_FAIL_COND_V_MSG(p_offset + p_size > buffer->size, ERR_INVALID_PARAMETER, "Attempted to write buffer (" + itos((p_offset + p_size) - buffer->size) + " bytes) past the end.");
 
+	GPU_TXN_RECORD(GpuTxnCategory::BUFFER_UPDATE, (uint32_t)p_buffer.get_id(), 0, p_size, p_offset, 0, 0, 0);
 	return _buffer_update(buffer, p_buffer, p_offset, p_size, p_data);
 }
 
 void RenderingDevice::buffer_update_direct(RID p_buffer, uint32_t p_offset, uint32_t p_size, const void *p_data) {
 	Buffer *buffer = _get_buffer_from_owner(p_buffer);
 	ERR_FAIL_NULL(buffer);
+	GPU_TXN_RECORD(GpuTxnCategory::BUFFER_UPDATE_DIRECT, (uint32_t)p_buffer.get_id(), 0, p_size, p_offset, 0, 0, 0);
 	driver->buffer_write_direct(buffer->driver_id, p_offset, p_size, p_data);
 }
 
@@ -1595,6 +1601,7 @@ RID RenderingDevice::storage_buffer_create(uint32_t p_size_bytes, Span<uint8_t> 
 	buffer_memory.add(buffer.size);
 
 	RID id = storage_buffer_owner.make_rid(buffer);
+	GPU_TXN_ALLOC(1, id.get_id(), buffer.size);
 #ifdef DEV_ENABLED
 	set_resource_name(id, "RID:" + itos(id.get_id()));
 #endif
@@ -1638,6 +1645,7 @@ RID RenderingDevice::texture_buffer_create(uint32_t p_size_elements, DataFormat 
 	buffer_memory.add(size_bytes);
 
 	RID id = texture_buffer_owner.make_rid(texture_buffer);
+	GPU_TXN_ALLOC(1, id.get_id(), size_bytes);
 #ifdef DEV_ENABLED
 	set_resource_name(id, "RID:" + itos(id.get_id()));
 #endif
@@ -1852,6 +1860,7 @@ RID RenderingDevice::texture_create(const TextureFormat &p_format, const Texture
 	texture_memory.add(driver->texture_get_allocation_size(texture.driver_id));
 
 	RID id = texture_owner.make_rid(texture);
+	GPU_TXN_ALLOC(2, id.get_id(), driver->texture_get_allocation_size(texture.driver_id));
 #ifdef DEV_ENABLED
 	set_resource_name(id, "RID:" + itos(id.get_id()));
 #endif
@@ -2242,6 +2251,8 @@ Error RenderingDevice::_texture_initialize(RID p_texture, uint32_t p_layer, cons
 	ERR_FAIL_COND_V_MSG(required_size != (uint32_t)p_data.size(), ERR_INVALID_PARAMETER,
 			"Required size for texture update (" + itos(required_size) + ") does not match data supplied size (" + itos(p_data.size()) + ").");
 
+	GPU_TXN_RECORD(GpuTxnCategory::TEXTURE_UPDATE, (uint32_t)p_texture.get_id(), 0, (uint64_t)p_data.size(), 0, p_layer, 0, 0);
+
 	uint32_t block_w, block_h;
 	get_compressed_image_format_block_dimensions(texture->format, block_w, block_h);
 
@@ -2597,6 +2608,8 @@ Error RenderingDevice::texture_update(RID p_texture, uint32_t p_layer, const Vec
 
 	ERR_FAIL_COND_V_MSG(required_size != (uint32_t)p_data.size(), ERR_INVALID_PARAMETER,
 			"Required size for texture update (" + itos(required_size) + ") does not match data supplied size (" + itos(p_data.size()) + ").");
+
+	GPU_TXN_RECORD(GpuTxnCategory::TEXTURE_UPDATE, (uint32_t)p_texture.get_id(), 0, (uint64_t)p_data.size(), 0, p_layer, 0, 0);
 
 	// Clear the texture if the driver requires it during its first use.
 	_texture_check_pending_clear(p_texture, texture);
@@ -4249,6 +4262,7 @@ RID RenderingDevice::vertex_buffer_create(uint32_t p_size_bytes, Span<uint8_t> p
 	buffer_memory.add(buffer.size);
 
 	RID id = vertex_buffer_owner.make_rid(buffer);
+	GPU_TXN_ALLOC(1, id.get_id(), buffer.size);
 #ifdef DEV_ENABLED
 	set_resource_name(id, "RID:" + itos(id.get_id()));
 #endif
@@ -4470,6 +4484,7 @@ RID RenderingDevice::index_buffer_create(uint32_t p_index_count, IndexBufferForm
 	buffer_memory.add(index_buffer.size);
 
 	RID id = index_buffer_owner.make_rid(index_buffer);
+	GPU_TXN_ALLOC(1, id.get_id(), index_buffer.size);
 #ifdef DEV_ENABLED
 	set_resource_name(id, "RID:" + itos(id.get_id()));
 #endif
@@ -4778,6 +4793,7 @@ RID RenderingDevice::uniform_buffer_create(uint32_t p_size_bytes, Span<uint8_t> 
 	buffer_memory.add(buffer.size);
 
 	RID id = uniform_buffer_owner.make_rid(buffer);
+	GPU_TXN_ALLOC(1, id.get_id(), buffer.size);
 #ifdef DEV_ENABLED
 	set_resource_name(id, "RID:" + itos(id.get_id()));
 #endif
@@ -8093,6 +8109,12 @@ void RenderingDevice::_free_internal(RID p_id) {
 	}
 #endif
 
+	if (texture_owner.owns(p_id)) {
+		GPU_TXN_FREE(2, p_id.get_id());
+	} else if (vertex_buffer_owner.owns(p_id) || index_buffer_owner.owns(p_id) || uniform_buffer_owner.owns(p_id) || storage_buffer_owner.owns(p_id) || texture_buffer_owner.owns(p_id)) {
+		GPU_TXN_FREE(1, p_id.get_id());
+	}
+
 	// Push everything so it's disposed of next time this frame index is processed (means, it's safe to do it).
 	if (texture_owner.owns(p_id)) {
 		Texture *texture = texture_owner.get_or_null(p_id);
@@ -8639,6 +8661,12 @@ uint64_t RenderingDevice::get_memory_usage(MemoryType p_type) const {
 }
 
 void RenderingDevice::_begin_frame(bool p_presented) {
+	GPU_TXN_BEGIN_FRAME();
+#ifdef GPU_TRANSACTION_PROFILER_ENABLED
+	if (GPUTxnProfiler *gpu_txn_p = GPUTxnProfiler::get_singleton()) {
+		gpu_txn_p->set_backend_name(driver->get_api_name());
+	}
+#endif
 	GodotProfileZoneGroupedFirst(_profile_zone, "_stall_for_frame");
 	// Before writing to this frame, wait for it to be finished.
 	_stall_for_frame(frame);
@@ -8755,6 +8783,7 @@ void RenderingDevice::_end_frame() {
 	driver->command_buffer_end(command_buffer);
 	GodotProfileZoneGrouped(_profile_zone, "driver->end_segment");
 	driver->end_segment();
+	GPU_TXN_END_FRAME();
 }
 
 void RenderingDevice::execute_chained_cmds(bool p_present_swap_chain, RenderingDeviceDriver::FenceID p_draw_fence,
@@ -8807,6 +8836,7 @@ void RenderingDevice::execute_chained_cmds(bool p_present_swap_chain, RenderingD
 			driver->command_queue_execute_and_present(main_queue, wait_semaphores, command_buffer,
 					signal_semaphore ? signal_semaphore : VectorView<RDD::SemaphoreID>(), signal_fence,
 					swap_chains);
+			GPU_TXN_RECORD(GpuTxnCategory::SUBMIT, (uint32_t)i, (uint32_t)command_buffer_count, 0, 0, 0, 0, 0);
 		}
 
 		// Make the next command buffer wait on the semaphore signaled by this one.
@@ -8829,7 +8859,16 @@ void RenderingDevice::_execute_frame(bool p_present) {
 			: RDD::SemaphoreID(nullptr);
 	const bool present_swap_chain = frame_can_present && !separate_present_queue;
 
+#ifdef GPU_TRANSACTION_PROFILER_ENABLED
+	uint64_t gpu_txn_t0 = Time::get_singleton()->get_ticks_usec();
+#endif
 	execute_chained_cmds(present_swap_chain, frames[frame].fence, semaphore);
+#ifdef GPU_TRANSACTION_PROFILER_ENABLED
+	GPU_TXN_DRIVER_SAMPLE(GpuTxnDriverBucket::GRAPH_EXECUTE, Time::get_singleton()->get_ticks_usec() - gpu_txn_t0, 1);
+#endif
+	if (frame_can_present) {
+		GPU_TXN_RECORD(GpuTxnCategory::PRESENT, 0, 0, 0, 0, 1, 0, 0);
+	}
 	// Indicate the fence has been signaled so the next time the frame's contents need to be
 	// used, the CPU needs to wait on the work to be completed.
 	frames[frame].fence_signaled = true;
@@ -8863,6 +8902,7 @@ void RenderingDevice::_stall_for_frame(uint32_t p_frame) {
 		RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_GPU_WAIT);
 		GodotProfileZoneGroupedFirst(_profile_zone, "driver->fence_wait");
 		driver->fence_wait(frames[p_frame].fence);
+		GPU_TXN_RECORD(GpuTxnCategory::SYNC_WAIT, 0, 0, 0, 0, 0, 0, 0);
 		frames[p_frame].fence_signaled = false;
 
 		// Flush any pending requests for asynchronous buffer downloads.

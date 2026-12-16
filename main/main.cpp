@@ -64,6 +64,7 @@
 #include "main/main_timer_sync.h"
 #include "main/performance.h"
 #include "main/runtime_profiler.h"
+#include "main/gpu_transaction_profiler.h"
 #include "main/splash.gen.h"
 #include "scene/main/scene_tree.h"
 #include "scene/main/window.h"
@@ -171,6 +172,9 @@ static InputMap *input_map = nullptr;
 static TranslationServer *translation_server = nullptr;
 static Performance *performance = nullptr;
 static RuntimeProfiler *runtime_profiler = nullptr;
+#ifdef GPU_TRANSACTION_PROFILER_ENABLED
+static GPUTxnProfiler *gpu_txn_profiler = nullptr;
+#endif
 static PackedData *packed_data = nullptr;
 #ifdef MINIZIP_ENABLED
 static ZipArchive *zip_packed_data = nullptr;
@@ -1035,6 +1039,19 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 	runtime_profiler = memnew(RuntimeProfiler);
 	GDREGISTER_CLASS(RuntimeProfiler);
 	engine->add_singleton(Engine::Singleton("RuntimeProfiler", runtime_profiler));
+
+#ifdef GPU_TRANSACTION_PROFILER_ENABLED
+	gpu_txn_profiler = memnew(GPUTxnProfiler);
+	GDREGISTER_CLASS(GPUTxnProfiler);
+	engine->add_singleton(Engine::Singleton("GpuTransactionProfiler", gpu_txn_profiler));
+#if defined(DEBUG_ENABLED) && defined(TOOLS_ENABLED)
+	gpu_txn_profiler->set_config_label("editor-debug");
+#elif defined(DEBUG_ENABLED)
+	gpu_txn_profiler->set_config_label("template-debug");
+#else
+	gpu_txn_profiler->set_config_label("template-release-instrumented");
+#endif
+#endif
 
 	// Only flush stdout in debug builds by default, as spamming `print()` will
 	// decrease performance if this is enabled.
@@ -3102,6 +3119,10 @@ error:
 	performance = nullptr;
 	memdelete(runtime_profiler);
 	runtime_profiler = nullptr;
+#ifdef GPU_TRANSACTION_PROFILER_ENABLED
+	memdelete(gpu_txn_profiler);
+	gpu_txn_profiler = nullptr;
+#endif
 	memdelete(input_map);
 	input_map = nullptr;
 	memdelete(translation_server);
@@ -5486,6 +5507,10 @@ void Main::cleanup(bool p_force) {
 	performance = nullptr;
 	memdelete(runtime_profiler);
 	runtime_profiler = nullptr;
+#ifdef GPU_TRANSACTION_PROFILER_ENABLED
+	memdelete(gpu_txn_profiler);
+	gpu_txn_profiler = nullptr;
+#endif
 	memdelete(input_map);
 	input_map = nullptr;
 	memdelete(translation_server);

@@ -231,21 +231,26 @@ pending owner verification at time of writing).
 `run_tests.bat --test PerformanceAnimator_Tests` from that folder (output
 under `W:\temp\test_output\...`; check `errors.log` first). 9/9 green.
 
-## Next session focus: improved instrumentation
+## Instrumentation session (2026-12-16 evening, second session update)
 
-Owner-directed next step (2026-12-16 evening): improve instrumentation for the
-engine-side delivery/render path before further optimization, under the
-same-config rules above (canonical arms unmerged by default; merge only as a
-labelled opt-in arm; Debug native / pinned-720p promotion runs; interactive
-resize runs are qualitative only).
-
-Candidate gaps from the Plan A attribution already on record: split WebGPU
-driver dispatch record-vs-translate cost (the ~9-11 ms dispatch path is an
-ablation estimate, not a direct scope), skeleton-upload breakdown inside scene
-update, and a join between PA apply timing and engine scopes by frame index.
-Any new scopes in godot-mt-webgpu go in `docs/webgpu-port.md`; anything under
-2dogMT `godot/` needs a ledger entry + owner plan approval BEFORE
-implementation, and no commits in 2dogMT/AlphiSoft until the owner verifies.
+**GPU Transaction Profiler landed in mt fork** (owner spec, owner-approved
+plan): frame-level GPU transaction counts/bytes (draws, dispatches,
+uploads, copies/readbacks, allocs/frees, binds, state, barriers, submits,
+sync waits), per-pass rollups, top-16 buffer-upload offenders, skeleton-
+upload bytes, sampled WebGPU driver dispatch/draw/submit recording costs.
+Tiered capture: complete aggregates + bounded 8,192-event detail ring
+(2 frame slots + 1 frozen slot, fixed memory, overflow counted).
+Build gate: SCons `gpu_profiler=auto|yes|no` (auto = editor/debug only;
+release compiled out entirely unless forced — verified empty object).
+Design/audit/hook-map: `docs/gpu-transaction-profiler.md`. C#:
+`GpuTransactionCapture` (SurvivorDemo library, by-name singleton).
+Validated: TU compiles native+web, compile-out checked, runtime smoke
+(dispatch=0 static known-answer, frozen capture E2E), overhead A/B at
+2,000 boxes within noise (1,976 vs 1,977 FPS). Avatar-rate validation
+(8,250-dispatch census, web overhead) still pending. 2dogMT port: ledger
+entry #6 drafted in the superproject ledger; port + threaded rebuild +
+bench verification still to run - no 2dogMT/AlphiSoft commits until the
+owner verifies (mt + AlphiSoft commits made at owner instruction).
 
 ## Pending / next (in rough value order)
 

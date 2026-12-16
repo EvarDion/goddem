@@ -40,6 +40,7 @@
 #include "drivers/gles3/rasterizer_util_gles3.h"
 #include "drivers/gles3/storage/utilities.h"
 #include "main/runtime_profiler.h"
+#include "main/gpu_transaction_profiler.h"
 #include "servers/display/display_server.h"
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/rendering_server_globals.h"
@@ -103,6 +104,12 @@ int RasterizerGLES3::screen_y_offset = 0;
 #endif
 
 void RasterizerGLES3::begin_frame(double frame_step) {
+	GPU_TXN_BEGIN_FRAME();
+#ifdef GPU_TRANSACTION_PROFILER_ENABLED
+	if (GPUTxnProfiler *gpu_txn_p = GPUTxnProfiler::get_singleton()) {
+		gpu_txn_p->set_backend_name("GLES3");
+	}
+#endif
 	frame++;
 	delta = frame_step;
 
@@ -123,6 +130,7 @@ void RasterizerGLES3::begin_frame(double frame_step) {
 void RasterizerGLES3::end_frame(bool p_swap_buffers) {
 	GLES3::Utilities *utils = GLES3::Utilities::get_singleton();
 	utils->capture_timestamps_end();
+	GPU_TXN_END_FRAME();
 }
 
 void RasterizerGLES3::gl_end_frame(bool p_swap_buffers) {

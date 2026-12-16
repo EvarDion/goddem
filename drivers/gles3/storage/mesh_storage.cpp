@@ -36,6 +36,7 @@
 #include "drivers/gles3/storage/texture_storage.h"
 #include "drivers/gles3/storage/utilities.h"
 #include "main/runtime_profiler.h"
+#include "main/gpu_transaction_profiler.h"
 #include "servers/rendering/renderer_viewport.h"
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/rendering_server_globals.h"
@@ -2553,6 +2554,8 @@ void MeshStorage::_update_dirty_skeletons() {
 			glBindTexture(GL_TEXTURE_2D, skeleton->transforms_texture);
 			glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, 256, skeleton->height, 0, GL_RGBA, GL_FLOAT, skeleton->data.ptr());
 			glBindTexture(GL_TEXTURE_2D, 0);
+			GPU_TXN_RECORD(GpuTxnCategory::TEXTURE_UPDATE, (uint32_t)skeleton->transforms_texture, 0, skeleton->data.size() * sizeof(float), 0, 0, 0, 0);
+			GPU_TXN_SKELETON_UPLOAD(skeleton->data.size() * sizeof(float), 1);
 			skeleton_uploads++;
 		}
 

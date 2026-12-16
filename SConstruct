@@ -246,6 +246,15 @@ opts.Add(
         True,
     )
 )
+opts.Add(
+    EnumVariable(
+        "gpu_profiler",
+        "GPU Transaction Profiler: 'auto' compiles it in for editor/debug targets only, 'yes' forces it into any target (including template_release), 'no' compiles it out everywhere. When compiled out, no instrumentation code or data exists in the binary.",
+        "auto",
+        ["auto", "yes", "no"],
+        ignorecase=2,
+    )
+)
 opts.Add((
     "profiler_broadcast_address",
     "The broadcast IP address used for announcing the profiler application. In Tracy this configures TRACY_CLIENT_ADDRESS.",
@@ -618,6 +627,11 @@ if not env["deprecated"]:
 
 if env["runtime_profiler"]:
     env.Append(CPPDEFINES=["RUNTIME_PROFILER_ENABLED"])
+
+_gpu_profiler = env["gpu_profiler"]
+_gpu_profiler_auto_on = env.debug_features
+if _gpu_profiler == "yes" or (_gpu_profiler == "auto" and _gpu_profiler_auto_on):
+    env.Append(CPPDEFINES=["GPU_TRANSACTION_PROFILER_ENABLED"])
 
 if env["precision"] == "double":
     env.Append(CPPDEFINES=["REAL_T_IS_DOUBLE"])

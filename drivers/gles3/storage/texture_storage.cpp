@@ -29,6 +29,7 @@
 /**************************************************************************/
 
 #include "texture_storage.h"
+#include "main/gpu_transaction_profiler.h"
 
 #ifdef GLES3_ENABLED
 
@@ -2020,6 +2021,7 @@ void TextureStorage::texture_set_data(RID p_texture, const Ref<Image> &p_image, 
 }
 
 void TextureStorage::_texture_set_data(RID p_texture, const Ref<Image> &p_image, int p_layer, bool p_initialize) {
+	GPU_TXN_RECORD(GpuTxnCategory::TEXTURE_UPDATE, (uint32_t)p_texture.get_id(), 0, p_image.is_valid() ? (uint64_t)p_image->get_data().size() : 0, 0, (uint32_t)p_layer, p_initialize ? 1 : 0, 0);
 	Texture *texture = texture_owner.get_or_null(p_texture);
 
 	ERR_FAIL_NULL(texture);

@@ -31,6 +31,7 @@
 #include "mesh_storage.h"
 
 #include "main/runtime_profiler.h"
+#include "main/gpu_transaction_profiler.h"
 #include "servers/rendering/renderer_viewport.h"
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/rendering_server_types.h"
@@ -1299,6 +1300,9 @@ void MeshStorage::mesh_instance_set_canvas_item_transform(RID p_mesh_instance, c
 
 void MeshStorage::update_mesh_instances() {
 	RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_SKINNING);
+#ifdef GPU_TRANSACTION_PROFILER_ENABLED
+	GpuTxnPassScope gpu_txn_skinning_scope(GpuTxnPass::SKINNING);
+#endif
 	uint32_t skinning_dispatches = 0;
 	while (dirty_mesh_instance_weights.first()) {
 		MeshInstance *mi = dirty_mesh_instance_weights.first()->self();
@@ -2719,6 +2723,7 @@ void MeshStorage::_update_dirty_skeletons() {
 			uint32_t byte_offset = atlas_dirty_min * sizeof(float);
 			uint32_t byte_size = (atlas_dirty_max - atlas_dirty_min) * sizeof(float);
 			RD::get_singleton()->buffer_update_direct(skeleton_atlas_buffer, byte_offset, byte_size, skeleton_atlas_data.ptr() + atlas_dirty_min);
+			GPU_TXN_SKELETON_UPLOAD(byte_size, 0);
 			_skeleton_atlas_rebuild_uniform_set();
 		}
 	} else {
@@ -2728,6 +2733,7 @@ void MeshStorage::_update_dirty_skeletons() {
 
 			if (skeleton->size) {
 				RD::get_singleton()->buffer_update(skeleton->buffer, 0, skeleton->data.size() * sizeof(float), skeleton->data.ptr());
+				GPU_TXN_SKELETON_UPLOAD(skeleton->data.size() * sizeof(float), 1);
 			}
 
 			skeleton_dirty_list = skeleton->dirty_list;

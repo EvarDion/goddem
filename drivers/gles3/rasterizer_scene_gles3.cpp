@@ -29,6 +29,7 @@
 /**************************************************************************/
 
 #include "rasterizer_scene_gles3.h"
+#include "main/gpu_transaction_profiler.h"
 
 #ifdef GLES3_ENABLED
 
@@ -4132,6 +4133,7 @@ void RasterizerSceneGLES3::_render_list_template(RenderListParameters *p_params,
 					mesh_storage->multimesh_vertex_attrib_setup(secondary_instance_buffer, stride, uses_format_2d, has_color_or_custom_data, 18);
 				}
 
+				GPU_TXN_RECORD(use_index_buffer ? GpuTxnCategory::DRAW_INDEXED : GpuTxnCategory::DRAW, 0, 0, 0, 0, (uint32_t)count, inst->instance_count, 0);
 				if (use_wireframe) {
 					glDrawElementsInstanced(GL_LINES, count, GL_UNSIGNED_INT, nullptr, inst->instance_count);
 				} else {
@@ -4143,6 +4145,7 @@ void RasterizerSceneGLES3::_render_list_template(RenderListParameters *p_params,
 				}
 			} else {
 				// Using regular Mesh.
+				GPU_TXN_RECORD(use_index_buffer ? GpuTxnCategory::DRAW_INDEXED : GpuTxnCategory::DRAW, 0, 0, 0, 0, (uint32_t)count, 1, 0);
 				if (use_wireframe) {
 					glDrawElements(GL_LINES, count, GL_UNSIGNED_INT, nullptr);
 				} else {

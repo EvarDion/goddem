@@ -60,6 +60,20 @@
 #define WEBGPU_DIAG_INT(...) 0
 #endif
 
+#ifdef GPU_TRANSACTION_PROFILER_ENABLED
+#include "core/os/time.h"
+#include "main/gpu_transaction_profiler.h"
+
+// Sampled driver-side timing: record 1 in N calls, scale up on report.
+// Per-call clocks at dispatch/draw rates would dominate the frame being
+// measured (measured ~0.3 us/op on web); sampling bounds the overhead.
+static thread_local uint32_t _gpu_txn_sample_counters[5] = { 0 };
+static const uint32_t GPU_TXN_SAMPLE_EVERY = 64;
+static bool _gpu_txn_should_sample(uint32_t p_bucket) {
+	return (_gpu_txn_sample_counters[p_bucket % 5]++ % GPU_TXN_SAMPLE_EVERY) == 0;
+}
+#endif
+
 // Forward declaration for timestamp readback callback (defined below command_timestamp_query_pool_reset).
 static void _timestamp_readback_callback(WGPUMapAsyncStatus p_status, WGPUStringView p_message, void *p_userdata1, void *p_userdata2);
 
@@ -2989,7 +3003,13 @@ Error RenderingDeviceDriverWebGPU::command_queue_execute_and_present(CommandQueu
 			push_constant_shadow_dirty_end = 0;
 		}
 
+#ifdef GPU_TRANSACTION_PROFILER_ENABLED
+		uint64_t gpu_txn_t0 = Time::get_singleton()->get_ticks_usec();
+#endif
 		wgpuQueueSubmit(queue, wgpu_cmd_buffers.size(), wgpu_cmd_buffers.ptr());
+#ifdef GPU_TRANSACTION_PROFILER_ENABLED
+		GPU_TXN_DRIVER_SAMPLE(GpuTxnDriverBucket::SUBMIT, Time::get_singleton()->get_ticks_usec() - gpu_txn_t0, 1);
+#endif
 		perf.queue_submits++;
 		// Diagnostic: log submit count for the first few frames.
 #ifdef WEBGPU_VERBOSE
@@ -7584,6 +7604,13 @@ void RenderingDeviceDriverWebGPU::command_bind_render_uniform_sets(CommandBuffer
 }
 
 void RenderingDeviceDriverWebGPU::command_render_draw(CommandBufferID p_cmd_buffer, uint32_t p_vertex_count, uint32_t p_instance_count, uint32_t p_base_vertex, uint32_t p_first_instance) {
+#ifdef GPU_TRANSACTION_PROFILER_ENABLED
+	uint64_t gpu_txn_t0 = 0;
+	const bool gpu_txn_sample = _gpu_txn_should_sample((uint32_t)GpuTxnDriverBucket::DRAW);
+	if (gpu_txn_sample) {
+		gpu_txn_t0 = Time::get_singleton()->get_ticks_usec();
+	}
+#endif
 	WGCommandBuffer *cmd = (WGCommandBuffer *)(p_cmd_buffer.id);
 	ERR_FAIL_NULL(cmd);
 	ERR_FAIL_COND(!cmd->render_encoder);
@@ -7597,9 +7624,21 @@ void RenderingDeviceDriverWebGPU::command_render_draw(CommandBufferID p_cmd_buff
 		perf.first_instance_draws++;
 	}
 	wgpuRenderPassEncoderDraw(cmd->render_encoder, p_vertex_count, p_instance_count, p_base_vertex, p_first_instance);
+#ifdef GPU_TRANSACTION_PROFILER_ENABLED
+	if (gpu_txn_sample) {
+		GPU_TXN_DRIVER_SAMPLE(GpuTxnDriverBucket::DRAW, Time::get_singleton()->get_ticks_usec() - gpu_txn_t0, GPU_TXN_SAMPLE_EVERY);
+	}
+#endif
 }
 
 void RenderingDeviceDriverWebGPU::command_render_draw_indexed(CommandBufferID p_cmd_buffer, uint32_t p_index_count, uint32_t p_instance_count, uint32_t p_first_index, int32_t p_vertex_offset, uint32_t p_first_instance) {
+#ifdef GPU_TRANSACTION_PROFILER_ENABLED
+	uint64_t gpu_txn_t0 = 0;
+	const bool gpu_txn_sample = _gpu_txn_should_sample((uint32_t)GpuTxnDriverBucket::DRAW);
+	if (gpu_txn_sample) {
+		gpu_txn_t0 = Time::get_singleton()->get_ticks_usec();
+	}
+#endif
 	WGCommandBuffer *cmd = (WGCommandBuffer *)(p_cmd_buffer.id);
 	ERR_FAIL_NULL(cmd);
 	ERR_FAIL_COND(!cmd->render_encoder);
@@ -7621,6 +7660,11 @@ void RenderingDeviceDriverWebGPU::command_render_draw_indexed(CommandBufferID p_
 		perf.first_instance_draws++;
 	}
 	wgpuRenderPassEncoderDrawIndexed(cmd->render_encoder, p_index_count, p_instance_count, p_first_index, p_vertex_offset, p_first_instance);
+#ifdef GPU_TRANSACTION_PROFILER_ENABLED
+	if (gpu_txn_sample) {
+		GPU_TXN_DRIVER_SAMPLE(GpuTxnDriverBucket::DRAW, Time::get_singleton()->get_ticks_usec() - gpu_txn_t0, GPU_TXN_SAMPLE_EVERY);
+	}
+#endif
 }
 
 void RenderingDeviceDriverWebGPU::command_render_draw_indexed_indirect(CommandBufferID p_cmd_buffer, BufferID p_indirect_buffer, uint64_t p_offset, uint32_t p_draw_count, uint32_t p_stride) {
@@ -8650,6 +8694,13 @@ void RenderingDeviceDriverWebGPU::command_bind_compute_uniform_sets(CommandBuffe
 }
 
 void RenderingDeviceDriverWebGPU::command_compute_dispatch(CommandBufferID p_cmd_buffer, uint32_t p_x_groups, uint32_t p_y_groups, uint32_t p_z_groups) {
+#ifdef GPU_TRANSACTION_PROFILER_ENABLED
+	uint64_t gpu_txn_t0 = 0;
+	const bool gpu_txn_sample = _gpu_txn_should_sample((uint32_t)GpuTxnDriverBucket::DISPATCH);
+	if (gpu_txn_sample) {
+		gpu_txn_t0 = Time::get_singleton()->get_ticks_usec();
+	}
+#endif
 	WGCommandBuffer *cmd = (WGCommandBuffer *)(p_cmd_buffer.id);
 	ERR_FAIL_NULL(cmd);
 	ERR_FAIL_COND(!cmd->compute_encoder);
@@ -8660,6 +8711,11 @@ void RenderingDeviceDriverWebGPU::command_compute_dispatch(CommandBufferID p_cmd
 	}
 
 	wgpuComputePassEncoderDispatchWorkgroups(cmd->compute_encoder, p_x_groups, p_y_groups, p_z_groups);
+#ifdef GPU_TRANSACTION_PROFILER_ENABLED
+	if (gpu_txn_sample) {
+		GPU_TXN_DRIVER_SAMPLE(GpuTxnDriverBucket::DISPATCH, Time::get_singleton()->get_ticks_usec() - gpu_txn_t0, GPU_TXN_SAMPLE_EVERY);
+	}
+#endif
 }
 
 void RenderingDeviceDriverWebGPU::command_compute_dispatch_indirect(CommandBufferID p_cmd_buffer, BufferID p_indirect_buffer, uint64_t p_offset) {

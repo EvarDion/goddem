@@ -29,6 +29,7 @@
 /**************************************************************************/
 
 #include "rendering_device_graph.h"
+#include "main/gpu_transaction_profiler.h"
 
 #define PRINT_RENDER_GRAPH 0
 #define FORCE_FULL_ACCESS_BITS 0
@@ -855,6 +856,7 @@ void RenderingDeviceGraph::_run_raytracing_list_command(RDD::CommandBufferID p_c
 			case RaytracingListInstruction::TYPE_SET_PUSH_CONSTANT: {
 				const RaytracingListSetPushConstantInstruction *set_push_constant_instruction = reinterpret_cast<const RaytracingListSetPushConstantInstruction *>(instruction);
 				const VectorView push_constant_data_view(reinterpret_cast<const uint32_t *>(set_push_constant_instruction->data()), set_push_constant_instruction->size / sizeof(uint32_t));
+				GPU_TXN_RECORD(GpuTxnCategory::PUSH_CONSTANTS, (uint32_t)set_push_constant_instruction->shader.id, 0, set_push_constant_instruction->size, 0, 0, 0, 0);
 				driver->command_bind_push_constants(p_command_buffer, set_push_constant_instruction->shader, 0, push_constant_data_view);
 				instruction_data_cursor += sizeof(RaytracingListSetPushConstantInstruction);
 				instruction_data_cursor += set_push_constant_instruction->size;
@@ -880,27 +882,32 @@ void RenderingDeviceGraph::_run_compute_list_command(RDD::CommandBufferID p_comm
 		switch (instruction->type) {
 			case ComputeListInstruction::TYPE_BIND_PIPELINE: {
 				const ComputeListBindPipelineInstruction *bind_pipeline_instruction = reinterpret_cast<const ComputeListBindPipelineInstruction *>(instruction);
+				GPU_TXN_RECORD(GpuTxnCategory::BIND_PIPELINE, (uint32_t)bind_pipeline_instruction->pipeline.id, 0, 0, 0, 1, 0, 0);
 				driver->command_bind_compute_pipeline(p_command_buffer, bind_pipeline_instruction->pipeline);
 				instruction_data_cursor += sizeof(ComputeListBindPipelineInstruction);
 			} break;
 			case ComputeListInstruction::TYPE_BIND_UNIFORM_SETS: {
 				const ComputeListBindUniformSetsInstruction *bind_uniform_sets_instruction = reinterpret_cast<const ComputeListBindUniformSetsInstruction *>(instruction);
+				GPU_TXN_RECORD(GpuTxnCategory::BIND_UNIFORM_SETS, 0, 0, 0, 0, bind_uniform_sets_instruction->set_count, bind_uniform_sets_instruction->first_set_index, 0);
 				driver->command_bind_compute_uniform_sets(p_command_buffer, VectorView<RDD::UniformSetID>(bind_uniform_sets_instruction->uniform_set_ids(), bind_uniform_sets_instruction->set_count), bind_uniform_sets_instruction->shader, bind_uniform_sets_instruction->first_set_index, bind_uniform_sets_instruction->set_count, bind_uniform_sets_instruction->dynamic_offsets_mask);
 				instruction_data_cursor += sizeof(ComputeListBindUniformSetsInstruction) + sizeof(RDD::UniformSetID) * bind_uniform_sets_instruction->set_count;
 			} break;
 			case ComputeListInstruction::TYPE_DISPATCH: {
 				const ComputeListDispatchInstruction *dispatch_instruction = reinterpret_cast<const ComputeListDispatchInstruction *>(instruction);
+				GPU_TXN_RECORD(GpuTxnCategory::DISPATCH, 0, 0, 0, 0, dispatch_instruction->x_groups, dispatch_instruction->y_groups, dispatch_instruction->z_groups);
 				driver->command_compute_dispatch(p_command_buffer, dispatch_instruction->x_groups, dispatch_instruction->y_groups, dispatch_instruction->z_groups);
 				instruction_data_cursor += sizeof(ComputeListDispatchInstruction);
 			} break;
 			case ComputeListInstruction::TYPE_DISPATCH_INDIRECT: {
 				const ComputeListDispatchIndirectInstruction *dispatch_indirect_instruction = reinterpret_cast<const ComputeListDispatchIndirectInstruction *>(instruction);
+				GPU_TXN_RECORD(GpuTxnCategory::DISPATCH_INDIRECT, (uint32_t)dispatch_indirect_instruction->buffer.id, 0, 0, dispatch_indirect_instruction->offset, 0, 0, 0);
 				driver->command_compute_dispatch_indirect(p_command_buffer, dispatch_indirect_instruction->buffer, dispatch_indirect_instruction->offset);
 				instruction_data_cursor += sizeof(ComputeListDispatchIndirectInstruction);
 			} break;
 			case ComputeListInstruction::TYPE_SET_PUSH_CONSTANT: {
 				const ComputeListSetPushConstantInstruction *set_push_constant_instruction = reinterpret_cast<const ComputeListSetPushConstantInstruction *>(instruction);
 				const VectorView push_constant_data_view(reinterpret_cast<const uint32_t *>(set_push_constant_instruction->data()), set_push_constant_instruction->size / sizeof(uint32_t));
+				GPU_TXN_RECORD(GpuTxnCategory::PUSH_CONSTANTS, (uint32_t)set_push_constant_instruction->shader.id, 0, set_push_constant_instruction->size, 0, 0, 0, 0);
 				driver->command_bind_push_constants(p_command_buffer, set_push_constant_instruction->shader, 0, push_constant_data_view);
 				instruction_data_cursor += sizeof(ComputeListSetPushConstantInstruction);
 				instruction_data_cursor += set_push_constant_instruction->size;
@@ -968,21 +975,25 @@ void RenderingDeviceGraph::_run_draw_list_command(RDD::CommandBufferID p_command
 		switch (instruction->type) {
 			case DrawListInstruction::TYPE_BIND_INDEX_BUFFER: {
 				const DrawListBindIndexBufferInstruction *bind_index_buffer_instruction = reinterpret_cast<const DrawListBindIndexBufferInstruction *>(instruction);
+				GPU_TXN_RECORD(GpuTxnCategory::BIND_INDEX_BUFFER, (uint32_t)bind_index_buffer_instruction->buffer.id, 0, 0, bind_index_buffer_instruction->offset, (uint32_t)bind_index_buffer_instruction->format, 0, 0);
 				driver->command_render_bind_index_buffer(p_command_buffer, bind_index_buffer_instruction->buffer, bind_index_buffer_instruction->format, bind_index_buffer_instruction->offset);
 				instruction_data_cursor += sizeof(DrawListBindIndexBufferInstruction);
 			} break;
 			case DrawListInstruction::TYPE_BIND_PIPELINE: {
 				const DrawListBindPipelineInstruction *bind_pipeline_instruction = reinterpret_cast<const DrawListBindPipelineInstruction *>(instruction);
+				GPU_TXN_RECORD(GpuTxnCategory::BIND_PIPELINE, (uint32_t)bind_pipeline_instruction->pipeline.id, 0, 0, 0, 0, 0, 0);
 				driver->command_bind_render_pipeline(p_command_buffer, bind_pipeline_instruction->pipeline);
 				instruction_data_cursor += sizeof(DrawListBindPipelineInstruction);
 			} break;
 			case DrawListInstruction::TYPE_BIND_UNIFORM_SETS: {
 				const DrawListBindUniformSetsInstruction *bind_uniform_sets_instruction = reinterpret_cast<const DrawListBindUniformSetsInstruction *>(instruction);
+				GPU_TXN_RECORD(GpuTxnCategory::BIND_UNIFORM_SETS, 0, 0, 0, 0, bind_uniform_sets_instruction->set_count, bind_uniform_sets_instruction->first_set_index, 0);
 				driver->command_bind_render_uniform_sets(p_command_buffer, VectorView<RDD::UniformSetID>(bind_uniform_sets_instruction->uniform_set_ids(), bind_uniform_sets_instruction->set_count), bind_uniform_sets_instruction->shader, bind_uniform_sets_instruction->first_set_index, bind_uniform_sets_instruction->set_count, bind_uniform_sets_instruction->dynamic_offsets_mask);
 				instruction_data_cursor += sizeof(DrawListBindUniformSetsInstruction) + sizeof(RDD::UniformSetID) * bind_uniform_sets_instruction->set_count;
 			} break;
 			case DrawListInstruction::TYPE_BIND_VERTEX_BUFFERS: {
 				const DrawListBindVertexBuffersInstruction *bind_vertex_buffers_instruction = reinterpret_cast<const DrawListBindVertexBuffersInstruction *>(instruction);
+				GPU_TXN_RECORD(GpuTxnCategory::BIND_VERTEX_BUFFERS, 0, 0, 0, 0, bind_vertex_buffers_instruction->vertex_buffers_count, 0, 0);
 				driver->command_render_bind_vertex_buffers(p_command_buffer, bind_vertex_buffers_instruction->vertex_buffers_count, bind_vertex_buffers_instruction->vertex_buffers(), bind_vertex_buffers_instruction->vertex_buffer_offsets(), bind_vertex_buffers_instruction->dynamic_offsets_mask);
 				instruction_data_cursor += sizeof(DrawListBindVertexBuffersInstruction);
 				instruction_data_cursor += sizeof(RDD::BufferID) * bind_vertex_buffers_instruction->vertex_buffers_count;
@@ -999,21 +1010,25 @@ void RenderingDeviceGraph::_run_draw_list_command(RDD::CommandBufferID p_command
 			} break;
 			case DrawListInstruction::TYPE_DRAW: {
 				const DrawListDrawInstruction *draw_instruction = reinterpret_cast<const DrawListDrawInstruction *>(instruction);
+				GPU_TXN_RECORD(GpuTxnCategory::DRAW, 0, 0, 0, 0, draw_instruction->vertex_count, draw_instruction->instance_count, draw_instruction->first_instance);
 				driver->command_render_draw(p_command_buffer, draw_instruction->vertex_count, draw_instruction->instance_count, 0, draw_instruction->first_instance);
 				instruction_data_cursor += sizeof(DrawListDrawInstruction);
 			} break;
 			case DrawListInstruction::TYPE_DRAW_INDEXED: {
 				const DrawListDrawIndexedInstruction *draw_indexed_instruction = reinterpret_cast<const DrawListDrawIndexedInstruction *>(instruction);
+				GPU_TXN_RECORD(GpuTxnCategory::DRAW_INDEXED, 0, 0, 0, 0, draw_indexed_instruction->index_count, draw_indexed_instruction->instance_count, draw_indexed_instruction->first_index);
 				driver->command_render_draw_indexed(p_command_buffer, draw_indexed_instruction->index_count, draw_indexed_instruction->instance_count, draw_indexed_instruction->first_index, 0, draw_indexed_instruction->first_instance);
 				instruction_data_cursor += sizeof(DrawListDrawIndexedInstruction);
 			} break;
 			case DrawListInstruction::TYPE_DRAW_INDIRECT: {
 				const DrawListDrawIndirectInstruction *draw_indirect_instruction = reinterpret_cast<const DrawListDrawIndirectInstruction *>(instruction);
+				GPU_TXN_RECORD(GpuTxnCategory::DRAW_INDIRECT, (uint32_t)draw_indirect_instruction->buffer.id, 0, 0, draw_indirect_instruction->offset, draw_indirect_instruction->draw_count, draw_indirect_instruction->stride, 0);
 				driver->command_render_draw_indirect(p_command_buffer, draw_indirect_instruction->buffer, draw_indirect_instruction->offset, draw_indirect_instruction->draw_count, draw_indirect_instruction->stride);
 				instruction_data_cursor += sizeof(DrawListDrawIndirectInstruction);
 			} break;
 			case DrawListInstruction::TYPE_DRAW_INDEXED_INDIRECT: {
 				const DrawListDrawIndexedIndirectInstruction *draw_indexed_indirect_instruction = reinterpret_cast<const DrawListDrawIndexedIndirectInstruction *>(instruction);
+				GPU_TXN_RECORD(GpuTxnCategory::DRAW_INDEXED_INDIRECT, (uint32_t)draw_indexed_indirect_instruction->buffer.id, 0, 0, draw_indexed_indirect_instruction->offset, draw_indexed_indirect_instruction->draw_count, draw_indexed_indirect_instruction->stride, 0);
 				driver->command_render_draw_indexed_indirect(p_command_buffer, draw_indexed_indirect_instruction->buffer, draw_indexed_indirect_instruction->offset, draw_indexed_indirect_instruction->draw_count, draw_indexed_indirect_instruction->stride);
 				instruction_data_cursor += sizeof(DrawListDrawIndexedIndirectInstruction);
 			} break;
@@ -1040,17 +1055,20 @@ void RenderingDeviceGraph::_run_draw_list_command(RDD::CommandBufferID p_command
 			case DrawListInstruction::TYPE_SET_PUSH_CONSTANT: {
 				const DrawListSetPushConstantInstruction *set_push_constant_instruction = reinterpret_cast<const DrawListSetPushConstantInstruction *>(instruction);
 				const VectorView push_constant_data_view(reinterpret_cast<const uint32_t *>(set_push_constant_instruction->data()), set_push_constant_instruction->size / sizeof(uint32_t));
+				GPU_TXN_RECORD(GpuTxnCategory::PUSH_CONSTANTS, (uint32_t)set_push_constant_instruction->shader.id, 0, set_push_constant_instruction->size, 0, 0, 0, 0);
 				driver->command_bind_push_constants(p_command_buffer, set_push_constant_instruction->shader, 0, push_constant_data_view);
 				instruction_data_cursor += sizeof(DrawListSetPushConstantInstruction);
 				instruction_data_cursor += set_push_constant_instruction->size;
 			} break;
 			case DrawListInstruction::TYPE_SET_SCISSOR: {
 				const DrawListSetScissorInstruction *set_scissor_instruction = reinterpret_cast<const DrawListSetScissorInstruction *>(instruction);
+				GPU_TXN_RECORD(GpuTxnCategory::STATE_CHANGE, 0, 0, 0, 0, 2, 0, 0);
 				driver->command_render_set_scissor(p_command_buffer, set_scissor_instruction->rect);
 				instruction_data_cursor += sizeof(DrawListSetScissorInstruction);
 			} break;
 			case DrawListInstruction::TYPE_SET_VIEWPORT: {
 				const DrawListSetViewportInstruction *set_viewport_instruction = reinterpret_cast<const DrawListSetViewportInstruction *>(instruction);
+				GPU_TXN_RECORD(GpuTxnCategory::STATE_CHANGE, 0, 0, 0, 0, 1, 0, 0);
 				driver->command_render_set_viewport(p_command_buffer, set_viewport_instruction->rect);
 				instruction_data_cursor += sizeof(DrawListSetViewportInstruction);
 			} break;
@@ -1130,14 +1148,17 @@ void RenderingDeviceGraph::_run_render_commands(int32_t p_level, const RecordedC
 			} break;
 			case RecordedCommand::TYPE_BUFFER_CLEAR: {
 				const RecordedBufferClearCommand *buffer_clear_command = reinterpret_cast<const RecordedBufferClearCommand *>(command);
+				GPU_TXN_RECORD(GpuTxnCategory::COPY_BUFFER, (uint32_t)buffer_clear_command->buffer.id, 0, buffer_clear_command->size, buffer_clear_command->offset, 1, 0, 0);
 				driver->command_clear_buffer(r_command_buffer, buffer_clear_command->buffer, buffer_clear_command->offset, buffer_clear_command->size);
 			} break;
 			case RecordedCommand::TYPE_BUFFER_COPY: {
 				const RecordedBufferCopyCommand *buffer_copy_command = reinterpret_cast<const RecordedBufferCopyCommand *>(command);
+				GPU_TXN_RECORD(GpuTxnCategory::COPY_BUFFER, (uint32_t)buffer_copy_command->source.id, (uint32_t)buffer_copy_command->destination.id, buffer_copy_command->region.size, buffer_copy_command->region.src_offset, 0, 0, 0);
 				driver->command_copy_buffer(r_command_buffer, buffer_copy_command->source, buffer_copy_command->destination, buffer_copy_command->region);
 			} break;
 			case RecordedCommand::TYPE_BUFFER_GET_DATA: {
 				const RecordedBufferGetDataCommand *buffer_get_data_command = reinterpret_cast<const RecordedBufferGetDataCommand *>(command);
+				GPU_TXN_RECORD(GpuTxnCategory::READBACK, (uint32_t)buffer_get_data_command->source.id, (uint32_t)buffer_get_data_command->destination.id, buffer_get_data_command->region.size, buffer_get_data_command->region.src_offset, 0, 0, 0);
 				driver->command_copy_buffer(r_command_buffer, buffer_get_data_command->source, buffer_get_data_command->destination, buffer_get_data_command->region);
 			} break;
 			case RecordedCommand::TYPE_BUFFER_UPDATE: {
@@ -1236,11 +1257,13 @@ void RenderingDeviceGraph::_run_render_commands(int32_t p_level, const RecordedC
 			case RecordedCommand::TYPE_TEXTURE_COPY: {
 				const RecordedTextureCopyCommand *texture_copy_command = reinterpret_cast<const RecordedTextureCopyCommand *>(command);
 				const VectorView<RDD::TextureCopyRegion> command_texture_copy_regions_view(texture_copy_command->texture_copy_regions(), texture_copy_command->texture_copy_regions_count);
+				GPU_TXN_RECORD(GpuTxnCategory::COPY_TEXTURE, (uint32_t)texture_copy_command->from_texture.id, (uint32_t)texture_copy_command->to_texture.id, 0, 0, texture_copy_command->texture_copy_regions_count, 0, 0);
 				driver->command_copy_texture(r_command_buffer, texture_copy_command->from_texture, RDD::TEXTURE_LAYOUT_COPY_SRC_OPTIMAL, texture_copy_command->to_texture, RDD::TEXTURE_LAYOUT_COPY_DST_OPTIMAL, command_texture_copy_regions_view);
 			} break;
 			case RecordedCommand::TYPE_TEXTURE_GET_DATA: {
 				const RecordedTextureGetDataCommand *texture_get_data_command = reinterpret_cast<const RecordedTextureGetDataCommand *>(command);
 				const VectorView<RDD::BufferTextureCopyRegion> command_buffer_texture_copy_regions_view(texture_get_data_command->buffer_texture_copy_regions(), texture_get_data_command->buffer_texture_copy_regions_count);
+				GPU_TXN_RECORD(GpuTxnCategory::READBACK, (uint32_t)texture_get_data_command->from_texture.id, (uint32_t)texture_get_data_command->to_buffer.id, 0, 0, texture_get_data_command->buffer_texture_copy_regions_count, 1, 0);
 				driver->command_copy_texture_to_buffer(r_command_buffer, texture_get_data_command->from_texture, RDD::TEXTURE_LAYOUT_COPY_SRC_OPTIMAL, texture_get_data_command->to_buffer, command_buffer_texture_copy_regions_view);
 			} break;
 			case RecordedCommand::TYPE_TEXTURE_RESOLVE: {
@@ -1481,10 +1504,12 @@ void RenderingDeviceGraph::_group_barriers_for_render_commands(RDD::CommandBuffe
 #endif
 	const VectorView<RDD::AccelerationStructureBarrier> acceleration_structure_barriers = !are_acceleration_structure_barriers_empty ? barrier_group.acceleration_structure_barriers : VectorView<RDD::AccelerationStructureBarrier>();
 
+	GPU_TXN_RECORD(GpuTxnCategory::BARRIER, 0, 0, 0, 0, (uint32_t)memory_barriers.size(), (uint32_t)texture_barriers.size(), (uint32_t)buffer_barriers.size());
 	driver->command_pipeline_barrier(p_command_buffer, barrier_group.src_stages, barrier_group.dst_stages, memory_barriers, buffer_barriers, texture_barriers, acceleration_structure_barriers);
 
 	bool separate_texture_barriers = !barrier_group.normalization_barriers.is_empty() && !barrier_group.transition_barriers.is_empty();
 	if (separate_texture_barriers) {
+		GPU_TXN_RECORD(GpuTxnCategory::BARRIER, 0, 0, 0, 0, 0, (uint32_t)barrier_group.transition_barriers.size(), 0);
 		driver->command_pipeline_barrier(p_command_buffer, barrier_group.src_stages, barrier_group.dst_stages, VectorView<RDD::MemoryAccessBarrier>(), VectorView<RDD::BufferBarrier>(), barrier_group.transition_barriers, VectorView<RDD::AccelerationStructureBarrier>());
 	}
 }
