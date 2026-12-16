@@ -546,3 +546,32 @@ Negative results (do not re-litigate without new evidence):
   unchanged (17.38 single run), no validation errors. Isolation kept as a
   safety measure; Hogdot `052f063100` submit-once import is not justified
   by this scene (its 65-submit scene was SubViewport-heavy).
+
+Shadow-readback hardening audit (2026-12-16 evening): enumerated every GPU-side
+write path against the creation-shadow invalidation sites (direct writes, copy
+destinations, compute binds) in both forks.
+- Render-pass storage writes cannot stale the shadow: for vertex/fragment stages
+  the driver demotes `var<storage, read_write>` to `var<storage, read>` (WGSL
+  rewrite at shader creation), so render pipelines execute storage buffers
+  read-only by construction. No render-bind invalidation needed.
+- Mapped-buffer path is consistent by construction: non-readback `buffer_map`
+  hands out `shadow_map` itself (creation data while current) and `buffer_unmap`
+  flushes shadow -> GPU; readback buffers never set `shadow_current`, so the sync
+  fast path cannot serve them.
+- One real gap: `command_clear_buffer` did not invalidate in either fork. No
+  internal engine callers exist (RendererRD never calls it); reachable only via
+  the public `RenderingDevice.clear_buffer()` API followed by a sync read (or a
+  copy/upload out of the stale shadow). Proposed fix: invalidate in
+  `command_clear_buffer` in both forks (mirrors the copy-destination site);
+  awaiting owner approval + 2dogMT ledger entry before landing.
+
+Follow-up (2026-12-16 evening): owner approved the `command_clear_buffer` invalidation fix for
+both forks. This entry precedes the one-line change (`_invalidate_buffer_shadow(buf)`, mirroring
+the copy-destination site; 2dogMT ledger #5 Amendment 3). Neither `clear_buffer` nor
+`buffer_create_with_data` has a ClassDB binding in either tree and RendererRD never clears, so
+acceptance is template compile + bench regression (merged arm draws/counter_ok/screenshot),
+not a repro scene. Verification same evening: patched webgpu release template GDScript smoke
+(capture.mjs completed, `measurement_verified=true`, 17.15 FPS single run, Disp/f 8,250,
+screenshot parity) and 2dogMT threaded build merged capture (29.14 FPS single run, draws
+3,002, `counter_ok=true`, screenshot parity). All artifact variants rebuilt from the patched
+tree. Pending owner verification; nothing committed yet.

@@ -16,34 +16,70 @@ in git): `SkeletalAnimationOptimizationPlan.me`,
   - WebGPU merged **29.13 FPS** (2dogMT C# bench, shadows off) — was 12.3 unmerged.
   - WebGPU merged at **3840×2160: 30.02 FPS** — resolution costs nothing (CPU-bound frame).
   - E8 shadows-on gate **passed**: merged+shadows median 26.23 FPS vs 11.69 unmerged.
-  - Native desktop merged (Debug): **73.72 FPS** HUD sample; survivor demo full
-    crowd **36 FPS worst-case clustered / ~60 FPS spread** (owner-observed).
+  - Native desktop (canonical **Debug**, editor-run): merged median
+    **80.73 FPS / 12.39 ms** vs 20.56 unmerged same-config control (3.93x, draws
+    1,211 vs ~8,458); survivor demo full crowd **36 FPS worst-case clustered /
+    ~60 FPS spread** (owner-observed; measured pre-correction with merge default-on - re-measure with merge off). Cross-config Release numbers are inventory only, never compared with Debug.
   - E7 scaling curve 100→2,000 merged: 127.6 → 14.8 FPS, smooth/linear, no cliff.
 - Owner ratings recorded in benchmarks: 4K web run **4 gold stars**, full-crowd
   demo **5 gold stars**.
 - Remaining work is small and specific (see "Pending / next"): bulk bone-write
   API stays **pocketed**; Phase 3 instanced spike not started (probably not
-  needed); E10 LOD runs owed; Release citable runs + artifact rebuild owed.
+  needed); E10 LOD runs owed; same-config Debug numbers recorded (Release = inventory only); merge is opt-in diagnostic only - engine-side delivery/render work is the focus.
+
+## Session update (2026-12-16 evening) — read this first
+
+Measurement-integrity correction (owner direction): **same-config comparisons
+only.** Debug<->Release deltas are never optimization wins. Canonical native
+config = editor-run **Debug**; web canonical = threaded template_release host
+(constant across web arms). Canonical native Debug numbers (merged = opt-in
+arm): unmerged **20.56 FPS / 48.64 ms** median vs merged **80.73 / 12.39 ms**
+(3.93x); Release export 86.89 is cross-config inventory only. Detail:
+SurvivorDemo `benchmarks.md` correction + Debug section; Plan A sections 1, 8, 11.
+
+**Rig merge is opt-in only now** (`--merge` / `?merge=1` benchmark arms).
+`AvatarModelLoader` defaults `mergeRigMeshes` off: baking skinned pieces into
+one mesh blocks per-piece prop/gear removal (death cleanup) and changes avatar
+behaviour. The merge A/B stands as H1 proof only; the sanctioned path is
+engine-side data delivery/render optimization with avatar data untouched.
+Demo full-crowd numbers predate the flip (merge was on) — re-measure with
+merge off before quoting.
+
+**Browser resize fixed:** `capture.mjs` gained `BENCH_NO_EMULATION=1`
+(interactive: the real Edge window drives the policy-2 Godot canvas; verified
+1256x581 -> 3816x2021 -> 776x461 on the live merged bench). Default emulation
+runs (pinned 1280x720) remain the promotion methodology. Note:
+`animation-bench-webgpu/capture.mjs` lives outside any git repo — the change is
+a local file edit, likewise the workspace `AGENTS.md` screenshot rule.
+
+Also committed this evening: `command_clear_buffer` shadow invalidation in both
+WebGPU drivers (mt `a5f1fdd052`; 2dogMT `76d299586b` + ledger Amendment 3
+`88c32c89`), full artifact rebuild from patched HEAD, in-game screenshot
+capture in SurvivorDemo.App (`39ff8409`).
 
 ## Repository map (all local-only, nothing pushed)
 
 | Repo | Path | HEAD (code) | Notes |
 |---|---|---|---|
-| godot-mt-webgpu | `W:\Work\Godot\godot-mt-webgpu` | `caed9c915f` (docs) / `62751a6ee4` (engine) on `integration/webgpu` | This fork; RD/WebGPU engine |
-| 2dogMT (+ `godot/`) | `W:\Work\Godot\2dogMT` | super `4b2c8649`, godot `a6c528a748` | Threaded mono web host + engine port (ledger #5) |
-| AlphiSoft | `W:\Work\Visual Studio\AlphiSoft` | `3d96a2c7` (+ cleanup series on top) | SurvivorDemo, PerformanceAnimator, plans, benchmarks |
+| godot-mt-webgpu | `W:\Work\Godot\godot-mt-webgpu` | `a5f1fdd052` (engine) + docs on `integration/webgpu` | This fork; RD/WebGPU engine |
+| 2dogMT (+ `godot/`) | `W:\Work\Godot\2dogMT` | super `88c32c89`, godot `76d299586b` | Threaded mono web host + engine port (ledger #5) |
+| AlphiSoft | `W:\Work\Visual Studio\AlphiSoft` | `dd86da2b` | SurvivorDemo, PerformanceAnimator, plans, benchmarks |
 
 Commit stacks (verify with `git log`):
 - godot-mt-webgpu: `c99b9ebca8` Plan A engine → `5db25d8c4d` docs →
   `cdcafcd1b3` handover #1 → `62751a6ee4` _update_instance split →
-  `caed9c915f` docs (this rewrite follows).
-- 2dogMT godot: `c410099456` Plan A port → `a6c528a748` missing-scopes fix + split.
+  `caed9c915f` docs → `dec3da9079` handover rewrite →
+  `a5f1fdd052` clear_buffer shadow fix → docs (this session update).
+- 2dogMT godot: `c410099456` Plan A port → `a6c528a748` missing-scopes fix + split →
+  `76d299586b` Amendment 3 clear_buffer shadow fix.
 - 2dogMT: `f4654f6f` Plan A Phase 2 → `7d00963b` handover addendum →
-  `4b2c8649` ledger Amendment 2 + `?profile=1` gate + submodule pointer.
+  `4b2c8649` ledger Amendment 2 + `?profile=1` gate + submodule pointer →
+  `0b03b02e` handover addendum → `88c32c89` ledger Amendment 3 + submodule pointer.
 - AlphiSoft: `75c48f25` Plan A Phase 2 → `ae51b206` handover addendum →
   `8d2a8963` E7/E8 benchmarks → `d2ba1ba6` 4K check → `591901ca` native
   `--merge` switch + native run → `3d96a2c7` 5-gold-stars demo section →
-  cleanup series (plan deletions + Plan A §11 implementation record).
+  cleanup series (plan deletions + Plan A §11 implementation record) →
+  `39ff8409` App screenshot capture → `dd86da2b` merge opt-in + integrity correction.
 
 **Commit rules:** 2dogMT and AlphiSoft have no-commit-until-owner-verified
 rules (`2dogMT/AGENTS.md` hard rule). All commits above were made at the
@@ -98,7 +134,7 @@ draws and dispatches ~8×/3.4× — the single biggest win of the whole program.
   real blockers; PackedScene prototypes hide-and-keep originals because
   `Duplicate()` resurrects removed scene-owned children; `GetTypedArray`
   bounds-guards short imported arrays). **12.3 → 29.13 FPS**, draws
-  10,252 → 3,002, dispatches 8,250 → 1,000. Demo path merges on WebGPU now;
+  10,252 → 3,002, dispatches 8,250 → 1,000. Owner correction 2026-12-16 evening: merge is an opt-in diagnostic arm only, NOT the demo default (baking pieces together blocks per-piece prop/gear removal); loader default flipped off, demo stays unmerged;
   benchmark arm opt-in (`?merge=1` web host; `--merge` native App).
 - Flat-float scalar `WriteBindTransforms` (web worker eval 122 → 29 CPU-ms/fr).
 - Apply split diagnostics + attachment local-transform shortcut
@@ -129,7 +165,11 @@ draws and dispatches ~8×/3.4× — the single biggest win of the whole program.
 - **E8** shadows gate: merged+shadows median **26.23 FPS** vs unmerged+shadows
   11.69; shadows render correctly from merged rigs (+3,001 draws, ~+2 ms).
 - **E9/4K**: 3840×2160 merged = **30.02 FPS** ≈ 720p → CPU-bound, not fill-bound.
-- **Native merged** (Debug, HUD sample): **73.72 FPS** vs 22.83 prior unmerged.
+- **Native (canonical Debug, editor-run):** merged-arm median **80.73 FPS** vs
+  unmerged **20.56 FPS** same-config interleaved control; draws 1,211 vs ~8,458;
+  primitives bit-identical. (Release export 86.89 is cross-config inventory
+  only - Debug/Release deltas are never wins; earlier Debug HUD sample 73.72
+  single-sample superseded by the logged Debug median.)
 - **Demo full crowd** (1K workers + 200 animals, shadows+labels, Debug):
   **36 FPS worst-case clustered** (Dec-14 baseline: 18), ~60 spread.
   Perf dump: thinking ≈ 1 core of 23 (UI% 0); `ApplyFrame` 6.65 ms main-thread.
@@ -147,16 +187,22 @@ draws and dispatches ~8×/3.4× — the single biggest win of the whole program.
 
 **This fork's templates:** `.\tools\webgpu\build-web-template.ps1 -Renderer
 webgpu -Target release -Jobs 16` (run unredirected — piped stderr aborts the
-script). `artifacts/webgpu/release/` non-threaded zip is current through the
-split scopes; **all other artifact variants predate Plan A — rebuild before
-packaging.**
+script). All artifact variants rebuilt from current HEAD on 2026-12-16 evening
+(release variants included). **Build policy while engine changes are in flight:
+debug templates + editor only** — skip release variants until the change
+freeze/packaging milestone, then rebuild releases once. (Owner direction
+2026-12-16: day-to-day optimisation work is debug-only; release builds are
+packaging artifacts, not iteration inputs. Promotion numbers still require
+release templates - never mix template types inside one comparison.) Native
+builds need `accesskit=no d3d12=no` to match (deps absent; the d3d12 check
+exits 255 otherwise).
 
 **GDScript bench:** assemble via `W:\Work\Godot\.tmp\assemble-bench-bundle.ps1`
 (template zip + `animation-bench-webgpu.pck` → `bundle-<name>`), then from
 `W:\Work\Godot\animation-bench-webgpu`:
 `node capture.mjs bundle-<name> screenshots\x.png "clip=Walk&anim=1&shadows=0&count=1000&models=4&profile=1&profile_nodes=20"`.
 Env knobs added 2026-12-16: `BENCH_VIEW_WIDTH/HEIGHT` (default 1280×720),
-`BENCH_KEEP_OPEN=1` (leaves browser+server running). One Edge at a time;
+`BENCH_KEEP_OPEN=1` (leaves browser+server running), `BENCH_NO_EMULATION=1` (drops the CDP viewport pin so the Edge window and the policy-2 Godot canvas resize freely - interactive only, never promotion numbers). One Edge at a time;
 close other browsers/GPU apps for promotion numbers.
 
 **2dogMT web bench:** from `W:\Work\Godot\2dogMT` (emsdk sourced):
@@ -176,10 +222,30 @@ changes; band 12 intentionally skipped (no SDK).
 --path <AppDir> -- --svbench --merge` (add `--quit-after=N` for a logged,
 self-terminating run; window is 4/5 of the 4K panel, vsync off in
 project.godot). Demo: `-- --autostart --workers=1000 --animals=200`.
+In-game screenshots (game window only - never full-desktop):
+`--screenshot=<path>` (+`--screenshot-delay=<s>`, default 5) or F12 in the
+running demo; built into SurvivorDemo.App 2026-12-16 evening (uncommitted
+pending owner verification at time of writing).
 
 **Native PA tests:** build `AlphiSoft.Simulation.SurvivorDemo.UnitTests`, then
 `run_tests.bat --test PerformanceAnimator_Tests` from that folder (output
 under `W:\temp\test_output\...`; check `errors.log` first). 9/9 green.
+
+## Next session focus: improved instrumentation
+
+Owner-directed next step (2026-12-16 evening): improve instrumentation for the
+engine-side delivery/render path before further optimization, under the
+same-config rules above (canonical arms unmerged by default; merge only as a
+labelled opt-in arm; Debug native / pinned-720p promotion runs; interactive
+resize runs are qualitative only).
+
+Candidate gaps from the Plan A attribution already on record: split WebGPU
+driver dispatch record-vs-translate cost (the ~9-11 ms dispatch path is an
+ablation estimate, not a direct scope), skeleton-upload breakdown inside scene
+update, and a join between PA apply timing and engine scopes by frame index.
+Any new scopes in godot-mt-webgpu go in `docs/webgpu-port.md`; anything under
+2dogMT `godot/` needs a ledger entry + owner plan approval BEFORE
+implementation, and no commits in 2dogMT/AlphiSoft until the owner verifies.
 
 ## Pending / next (in rough value order)
 
@@ -190,16 +256,30 @@ under `W:\temp\test_output\...`; check `errors.log` first). 9/9 green.
    forks (native SurvivorDemo consumes stock 4.8-rc3 bindings). Don't half-land.
 2. **Phase 3 instanced spike** (MultiMesh + bone-matrix texture from PA
    `BindBuffers`): kill criteria in Plan A §Phase 3 (shadow pass, palette
-   upload >3 ms @1K, Tint). Merge already took most of the win; reassess need.
+   upload >3 ms @1K, Tint). Note: rig merging is an opt-in diagnostic arm only (not default; blocks per-piece prop/gear removal) - engine-side delivery/render optimizations are the sanctioned path; reassess spike need on that basis.
 3. **E10 LOD runs** — pose-delta/perceptual gate first; declared axis only,
    never counted as a renderer win. 2K targets need it (14.8 FPS unmodified).
-4. **Citable Release runs + artifact rebuild:** native Release/export merged
-   median-of-3 with draws (capture via `cmd /c` redirect + `--quit-after`;
-   GUI stdout does not pipe from PowerShell); rebuild all `artifacts/`
-   variants from current HEAD.
-5. **Shadow-readback hardening:** render-pass writable storage binds are not
-   instrumented for shadow invalidation; audit if new sync-readback callers
-   appear. Shadows duplicate creation data in RAM until first invalidation.
+4. **Native Debug canonical run + artifact rebuild - DONE 2026-12-16 evening
+   (correction):** editor-run Debug merged median 80.73 FPS vs unmerged 20.56
+   same-config interleaved (details + caveats in SurvivorDemo `benchmarks.md`;
+   logs `.tmp/native-dbg-*.log`). The stock-rc3 Release export numbers (86.89)
+   are cross-config inventory only - Debug/Release deltas are never wins.
+   All artifact variants rebuilt from the
+   patched HEAD on 2026-12-16 evening (progress log
+   `.tmp/artifacts-rebuild-progress.txt`, ALL DONE). Build flags that
+   match the 12/15 artifacts: native `accesskit=no d3d12=no` (deps absent;
+   d3d12 check exits 255 otherwise). Cameras: use in-game capture
+   (`--screenshot=<path>` / F12 in SurvivorDemo.App), never full-desktop.
+5. **Shadow-readback hardening - AUDIT DONE 2026-12-16 evening:** render-bind
+   risk closed (driver demotes read_write storage to read for render stages);
+   mapped/readback interplay consistent. One gap: `command_clear_buffer` has
+   no shadow invalidation in either fork (no engine callers in this tree;
+   no ClassDB binding for clear/create-with-data, so unreachable today). One-line fix landed in both forks 2026-12-16 evening (owner-approved,
+   ledger Amendment 3 first) and verified: 2dogMT merged capture draws
+   3,002 / counter_ok=true / screenshot parity; mt template smoke green.
+   Pending owner verification before commit. Detail: `docs/webgpu-port.md`
+   audit entry. Shadows duplicate
+   creation data in RAM until first invalidation (by design).
 6. **Demo watch items** (not blockers): `ApplyFrame` 6.65 ms main-thread
    (bulk API target); `Decide`/`Pathfind` dominate sim CPU but are batched
    off-thread — revisit only if thinking ever saturates.
