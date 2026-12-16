@@ -2414,23 +2414,41 @@ int Animation::_find(const LocalVector<K> &p_keys, double p_time, bool p_backwar
 
 	const K *keys = &p_keys[0];
 
-	while (low <= high) {
-		middle = (low + high) / 2;
-
-		if (Math::is_equal_approx(p_time, (double)keys[middle].time)) { //match
-			return middle;
-		} else if (p_time < keys[middle].time) {
-			high = middle - 1; //search low end of array
-		} else {
-			low = middle + 1; //search high end of array
-		}
-	}
-
 	if (!p_backward) {
-		if (keys[middle].time > p_time) {
-			middle--;
+		// Exact lower-bound first: avoids an approximate-compare per binary-search step.
+		while (low <= high) {
+			middle = (low + high) / 2;
+			const double key_time = (double)keys[middle].time;
+			if (p_time < key_time) {
+				high = middle - 1;
+			} else if (p_time > key_time) {
+				low = middle + 1;
+			} else {
+				return middle;
+			}
 		}
+
+		// Preserve approximate key matching at the insertion boundary.
+		if (low > 0 && Math::is_equal_approx(p_time, (double)keys[low - 1].time)) {
+			return low - 1;
+		}
+		if (low < len && Math::is_equal_approx(p_time, (double)keys[low].time)) {
+			return low;
+		}
+		middle = low - 1;
 	} else {
+		while (low <= high) {
+			middle = (low + high) / 2;
+
+			if (Math::is_equal_approx(p_time, (double)keys[middle].time)) { //match
+				return middle;
+			} else if (p_time < keys[middle].time) {
+				high = middle - 1; //search low end of array
+			} else {
+				low = middle + 1; //search high end of array
+			}
+		}
+
 		if (keys[middle].time < p_time) {
 			middle++;
 		}
@@ -2778,7 +2796,15 @@ T Animation::_interpolate_makima_angle(const LocalVector<TKey<T>> &p_keys, const
 
 template <typename T>
 T Animation::_interpolate(const LocalVector<TKey<T>> &p_keys, double p_time, InterpolationType p_interp, bool p_loop_wrap, bool *p_ok, bool p_backward) const {
-	int len = _find(p_keys, length) + 1; // try to find last key (there may be more past the end)
+	int len = 0;
+	if (!p_keys.is_empty()) {
+		// Fast path for the common case where the last key is within the animation length.
+		if (p_keys[p_keys.size() - 1].time <= length) {
+			len = p_keys.size();
+		} else {
+			len = _find(p_keys, length) + 1; // try to find last key (there may be more past the end)
+		}
+	}
 
 	if (len <= 0) {
 		// (-1 or -2 returned originally) (plus one above)
@@ -2793,6 +2819,27 @@ T Animation::_interpolate(const LocalVector<TKey<T>> &p_keys, double p_time, Int
 			*p_ok = true;
 		}
 		return p_keys[0].value;
+	}
+
+	// Fast path for the common linear case where both keys are inside the track range.
+	if (p_interp == INTERPOLATION_LINEAR && !p_backward) {
+		int base_idx = MIN(_find(p_keys, p_time), len - 1);
+		if (base_idx >= 0 && base_idx < len - 1) {
+			if (p_ok) {
+				*p_ok = true;
+			}
+			real_t tr = p_keys[base_idx].transition;
+			if (tr == 0) {
+				return p_keys[base_idx].value;
+			}
+			double delta = p_keys[base_idx + 1].time - p_keys[base_idx].time;
+			double from = p_time - p_keys[base_idx].time;
+			double weighted_time = Math::is_zero_approx(delta) ? 0.0 : from / delta;
+			if (tr != 1.0) {
+				weighted_time = Math::ease(weighted_time, tr);
+			}
+			return _interpolate(p_keys[base_idx].value, p_keys[base_idx + 1].value, weighted_time);
+		}
 	}
 
 	int margin = 0;

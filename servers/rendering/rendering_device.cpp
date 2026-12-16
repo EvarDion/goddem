@@ -6543,7 +6543,7 @@ void RenderingDevice::draw_list_draw(DrawListID p_list, bool p_use_indices, uint
 			found_first_set = true;
 		}
 		// Prepare descriptor sets if the API doesn't use pipeline barriers.
-		if (!driver->api_trait_get(RDD::API_TRAIT_HONORS_PIPELINE_BARRIERS)) {
+		if (uniform_set_prepare_required) {
 			draw_graph.add_draw_list_uniform_set_prepare_for_use(draw_list.state.pipeline_shader_driver_id, draw_list.state.sets[i].uniform_set_driver_id, i);
 		}
 	}
@@ -6691,7 +6691,7 @@ void RenderingDevice::draw_list_draw_indirect(DrawListID p_list, bool p_use_indi
 #endif
 
 	// Prepare descriptor sets if the API doesn't use pipeline barriers.
-	if (!driver->api_trait_get(RDD::API_TRAIT_HONORS_PIPELINE_BARRIERS)) {
+	if (uniform_set_prepare_required) {
 		for (uint32_t i = 0; i < draw_list.state.set_count; i++) {
 			if (draw_list.state.sets[i].pipeline_expected_format == 0) {
 				// Nothing expected by this pipeline.
@@ -7055,7 +7055,7 @@ void RenderingDevice::raytracing_list_trace_rays(RaytracingListID p_list, uint32
 #endif
 
 	// Prepare descriptor sets if the API doesn't use pipeline barriers.
-	if (!driver->api_trait_get(RDD::API_TRAIT_HONORS_PIPELINE_BARRIERS)) {
+	if (uniform_set_prepare_required) {
 		for (uint32_t i = 0; i < raytracing_list.state.set_count; i++) {
 			if (raytracing_list.state.sets[i].pipeline_expected_format == 0) {
 				// Nothing expected by this pipeline.
@@ -7243,6 +7243,10 @@ void RenderingDevice::compute_list_bind_uniform_set(ComputeListID p_list, RID p_
 			"Attempting to bind a descriptor set (" + itos(p_index) + ") greater than what the hardware supports (" + itos(driver->limit_get(LIMIT_MAX_BOUND_UNIFORM_SETS)) + ").");
 #endif
 
+	if (compute_list.state.sets[p_index].bound && compute_list.state.sets[p_index].uniform_set == p_uniform_set) {
+		return; // Same uniform set already bound at this index; keep it bound.
+	}
+
 	UniformSet *uniform_set = uniform_set_owner.get_or_null(p_uniform_set);
 	ERR_FAIL_NULL(uniform_set);
 
@@ -7363,7 +7367,7 @@ void RenderingDevice::compute_list_dispatch(ComputeListID p_list, uint32_t p_x_g
 			found_first_set = true;
 		}
 		// Prepare descriptor sets if the API doesn't use pipeline barriers.
-		if (!driver->api_trait_get(RDD::API_TRAIT_HONORS_PIPELINE_BARRIERS)) {
+		if (uniform_set_prepare_required) {
 			draw_graph.add_compute_list_uniform_set_prepare_for_use(compute_list.state.pipeline_shader_driver_id, compute_list.state.sets[i].uniform_set_driver_id, i);
 		}
 	}
@@ -7504,7 +7508,7 @@ void RenderingDevice::compute_list_dispatch_indirect(ComputeListID p_list, RID p
 		}
 
 		// Prepare descriptor sets if the API doesn't use pipeline barriers.
-		if (!driver->api_trait_get(RDD::API_TRAIT_HONORS_PIPELINE_BARRIERS)) {
+		if (uniform_set_prepare_required) {
 			draw_graph.add_compute_list_uniform_set_prepare_for_use(compute_list.state.pipeline_shader_driver_id, compute_list.state.sets[i].uniform_set_driver_id, i);
 		}
 	}
@@ -9028,6 +9032,7 @@ Error RenderingDevice::initialize(RenderingContextDriver *p_context, DisplayServ
 
 	context = p_context;
 	driver = context->driver_create();
+	uniform_set_prepare_required = !driver->api_trait_get(RDD::API_TRAIT_HONORS_PIPELINE_BARRIERS) && !driver->api_trait_get(RDD::API_TRAIT_UNIFORM_SET_PREPARE_IS_NOOP);
 
 	print_verbose("Devices:");
 	int32_t device_index = Engine::get_singleton()->get_gpu_index();

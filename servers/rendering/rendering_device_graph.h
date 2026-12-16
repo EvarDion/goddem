@@ -289,6 +289,7 @@ private:
 	};
 
 	struct ComputeInstructionList : InstructionList {
+	uint8_t pass = 0;
 #if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
 		uint32_t breadcrumb;
 #endif
@@ -412,6 +413,7 @@ private:
 	struct RecordedComputeListCommand : RecordedCommand {
 		uint32_t instruction_data_size = 0;
 		uint32_t breadcrumb = 0;
+		uint8_t pass = 0;
 
 		_FORCE_INLINE_ uint8_t *instruction_data() {
 			return reinterpret_cast<uint8_t *>(&this[1]);

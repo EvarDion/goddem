@@ -1080,6 +1080,9 @@ public:
 		// drives VMA's map counter to zero on the first _end_frame, dangles
 		// every cached data_ptr, and unmaps below zero thereafter. See RL-005.
 		API_TRAIT_BUFFER_MAP_IS_CPU_SHADOW,
+		// If non-zero, command_uniform_set_prepare_for_use() is a no-op and
+		// RenderingDevice can skip recording per-draw/compute prepare instructions.
+		API_TRAIT_UNIFORM_SET_PREPARE_IS_NOOP,
 	};
 
 	enum ShaderChangeInvalidation {

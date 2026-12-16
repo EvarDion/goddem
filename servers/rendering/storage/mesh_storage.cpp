@@ -33,6 +33,16 @@
 #include "core/config/engine.h"
 #include "core/math/transform_interpolator.h"
 
+void RendererMeshStorage::mesh_get_aabb_batch(const MeshAABBBatchRequest *p_requests, AABB *r_results, int p_count) {
+	for (int i = 0; i < p_count; i++) {
+		if (p_requests[i].has_custom_aabb) {
+			r_results[i] = p_requests[i].custom_aabb;
+		} else {
+			r_results[i] = mesh_get_aabb(p_requests[i].mesh, p_requests[i].skeleton);
+		}
+	}
+}
+
 RID RendererMeshStorage::multimesh_allocate() {
 	return _multimesh_allocate();
 }

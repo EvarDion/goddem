@@ -1199,7 +1199,14 @@ void RenderingDeviceGraph::_run_render_commands(int32_t p_level, const RecordedC
 
 				const RecordedComputeListCommand *compute_list_command = reinterpret_cast<const RecordedComputeListCommand *>(command);
 				driver->command_begin_compute_pass(r_command_buffer);
+#ifdef GPU_TRANSACTION_PROFILER_ENABLED
+				{
+					GpuTxnPassScope gpu_txn_compute_exec_scope((GpuTxnPass)compute_list_command->pass);
+					_run_compute_list_command(r_command_buffer, compute_list_command->instruction_data(), compute_list_command->instruction_data_size);
+				}
+#else
 				_run_compute_list_command(r_command_buffer, compute_list_command->instruction_data(), compute_list_command->instruction_data_size);
+#endif
 				driver->command_end_compute_pass(r_command_buffer);
 			} break;
 			case RecordedCommand::TYPE_DRAW_LIST: {
@@ -2087,6 +2094,11 @@ void RenderingDeviceGraph::add_raytracing_list_end() {
 
 void RenderingDeviceGraph::add_compute_list_begin(RDD::BreadcrumbMarker p_phase, uint32_t p_breadcrumb_data) {
 	compute_instruction_list.clear();
+#ifdef GPU_TRANSACTION_PROFILER_ENABLED
+	compute_instruction_list.pass = GPUTxnProfiler::current_pass();
+#else
+	compute_instruction_list.pass = 0;
+#endif
 #if defined(DEBUG_ENABLED) || defined(DEV_ENABLED)
 	compute_instruction_list.breadcrumb = p_breadcrumb_data | (p_phase & ((1 << 16) - 1));
 #endif
@@ -2188,6 +2200,7 @@ void RenderingDeviceGraph::add_compute_list_end() {
 	command->type = RecordedCommand::TYPE_COMPUTE_LIST;
 	command->self_stages = compute_instruction_list.stages;
 	command->instruction_data_size = instruction_data_size;
+	command->pass = compute_instruction_list.pass;
 	memcpy(command->instruction_data(), compute_instruction_list.data.ptr(), instruction_data_size);
 	_add_command_to_graph(compute_instruction_list.command_trackers.ptr(), compute_instruction_list.command_tracker_usages.ptr(), compute_instruction_list.command_trackers.size(), command_index, command);
 }

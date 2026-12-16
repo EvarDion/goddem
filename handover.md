@@ -1,366 +1,513 @@
-# Handover: Godot 4.8 WebGPU fork — Plan A outcomes and what remains (rewritten 2026-12-16 evening)
+# Handover: Godot 4.8 WebGPU fork — parallel execution research (rewritten 2026-12-17, staging follow-up)
 
-This replaces the previous handover (git history preserves it). It is the
-current-state document for continuing the skeletal-animation performance
-workstream. Read `W:\Work\Godot\AGENTS.md` (browser-testing protocol) and
-`projectplan.md` alongside it. Plan A is now the **only** plan document; the
-two input plans were deleted at the owner's direction on 2026-12-16 (history
-in git): `SkeletalAnimationOptimizationPlan.me`,
-`SkeletalAnimationOptimizationPlanB.MD`.
+This is the current-state handover for the **parallel execution** workstream on
+the non-C# 1000-avatar WebGPU benchmark. It replaces the previous handover
+(preserved in git history). Read together with:
+- `W:\Work\Godot\AGENTS.md` (browser/GPU benchmark rules; never full-desktop screenshots)
+- `ParallelExecutionOptimizationPlan.MD` (active plan: methodology, gate contract, module registry, M1 results + staging update)
+- `GodotEngineOptimizationPlan.Md` (completed single-thread optimization history)
+- `benchmarks.md` (benchmark records), `docs/webgpu-port.md` (fork ledger/port notes),
+  `docs/gpu-transaction-profiler.md` (profiler + worker-thread profiling notes).
 
-## TL;DR — current state
+No changes are committed. Do not commit without explicit owner instruction.
 
-- **Plan A is implemented, verified, documented, and committed across three
-  repos. Nothing is pushed to any remote.**
-- Headline verified results (1,000 avatars, Walk, PA raw/render):
-  - WebGPU merged **29.13 FPS** (2dogMT C# bench, shadows off) — was 12.3 unmerged.
-  - WebGPU merged at **3840×2160: 30.02 FPS** — resolution costs nothing (CPU-bound frame).
-  - E8 shadows-on gate **passed**: merged+shadows median 26.23 FPS vs 11.69 unmerged.
-  - Native desktop (canonical **Debug**, editor-run): merged median
-    **80.73 FPS / 12.39 ms** vs 20.56 unmerged same-config control (3.93x, draws
-    1,211 vs ~8,458); survivor demo full crowd **36 FPS worst-case clustered /
-    ~60 FPS spread** (owner-observed; measured pre-correction with merge default-on - re-measure with merge off). Cross-config Release numbers are inventory only, never compared with Debug.
-  - E7 scaling curve 100→2,000 merged: 127.6 → 14.8 FPS, smooth/linear, no cliff.
-- Owner ratings recorded in benchmarks: 4K web run **4 gold stars**, full-crowd
-  demo **5 gold stars**.
-- Remaining work is small and specific (see "Pending / next"): bulk bone-write
-  API stays **pocketed**; Phase 3 instanced spike not started (probably not
-  needed); E10 LOD runs owed; same-config Debug numbers recorded (Release = inventory only); merge is opt-in diagnostic only - engine-side delivery/render work is the focus.
+## TL;DR — where things stand
 
-## Session update (2026-12-16 evening) — read this first
+1. **Single-thread optimization pass is complete** (previous work, uncommitted):
+   final clean release `p34` was 19.17 FPS / 52.16 ms vs original baseline
+   17.93 FPS / 55.77 ms on 1,000 avatars (Walk, shadows off, clean PCK); static
+   49.14/48.51 FPS (20.35/20.62 ms) with 0 pixel diff outside HUD; unit tests
+   29 cases / 271 assertions; native Vulkan sanity passed. Details in
+   `GodotEngineOptimizationPlan.Md` §6, `benchmarks.md`, `docs/webgpu-port.md`.
+2. **Parallel execution M1** (dirty-instance AABB batch via
+   `ParallelMeshAABB` + `WorkerThreadPool`) was implemented under the strict
+   gate (`THREADS_ENABLED` + `WorkerThreadPool` > 1 worker; serial path unchanged)
+   and benchmarked once (2026-12-17):
+   - Synthetic tests 3/316 PASS, regression 29/271 PASS; debug transactions
+     unchanged; static release pixel diff 0.
+   - Debug profiled: `rendering_instance_aabb` 5.5–6.1 ms (10,250 calls) ->
+     ~0.9–1.2 ms (1 batch), workers ~2.2–2.8 ms aggregate; but
+     `dirty_instances` excl rose ~1.5–2.4 ms and `update_instance` excl rose
+     ~1.8–3.3 ms from staging/cache effects.
+   - Clean release 8 interleaved pairs: nothreads median **18.345 FPS / 54.525 ms**
+     vs threaded **18.575 FPS / 53.84 ms**; paired median +0.07 FPS (~+1.25% on
+     medians), frame median −0.21 ms. Marginal inside large drift (17.5–19.3 FPS).
+3. **M1 staging optimization was implemented, tested, built, and re-measured on
+   the GPU (2026-12-17, GPU confirmed free):**
+   - Staging changes: persistent scratch vectors + ordered cursor in
+     `RendererSceneCull` replaced the per-frame `HashMap<Instance*, ParallelAABBPrecompute>`;
+     `ParallelMeshAABB::Batch` is pure input and
+     `compute_batch(const Batch &, AABB*, bool)` writes directly into the caller
+     buffer (removed `Batch::results` + internal resize/copy); RD
+     `MeshStorage::mesh_get_aabb_batch` replaced its per-batch surface-view
+     `HashMap` with per-`Mesh` `aabb_batch_stamp` / `aabb_batch_surface_offset`
+     fields keyed by a monotonic batch stamp; validation block compiled only
+     under `THREADS_ENABLED`; chunking kept at `workers*2` chunks / `min(chunks,
+     workers)` tasks (8/4 on web) to isolate staging.
+   - Validation: native `tests=yes` build PASS; synthetic `*ParallelMeshAABB*`
+     3 cases / 311 assertions PASS (tests own result buffers now; size-check
+     assertions reduced 316 -> 311); regression 29 cases / 271 assertions PASS;
+     all four web templates rebuilt; bundles
+     `bundle-m1s-debug-{nothreads,threaded}`, `bundle-m1s-release-{nothreads,threaded}`
+     assembled with unchanged clean PCK hashes.
+   - **Clean-release re-measurement (8 interleaved pairs, alternating arm order,
+     same clean PCK, all `counter_ok=true`):**
+     - nothreads median **18.485 FPS / 54.10 ms** (mean 18.229 FPS);
+       threaded median **18.88 FPS / 52.97 ms** (mean 18.706 FPS).
+     - paired median **+0.40 FPS / -1.21 ms**, mean +0.478 FPS / -1.456 ms;
+       6/8 pairs positive; median FPS **+2.14%**, frame **-2.09%**. Pre-staging
+       M1 was paired median +0.07 FPS / -0.21 ms.
+   - Correctness/invariants: static release outside-HUD pixel diff **0** vs
+     nothreads, p34 (`final34-static-r1.png`) and old M1; debug transactions
+     unchanged (`draw_indexed=8512`, `dispatch=8250`, `workgroups=237500`,
+     `skeleton_upload_calls=1`, `1,056,000 B`, `complete=true`, overflow 0);
+     100-avatar release 209.66 (not) / 212.41 (thr) FPS, threaded shadows-on
+     151.64 FPS; debug off neutral/noisy (medians 18.76 vs 18.67 FPS); native
+     Vulkan sanity passed (120 frames, 24.00 FPS VSync-capped, 825 dispatches,
+     1,028 draws, 100 skeleton uploads / 105,600 B, `complete=true`, stderr empty).
+   - Debug profiled staging check (3 runs each): `dirty_instances` excl
+     4.868/4.874/4.917 ms threaded vs 5.045/5.240/5.295 ms nothreads (old M1
+     threaded 6.3-7.3 ms); `instance_aabb` 0.930/0.790/0.849 ms for 1 batch vs
+     5.280/5.130/5.950 ms (10,250 calls) serial; worker_tasks total
+     2.612/2.257/2.487 ms over 4 worker slots; `update_instance` excl
+     10.303/9.796/10.579 ms threaded vs 8.595/8.935/9.545 ms nothreads (still
+     ~1.2 ms higher; unchanged code path/cache/noise).
+4. **M2/M3 follow-up experiments (2026-12-17, GPU free; no engine change kept):**
+   - **M2 diagnostic**: temporary RuntimeProfiler subzones in
+     `MeshStorage::update_mesh_instances()` (reverted) showed `rendering_skinning`
+     5.340 ms debug threaded = **prep 0.719 ms (13.5%)** + **RD compute-list
+     record 4.615 ms (86.5%)** for 8,250 dispatches. Parallel descriptor prep
+     ceiling is too low (<0.72 ms before staging/wakeup); recording must stay
+     main-thread on web WebGPU (no secondary command buffers). Standalone M2 is
+     deferred and folded into M4 batched skinning.
+   - **M3 step 1** (benchmark-only `process_thread_group = SUB_THREAD` on avatar
+     roots via temporary experimental PCK): **negative in unprofiled clean
+     release** — 8 interleaved pairs tg0 median 19.165 FPS / 52.175 ms vs tg1
+     median 19.13 FPS / 52.26 ms; paired median **-0.075 FPS / +0.195 ms**
+     (2/8 positive). Profiled debug/release runs looked faster (debug
+     `scene_tree_process` 16.405 -> 7.954 ms) but that was profiler node-zone
+     overhead skipped on workers; unprofiled release is neutral because worker
+     Skeleton3D RenderingServer calls push to `CommandQueueMT` and offset parallel
+     animation CPU. Existing `process_thread_group` alone is insufficient.
+   - Clean state restored: diagnostic zones reverted, native build/tests rerun
+     PASS (synthetic 3/311, regression 29/271), debug threaded web template
+     rebuilt, benchmark `main.gd` restored, clean release PCK hash unchanged,
+     experimental bundles/PCK removed. No GPU job running now. Logs:
+     `.tmp\m2-diag-prof1.log`, `.tmp\m3exp-*.log`; screenshots
+     `screenshots\m2-diag-prof1.png`, `screenshots\m3exp-*.png`.
+5. **M4 batched compute skinning is IMPLEMENTED and MEASURED — the major win
+   (2026-12-17, GPU free):**
+   - WebGPU skeleton-atlas fast path: one compute dispatch per mesh surface batch
+     (per-task `{dst_offset, bone_offset}` table, pooled output vertex slices)
+     instead of 8,250 per-instance dispatches + instance-uniform-set binds. New
+     `MODE_BATCHED` skeleton shader variant; `Mesh::Surface` owns a pool
+     (`batch_pool_buffer`/`batch_task_buffer`/`batch_params_buffer`/`batch_uniform_set`);
+     `MeshInstance::Surface::batch_slot` indexes it; draw vertex arrays read the
+     `batch_pool_buffer` at `slot*vertex_buffer_size`; version caches rebuild on pool
+     growth. Fallbacks: non-atlas drivers (native Vulkan), motion-vector viewports,
+     blend shapes, 2D, null/unallocated slots. Files:
+     `servers/rendering/renderer_rd/shaders/skeleton.glsl`,
+     `servers/rendering/renderer_rd/storage_rd/mesh_storage.{h,cpp}`.
+   - Debug profiled 1,000 avatars threaded: dispatches **8,250 -> 33**,
+     `rendering_skinning` **5.34 -> 0.56 ms**, frame ~63-66 -> ~47-53 ms;
+     `draw_indexed=8,512` unchanged, `workgroups=233,711`, `buffer_update=38`,
+     `buffer_update_direct=1`/1,056,000 B, complete, overflow 0, `counter_ok=true`,
+     0 errors (an initial pool-teardown ordering bug produced ~298 free-ID errors;
+     fixed by freeing the set-0 uniform set before its buffers).
+   - **Clean release 1,000 avatars, 8 interleaved pairs (same clean PCK):** old
+     median 19.105 FPS / 52.345 ms -> new median **31.105 FPS / 32.155 ms**; paired
+     median **+12.10 FPS / -20.235 ms**; median FPS **+62.81%**, frame **-38.57%**.
+     Nothreads 4 pairs old ~19.1 -> new ~29.7 FPS. Static release outside-HUD pixel
+     diff **0** vs M1 bundles and p34; static FPS ~44-48 -> **~74 / 13.5 ms**;
+     100-avatar release 209/212 -> **265.9/265.8 FPS** (shadows 151.6 -> 178.2);
+     native Vulkan legacy path unchanged (825 dispatches, 1,028 draws, 24 FPS
+     VSync, no errors). Bundles `bundle-m4-{debug,release}-{nothreads,threaded}`;
+     logs `.tmp/m4-*.log`; screenshots `screenshots/m4-*.png`.
+6. **M3b animation/skeleton parallelization - re-evaluated post-M4 and it WINS:**
+   the benchmark-only `process_thread_group = SUB_THREAD` on animated avatar roots
+   (existing engine Node feature; app opt-in) gives **+5.405 FPS / -4.68 ms**, tg0
+   median 31.34 FPS / 31.91 ms -> tg1 median **36.70 FPS / 27.25 ms** (+17.1% median
+   FPS / -14.7% frame), 8/8 interleaved pairs positive, static pixel diff 0, 0
+   errors. Pre-M4 it was neutral because the frame was dispatch-bound; M4 freed the
+   CPU so the animation+FK parallelization now pays off. Debug profiled: main-thread
+   `scene_tree_process` incl 15.86 -> 8.76 ms, frame 49.42 -> 39.73 ms. No engine
+   source change kept (mechanism already exists in the engine). Deeper variant (bulk
+   RS bone-transform API to also parallelize the deferred bone writes) NOT attempted.
+7. **Next direction:** the remaining big levers are the **instance-update path**
+   (`rendering_update_instance` + `rendering_dirty_instances`, ~14 ms profiled / ~9 ms
+   real, 10,250 dirty meshes - all legitimate: 8,250 skinned AABB-driven + 2,000
+   bone-attached transform-driven) and **draw collapse** (8,512 draws, ~7 ms CPU
+   recording + ~2.8 ms driver, identical static/animated). Survivor demo stress test
+   remains gated later. No commits made.
 
-Measurement-integrity correction (owner direction): **same-config comparisons
-only.** Debug<->Release deltas are never optimization wins. Canonical native
-config = editor-run **Debug**; web canonical = threaded template_release host
-(constant across web arms). Canonical native Debug numbers (merged = opt-in
-arm): unmerged **20.56 FPS / 48.64 ms** median vs merged **80.73 / 12.39 ms**
-(3.93x); Release export 86.89 is cross-config inventory only. Detail:
-SurvivorDemo `benchmarks.md` correction + Debug section; Plan A sections 1, 8, 11.
+## Workspace / repo map
 
-**Rig merge is opt-in only now** (`--merge` / `?merge=1` benchmark arms).
-`AvatarModelLoader` defaults `mergeRigMeshes` off: baking skinned pieces into
-one mesh blocks per-piece prop/gear removal (death cleanup) and changes avatar
-behaviour. The merge A/B stands as H1 proof only; the sanctioned path is
-engine-side data delivery/render optimization with avatar data untouched.
-Demo full-crowd numbers predate the flip (merge was on) — re-measure with
-merge off before quoting.
+| Item | Path |
+|---|---|
+| Engine fork (this repo) | `W:\Work\Godot\godot-mt-webgpu` (HEAD `f6118c5eff`, 4.8-stable + fork commits) |
+| 1000-avatar benchmark project | `W:\Work\Godot\animation-bench-webgpu` |
+| Clean release PCK | `W:\Work\Godot\animation-bench-webgpu\animation-bench-webgpu.pck` SHA256 `1C0D6849A1A8D1A79F7B56B0E9C252BB98419AA07A1C8282171E31FF58E726EC` |
+| Instrumented debug PCK | `W:\Work\Godot\.tmp\animb-gpu-txn.pck` SHA256 starts `17778466...` |
+| Temp scripts/logs | `W:\Work\Godot\.tmp\` (`assemble-bench-bundle.ps1`, `summarize-gpu-txn.py`, logs/build logs) |
+| Bundles | `W:\Work\Godot\animation-bench-webgpu\bundle-*` |
+| Active plan | `W:\Work\Godot\godot-mt-webgpu\ParallelExecutionOptimizationPlan.MD` |
+| Single-thread plan | `W:\Work\Godot\godot-mt-webgpu\GodotEngineOptimizationPlan.Md` |
+| History/pitfalls source | git history of this file + `benchmarks.md`, `docs/webgpu-port.md` |
 
-**Browser resize fixed:** `capture.mjs` gained `BENCH_NO_EMULATION=1`
-(interactive: the real Edge window drives the policy-2 Godot canvas; verified
-1256x581 -> 3816x2021 -> 776x461 on the live merged bench). Default emulation
-runs (pinned 1280x720) remain the promotion methodology. Note:
-`animation-bench-webgpu/capture.mjs` lives outside any git repo — the change is
-a local file edit, likewise the workspace `AGENTS.md` screenshot rule.
+Rules:
+- Work in the fork only; all working-tree changes are currently uncommitted
+  (prior single-thread files + M1 files + docs). Do not reset/clean them.
+- GPU sharing: another agent may use the GPU; before any browser benchmark/capture,
+  make sure the GPU is free (ask/stop when told to). One Edge/CDP capture at a time;
+  never capture the full desktop (screenshot the game page/window only).
+- Scratch files go under `W:\Work\Godot\.tmp` or `W:\temp`, never on `C:` scratch
+  unless sanctioned; docs/markdown LF or CRLF matching existing file (check with
+  Python/editor; `git diff --check` warnings about CRLF in existing modified C++
+  files are pre-existing from line endings).
+- Benchmark integrity: clean release templates + same clean PCK for promotion
+  numbers; never compare Debug FPS to Release FPS; debug profile is attribution-only.
+  Interleave arms across runs because system drift is significant.
+- The staging follow-up was validated natively and then benchmarked on the GPU
+  (clean release pairs, static diff, debug profile, 100-avatar + shadows sanity,
+  native Vulkan). No browser or GPU job is running now. Handle the GPU carefully
+  if another agent starts using it (one capture at a time; never full-desktop
+  screenshots).
 
-Also committed this evening: `command_clear_buffer` shadow invalidation in both
-WebGPU drivers (mt `a5f1fdd052`; 2dogMT `76d299586b` + ledger Amendment 3
-`88c32c89`), full artifact rebuild from patched HEAD, in-game screenshot
-capture in SurvivorDemo.App (`39ff8409`).
+## Code changes in the tree (uncommitted)
 
-## Repository map (all local-only, nothing pushed)
+Prior single-thread pass (do not redo; see `GodotEngineOptimizationPlan.Md`):
+- Skeleton compute shader optimization (`servers/rendering/renderer_rd/shaders/skeleton.glsl`)
+- AnimationMixer/Animation fast paths (`scene/animation/animation_mixer.cpp`,
+  `scene/resources/animation.cpp`)
+- Skeleton3D combined pose setter/dirty cache (`scene/3d/skeleton_3d.{h,cpp}`,
+  `tests/scene/test_skeleton_3d.cpp`)
+- WebGPU driver/RD fast paths + `API_TRAIT_UNIFORM_SET_PREPARE_IS_NOOP`
+  (`drivers/webgpu/rendering_device_driver_webgpu.cpp`, `drivers/webgpu/webgpu_objects.h`,
+  `servers/rendering/rendering_device*.{h,cpp}`, `servers/rendering/rendering_device_driver*.{h,cpp}`,
+  `servers/rendering/rendering_device_graph.{h,cpp}`)
+- MeshStorage AABB inline merge/skinning batch cache
+  (`servers/rendering/renderer_rd/storage_rd/mesh_storage.{h,cpp}`)
+- Renderer scene/geometry AABB-only fast path & culling/dirty-skip changes
+  (`servers/rendering/renderer_scene_cull.{h,cpp}`,
+  `servers/rendering/renderer_geometry_instance.{h,cpp}`)
+- Runtime/GPU transaction profiler additions (`main/gpu_transaction_profiler.*`)
 
-| Repo | Path | HEAD (code) | Notes |
-|---|---|---|---|
-| godot-mt-webgpu | `W:\Work\Godot\godot-mt-webgpu` | `5c9e82f5f3` (profiler + bridge + docs) | This fork; RD/WebGPU engine |
-| 2dogMT (+ `godot/`) | `W:\Work\Godot\2dogMT` | super `0e72a566`, godot `8bf78cbfb0` | Threaded mono web host + engine port (ledger #6) |
-| AlphiSoft | `W:\Work\Visual Studio\AlphiSoft` | `e01de111` | SurvivorDemo, PerformanceAnimator, plans, benchmarks |
+Parallel M1 additions/edits (original M1 + 2026-12-17 staging optimization):
+- `servers/rendering/parallel_execution.h` — `ParallelExecution::is_enabled()`
+  (true only under `THREADS_ENABLED` and `WorkerThreadPool::get_thread_count() > 1`),
+  `MIN_BATCH_ITEMS = 64`.
+- `servers/rendering/parallel_mesh_aabb.h/.cpp` — pure `ParallelMeshAABB` compute
+  over resolved `WorkItem`/`SurfaceData` views (compact 3D/2D active-bone paths,
+  legacy fallback paths), chunked `WorkerThreadPool::add_native_group_task`
+  (`workers*2` chunks, `min(chunks, workers)` tasks) with deterministic per-index
+  writes. **Staging update:** `Batch` now only holds `items` + `surfaces`;
+  `compute_batch(const Batch &p_batch, AABB *r_results, bool p_parallel)` writes
+  directly to the caller-provided result array (no `Batch::results`). `compute_one()`
+  remains the exact serial/parallel shared kernel. No RID owners, mesh caches, or RD
+  access in workers.
+- `servers/rendering/storage/mesh_storage.h/.cpp` — `MeshAABBBatchRequest` +
+  `mesh_get_aabb_batch_parallel_supported()` (false default) + serial default
+  `mesh_get_aabb_batch()`.
+- `servers/rendering/renderer_rd/storage_rd/mesh_storage.h/.cpp` — RD batch
+  override. Main resolves `Mesh*`/`Skeleton*`, shortcuts custom/static/cache cases,
+  builds `ParallelMeshAABB::Batch` items; surface views cached per unique `Mesh`
+  for one batch using `Mesh::aabb_batch_stamp` + `Mesh::aabb_batch_surface_offset`
+  and `MeshStorage::mesh_aabb_batch_stamp_counter` (staging update replaced the
+  per-batch `HashMap<const Mesh*, uint32_t>`; no cross-frame pointers). Calls
+  `ParallelMeshAABB::compute_batch(batch, r_results, true)` when gate on and count
+  >= 64; otherwise original serial `mesh_get_aabb` loop. Note: parallel path does
+  not write back `mesh->aabb`/`skeleton_aabb_version`/`skeleton_aabb_rid` cache
+  fields (workers never mutate them); outputs per instance are exact, callers with
+  explicit skeleton check cache version/rid so they recompute rather than use stale
+  data.
+- `servers/rendering/renderer_scene_cull.h/.cpp` — staging update: persistent
+  mutable scratch vectors `parallel_aabb_precompute` (`{Instance *instance; float
+  extra_margin;}`), `parallel_aabb_requests`
+  (`LocalVector<RendererMeshStorage::MeshAABBBatchRequest>`), and
+  `parallel_aabb_results` (`LocalVector<AABB>`); replaced the per-frame HashMap
+  (no candidate/instance vector allocations per frame). `_prepare_parallel_dirty_aabbs()`
+  snapshots eligible `INSTANCE_MESH` entries (`update_aabb`, not
+  `update_dependencies`, valid base or custom AABB) in `_instance_update_list`
+  order, runs the batch with a single `RuntimeProfileZone(SUB_RENDERING_INSTANCE_AABB)`,
+  applies `extra_margin` in place. `update_dirty_instances()` under `#ifdef
+  THREADS_ENABLED` + gate walks `_instance_update_list` with a single ordered
+  cursor matching `parallel_aabb_precompute[cursor].instance == instance`; passes
+  the index to `_update_dirty_instance(instance, p_precomputed_index)`, which
+  validates base/skeleton/extra-margin/custom-AABB/no-dependencies against
+  `parallel_aabb_requests[index]` (validation block compiled only under
+  `THREADS_ENABLED`) and uses `parallel_aabb_results[index]`, else falls back to
+  original `_update_instance_aabb()`. Serial loop path (`#ifdef` off) unchanged.
+  `_update_instance()`/BVH/pair path untouched.
+- `tests/servers/rendering/test_parallel_mesh_aabb.cpp` — synthetic exact
+  serial-vs-parallel equality tests (1024-item mixed-mode batch over 3D compact,
+  2D compact, legacy precomputed/non-precomputed fallback, sentinel/empty bones,
+  shortcuts; small/empty batches; repeated determinism). Updated to allocate
+  caller result buffers for new `compute_batch(batch, AABB*, bool)` API: 3 cases /
+  311 assertions PASS.
+- Docs updated: `ParallelExecutionOptimizationPlan.MD`, `benchmarks.md`,
+  `docs/webgpu-port.md`, `docs/gpu-transaction-profiler.md`,
+  `GodotEngineOptimizationPlan.Md`, this file.
 
-Commit stacks (verify with `git log`):
-- godot-mt-webgpu: `c99b9ebca8` Plan A engine → `5db25d8c4d` docs →
-  `cdcafcd1b3` handover #1 → `62751a6ee4` _update_instance split →
-  `caed9c915f` docs → `dec3da9079` handover rewrite →
-  `a5f1fdd052` clear_buffer shadow fix → `9ed35fac54` docs → `566f8890ba`
-  GPU Transaction Profiler → `5c9e82f5f3` C# bridge + validation record.
-- 2dogMT godot: `c410099456` Plan A port → `a6c528a748` missing-scopes fix + split →
-  `76d299586b` Amendment 3 clear_buffer shadow fix → `8bf78cbfb0` GPU
-  Transaction Profiler port + RuntimeProfiler bridge (ledger #6).
-- 2dogMT: `f4654f6f` Plan A Phase 2 → `7d00963b` handover addendum →
-  `4b2c8649` ledger Amendment 2 + `?profile=1` gate + submodule pointer →
-  `0b03b02e` handover addendum → `88c32c89` ledger Amendment 3 + submodule pointer →
-  `0e72a566` ledger #6 + demo host fixes + SurvivorLib restamp.
-- AlphiSoft: `75c48f25` Plan A Phase 2 → `ae51b206` handover addendum →
-  `8d2a8963` E7/E8 benchmarks → `d2ba1ba6` 4K check → `591901ca` native
-  `--merge` switch + native run → `3d96a2c7` 5-gold-stars demo section →
-  cleanup series (plan deletions + Plan A §11 implementation record) →
-  `39ff8409` App screenshot capture → `dd86da2b` merge opt-in + integrity correction →
-  `e01de111` full-rate animation default + WebGPU label-atlas retry + SubViewport 1:1.
+M4 batched compute skinning additions (2026-12-17):
+- `servers/rendering/renderer_rd/shaders/skeleton.glsl` — new `MODE_BATCHED`
+  variant (`skeleton_modes` third entry in `mesh_storage.cpp` init): one dispatch
+  covers `task_count` instances of a mesh surface (`task = index / vertex_count`),
+  per-task `BatchTaskParams` `{dst_offset, bone_offset}` at set 0/binding 2,
+  `params.bone_offset` carries the task count; output offset by `dst_base_offset`;
+  blend-shape path guarded no-op. Regenerated `skeleton.glsl.gen.h` (SCons).
+- `servers/rendering/renderer_rd/storage_rd/mesh_storage.{h,cpp}` — `Mesh::Surface`
+  per-surface batch pool (`batch_pool_buffer`, `batch_task_buffer`,
+  `batch_params_buffer`, `batch_uniform_set`, `batch_pool_capacity`,
+  `batch_next_slot`, `batch_free_slots`, `batch_task_capacity`,
+  `batch_last_task_count`, `batch_frame_stamp`, `batch_task_data`);
+  `MeshInstance::Surface::batch_slot` (UINT32_MAX = legacy). Helpers
+  `_skinning_pool_*` (eligible/alloc/resize/task-capacity/free/invalidate),
+  `_fill_batch_push_constant`, `_mesh_instance_release_cached_versions`,
+  `_mesh_instance_convert_batched_to_legacy`, `_skinning_convert_all_batched_to_legacy`.
+  `update_mesh_instances()` batches eligible instances and records one bind +
+  one dispatch per surface; `_mesh_surface_generate_version_for_input_mask` binds
+  draw vertex arrays to `batch_pool_buffer` at `slot*vertex_buffer_size`; version
+  caches rebuild on pool growth. Fallbacks keep the legacy path for non-atlas
+  drivers, motion-vector viewports, blend shapes, 2D, and unsupported skeletons.
 
-**Commit rules:** 2dogMT and AlphiSoft have no-commit-until-owner-verified
-rules (`2dogMT/AGENTS.md` hard rule). All commits above were made at the
-owner's explicit instruction after verification. Do not commit there without
-the owner saying so. godot/ engine changes additionally need a ledger entry
-in `2dogMT/Godot Game Engine changes.md` (justification, status, acceptance
-test) **before** implementation, and a plan presented for approval
-(2dogMT AGENTS.md pre-implementation gate).
+## M1 measurements so far
 
-## The plan document
+### Baseline M1 (already measured, old `bundle-m1-*` bundles)
 
-- Master (only) plan:
-  `W:\Work\Visual Studio\AlphiSoft\AlphiSoft.Simulation.SurvivorDemo\SkeletalAnimationOptimizationPlanA.MD`
-  — §11 is the implementation record (milestone outcomes M0–M5, follow-up
-  findings, ratings, still-open list). Read that first.
-- Numbers: this repo's `benchmarks.md` (GDScript arms + split attribution),
-  SurvivorDemo `benchmarks.md` (C# arms: E8/E7/4K/native/demo sections).
-  Ledgers: `docs/webgpu-port.md` (this fork), `Godot Game Engine changes.md`
-  #5 + Amendments (2dogMT).
+Builds/bundles used: `bundle-m1-debug-{nothreads,threaded}`,
+`bundle-m1-release-{nothreads,threaded}`; templates rebuilt from old M1 source.
 
-## How skinning works (short version)
+Profiled debug attribution (`clip=Walk&anim=1&shadows=0&count=1000&models=4&profile=1&profile_nodes=20&gpu_txn=1&gpu_txn_detail=0&gpu_txn_resources=1`):
+- nothreads: `rendering_instance_aabb` 5.650 / 6.060 / 5.510 ms (10,250 calls);
+  `dirty_instances` excl 4.815 / 4.890 / 5.205 ms; `update_instance` excl
+  8.875 / 8.595 / 8.545 ms.
+- threaded: `rendering_instance_aabb` 1.175 / 1.000 / 0.870 ms (1 batch);
+  `dirty_instances` excl 6.878 / 7.260 / 6.301 ms; `update_instance` excl
+  10.631 / 11.898 / 10.319 ms; `worker_tasks` ~2.2–2.8 ms aggregate across 4
+  worker slots. Profiled frames are noisy and not FPS claims.
+- Debug off wall (3 runs each): nothreads median 18.05 FPS / 55.41 ms; threaded
+  median 18.54 FPS / 53.95 ms.
+- Clean release 1000 avatars, same clean PCK, 8 interleaved pairs:
+  - nothreads: 19.23, 19.19, 17.49, 17.46, 18.18, 18.40, 18.29, 19.24 FPS;
+    median **18.345 FPS / 54.525 ms**.
+  - threaded: 19.29, 19.02, 18.22, 18.36, 17.55, 18.48, 18.67, 19.08 FPS;
+    median **18.575 FPS / 53.84 ms**.
+  - paired deltas: FPS median +0.07 / mean +0.149; frame median −0.21 ms / mean
+    −0.474 ms. Marginal release gain inside large system drift (17.5–19.3 spread).
+- Release static: nothreads 45.58/44.46 FPS, threaded 43.83/44.55 FPS; diff 0.
+- Release 100-avatar sanity: nothreads 156.9 FPS / 6.37 ms; threaded 183.4 FPS /
+  5.45 ms (noisy); shadows-on threaded 115.7 FPS / 8.65 ms.
+- Debug invariants unchanged: `draw_indexed=8512`, `dispatch=8250`,
+  `skeleton_upload_calls=1`, skeleton upload 1,056,000 B.
+- Threaded browser runs log one Emscripten startup line:
+  `Blocking on the main thread is very dangerous ...` (main-thread WorkerThreadPool
+  wait busy-wait fallback); runs complete valid (`counter_ok=true`, no exceptions).
+- Logs: `.tmp\m1-dbg-*.log`, `.tmp\m1-rel-*.log`.
 
-RD (Vulkan/WebGPU) skins in a **compute pre-pass**, not the vertex shader:
-`MeshStorage::update_mesh_instances()` dispatches `skeleton.glsl` **once per
-mesh-instance surface** into pre-skinned vertex buffers that ForwardMobile/
-Forward+ then draws (including the shadow pass, from the same buffers).
-Bone matrices reach the GPU via the shared skeleton atlas on WebGPU (one
-`wgpuQueueWriteBuffer`, ~1.06 MB/frame at 1K) or per-skeleton buffers on
-Vulkan. Rig **merging** (one multi-surface ArrayMesh per avatar) cuts both
-draws and dispatches ~8×/3.4× — the single biggest win of the whole program.
+### Current stage (staging optimized AND re-measured on GPU)
 
-## What was achieved
+Builds/bundles (2026-12-17, current source):
+- Templates:
+  - `artifacts\webgpu\debug\godot.web.template_debug.wasm32.nothreads.zip`
+  - `artifacts\webgpu\debug\godot.web.template_debug.wasm32.zip`
+  - `artifacts\webgpu\release\godot.web.template_release.wasm32.nothreads.zip`
+  - `artifacts\webgpu\release\godot.web.template_release.wasm32.zip`
+- Bundles: `bundle-m1s-debug-nothreads`, `bundle-m1s-debug-threaded`,
+  `bundle-m1s-release-nothreads`, `bundle-m1s-release-threaded`. Release PCK
+  SHA256 `1C0D6849...` (unchanged); debug PCK `17778466...` (unchanged).
+- Native tests: build log `.tmp\parallel-m1-staging-native-build{,2}.log`;
+  synthetic `.tmp\parallel-m1-staging-synth.log` 3 cases / 311 assertions PASS;
+  regression `.tmp\parallel-m1-staging-regression.log` 29 cases / 271 assertions
+  PASS.
+- Web build logs: `.tmp\wasm-m1-staging-{dbg,rel}-{nothreads,threaded}.log`.
+- GPU re-measurement logs/screenshots: `.tmp\m1s-rel-{not,thr}-{1..8}.log`,
+  `.tmp\m1s-static-{not,thr}.log`, `.tmp\m1s-dbg-{not,thr}-prof{1..3}.log`
+  (+ `.u8.log` UTF-8 copies), `.tmp\m1s-dbg-off-{not,thr}-{1..3}.log`,
+  `.tmp\m1s-rel-100-*.log`, `.tmp\native-m1s-vulkan.log/.err`;
+  `screenshots\m1s-*.png`.
 
-### Phase 0/1 — instrumentation + engine quick wins (both forks)
-- Scopes: `SUB_RENDERING_SKINNING`/`_SKELETON_UPLOAD` (RD), dirty-instance
-  sub-scopes (`_DIRTY_INSTANCES`, `_INDEXER_OPTIMIZE`, `_INSTANCE_AABB`,
-  `_UPDATE_INSTANCE`, and later `_UPDATE_INSTANCE_BVH`/`_PAIR`), counter
-  `COUNTER_SKINNING_DISPATCHES`, driver `[PERF]` Disp/Sub/CPipe/CBG.
-  **Appended IDs only; never renumber.**
-- Compute-pass redundancy cache (WebGPU driver), precomputed skeleton-space
-  bone AABBs, Skeleton3D adjacent-binding write dedupe, frexp AABB quantize.
-  mt-webgpu median 16.79 → **17.75 FPS**, draws/screenshot identical.
-- **Synchronous creation-shadow readback** (the enabler): drivers keep a CPU
-  shadow from `buffer_create_with_data`, served synchronously while current,
-  invalidated on direct writes, copy destinations, compute binds. Without it
-  `Mesh.SurfaceGetArrays()` is empty at load time on WebGPU and rig merging
-  is impossible. (mt: `shadow_current` fast path; 2dogMT:
-  `buffer_try_get_data_shadow` virtual.)
+Release result summary (8 interleaved pairs, alternating arm order):
+| Pair | Nothreads FPS / ms | Threaded FPS / ms | ΔFPS | Δms |
+|---|---:|---:|---:|---:|
+| 1 (not->thr) | 18.57 / 53.85 | 19.12 / 52.31 | +0.55 | -1.54 |
+| 2 (thr->not) | 16.57 / 60.34 | 17.07 / 58.57 | +0.50 | -1.77 |
+| 3 (not->thr) | 17.68 / 56.58 | 19.25 / 51.94 | +1.57 | -4.64 |
+| 4 (thr->not) | 19.18 / 52.13 | 18.67 / 53.56 | -0.51 | +1.43 |
+| 5 (not->thr) | 17.50 / 57.13 | 19.08 / 52.42 | +1.58 | -4.71 |
+| 6 (thr->not) | 19.16 / 52.20 | 18.90 / 52.91 | -0.26 | +0.71 |
+| 7 (not->thr) | 18.77 / 53.28 | 18.86 / 53.03 | +0.09 | -0.25 |
+| 8 (thr->not) | 18.40 / 54.35 | 18.70 / 53.47 | +0.30 | -0.88 |
+- Nothreads median 18.485 FPS / 54.10 ms; threaded median 18.88 FPS / 52.97 ms.
+- Paired median +0.40 FPS / -1.21 ms (mean +0.478 / -1.456), 6/8 positive;
+  median FPS +2.14%, frame -2.09%.
+- Debug off (3 runs): not medians 18.76 FPS / 53.31 ms; thr medians 18.67 / 53.55
+  (noisy/neutral). Static release one run each: not 44.45 / 22.50, thr 48.09 /
+  20.79; diff outside HUD 0 vs not, p34 and old M1.
+- 100-avatar release sanity: not 209.66 FPS / 4.77 ms; thr 212.41 / 4.71;
+  thr shadows-on 151.64 / 6.59 (all `counter_ok=true`).
+- Native Vulkan sanity: 120 frames, 24.00 FPS (24 Hz VSync), `counter_ok=true`,
+  `draw_indexed=1028`, `dispatch=825`, 100 uploads / 105,600 B, complete=true,
+  stderr empty, exit 0.
+- Debug profiled (3 each):
+  - not: frame 64.50/70.11/74.25 ms; `instance_aabb` 5.280/5.130/5.950 ms
+    (10,250 calls); `dirty_instances` incl/excl 23.525/5.045, 24.610/5.240,
+    26.225/5.295 ms; `update_instance` excl 8.595/8.935/9.545 ms; worker 0.235/
+    0.315/0.260 ms.
+  - thr: frame 67.52/63.47/66.12 ms; `instance_aabb` 0.930/0.790/0.849 ms (1
+    batch, excl 0.176); `dirty_instances` incl/excl 21.491/4.868, 20.370/4.874,
+    21.566/4.917 ms; `update_instance` excl 10.303/9.796/10.579 ms; worker_tasks
+    2.612/2.257/2.487 ms total across 4 slots; worker_wait 0.894/0.740/0.801 ms.
+  - Transactions unchanged: `draw_indexed=8512`, `dispatch=8250`,
+    `workgroups=237500`, `skeleton_upload_calls=1`, `1,056,000 B`, complete=true,
+    overflow 0. Other hot modules unchanged: `rendering_skinning` 5.345-6.525 ms,
+    `animation_mixer` 5.665-7.040 ms, `scene_tree_process` incl 15.5-18.6 ms.
 
-### Phase 2 — app side (the big win)
-- **Rig merge on WebGPU** (gate corrected from `OS.HasFeature("web")` to the
-  real blockers; PackedScene prototypes hide-and-keep originals because
-  `Duplicate()` resurrects removed scene-owned children; `GetTypedArray`
-  bounds-guards short imported arrays). **12.3 → 29.13 FPS**, draws
-  10,252 → 3,002, dispatches 8,250 → 1,000. Owner correction 2026-12-16 evening: merge is an opt-in diagnostic arm only, NOT the demo default (baking pieces together blocks per-piece prop/gear removal); loader default flipped off, demo stays unmerged;
-  benchmark arm opt-in (`?merge=1` web host; `--merge` native App).
-- Flat-float scalar `WriteBindTransforms` (web worker eval 122 → 29 CPU-ms/fr).
-- Apply split diagnostics + attachment local-transform shortcut
-  (placement 5.3 → 4.1 ms). GC in bench path: 0.0 MB / 0 collections.
+Evaluation: M1 staging overhead is gone; clean-release gain ~+2.1% median FPS
+(paired median +0.40 FPS / -1.21 ms) is small but repeatable (6/8 pairs positive).
+Remaining M1 upside is limited (update_instance excl ~1.2 ms higher, unchanged
+path/cache/noise); move on to M2/M3 for larger modules.
 
-### Phase 2b — AOT spike: NEGATIVE
-`build-corelib-seam.ps1 -Aot` publishes but crashes at Mono loader startup
-(`loader.c:1826 '<disabled>' not met`). AOT is a twodog.engine host project.
+## Build / test / benchmark commands
 
-### Follow-up attribution (this session)
-- **`_update_instance` split measured and closed:** BVH ≤4.5 ms + pair
-  ≤2.4 ms + residual ≥9 ms of 18.7 ms inclusive at 1K unmerged. No cheap
-  BVH/pair win; instance count (merge) was the lever, already taken.
-- **2dogMT port correction:** the Phase 0/1 port's commit message claimed
-  `_INSTANCE_AABB`/`_UPDATE_INSTANCE` scopes that were never in the tree.
-  Ported properly (`a6c528a748`) + ledger Amendment 2.
-- **Zone overhead discovery:** enabled per-instance zones cost ~0.3 µs per
-  enter/exit on web (ms clock crosses JS boundary). mt split bundle:
-  11.86 FPS profiled vs 16.93 unprofiled (same binary). On the
-  always-profiling 2dogMT host that was ~18 ms/frame merged.
-  **Mitigation shipped:** 2dogMT `Program.cs` gates
-  `FrameProfileCapture.SetEnabled` on `?profile=1` (default off, zero
-  overhead — merged back to 29.74 FPS). `profile=1` runs are
-  attribution-only, never promotion numbers. Disabled zones = one atomic load.
+Native editor tests (`tests=yes`):
+```powershell
+cd W:\Work\Godot\godot-mt-webgpu
+scons platform=windows target=editor arch=x86_64 accesskit=no d3d12=no tests=yes -j16 > W:\Work\Godot\.tmp\<log> 2>&1
+bin\godot.windows.editor.x86_64.console.exe --headless --test --test-case="*ParallelMeshAABB*"
+bin\godot.windows.editor.x86_64.console.exe --headless --test --test-case="*Skeleton3D*,*AnimationPlayer*,*AnimationMixer*,*Animation*,*RuntimeProfiler*,*ShaderPreprocessor*"
+```
+(Check doctest summary lines; expected synthetic 3 cases / 311 assertions,
+regression 29 cases / 271 assertions. Console stderr has expected error test lines,
+e.g. out-of-bounds bone test.)
 
-### Verification matrix highlights (Appendix A)
-- **E7** scaling (merged): 127.6 @100 → 27.6 @1K → 14.8 @2K FPS; linear, no cliff.
-- **E8** shadows gate: merged+shadows median **26.23 FPS** vs unmerged+shadows
-  11.69; shadows render correctly from merged rigs (+3,001 draws, ~+2 ms).
-- **E9/4K**: 3840×2160 merged = **30.02 FPS** ≈ 720p → CPU-bound, not fill-bound.
-- **Native (canonical Debug, editor-run):** merged-arm median **80.73 FPS** vs
-  unmerged **20.56 FPS** same-config interleaved control; draws 1,211 vs ~8,458;
-  primitives bit-identical. (Release export 86.89 is cross-config inventory
-  only - Debug/Release deltas are never wins; earlier Debug HUD sample 73.72
-  single-sample superseded by the logged Debug median.)
-- **Demo full crowd** (1K workers + 200 animals, shadows+labels, Debug):
-  **36 FPS worst-case clustered** (Dec-14 baseline: 18), ~60 spread.
-  Perf dump: thinking ≈ 1 core of 23 (UI% 0); `ApplyFrame` 6.65 ms main-thread.
+Web templates (run sequentially; use log files; ~2–3 min incremental each here):
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\webgpu\build-web-template.ps1 -Renderer webgpu -Target debug -Jobs 16
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\webgpu\build-web-template.ps1 -Renderer webgpu -Target debug -Threaded -Jobs 16
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\webgpu\build-web-template.ps1 -Renderer webgpu -Target release -Jobs 16
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\webgpu\build-web-template.ps1 -Renderer webgpu -Target release -Threaded -Jobs 16
+```
+Artifacts: `artifacts\webgpu\{debug,release}\godot.web.template_{debug,release}.wasm32.zip`
+(threaded) / `.nothreads.zip` (serial).
 
-## Negative results (do not re-litigate without new evidence)
+Assemble bundle:
+```powershell
+& W:\Work\Godot\.tmp\assemble-bench-bundle.ps1 -TemplateZip <template zip> -Pck <pck> -OutDir W:\Work\Godot\animation-bench-webgpu\bundle-<name> -Driver webgpu -Title "<title>"
+```
+Debug bundles use `.tmp\animb-gpu-txn.pck`; clean release bundles use
+`animation-bench-webgpu\animation-bench-webgpu.pck` (verify SHA256 `1C0D6849...`).
 
-- Push-constant ring 512 KB → 4 MB: RingOF 4→0, **FPS unchanged**. Ring stays 512 KB.
-- Encoder isolation disabled: Sub/f 9→6, **FPS unchanged**. Isolation kept;
-  Hogdot submit-once (`052f063100`) not justified by this scene.
-- AOT in the 2dog host: builds, crashes at Mono loader startup. Host project.
-- BVH/pair micro-optimization of `_update_instance`: measured residual-dominated.
-- Indexer optimize as a cost: falsified (~0.02 ms).
+Capture / benchmark (ONLY after confirming GPU free; one Edge/CDP at a time, from
+`animation-bench-webgpu`):
+```powershell
+cd /d W:\Work\Godot\animation-bench-webgpu
+node capture.mjs bundle-<name> screenshots\<name>.png "<query>" 180000 > W:\Work\Godot\.tmp\<name>.log 2>&1
+```
+Queries:
+- Clean release animated 1000: `clip=Walk&anim=1&shadows=0&count=1000&models=4`
+- Clean release static 1000: `clip=Walk&anim=0&shadows=0&count=1000&models=4`
+- Debug profiled: `clip=Walk&anim=1&shadows=0&count=1000&models=4&profile=1&profile_nodes=20&gpu_txn=1&gpu_txn_detail=0&gpu_txn_resources=1`
+- Debug off: `...&profile=0&gpu_txn=0`
+- 100-avatar sanity: `count=100`; shadows-on sanity: `shadows=1`.
+Parse `ANIM_BENCH_RESULT` (`threads=true/false avg_fps avg_frame_ms counter_ok`) from
+the log; `python W:\Work\Godot\.tmp\summarize-gpu-txn.py <log>` for profiled
+subsystem/GPU txn tables. Static pixel diff via PIL/NumPy mask outside HUD
+(e.g. `m[:300,:1000]=False`). Never run more than one browser/benchmark instance
+or launch GPU work when another agent holds the GPU. New logs for this stage:
+`.tmp\m1s-*.log` (suggested naming).
 
-## Build / test cheat sheet
+## Next steps (priority order)
 
-**This fork's templates:** `.\tools\webgpu\build-web-template.ps1 -Renderer
-webgpu -Target release -Jobs 16` (run unredirected — piped stderr aborts the
-script). All artifact variants rebuilt from current HEAD on 2026-12-16 evening
-(release variants included). **Build policy while engine changes are in flight:
-debug templates + editor only** — skip release variants until the change
-freeze/packaging milestone, then rebuild releases once. (Owner direction
-2026-12-16: day-to-day optimisation work is debug-only; release builds are
-packaging artifacts, not iteration inputs. Promotion numbers still require
-release templates - never mix template types inside one comparison.) Native
-builds need `accesskit=no d3d12=no` to match (deps absent; the d3d12 check
-exits 255 otherwise).
+1. **M4 - batched compute skinning (DONE, major win)** — implemented and measured
+   on the WebGPU skeleton-atlas path: dispatches 8,250 -> 33, `rendering_skinning`
+   5.34 -> 0.56 ms; clean release 8 interleaved pairs median FPS +62.81% / frame
+   -38.57% (19.105 -> 31.105 FPS); static diff 0; native Vulkan legacy path
+   unchanged. Details below and in `benchmarks.md` / `docs/webgpu-port.md`.
+   Remaining optional M4 follow-ups:
+   - Extend batching to motion-vector viewports (currently falls back to legacy
+     8,250 dispatches when motion vectors are enabled) via double-buffered pooled
+     slices + previous-slot table; and/or blend-shape skinned surfaces.
+   - Collapse the 8,512 draws via instanced vertex-stage skinning (read
+     per-instance bone storage in the vertex shader; verify WebGPU vertex-stage
+     storage-buffer limits and `first_instance`); `drawIndexedIndirect` only helps
+     after instancing. This is the next render-side lever (draws unchanged by M4).
+   - Consider a capability knob if a project needs the legacy skinning path.
+   - Re-validate after each change: native tests, four templates, 8+ interleaved
+     release pairs, static diff 0, debug profile (dispatch/workgroups/buffer
+     counts), 100-avatar + shadows sanity, native Vulkan sanity.
+   - New per-frame invariants with M4: `dispatch=33`, `workgroups=233,711`,
+     `buffer_update=38`, `buffer_update_direct=1` (1,056,000 B),
+     `draw_indexed=8,512` (unchanged), `bind_uniform_sets=57`, complete, overflow 0.
+2. **M3b - animation/skeleton parallelization (re-evaluated post-M4: it wins, no
+   engine change needed)**:
+   - `process_thread_group = SUB_THREAD` on animated avatar roots gives
+     **+5.405 FPS / -4.68 ms** (tg0 median 31.34 FPS / 31.91 ms -> tg1 median
+     36.70 FPS / 27.25 ms; +17.1% median FPS / -14.7% frame; 8/8 interleaved pairs
+     positive; static pixel diff 0; 0 errors). Debug profiled main-thread
+     `scene_tree_process` 15.86 -> 8.76 ms (animation+FK to workers).
+   - This is the engine's existing `Node.process_thread_group`; it must be opted
+     into per subtree by the app (the engine does not auto-enable it). Recommend
+     enabling it for crowd/animation subtrees.
+   - Deep variant NOT attempted: parallel pure-data bone writes / a bulk
+     RenderingServer bone-transform API (pocketed) to also parallelize the deferred
+     `skeleton_bone_set_transform` writes that currently serialize through
+     `CommandQueueMT` on the main thread. Higher risk; assess before starting.
+   - Reproduce: apply the small `main.gd` patch (query param `thread_group=1` sets
+     `avatar.process_thread_group = Node.PROCESS_THREAD_GROUP_SUB_THREAD`) and export
+     a PCK; bundles `bundle-m3b-{debug,release}-threaded`, PCK `.tmp/animb-m3b.pck`.
+     Restore `main.gd` / clean PCK hash afterwards.
+3. **M2 - parallel skinning descriptor prep**: deferred; standalone ceiling
+   <0.72 ms debug (prep only 13.5% of skinning) before staging/wakeup. M4 has since
+   collapsed the dispatch count, so revisit only if a batched prep phase reappears.
+4. **Next big lever (not started)**: the instance-update path
+   (`rendering_update_instance` + `rendering_dirty_instances` ~14 ms profiled / ~9 ms
+   real; 10,250 dirty meshes, all legitimate) and **draw collapse** (8,512 draws,
+   ~7 ms CPU recording + ~2.8 ms driver, identical static/animated). Survivor demo
+   stress test remains gated later.
+5. **Survivor simulator demo stress test** only after 1000-avatar work is
+   reliable and evaluated. Old facts: SurvivorDemo in
+   `W:\Work\Visual Studio\AlphiSoft` (unmerged default; rig merge opt-in
+   diagnostic only); 2dogMT threaded mono web host in `W:\Work\Godot\2dogMT`;
+   demo native full crowd `--autostart --workers=1000 --animals=200`. Do not
+   re-litigate negative single-thread results (push-constant ring 512KB→4MB,
+   disabling encoder isolation, AOT host, BVH/pair micro-opt, indexer-optimize
+   cost, mode-matched skeleton uniform sets regression reverted).
 
-**GDScript bench:** assemble via `W:\Work\Godot\.tmp\assemble-bench-bundle.ps1`
-(template zip + `animation-bench-webgpu.pck` → `bundle-<name>`), then from
-`W:\Work\Godot\animation-bench-webgpu`:
-`node capture.mjs bundle-<name> screenshots\x.png "clip=Walk&anim=1&shadows=0&count=1000&models=4&profile=1&profile_nodes=20"`.
-Env knobs added 2026-12-16: `BENCH_VIEW_WIDTH/HEIGHT` (default 1280×720),
-`BENCH_KEEP_OPEN=1` (leaves browser+server running), `BENCH_NO_EMULATION=1` (drops the CDP viewport pin so the Edge window and the policy-2 Godot canvas resize freely - interactive only, never promotion numbers). One Edge at a time;
-close other browsers/GPU apps for promotion numbers.
+## Threading / WebGPU facts already established (avoid rediscovery)
 
-**2dogMT web bench:** from `W:\Work\Godot\2dogMT` (emsdk sourced):
-`uv run build-godot.py --platform web --arch wasm32 --target template_release
---web-threads --webgpu` → overlay `godot\bin\web\template_release\libgodot`
-into `.packages\2dog.browser-wasm.threads.release.net10\4.8.0.227\godot-web-threads\`
-(replace whole folder) → `powershell -File .\build-corelib-seam.ps1`.
-Then capture.mjs against `demos\mtdemo\mtdemo.web\AppBundle` with
-`svbench=1&backend=pa-raw-render&merge=1` (+`&profile=1` only for attribution
-runs; +`&shadows=1`, `&count=N` as needed). SurvivorLib restamp
-(`build-survivor-lib.ps1 -Band 10`, from `demos/`) required after library
-changes; band 12 intentionally skipped (no SDK).
-
-**Native App:** `dotnet build AlphiSoft.Simulation.SurvivorDemo.App -c Debug`
-(editor-run config; Release assemblies also build), launch:
-`"W:\Program Files\Godot_v4.8-rc3_mono_win64\Godot_v4.8-rc3_mono_win64.exe"
---path <AppDir> -- --svbench --merge` (add `--quit-after=N` for a logged,
-self-terminating run; window is 4/5 of the 4K panel, vsync off in
-project.godot). Demo: `-- --autostart --workers=1000 --animals=200`.
-In-game screenshots (game window only - never full-desktop):
-`--screenshot=<path>` (+`--screenshot-delay=<s>`, default 5) or F12 in the
-running demo; built into SurvivorDemo.App 2026-12-16 evening (uncommitted
-pending owner verification at time of writing).
-
-**Native PA tests:** build `AlphiSoft.Simulation.SurvivorDemo.UnitTests`, then
-`run_tests.bat --test PerformanceAnimator_Tests` from that folder (output
-under `W:\temp\test_output\...`; check `errors.log` first). 9/9 green.
-
-## Instrumentation session (2026-12-16 evening, second session update)
-
-**GPU Transaction Profiler landed in mt fork** (owner spec, owner-approved
-plan): frame-level GPU transaction counts/bytes (draws, dispatches,
-uploads, copies/readbacks, allocs/frees, binds, state, barriers, submits,
-sync waits), per-pass rollups, top-16 buffer-upload offenders, skeleton-
-upload bytes, sampled WebGPU driver dispatch/draw/submit recording costs.
-Tiered capture: complete aggregates + bounded 8,192-event detail ring
-(2 frame slots + 1 frozen slot, fixed memory, overflow counted).
-Build gate: SCons `gpu_profiler=auto|yes|no` (auto = editor/debug only;
-release compiled out entirely unless forced — verified empty object).
-Design/audit/hook-map: `docs/gpu-transaction-profiler.md`. C#:
-`GpuTransactionCapture` (SurvivorDemo library, by-name singleton).
-Validated: TU compiles native+web, compile-out checked, runtime smoke
-(dispatch=0 static known-answer, frozen capture E2E), overhead A/B at
-2,000 boxes within noise (1,976 vs 1,977 FPS).
-
-2dogMT port (ledger #6, committed: godot `8bf78cbfb0`, superproject
-`0e72a566`, owner-verified demo): threaded --webgpu instrumented build
-validated in the browser at the canonical arm: `dispatch=8250` (matches
-skinned surfaces), `draw_indexed=8512 + 1 draw`, `skinned_meshes=8250`,
-`skinned_meshes`-slash census `draws=10252`, `skeleton_upload_bytes=1056000`
-(one atlas direct upload), `driver_dispatch_est_us=5056` (~0.61 us/dispatch
-est), instrumented 12.37 FPS vs default 12.65 FPS single runs (within noise;
-attribution only). Default release bundle clean (no profiler symbols; bench
-logs `GPU_TXN_BENCH unavailable (engine built without GpuTransactionProfiler)`).
-
-Demo fixes committed with the verification (AlphiSoft `e01de111` +
-superproject `0e72a566`): full-rate animation default restored (removed
-web 1/16 throttle + native distance-tier default; `?svtiers=1` opt-in
-tiers, `?svsample=N` fixed period; full-rate browser sample at 221 rigs:
-`dispatch=1471`, `draw_indexed=3375`, `skeleton_bytes=271824`,
-`lod 1/1=221 applied=221 applyMs=4.32`); `LabelTextureFactory` retries
-WebGPU's frame-deferred `GetImage()` atlas readback once per frame
-(`CapturePending`) instead of falling back to per-avatar Label3D (labels-on
-now matches labels-off: ~94 vs ~96 FPS at ~50 rigs); `SubViewport` added
-to `SubViewportContainer` before the container enters the tree with
-build/resize resolution logs (`survivor viewport 550x505 (panel 550x505,
-window 1250x875)`); mtdemo host `?gpuprof=N` periodic `GPU_TXN` logging.
-Open follow-up: crispness/fuzzy-image report on Edge (no adaptive
-resolution in web demo; native App adaptive toggle defaults off). Edge
-WebGPU detection was Edge's own hardware acceleration disabled (software
-WARP), not the engine.
-
-C# access note: `Engine.GetSingleton("GpuTransactionProfiler")` returns
-null from C# (GodotSharp can only wrap classes in its glue;
-`Constructors.Invoke` throws "Wrapper class not found"; glue regen is
-pocketed). Fixed by bridge: `RuntimeProfiler` gained `gpu_txn_*` methods
-(compiled/bound only with the profiler); `GpuTransactionCapture` calls
-those; `IsAvailable` checks `HasMethod("gpu_txn_available")`. Details in
-`docs/gpu-transaction-profiler.md`.
-
-## Pending / next (in rough value order)
-
-1. **Bulk bone-write API — POCKETED by owner instruction. Do not implement
-   until told.** Design ready: `RenderingServer.skeleton_bone_set_transforms(
-   RID, Transform3D[])` in both forks; PA apply bone writes ~5.3 ms web @1K
-   (10.5 ms @2K) → 1,000 calls. Blocker: GodotSharp glue regeneration in both
-   forks (native SurvivorDemo consumes stock 4.8-rc3 bindings). Don't half-land.
-2. **Phase 3 instanced spike** (MultiMesh + bone-matrix texture from PA
-   `BindBuffers`): kill criteria in Plan A §Phase 3 (shadow pass, palette
-   upload >3 ms @1K, Tint). Note: rig merging is an opt-in diagnostic arm only (not default; blocks per-piece prop/gear removal) - engine-side delivery/render optimizations are the sanctioned path; reassess spike need on that basis.
-3. **E10 LOD runs** — pose-delta/perceptual gate first; declared axis only,
-   never counted as a renderer win. 2K targets need it (14.8 FPS unmodified).
-4. **Native Debug canonical run + artifact rebuild - DONE 2026-12-16 evening
-   (correction):** editor-run Debug merged median 80.73 FPS vs unmerged 20.56
-   same-config interleaved (details + caveats in SurvivorDemo `benchmarks.md`;
-   logs `.tmp/native-dbg-*.log`). The stock-rc3 Release export numbers (86.89)
-   are cross-config inventory only - Debug/Release deltas are never wins.
-   All artifact variants rebuilt from the
-   patched HEAD on 2026-12-16 evening (progress log
-   `.tmp/artifacts-rebuild-progress.txt`, ALL DONE). Build flags that
-   match the 12/15 artifacts: native `accesskit=no d3d12=no` (deps absent;
-   d3d12 check exits 255 otherwise). Cameras: use in-game capture
-   (`--screenshot=<path>` / F12 in SurvivorDemo.App), never full-desktop.
-5. **Shadow-readback hardening - AUDIT DONE 2026-12-16 evening:** render-bind
-   risk closed (driver demotes read_write storage to read for render stages);
-   mapped/readback interplay consistent. One gap: `command_clear_buffer` has
-   no shadow invalidation in either fork (no engine callers in this tree;
-   no ClassDB binding for clear/create-with-data, so unreachable today). One-line fix landed in both forks 2026-12-16 evening (owner-approved,
-   ledger Amendment 3 first) and verified: 2dogMT merged capture draws
-   3,002 / counter_ok=true / screenshot parity; mt template smoke green.
-   Pending owner verification before commit. Detail: `docs/webgpu-port.md`
-   audit entry. Shadows duplicate
-   creation data in RAM until first invalidation (by design).
-6. **Demo watch items** (not blockers): `ApplyFrame` 6.65 ms main-thread
-   (bulk API target); `Decide`/`Pathfind` dominate sim CPU but are batched
-   off-thread — revisit only if thinking ever saturates.
-7. **AOT** remains a twodog.engine host/loader project.
-
-## Pitfalls learned (do not rediscover)
-
-- **Enabled per-instance profiler zones cost ~0.3 µs/op on web.** Default-off
-  gating matters (2dogMT host now `?profile=1`; GDScript bench `profile=1`).
-  Profiled FPS is attribution-only. Disabled zone = one atomic load.
-- `RuntimeProfileZone(x)` is a **macro** expanding to a uniquely-named
-  `RuntimeProfileScope` variable — write `RuntimeProfileZone(RuntimeProfiler::SUB_...);`
-  bare, never `RuntimeProfileZone name(...)`.
-- `bundle-planA-final` is the **instrumentation-only** binary (no per-instance
-  zones; its dump stops at `rendering_indexer_optimize`), despite the name.
-  Don't use it as a "final code" A/B control.
-- GUI-subsystem Godot exe (editor binary) launched from PowerShell: stdout
-  redirect captures **nothing** (0-byte log) and the shell returns instantly
-  while the game runs detached. For logged runs use `cmd /c "... > log 2>&1"`
-  + `--quit-after`, or read the on-screen HUD (screenshot the desktop).
-- PowerShell `>`/`*>` on native commands writes **UTF-16** logs — read with
-  utf-16 or expect grep misses. (capture.mjs output piped through
-  `Select-String` in-shell is fine; file redirects are not.)
-- Single-frame profiler snapshots vary ±30% under load; wall medians
-  (3 runs, `counter_ok=true`) are promotion numbers, scopes attribute only.
-- `build-web-template.ps1` aborts if stderr is piped (PowerShell promotes
-  native warnings to errors) — run unredirected.
-- `capture.mjs` must run from `animation-bench-webgpu/` (relative paths) and
-  the template zip name has dots: `godot.web.template_release.wasm32.nothreads.zip`.
-- `dotnet publish` for mtdemo.web runs via `build-corelib-seam.ps1` from the
-  repo root (sanctioned pipeline). Never `dotnet build` the demo from its own
-  folder. SurvivorLib restamp mandatory after library changes (`-Band 10`).
-- Encoding map: godot/ C++ in both forks = **LF**; 2dogMT/AlphiSoft managed
-  files + `Godot Game Engine changes.md` + benchmarks.md = **CRLF** (preserve;
-  python binary appends used all session); godot-mt-webgpu markdown = LF;
-  Plan A `.MD` = LF. Check with a CRLF/bareLF count after editing.
-- C: scratch is forbidden in AlphiSoft/2dogMT repos: use `W:\temp` /
-  `W:\Work\Godot\.tmp` (emsdk cache junction on C: is the sanctioned exception).
-- One browser/GPU app at a time for honest FPS (AGENTS.md); Brave load visibly
-  inflated worker timings this program. The desktop panel is 24 Hz — in-tab
-  FPS is vsync-capped ~24; use Edge/CDP capture.mjs (32+ FPS numbers there are
-  uncapped rAF intervals, `--disable-gpu-vsync`).
-- `surface -1` guards: merge failures must abort cleanly, never index -1 into
-  ArrayMesh; `AddSurfaceFromArrays` failure path exists for this.
+- Web threaded template (`threads=yes`) has `GodotConfig.godotPoolSize = 4`
+  workers; nothreads has 0. `WorkerThreadPool::get_thread_count()` = 4 in threaded
+  web; `OS.has_feature("threads")` true in threaded.
+- Web rendering thread is hard-clamped to browser main thread (`main/main.cpp`
+  `WEB_ENABLED` block): GPUDevice JS object is realm-owned; emdawnwebgpu `wgpu*()`
+  from a pthread aborts. `RenderingServerDefault` runs with `create_thread=false`;
+  `RSG::threaded=false`.
+- WebGPU has no secondary command buffers (`command_buffer_begin_secondary` treats
+  as primary, `execute_secondary` no-op; `SECONDARY_COMMAND_BUFFERS_PER_FRAME=0`);
+  upstream native parallel RD graph PR #124997 does not apply to web WebGPU.
+- Workers must only process pure numeric data; no `Node`/`Object`/`Variant`/
+  signals/`RenderingServer`/`RenderingDevice`/WebGPU calls. `RenderingServerDefault`
+  off-thread FUNC calls push into `CommandQueueMT`, flushed by
+  `RenderingServer::sync()` before draw (relevant if testing M3 process groups).
+- Emscripten main thread cannot `Atomics.wait`; blocking waits are emulated by
+  busy-wait and emit one `Blocking on the main thread is very dangerous ...` line
+  (seen in threaded M1 runs). Keep one coarse wait per phase; avoid per-item tasks.
+- Existing culling already uses WorkerThreadPool group tasks above
+  `threaded_cull_minimum_instances` default 1000 (~5.77 ms debug); low ROI.
+- Workload structure: 1000 avatars, each own Skeleton3D + AnimationPlayer, total
+  8,250 skinned MeshInstance3D + 2,000 other meshes = 10,250 dirty mesh instances
+  per frame, 4 shared model scenes; 8,512 draws (unchanged by M4) and, after M4,
+  **33 compute skinning dispatches** (was 8,250) via the batched WebGPU path.
+  Each avatar's ~8 skinned meshes share that avatar's one skeleton RID; mesh
+  resources shared across 250 avatars/model. Serial `mesh_get_aabb` cache hits don't
+  help across unique skeletons per avatar. WebGPU skeleton atlas is active
+  (`supports_buffer_direct_write`), which is what enables M4 batched skinning.
+- Release templates DO include the RuntimeProfiler zone names, so a release
+  `profile=1` run gives release phase attribution (used to size M4); GPU transaction
+  profiler is debug-only.
+- Profiled debug frame timings overlap/nest; runtime profiler zones add overhead
+  (profiled FPS is attribution only). Clean release comparisons are wall-only.
+- Do not add oneTBB/Taskflow/enkiTS now: `WorkerThreadPool` group tasks are enough;
+  scheduler is not the bottleneck; data layout/ownership/staging is.
+- `ParallelExecutionOptimizationPlan.MD` §10 has the full artifact/status list;
+  `docs/gpu-transaction-profiler.md` has the M1 profiling note.

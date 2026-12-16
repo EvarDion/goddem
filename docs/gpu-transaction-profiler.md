@@ -247,3 +247,108 @@ Landed and verified (2026-12-16 late evening):
   are SubViewport blit filter, no MSAA, mesh LOD (`?svlod=1`), label atlas
   linear filter. Edge WebGPU detection issue was Edge hardware acceleration
   disabled in the profile (software WARP), not the engine.
+
+## Follow-up (2026-12-16 evening, mt fork): pass attribution + bind/push buckets
+
+- **Pass attribution fixed:** the `GpuTxnPassScope` active while the renderer records a
+  compute list is now captured into `ComputeInstructionList::pass`, stored in
+  `RecordedComputeListCommand::pass`, and restored with a `GpuTxnPassScope` around
+  `_run_compute_list_command` during graph execution (where RD-level `GPU_TXN_RECORD`
+  hooks actually fire). `MeshStorage::_update_dirty_skeletons` sets the `UPLOAD` pass.
+  Validated on the non-C# 1000-avatar bench:
+  `skinning` = 8,250 dispatches / 16,501 bind-category ops, `upload` = 1 event /
+  1,056,000 B, `unknown` = 8,513 draws / 8,371 binds (draw path).
+- **New appended driver timing buckets (sampled 1-in-64 x64):**
+  `bind_compute_uniform_sets`, `bind_render_uniform_sets`, `flush_push_constants`.
+  `_gpu_txn_should_sample` counters array sized from `GpuTxnDriverBucket::COUNT`.
+  Baseline finding on the 1000-avatar bench: `bind_compute_uniform_sets` was
+  ~13.1 ms/frame (larger than dispatch ~4.8 ms or draw ~3.2 ms), `flush_push_constants`
+  ~3.8 ms/frame. After the bind-path and params-buffer changes those dropped to
+  ~4.2 ms and 0 ms respectively; see `GodotEngineOptimizationPlan.Md` progress log.
+- Reminder: these are sampled single-frame CPU recording estimates (attribution only),
+  not GPU execution timestamps. Compile-out semantics are unchanged: with
+  `GPU_TRANSACTION_PROFILER_ENABLED` absent these hooks/buckets do not exist.
+
+
+## Second-pass driver/RD notes (2026-12-17, mt fork)
+
+- Added `API_TRAIT_UNIFORM_SET_PREPARE_IS_NOOP` (base false, WebGPU true) and a
+  cached `uniform_set_prepare_required` flag in RenderingDevice. On WebGPU this
+  skips recording per-set `add_*_list_uniform_set_prepare_for_use` graph
+  instructions, since `command_uniform_set_prepare_for_use` is a no-op. In the
+  1,000-avatar profile this removes ~24.7k compute and ~42k draw redundant graph
+  instructions per frame.
+- Added a single-set/no-dynamic/no-PC fast path and cached compatible bind group in
+  the WebGPU driver, plus guarded push-constant flush calls in compute dispatch and
+  render draw_indexed.
+- Negative result: creating skeleton uniform sets with the 2D/3D shader variant
+  instead of `version_shader[0]` regressed clean-release wall throughput
+  (~19.0 -> ~18.4 FPS) and was reverted despite neutral-looking profiled debug data.
+
+## Parallel-execution M1 profiling note (2026-12-17, mt fork)
+
+With the threaded template and M1 enabled, `rendering_instance_aabb`
+collapses from 10,250 per-call zones (original serial `_update_instance_aabb`
+path) to a single batch zone call around `mesh_get_aabb_batch`; WorkerThreadPool
+worker time appears as per-thread `worker_tasks` rows (slots 1-4, ~2.2-2.8 ms
+aggregate across 4 workers in the 1000-avatar debug profile). Main-thread staging
+shows up under `rendering_dirty_instances` exclusive while the existing
+`rendering_update_instance`/BVH/pair zones stay unchanged. The threaded browser
+logs one Emscripten startup message `Blocking on the main thread is very
+dangerous ...` (main-thread group wait busy-wait fallback); runs remain valid
+(`counter_ok=true`, no exceptions). See `ParallelExecutionOptimizationPlan.MD`.
+
+### M1 staging profile follow-up (2026-12-17, after staging optimization)
+
+After removing the per-frame precompute/surface `HashMap`s, persistent scratch and
+direct result writes, the threaded 1000-avatar debug profile (3 runs,
+`profile=1&profile_nodes=20&gpu_txn=1&gpu_txn_detail=0&gpu_txn_resources=1`)
+shows the staging penalty gone:
+
+- nothreads: `rendering_instance_aabb` 5.130-5.950 ms (10,250 calls);
+  `rendering_dirty_instances` incl 23.525-26.225 ms / excl 5.045-5.295 ms;
+  `rendering_update_instance` excl 8.595-9.545 ms.
+- threaded: `rendering_instance_aabb` 0.790-0.930 ms (1 batch, excl 0.176-0.178
+  ms); `rendering_dirty_instances` incl 20.370-21.566 ms / excl 4.868-4.917 ms
+  (old M1 threaded excl was 6.3-7.3 ms); `rendering_update_instance` excl
+  9.796-10.579 ms (still ~1.2 ms above serial; unchanged code path);
+  `worker_tasks` 2.257-2.612 ms aggregate across slots 1-4, `worker_wait`
+  0.740-0.894 ms over 2 waits. `rendering_skinning` 5.345-6.525 ms and
+  `animation_mixer` 5.665-7.040 ms remain the next hot targets (M2/M3).
+- Transactions unchanged: `draw_indexed=8512`, `dispatch=8250`,
+  `workgroups=237500`, `skeleton_upload_calls=1`, `skeleton_upload_bytes=1,056,000`,
+  `complete=true`, `overflow_total=0`.
+
+### Skinning subzone diagnostic and process-group profiler caveat (2026-12-17)
+
+Temporary `rendering_skinning_prep` / `rendering_skinning_record` subzones
+(reverted after measurement) showed that inside the threaded debug
+`rendering_skinning` 5.340 ms zone at 1,000 avatars, only 0.719 ms is the
+descriptor prep loop and 4.615 ms is RD compute-list recording (`compute_list_bind_uniform_set`
++ `compute_list_dispatch_threads` per task for 8,250 dispatches). GPU transaction
+driver-timing estimates attribute ~5.9 ms to compute uniform-set binds and ~5.6 ms
+to dispatches (debug profile, overlapping the rasterizer/present phase), pointing
+command-count reduction at M4 batched skinning as the main lever.
+
+Profiler caveat for `Node.process_thread_group = SUB_THREAD`: RuntimeProfiler
+node zones (`AnimationPlayer`, `Skeleton3D`, etc.) are not recorded when nodes
+run on WorkerThreadPool threads, so profiled frames (`profile=1`) artificially
+favor the threaded-group arm (debug profiled `scene_tree_process` 16.405 ->
+7.954 ms; release profiled frame 68.25 -> 56.59 ms). Unprofiled clean-release
+measurement showed no gain (tg0 median 19.165 FPS vs tg1 19.13 FPS, paired
+median -0.075 FPS / +0.195 ms over 8 interleaved pairs); always validate
+parallel Node changes with unprofiled release wall-clock comparisons.
+
+### M4 batched compute skinning transaction signature (2026-12-17)
+
+With M4 batched compute skinning on the WebGPU skeleton-atlas path, the per-frame
+GPU transaction profile at 1,000 avatars changes signature (threaded debug):
+- `dispatch` **8,250 -> 33** (`workgroups` 237,500 -> **233,711**), the intended
+  effect of one dispatch per mesh surface batch.
+- `draw_indexed` unchanged **8,512** (draws are not batched yet).
+- `buffer_update` 5 -> **38** (task-table + batched push-constant uploads; small),
+  `buffer_update_direct=1` / **1,056,000 B** (skeleton atlas upload unchanged).
+- `bind_uniform_sets` **57** (bindings collapse with dispatches).
+- `complete=true`, `overflow_total=0`; `rendering_skinning` zone **5.34 -> 0.56 ms**
+  and `rendering_rasterizer_end` ~11.4 -> ~4.3-5.0 ms (driver no longer translates
+  8,250 compute binds/dispatches).

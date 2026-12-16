@@ -78,6 +78,18 @@ public:
 	virtual AABB mesh_get_custom_aabb(RID p_mesh) const = 0;
 	virtual AABB mesh_get_aabb(RID p_mesh, RID p_skeleton = RID()) = 0;
 
+	// Batch form used by RendererSceneCull::update_dirty_instances() when the
+	// parallel-execution gate is enabled. Default implementation is the exact
+	// serial fallback; the RD backend overrides it with a worker-parallel path.
+	struct MeshAABBBatchRequest {
+		RID mesh;
+		RID skeleton;
+		bool has_custom_aabb = false;
+		AABB custom_aabb;
+	};
+	virtual bool mesh_get_aabb_batch_parallel_supported() const { return false; }
+	virtual void mesh_get_aabb_batch(const MeshAABBBatchRequest *p_requests, AABB *r_results, int p_count);
+
 	virtual void mesh_set_path(RID p_mesh, const String &p_path) = 0;
 	virtual String mesh_get_path(RID p_mesh) const = 0;
 

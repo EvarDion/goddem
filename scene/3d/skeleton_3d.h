@@ -286,6 +286,7 @@ public:
 	void set_bone_pose_position(int p_bone, const Vector3 &p_position);
 	void set_bone_pose_rotation(int p_bone, const Quaternion &p_rotation);
 	void set_bone_pose_scale(int p_bone, const Vector3 &p_scale);
+	void set_bone_pose_components(int p_bone, const Vector3 &p_position, const Quaternion &p_rotation, const Vector3 &p_scale, bool p_position_used, bool p_rotation_used, bool p_scale_used);
 
 	void set_bone_skin_scale(int p_bone, const Vector3 &p_skin_scale);
 	Vector3 get_bone_skin_scale(int p_bone) const;

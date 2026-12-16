@@ -67,10 +67,10 @@
 // Sampled driver-side timing: record 1 in N calls, scale up on report.
 // Per-call clocks at dispatch/draw rates would dominate the frame being
 // measured (measured ~0.3 us/op on web); sampling bounds the overhead.
-static thread_local uint32_t _gpu_txn_sample_counters[5] = { 0 };
+static thread_local uint32_t _gpu_txn_sample_counters[(uint32_t)GpuTxnDriverBucket::COUNT] = { 0 };
 static const uint32_t GPU_TXN_SAMPLE_EVERY = 64;
 static bool _gpu_txn_should_sample(uint32_t p_bucket) {
-	return (_gpu_txn_sample_counters[p_bucket % 5]++ % GPU_TXN_SAMPLE_EVERY) == 0;
+	return (_gpu_txn_sample_counters[p_bucket % (uint32_t)GpuTxnDriverBucket::COUNT]++ % GPU_TXN_SAMPLE_EVERY) == 0;
 }
 #endif
 
@@ -5525,6 +5525,12 @@ RDD::UniformSetID RenderingDeviceDriverWebGPU::uniform_set_create(VectorView<Bou
 	}
 
 	us->handle = bg;
+	for (const KeyValue<uint32_t, WGBuffer *> &kv : us->bound_buffers) {
+		if (kv.value != nullptr && kv.value->shadow_current) {
+			us->has_live_buffer_shadow = true;
+			break;
+		}
+	}
 	// Cache entries and source shader for potential BGL rebinding.
 	us->cached_entries.resize(entries.size());
 	for (uint32_t i = 0; i < entries.size(); i++) {
@@ -5548,6 +5554,9 @@ WGPUBindGroup RenderingDeviceDriverWebGPU::_get_compatible_bind_group(WGUniformS
 	if (p_target_shader->merged_pc_group_layout && p_set_idx == p_target_shader->push_constant_bind_group) {
 		target_layout = p_target_shader->merged_pc_group_layout;
 	}
+	if (target_layout && p_us->cached_target_layout == target_layout) {
+		return p_us->cached_target_bg;
+	}
 
 	// If source shader uses the same BGL, no rebind needed.
 	WGPUBindGroupLayout source_layout = nullptr;
@@ -5558,12 +5567,17 @@ WGPUBindGroup RenderingDeviceDriverWebGPU::_get_compatible_bind_group(WGUniformS
 		}
 	}
 	if (source_layout == target_layout) {
+		p_us->cached_target_layout = target_layout;
+		p_us->cached_target_bg = p_us->handle;
 		return p_us->handle;
 	}
 
 	// Check rebind cache.
 	if (p_us->rebind_cache.has(target_layout)) {
-		return p_us->rebind_cache[target_layout];
+		WGPUBindGroup cached = p_us->rebind_cache[target_layout];
+		p_us->cached_target_layout = target_layout;
+		p_us->cached_target_bg = cached;
+		return cached;
 	}
 
 	// Build adapted entries: copy cached entries and fix sampler type mismatches.
@@ -5741,7 +5755,10 @@ WGPUBindGroup RenderingDeviceDriverWebGPU::_get_compatible_bind_group(WGUniformS
 				(int)filtered.size()));
 	}
 	p_us->rebind_cache[target_layout] = bg; // Cache even if null.
-	return bg ? bg : p_us->handle;
+	WGPUBindGroup result = bg ? bg : p_us->handle;
+	p_us->cached_target_layout = target_layout;
+	p_us->cached_target_bg = result;
+	return result;
 }
 
 void RenderingDeviceDriverWebGPU::uniform_set_free(UniformSetID p_uniform_set) {
@@ -6594,6 +6611,14 @@ void RenderingDeviceDriverWebGPU::_flush_push_constants(WGCommandBuffer *p_cmd_b
 
 	perf.push_constant_writes++;
 
+#ifdef GPU_TRANSACTION_PROFILER_ENABLED
+	const bool gpu_txn_flush_sample = _gpu_txn_should_sample((uint32_t)GpuTxnDriverBucket::FLUSH_PUSH_CONSTANTS);
+	uint64_t gpu_txn_flush_t0 = 0;
+	if (gpu_txn_flush_sample) {
+		gpu_txn_flush_t0 = Time::get_singleton()->get_ticks_usec();
+	}
+#endif
+
 	// Write push constant data to CPU shadow buffer (batched GPU write at submit time).
 	uint32_t aligned_size = (p_cmd_buf->push_constant_data_len + PUSH_CONSTANT_SLOT_ALIGNMENT - 1) & ~(PUSH_CONSTANT_SLOT_ALIGNMENT - 1);
 
@@ -6860,6 +6885,11 @@ void RenderingDeviceDriverWebGPU::_flush_push_constants(WGCommandBuffer *p_cmd_b
 	p_cmd_buf->last_flushed_pc_offset = push_constant_ring_offset;
 	push_constant_ring_offset += aligned_size;
 	p_cmd_buf->push_constants_dirty = false;
+#ifdef GPU_TRANSACTION_PROFILER_ENABLED
+	if (gpu_txn_flush_sample) {
+		GPU_TXN_DRIVER_SAMPLE(GpuTxnDriverBucket::FLUSH_PUSH_CONSTANTS, Time::get_singleton()->get_ticks_usec() - gpu_txn_flush_t0, GPU_TXN_SAMPLE_EVERY);
+	}
+#endif
 }
 
 bool RenderingDeviceDriverWebGPU::pipeline_cache_create(const Vector<uint8_t> &p_data) {
@@ -7448,6 +7478,13 @@ void RenderingDeviceDriverWebGPU::command_bind_render_pipeline(CommandBufferID p
 }
 
 void RenderingDeviceDriverWebGPU::command_bind_render_uniform_sets(CommandBufferID p_cmd_buffer, VectorView<UniformSetID> p_uniform_sets, ShaderID p_shader, uint32_t p_first_set_index, uint32_t p_set_count, uint32_t p_dynamic_offsets) {
+#ifdef GPU_TRANSACTION_PROFILER_ENABLED
+	uint64_t gpu_txn_bind_t0 = 0;
+	const bool gpu_txn_bind_sample = _gpu_txn_should_sample((uint32_t)GpuTxnDriverBucket::BIND_RENDER_UNIFORM_SETS);
+	if (gpu_txn_bind_sample) {
+		gpu_txn_bind_t0 = Time::get_singleton()->get_ticks_usec();
+	}
+#endif
 	WGCommandBuffer *cmd = (WGCommandBuffer *)(p_cmd_buffer.id);
 	ERR_FAIL_NULL(cmd);
 	ERR_FAIL_COND(!cmd->render_encoder);
@@ -7601,6 +7638,11 @@ void RenderingDeviceDriverWebGPU::command_bind_render_uniform_sets(CommandBuffer
 			}
 		}
 	}
+#ifdef GPU_TRANSACTION_PROFILER_ENABLED
+	if (gpu_txn_bind_sample) {
+		GPU_TXN_DRIVER_SAMPLE(GpuTxnDriverBucket::BIND_RENDER_UNIFORM_SETS, Time::get_singleton()->get_ticks_usec() - gpu_txn_bind_t0, GPU_TXN_SAMPLE_EVERY);
+	}
+#endif
 }
 
 void RenderingDeviceDriverWebGPU::command_render_draw(CommandBufferID p_cmd_buffer, uint32_t p_vertex_count, uint32_t p_instance_count, uint32_t p_base_vertex, uint32_t p_first_instance) {
@@ -7645,9 +7687,11 @@ void RenderingDeviceDriverWebGPU::command_render_draw_indexed(CommandBufferID p_
 
 	WGPipelineWrapper *pw = cmd->render_state.current_pipeline;
 	if (pw) {
-		_flush_push_constants(cmd, pw->shader);
+		if (cmd->push_constants_dirty && cmd->push_constant_data_len > 0) {
+			_flush_push_constants(cmd, pw->shader);
+		}
 		// For strip topologies, ensure the pipeline variant matches the bound index format.
-		// Always select the correct variant — the format may have changed since pipeline bind.
+		// Always select the correct variant - the format may have changed since pipeline bind.
 		if (pw->is_strip && pw->render_handle_u16) {
 			WGPURenderPipeline needed = (cmd->render_state.current_index_format == WGPUIndexFormat_Uint16)
 					? pw->render_handle_u16 : pw->render_handle;
@@ -8601,6 +8645,13 @@ void RenderingDeviceDriverWebGPU::command_bind_compute_pipeline(CommandBufferID 
 }
 
 void RenderingDeviceDriverWebGPU::command_bind_compute_uniform_sets(CommandBufferID p_cmd_buffer, VectorView<UniformSetID> p_uniform_sets, ShaderID p_shader, uint32_t p_first_set_index, uint32_t p_set_count, uint32_t p_dynamic_offsets) {
+#ifdef GPU_TRANSACTION_PROFILER_ENABLED
+	uint64_t gpu_txn_bind_t0 = 0;
+	const bool gpu_txn_bind_sample = _gpu_txn_should_sample((uint32_t)GpuTxnDriverBucket::BIND_COMPUTE_UNIFORM_SETS);
+	if (gpu_txn_bind_sample) {
+		gpu_txn_bind_t0 = Time::get_singleton()->get_ticks_usec();
+	}
+#endif
 	WGCommandBuffer *cmd = (WGCommandBuffer *)(p_cmd_buffer.id);
 	ERR_FAIL_NULL(cmd);
 	ERR_FAIL_COND(!cmd->compute_encoder);
@@ -8613,16 +8664,44 @@ void RenderingDeviceDriverWebGPU::command_bind_compute_uniform_sets(CommandBuffe
 	// their first compute bind — SurfaceGetArrays at load time runs before that.)
 	for (uint32_t invalidate_idx = 0; invalidate_idx < p_set_count; invalidate_idx++) {
 		WGUniformSet *inv_us = (WGUniformSet *)(p_uniform_sets[invalidate_idx].id);
-		if (inv_us != nullptr) {
+		if (inv_us != nullptr && inv_us->has_live_buffer_shadow) {
 			for (const KeyValue<uint32_t, WGBuffer *> &kv : inv_us->bound_buffers) {
 				_invalidate_buffer_shadow(kv.value);
 			}
+			inv_us->has_live_buffer_shadow = false;
 		}
 	}
 
 	// Task 7.5: mirror the render path's dynamic offset unpacking.
 	static constexpr uint32_t MAX_DYNAMIC_BUFFERS = 8;
 	uint32_t dyn_shift = 0;
+
+	// Fast path for the common compute bind: one set, no dynamic buffers, no
+	// push-constant merge (e.g. skeleton instance/surface/atlas sets).
+	if (p_set_count == 1) {
+		WGUniformSet *us = (WGUniformSet *)(p_uniform_sets[0].id);
+		if (us && us->handle && us->dynamic_buffers.is_empty() &&
+				(!pipeline_shader || pipeline_shader->push_constant_size == 0) &&
+				p_first_set_index < WGCommandBuffer::MAX_BIND_GROUPS) {
+			WGPUBindGroup bg = (!pipeline_shader || us->source_shader == pipeline_shader)
+					? us->handle
+					: _get_compatible_bind_group(us, pipeline_shader, p_first_set_index);
+			if (cmd->bound_compute_bind_groups[p_first_set_index] != bg) {
+				wgpuComputePassEncoderSetBindGroup(cmd->compute_encoder, p_first_set_index, bg, 0, nullptr);
+				perf.compute_set_bind_group_calls++;
+				cmd->bound_compute_bind_groups[p_first_set_index] = bg;
+				auto &bs = cmd->last_bound_state[p_first_set_index];
+				bs.group = bg;
+				bs.dynamic_offset_count = 0;
+			}
+#ifdef GPU_TRANSACTION_PROFILER_ENABLED
+			if (gpu_txn_bind_sample) {
+				GPU_TXN_DRIVER_SAMPLE(GpuTxnDriverBucket::BIND_COMPUTE_UNIFORM_SETS, Time::get_singleton()->get_ticks_usec() - gpu_txn_bind_t0, GPU_TXN_SAMPLE_EVERY);
+			}
+#endif
+			return;
+		}
+	}
 
 	for (uint32_t i = 0; i < p_set_count; i++) {
 		WGUniformSet *us = (WGUniformSet *)(p_uniform_sets[i].id);
@@ -8691,6 +8770,11 @@ void RenderingDeviceDriverWebGPU::command_bind_compute_uniform_sets(CommandBuffe
 			}
 		}
 	}
+#ifdef GPU_TRANSACTION_PROFILER_ENABLED
+	if (gpu_txn_bind_sample) {
+		GPU_TXN_DRIVER_SAMPLE(GpuTxnDriverBucket::BIND_COMPUTE_UNIFORM_SETS, Time::get_singleton()->get_ticks_usec() - gpu_txn_bind_t0, GPU_TXN_SAMPLE_EVERY);
+	}
+#endif
 }
 
 void RenderingDeviceDriverWebGPU::command_compute_dispatch(CommandBufferID p_cmd_buffer, uint32_t p_x_groups, uint32_t p_y_groups, uint32_t p_z_groups) {
@@ -8706,7 +8790,7 @@ void RenderingDeviceDriverWebGPU::command_compute_dispatch(CommandBufferID p_cmd
 	ERR_FAIL_COND(!cmd->compute_encoder);
 	perf.compute_dispatches++;
 
-	if (cmd->render_state.current_pipeline) {
+	if (cmd->render_state.current_pipeline && cmd->push_constants_dirty && cmd->push_constant_data_len > 0) {
 		_flush_push_constants(cmd, cmd->render_state.current_pipeline->shader);
 	}
 
@@ -9311,6 +9395,9 @@ uint64_t RenderingDeviceDriverWebGPU::api_trait_get(ApiTrait p_trait) {
 			// buffer_map() hands back shadow_map, a plain CPU allocation. Writes
 			// only reach the GPU through wgpuQueueWriteBuffer, which buffer_unmap
 			// issues for the dirty range.
+			return 1;
+		case API_TRAIT_UNIFORM_SET_PREPARE_IS_NOOP:
+			// command_uniform_set_prepare_for_use() is a no-op on WebGPU.
 			return 1;
 		default:
 			return RenderingDeviceDriver::api_trait_get(p_trait);

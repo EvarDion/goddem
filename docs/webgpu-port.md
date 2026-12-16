@@ -606,3 +606,294 @@ GpuTransactionProfiler)`). Instrumented web benchmark (ledger #6):
 `dispatch=8250`, `draw_indexed=8512`, `skeleton_upload_bytes=1056000`,
 `driver_dispatch_est_us=5056` at the canonical 1,000-avatar arm; details
 in `docs/gpu-transaction-profiler.md`.
+
+## Engine performance investigation + optimizations (2026-12-16 evening, in progress)
+
+Full investigation and phased proposal: `GodotEngineOptimizationPlan.Md` in the fork root;
+measurement addendum is in `benchmarks.md`. Non-C# 1000-avatar GDScript bench
+(`animation-bench-webgpu`, Edge/CDP 1280x720 uncapped, Walk, shadows off) baseline:
+clean release 17.58 FPS / 56.88 ms (static 46.79 / 21.37 ms), instrumented debug template
+profilers-off 16.25 FPS / 61.55 ms (profiled 12.01 / 83.28 ms; RuntimeProfiler
+per-instance zones add ~21.6 ms/frame on web, attribution only). Deterministic GPU
+transactions: draw_indexed=8,512, draw=1, dispatch=8,250, workgroups=237,500,
+bind_uniform_sets=8,274, push_constants=8,265, skeleton upload 1 / 1,056,000 B, submit=2,
+sync_wait=1, zero steady-state alloc/free.
+
+Instrumentation fixes landed first:
+- GPU Transaction Profiler pass attribution now carries the current compute-list pass
+  into `RecordedComputeListCommand` and restores it around `_run_compute_list_command`,
+  so pass rollups split `skinning` (8,250 dispatches) vs `upload` (1,056,000 B) vs
+  `unknown` (draws). `MeshStorage::_update_dirty_skeletons` sets the `UPLOAD` pass.
+- Appended driver timing buckets `bind_compute_uniform_sets`, `bind_render_uniform_sets`,
+  `flush_push_constants` (sampled 1-in-64, appended IDs only). Initial finding:
+  `bind_compute_uniform_sets` cost ~13.1 ms/frame, larger than dispatch (~4.8 ms) or draw
+  (~3.2 ms).
+
+Optimizations landed in the working tree (each measured pre/post; details, numbers and
+validation in `GodotEngineOptimizationPlan.Md` progress log):
+- WebGPU driver: per-`WGUniformSet` `has_live_buffer_shadow` flag skips the bound-buffer
+  HashMap walk once creation shadows are invalidated; `RenderingDevice::compute_list_bind_uniform_set`
+  early-outs when the same uniform set RID is already bound at that index.
+- Renderer scene update: `DEPENDENCY_CHANGED_SKELETON_BONES/DATA/AABB` queues an
+  AABB-only update (`Instance::update_transform=false`); `_update_instance` uses a new
+  `RenderGeometryInstance::set_aabb` path (skips transform derive/motion-vector bookkeeping)
+  and skips DynamicBVH update + `pair.pair()` when quantized bounds are unchanged
+  (`prev_bvh_aabb`). 10,250 BVH/pair updates/frame dropped to ~2,350.
+- `MeshStorage::mesh_get_aabb`: compact active-bone lists per Surface + direct 3D/2D
+  matrix-AABB transform (fallback retained for pre-cache surfaces).
+- `Skeleton3D::set_bone_pose_components` combines position/rotation/scale pose updates
+  with one dirty/subtree mark; `AnimationMixer::_blend_apply` caches the Skeleton3D
+  lookup across tracks; `MeshStorage::skeleton_bone_set_transform` caches the last
+  skeleton RID/pointer.
+- `MeshStorage::update_mesh_instances`: pre-pass updates per-surface skeleton params
+  storage buffers (only when changed) before compute list begin; dispatches grouped by
+  shared surface uniform set so the surface set is bound once per mesh surface instead
+  of per instance. Skeleton compute params moved from push constants to set 0 binding 3
+  storage buffer (`skeleton.glsl`), eliminating 8,250 push-constant instructions and
+  driver `_flush_push_constants` calls per frame; static 3D params no longer rebuilt
+  every frame.
+
+Cumulative measured on instrumented debug template (profilers off): Phase 0 16.14 FPS /
+61.95 ms -> 18.05 FPS / 55.39 ms (+11.8% FPS, -10.6% frame); static `anim=0` screenshot
+scene pixels identical to baseline; shadows-on renders correctly.
+
+Final validation (same source): clean-release template rebuilt and measured on clean PCK:
+animated 1,000 avatars median **19.10 FPS / 52.36 ms** (3 runs: 19.10 / 18.97 / 19.15) vs
+baseline clean release 17.58 FPS / 56.88 ms (+8.6% FPS, -7.9% frame); static median
+47.34 FPS / 21.13 ms vs 46.79 / 21.37, static screenshot scene pixels identical (0 diff
+outside HUD). 100-avatar animated 203.28 FPS, 100-avatar shadows 140.12 FPS, draws/counters
+correct. Native `tests=yes` editor build + filtered unit suite passed (18 cases / 92
+assertions, including new `Skeleton3D` combined pose-components setter test). Native Vulkan
+sanity on the same source: NVIDIA Vulkan 1.4.351 Forward Mobile, 100 avatars, 825 skinning
+dispatches, 1,028 indexed draws, pass rollup `skinning` correct, no errors. Working tree
+changes remain uncommitted.
+
+
+### Second-pass engine optimization results (2026-12-17)
+
+Additional uncommitted engine changes landed and measured after the first 10%
+round: skeleton shader normal/tangent guards + explicit affine 3x4 accumulation;
+AnimationMixer `_blend_process` skeleton/motion-scale fast paths and rotated
+post-process skip; `Animation::_find` exact lower-bound + last-key/linear fast
+paths; WebGPU compute bind fast path, compatible bind-group cache, guarded
+push-constant flushes, and `API_TRAIT_UNIFORM_SET_PREPARE_IS_NOOP` (skip WebGPU's
+no-op uniform-set prepare instructions in RD graph recording); inline AABB merge
+in `mesh_get_aabb`; persistent skinning batch buffers with per-surface pass cache.
+A tentative mode-matched skeleton uniform-set change was bisected as a clean-release
+regression and reverted.
+
+Final clean release (same clean PCK, interleaved): baseline 17.93 FPS / 55.77 ms,
+previous p21b 19.07 FPS / 52.43 ms, final p34 **19.17 FPS / 52.16 ms** (+6.9% FPS,
+-6.5% frame vs original baseline); static 49.14/48.51 FPS with 0 pixel diff outside
+HUD; 100-avatar animated 215.91 FPS, shadows-on 153.85 FPS. Final native tests:
+29 cases / 271 assertions passed; native Vulkan sanity 121 frames / 24.02 FPS at
+100 avatars, 825 skinning dispatches, 1,028 indexed draws, no errors.
+
+## Parallel execution M1 (2026-12-17, fork)
+
+Isolated module under the strict threading gate (`THREADS_ENABLED` + runtime
+`ParallelExecution::is_enabled()` requiring `WorkerThreadPool` > 1 worker; serial
+path unchanged when off):
+
+- `servers/rendering/parallel_execution.h`: gate + `MIN_BATCH_ITEMS=64`.
+- `servers/rendering/parallel_mesh_aabb.h/.cpp`: pure, worker-safe skinned-mesh
+  AABB math over resolved views (compact 3D/2D active-bone lists and legacy
+  fallback paths); chunked `WorkerThreadPool` native group task with deterministic
+  per-index results; no RID owners/caches/RD touched by workers.
+- `RendererMeshStorage::mesh_get_aabb_batch()` (serial default) + RD `MeshStorage`
+  override: main resolves `Mesh`/`Skeleton` pointers and builds per-batch surface
+  views; worker batch fills results; serial fallback preserves original
+  `mesh_get_aabb()` path for invalid/small batches and when the gate is off.
+- `RendererSceneCull::update_dirty_instances()`: only under `#ifdef THREADS_ENABLED`
+  + gate, `_prepare_parallel_dirty_aabbs()` snapshots eligible `INSTANCE_MESH`
+  entries, runs the batch, applies `extra_margin`, and validates base/skeleton/
+  custom-AABB/extra-margin/`update_dependencies` before using each result; otherwise
+  original `_update_instance_aabb()` runs. `_update_instance()`/BVH/pair unchanged.
+
+Validation (`tests=yes` native editor): synthetic `test_parallel_mesh_aabb.cpp`
+3 cases / 316 assertions PASS (exact serial vs parallel equality across a 1024-item
+mixed-mode batch, small/empty batches, repeated determinism); regression filter
+29 cases / 271 assertions PASS. Web templates built: threaded/ nothreads debug
+and release; clean-release bundles share PCK SHA256
+`1C0D6849A1A8D1A79F7B56B0E9C252BB98419AA07A1C8282171E31FF58E726EC`.
+Debug transactions unchanged (`draw_indexed=8512`, `dispatch=8250`,
+`skeleton_upload_calls=1`, 1,056,000 B); release static pixel diff outside HUD 0.
+
+Measured (1000 avatars, Walk, shadows off, Edge/CDP uncapped, one browser at a
+time):
+- Debug profiled: `rendering_instance_aabb` 5.65/6.06/5.51 ms (10,250 calls)
+  nothreads -> 1.175/1.000/0.870 ms (1 batch) threaded, workers ~2.2-2.8 ms
+  aggregate across 4 workers; main staging/cache overhead offsets most of it
+  (`dirty_instances` excl ~4.8-5.2 -> 6.3-7.3 ms, `update_instance` excl
+  ~8.5-8.9 -> 10.3-11.9 ms).
+- Clean release 8 interleaved pairs: nothreads median 18.345 FPS / 54.525 ms;
+  threaded median 18.575 FPS / 53.84 ms; paired median FPS +0.07 (mean +0.149,
+  ~+1.25% on medians), frame median -0.21 ms (mean -0.474 ms) - marginal gain
+  inside large system drift (17.5-19.3 FPS spread).
+- Debug off median: nothreads 18.05 / 55.41 ms -> threaded 18.54 / 53.95 ms.
+- Static release: nothreads 45.58/44.46 FPS vs threaded 43.83/44.55 FPS; static
+  pixel diff 0.
+- 100-avatar release sanity: nothreads 156.9 FPS / 6.37 ms; threaded 183.4 FPS /
+  5.45 ms (noisy); shadows-on threaded 115.7 FPS / 8.65 ms.
+- Threaded browser runs emit one Emscripten startup line
+  `Blocking on the main thread is very dangerous ...` from the main-thread
+  WorkerThreadPool wait busy-wait fallback; runs complete with `counter_ok=true`
+  and no exceptions.
+
+Conclusion: gate/synthetic-test methodology validated; M1 net release win is
+marginal. Next: optimize M1 staging (persistent scratch, ordered cursor replacing
+HashMap, fewer copies, persistent mesh surface view cache, chunk tuning) and/or
+implement M2 skinning prep / M3 animation; WebGPU command reduction remains the
+largest later lever. Full detail: `ParallelExecutionOptimizationPlan.MD` and
+`handover.md`.
+
+Status update (2026-12-17): the M1 staging optimization is implemented, native
+synthetic (3 cases / 311 assertions) and regression (29 cases / 271 assertions)
+tests pass, all four web templates are rebuilt and `bundle-m1s-*` bundles
+assembled. GPU re-measurement has since completed: clean release 8 interleaved
+pairs gave nothreads median 18.485 FPS / 54.10 ms vs threaded 18.88 FPS / 52.97 ms,
+paired median +0.40 FPS / -1.21 ms (mean +0.478 FPS / -1.456 ms, 6/8 pairs
+positive; +2.14% median FPS); static pixel diff 0; debug transactions unchanged;
+100-avatar and native Vulkan sanity passed. See the measured results and note
+below.
+
+### M1 staging optimization (2026-12-17, built + re-measured)
+
+The first M1 measurement was marginal because main-thread staging consumed most of
+the worker gain. M1 staging was then optimized (serial path unchanged):
+
+- `ParallelMeshAABB::Batch` is now pure input (`items` + `surfaces`) and
+  `compute_batch(const Batch &, AABB *r_results, bool)` writes directly into the
+  caller result buffer; `Batch::results` and the internal result copy were removed.
+- `RendererSceneCull` replaced its per-frame `HashMap<Instance*, ParallelAABBPrecompute>`
+  with persistent mutable scratch vectors (`parallel_aabb_precompute`,
+  `parallel_aabb_requests`, `parallel_aabb_results`) and an ordered cursor matching
+  `_instance_update_list` snapshot order; request fields are reused for validation;
+  `extra_margin` is applied in place; the precompute validation branch is compiled
+  only under `THREADS_ENABLED`.
+- RD `MeshStorage::mesh_get_aabb_batch` replaced its per-batch surface-view
+  `HashMap` with per-`Mesh` `aabb_batch_stamp` / `aabb_batch_surface_offset` fields
+  keyed by a monotonic batch stamp (no invalidation required; views rebuilt once per
+  unique mesh per batch), and writes worker results directly to `r_results`.
+- Chunking kept at `workers*2` chunks / `min(chunks, workers)` tasks (8 chunks / 4
+  tasks on web) so staging is the only changed variable.
+
+Validation without GPU: native `tests=yes` build PASS; synthetic
+`*ParallelMeshAABB*` 3 cases / 311 assertions PASS (tests allocate their own result
+buffers now, so the size-check assertion count changed from 316 to 311);
+regression filter 29 cases / 271 assertions PASS. All four web templates rebuilt
+(debug/release x nothreads/threaded); new bundles
+`bundle-m1s-{debug,release}-{nothreads,threaded}` use the unchanged clean release
+PCK SHA256 `1C0D6849...` and debug PCK `17778466...`. Logs:
+`.tmp/wasm-m1-staging-*.log`, `.tmp/parallel-m1-staging-native-build{,2}.log`,
+`.tmp/parallel-m1-staging-{synth,regression}.log`.
+
+GPU re-measurement (2026-12-17, GPU free, one Edge/CDP capture at a time):
+- Clean release 1000 avatars, same clean PCK, 8 interleaved pairs alternating arm
+  order, all `counter_ok=true`:
+  - nothreads runs 18.57/16.57/17.68/19.18/17.50/19.16/18.77/18.40 FPS; median
+    **18.485 FPS / 54.10 ms** (mean 18.229 FPS).
+  - threaded runs 19.12/17.07/19.25/18.67/19.08/18.90/18.86/18.70 FPS; median
+    **18.88 FPS / 52.97 ms** (mean 18.706 FPS).
+  - paired deltas median **+0.40 FPS / -1.21 ms**, mean +0.478 FPS / -1.456 ms;
+    6/8 pairs positive; median FPS +2.14%, frame -2.09%. Old pre-staging M1 paired
+    median was +0.07 FPS / -0.21 ms.
+- Debug off (3 runs each): nothreads median 18.76 FPS / 53.31 ms; threaded median
+  18.67 FPS / 53.55 ms (noisy/neutral).
+- Static release (`anim=0`): nothreads 44.45 FPS / 22.50 ms; threaded 48.09 FPS /
+  20.79 ms; outside-HUD pixel diff **0** vs nothreads, p34 and old M1.
+- 100-avatar release: nothreads 209.66 FPS / 4.77 ms; threaded 212.41 FPS / 4.71 ms;
+  threaded shadows-on 151.64 FPS / 6.59 ms (`counter_ok=true`).
+- Debug profiled (3 each): `dirty_instances` excl 4.868/4.874/4.917 ms threaded
+  vs 5.045/5.240/5.295 ms nothreads (old M1 threaded 6.3-7.3 ms); `instance_aabb`
+  0.930/0.790/0.849 ms for 1 batch vs 5.280/5.130/5.950 ms (10,250 calls) serial;
+  worker_tasks total 2.612/2.257/2.487 ms over 4 slots; `update_instance` excl
+  10.303/9.796/10.579 ms threaded vs 8.595/8.935/9.545 ms nothreads; transactions
+  unchanged (`draw_indexed=8512`, `dispatch=8250`, `workgroups=237500`,
+  `skeleton_upload_calls=1`, `1,056,000 B`, `complete=true`).
+- Native Vulkan sanity (same source, 100 avatars): 120 frames, 24.00 FPS (24 Hz
+  VSync), `counter_ok=true`; `draw_indexed=1028`, `dispatch=825`, 100 skeleton
+  uploads / 105,600 B, `complete=true`, stderr empty.
+- Logs: `.tmp/m1s-rel-{not,thr}-{1..8}.log`, `.tmp/m1s-static-*.log`,
+  `.tmp/m1s-dbg-{not,thr}-prof{1..3}.log`, `.tmp/m1s-dbg-off-*`,
+  `.tmp/m1s-rel-100-*.log`, `.tmp/native-m1s-vulkan.log/.err`.
+- Conclusion: staging overhead removed and M1 gives a small repeatable clean-release
+  win (~+2.1% median FPS, paired median -1.21 ms). Next module: M2 skinning dispatch
+  preparation, then M3 animation/skeleton.
+
+### M2/M3 evaluation experiments (2026-12-17, after M1 staging)
+
+- **M2 diagnostic (temporary subzones, reverted):** in `update_mesh_instances()`
+  on the threaded debug template, `rendering_skinning` 5.340 ms decomposed into
+  `rendering_skinning_prep` 0.719 ms (13.5%) and `rendering_skinning_record`
+  4.615 ms (86.5%). Parallel descriptor prep has a <0.72 ms debug ceiling before
+  staging/wakeup; RD compute-list recording must stay on the main thread on web
+  WebGPU (no secondary command buffers). Standalone M2 deferred; folded into M4
+  batched compute skinning (4.62 ms RD record + 8,250 binds/dispatches per frame).
+- **M3 step 1 benchmark-only `process_thread_group = SUB_THREAD` on avatar roots**
+  (experimental PCK, clean PCK untouched/restored): negative in unprofiled clean
+  release. 8 interleaved pairs tg0 median 19.165 FPS / 52.175 ms vs tg1 median
+  19.13 FPS / 52.26 ms; paired median -0.075 FPS / +0.195 ms (2/8 positive).
+  Profiled debug/release runs looked faster (e.g., debug `scene_tree_process`
+  16.405 -> 7.954 ms) but that was overwhelmingly profiler node-zone overhead
+  skipped on worker threads; unprofiled release is neutral because worker-side
+  Skeleton3D RenderingServer calls push into `CommandQueueMT` and offset the
+  parallelized animation CPU. Existing `process_thread_group` alone insufficient;
+  next candidates: M4 batched compute skinning / command reduction (primary) or
+  M3b pure pose/FK worker batch with ordered main-thread side effects.
+- Clean state restored: diagnostic zones reverted, debug threaded template
+  rebuilt, native tests rerun PASS (3/311 synthetic, 29/271 regression), clean
+  release PCK hash `1C0D6849...` unchanged, experimental PCK/bundles removed.
+  Logs `.tmp/m2-diag-prof1.log`, `.tmp/m3exp-*.log`; screenshots
+  `screenshots/m2-diag-prof1.png`, `screenshots/m3exp-*.png`.
+
+### M4 batched compute skinning (2026-12-17, fork)
+
+Rendering command-reduction path (independent of the WorkerThreadPool gate;
+applies to threaded and nothreads web templates; non-atlas drivers stay legacy):
+
+- New skeleton shader variant `MODE_BATCHED` (skeleton.glsl): one dispatch covers
+  `task_count` instances sharing a mesh surface. `task = index / vertex_count`,
+  `index -= task*vertex_count`; per-task table `BatchTaskParams` (set 0, binding 2)
+  gives `{dst_offset (uint index into pooled output), bone_offset (vec4 atlas
+  offset)}`; `params.bone_offset` carries the task count. Output offset by the
+  task's `dst_base_offset`; blend-shape path is a guarded no-op (batched surfaces
+  have no blend shapes; binding kept for set-0 layout compatibility).
+- `Mesh::Surface` owns a per-surface pool: `batch_pool_buffer` (storage vertex
+  buffer, `batch_pool_capacity` slices of `vertex_buffer_size` bytes),
+  `batch_task_buffer` (uint2/task), `batch_params_buffer`, `batch_uniform_set`
+  (batched instance set), plus allocator state. `MeshInstance::Surface::batch_slot`
+  (UINT32_MAX = legacy) indexes the pool.
+- `update_mesh_instances()` records one bind + one dispatch
+  (ceil(tasks*vertex_count/64) groups) per active surface for batched instances;
+  task tables and the batched push constant are uploaded before the compute list.
+- `_mesh_surface_generate_version_for_input_mask` binds the draw vertex array to
+  `batch_pool_buffer` at `slot*vertex_buffer_size` (multiple of 4; WebGPU
+  setVertexBuffer does not require 256 alignment for plain vertex offsets). Version
+  caches rebuild on pool growth/replacement
+  (`_skinning_pool_invalidate_instances` + `_mesh_instance_release_cached_versions`).
+- Fallbacks: blend shapes, 2D, motion-vector viewports (converted to legacy once),
+  null/2D skeletons, unallocated slots, non-atlas drivers.
+- Teardown ordering: free the set-0 uniform set before its dependent buffers
+  (RD::free_rid(buffer) frees dependent uniform sets automatically) to avoid
+  double-free (fixed ~298 free-ID errors).
+- Files: `servers/rendering/renderer_rd/shaders/skeleton.glsl`,
+  `servers/rendering/renderer_rd/storage_rd/mesh_storage.{h,cpp}` (+ regenerated
+  `skeleton.glsl.gen.h`).
+
+Measured (1000 avatars, Walk, shadows off, one Edge/CDP instance at a time):
+- Debug profiled threaded: dispatches **8,250 -> 33**, `rendering_skinning`
+  **5.34 -> 0.56 ms**, frame ~63-66 -> ~47-53 ms; `draw_indexed=8,512` unchanged,
+  `workgroups=233,711`, `buffer_update=38`, `buffer_update_direct=1`/1,056,000 B,
+  complete, overflow 0, `counter_ok=true`, 0 errors.
+- Clean release 8 interleaved pairs (same clean PCK): old median 19.105 FPS /
+  52.345 ms -> new median **31.105 FPS / 32.155 ms**; paired median
+  **+12.10 FPS / -20.235 ms**; median FPS **+62.81%**, frame **-38.57%**.
+  Nothreads 4 pairs old ~19.1 -> new ~29.7 FPS.
+- Static release outside-HUD pixel diff **0** vs M1 bundles and p34 (scaled-layout
+  choice: static shrank link buttons for the wider layout); static FPS ~44-48 ->
+  ~74 / 13.5 ms. 100-avatar release 209/212 -> 265.9/265.8 FPS; shadows 151.6 ->
+  178.2 FPS. Native Vulkan legacy path unchanged (825 dispatches, 1,028 draws,
+  24 FPS VSync, no errors).
+- Logs `.tmp/m4-*.log`; screenshots `screenshots/m4-*.png`; bundles
+  `bundle-m4-{debug,release}-{nothreads,threaded}`.

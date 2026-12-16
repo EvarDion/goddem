@@ -33,6 +33,8 @@
 #include "core/templates/local_vector.h"
 #include "core/templates/rid_owner.h"
 #include "core/templates/self_list.h"
+#include "servers/rendering/parallel_execution.h"
+#include "servers/rendering/parallel_mesh_aabb.h"
 #include "servers/rendering/renderer_compositor.h"
 #include "servers/rendering/renderer_rd/shaders/skeleton.glsl.gen.h"
 #include "servers/rendering/rendering_server_globals.h"
@@ -140,6 +142,9 @@ private:
 			// transforms per bone per call — 8,250 calls/frame at 1,000
 			// animated avatars, measured ~10 ms/frame on WebGPU.
 			Vector<AABB> bone_aabbs_skeleton_space;
+			// Compact active-bone lists (sentinel/unused bones removed) used by mesh_get_aabb().
+			Vector<int> active_bone_indices;
+			Vector<AABB> active_bone_aabbs_skeleton_space;
 			Transform3D skeleton_to_mesh_xform;
 
 			Vector4 uv_scale;
@@ -159,6 +164,24 @@ private:
 			uint64_t particles_render_pass = 0;
 
 			RID uniform_set;
+
+			// Cached skinning batch slot for the current update pass.
+			uint64_t skinning_batch_pass = UINT64_MAX;
+			int skinning_batch_index = -1;
+
+			// M4 batched compute skinning pool (WebGPU skeleton-atlas fast path).
+			// batch_pool_buffer holds batch_pool_capacity slices of vertex_buffer_size bytes.
+			RID batch_pool_buffer;
+			uint32_t batch_pool_capacity = 0;
+			uint32_t batch_next_slot = 0;
+			LocalVector<uint32_t> batch_free_slots;
+			RID batch_task_buffer;
+			uint32_t batch_task_capacity = 0; // task slots (each 2 uints)
+			RID batch_params_buffer;
+			RID batch_uniform_set;
+			uint64_t batch_frame_stamp = 0;
+			uint32_t batch_last_task_count = UINT32_MAX;
+			LocalVector<uint32_t> batch_task_data; // {dst_offset_uints, bone_offset} per active task
 		};
 
 		uint32_t blend_shape_count = 0;
@@ -173,6 +196,9 @@ private:
 		AABB custom_aabb;
 		uint64_t skeleton_aabb_version = 0;
 		RID skeleton_aabb_rid;
+		// Per-batch surface-view cache stamp for mesh_get_aabb_batch() (M1).
+		uint64_t aabb_batch_stamp = 0;
+		uint32_t aabb_batch_surface_offset = 0;
 
 		Vector<RID> material_cache;
 
@@ -196,12 +222,16 @@ private:
 		struct Surface {
 			RID vertex_buffer[2];
 			RID uniform_set[2];
+			RID params_buffer;
+			uint32_t params_bone_offset = UINT32_MAX;
+			bool params_buffer_initialized = false;
 			uint32_t current_buffer = 0;
 			uint32_t previous_buffer = 0;
 			uint64_t last_change = 0;
 
 			Mesh::Surface::Version *versions = nullptr; //allocated on demand
 			uint32_t version_count = 0;
+			uint32_t batch_slot = UINT32_MAX; // M4 batched pool slot; UINT32_MAX = legacy per-instance buffers.
 		};
 		LocalVector<Surface> surfaces;
 		LocalVector<float> blend_weights;
@@ -322,6 +352,7 @@ private:
 		enum {
 			SHADER_MODE_2D,
 			SHADER_MODE_3D,
+			SHADER_MODE_BATCHED_3D,
 			SHADER_MODE_MAX
 		};
 
@@ -332,6 +363,44 @@ private:
 
 		RID default_skeleton_uniform_set;
 	} skeleton_shader;
+
+	struct SkinningDispatchTask {
+		RID instance_uniform_set;
+		RID skeleton_uniform_set;
+		uint32_t vertex_count = 0;
+	};
+
+	struct SkinningDispatchBatch {
+		RID surface_uniform_set;
+		bool array_is_2d = false;
+		LocalVector<SkinningDispatchTask> tasks;
+	};
+
+	LocalVector<SkinningDispatchBatch> skinning_batches;
+	uint64_t skinning_batch_pass_counter = 0;
+
+	// M4 batched compute skinning scratch (per frame).
+	uint64_t skinning_batch_frame_stamp = 0;
+	LocalVector<Mesh::Surface *> skinning_batched_surfaces;
+
+	bool _skinning_pool_surface_eligible(const Mesh *p_mesh, const Mesh::Surface *p_surface) const;
+	uint32_t _skinning_pool_alloc_slot(Mesh *p_mesh, uint32_t p_surface_index, Mesh::Surface *p_surface);
+	void _skinning_pool_rebuild_uniform_set(Mesh::Surface *p_surface);
+	void _skinning_pool_resize(Mesh *p_mesh, uint32_t p_surface_index, Mesh::Surface *p_surface, uint32_t p_new_capacity);
+	void _skinning_pool_ensure_task_capacity(Mesh::Surface *p_surface, uint32_t p_task_count);
+	void _skinning_pool_free_buffers(Mesh::Surface *p_surface);
+	void _skinning_pool_invalidate_instances(Mesh *p_mesh, uint32_t p_surface_index, Mesh::Surface *p_surface);
+	void _mesh_instance_release_cached_versions(Mesh::Surface *p_mesh_surface, MeshInstance::Surface *p_mi_surface);
+	void _mesh_instance_convert_batched_to_legacy(MeshInstance *p_mi, uint32_t p_surface_index);
+	void _skinning_convert_all_batched_to_legacy();
+	void _fill_batch_push_constant(const Mesh::Surface *p_surface, uint32_t p_task_count, SkeletonShader::PushConstant &r_pc) const;
+
+	// Persistent scratch for mesh_get_aabb_batch() (M1). Cleared per batch,
+	// capacities retained across frames. Surface views are cached per unique
+	// Mesh pointer for the duration of one batch only (Mesh::aabb_batch_stamp),
+	// so no hash map or per-frame allocation is needed.
+	mutable ParallelMeshAABB::Batch mesh_aabb_batch_scratch;
+	uint64_t mesh_aabb_batch_stamp_counter = 0;
 
 	struct Skeleton {
 		bool use_2d = false;
@@ -355,6 +424,8 @@ private:
 	};
 
 	mutable RID_Owner<Skeleton, true> skeleton_owner;
+	RID last_bone_skeleton_rid;
+	Skeleton *last_bone_skeleton = nullptr;
 
 	_FORCE_INLINE_ void _skeleton_make_dirty(Skeleton *skeleton);
 
@@ -432,6 +503,8 @@ public:
 	virtual AABB mesh_get_custom_aabb(RID p_mesh) const override;
 
 	virtual AABB mesh_get_aabb(RID p_mesh, RID p_skeleton = RID()) override;
+	virtual bool mesh_get_aabb_batch_parallel_supported() const override { return true; }
+	virtual void mesh_get_aabb_batch(const RendererMeshStorage::MeshAABBBatchRequest *p_requests, AABB *r_results, int p_count) override;
 	virtual void mesh_set_shadow_mesh(RID p_mesh, RID p_shadow_mesh) override;
 
 	virtual void mesh_set_path(RID p_mesh, const String &p_path) override;

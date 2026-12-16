@@ -32,6 +32,7 @@
 
 #include "main/runtime_profiler.h"
 #include "main/gpu_transaction_profiler.h"
+#include "servers/rendering/parallel_mesh_aabb.h"
 #include "servers/rendering/renderer_viewport.h"
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/rendering_server_types.h"
@@ -167,6 +168,7 @@ MeshStorage::MeshStorage() {
 		Vector<String> skeleton_modes;
 		skeleton_modes.push_back("\n#define MODE_2D\n");
 		skeleton_modes.push_back("");
+		skeleton_modes.push_back("\n#define MODE_BATCHED\n");
 
 		skeleton_shader.shader.initialize(skeleton_modes);
 		skeleton_shader.version = skeleton_shader.shader.version_create();
@@ -553,9 +555,16 @@ void MeshStorage::mesh_add_surface(RID p_mesh, const RenderingServerTypes::Surfa
 		// Precompute skeleton-space bone AABBs + cached inverse (see header).
 		// The (-1,-1,-1) "unused bone" sentinel must be preserved verbatim.
 		s->bone_aabbs_skeleton_space.resize(s->bone_aabbs.size());
+		s->active_bone_indices.clear();
+		s->active_bone_aabbs_skeleton_space.clear();
 		for (int i = 0; i < s->bone_aabbs.size(); i++) {
 			const AABB &baabb = s->bone_aabbs[i];
-			s->bone_aabbs_skeleton_space.write[i] = (baabb.size == Vector3(-1, -1, -1)) ? baabb : s->mesh_to_skeleton_xform.xform(baabb);
+			const AABB sk_baabb = (baabb.size == Vector3(-1, -1, -1)) ? baabb : s->mesh_to_skeleton_xform.xform(baabb);
+			s->bone_aabbs_skeleton_space.write[i] = sk_baabb;
+			if (baabb.size != Vector3(-1, -1, -1)) {
+				s->active_bone_indices.push_back(i);
+				s->active_bone_aabbs_skeleton_space.push_back(sk_baabb);
+			}
 		}
 		s->skeleton_to_mesh_xform = s->mesh_to_skeleton_xform.affine_inverse();
 	}
@@ -664,6 +673,8 @@ void MeshStorage::_mesh_surface_clear(Mesh *p_mesh, int p_surface) {
 	if (s.blend_shape_buffer.is_valid()) {
 		RD::get_singleton()->free_rid(s.blend_shape_buffer);
 	}
+
+	_skinning_pool_free_buffers(&s);
 
 	memdelete(p_mesh->surfaces[p_surface]);
 }
@@ -854,6 +865,25 @@ AABB MeshStorage::mesh_get_custom_aabb(RID p_mesh) const {
 	return mesh->custom_aabb;
 }
 
+static _FORCE_INLINE_ void _mesh_aabb_merge_inline(AABB &r_aabb, const AABB &p_aabb) {
+	const Vector3 beg_1 = r_aabb.position;
+	const Vector3 beg_2 = p_aabb.position;
+	const Vector3 end_1 = r_aabb.size + beg_1;
+	const Vector3 end_2 = p_aabb.size + beg_2;
+
+	const Vector3 minv(
+			(beg_1.x < beg_2.x) ? beg_1.x : beg_2.x,
+			(beg_1.y < beg_2.y) ? beg_1.y : beg_2.y,
+			(beg_1.z < beg_2.z) ? beg_1.z : beg_2.z);
+	const Vector3 maxv(
+			(end_1.x > end_2.x) ? end_1.x : end_2.x,
+			(end_1.y > end_2.y) ? end_1.y : end_2.y,
+			(end_1.z > end_2.z) ? end_1.z : end_2.z);
+
+	r_aabb.position = minv;
+	r_aabb.size = maxv - minv;
+}
+
 AABB MeshStorage::mesh_get_aabb(RID p_mesh, RID p_skeleton) {
 	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
 	ERR_FAIL_NULL_V(mesh, AABB());
@@ -876,85 +906,191 @@ AABB MeshStorage::mesh_get_aabb(RID p_mesh, RID p_skeleton) {
 		const Mesh::Surface &surface = *mesh->surfaces[i];
 		if ((surface.format & RSE::ARRAY_FORMAT_BONES) && surface.bone_aabbs.size()) {
 			int bs = surface.bone_aabbs.size();
-			// Prefer the skeleton-space AABBs precomputed at surface creation;
-			// fall back to transforming on the fly for surfaces created before
-			// this cache existed (size mismatch).
-			const bool use_precomputed_bone_aabbs = surface.bone_aabbs_skeleton_space.size() == bs;
-			const AABB *skbones = use_precomputed_bone_aabbs ? surface.bone_aabbs_skeleton_space.ptr() : surface.bone_aabbs.ptr();
-
 			int sbs = skeleton->size;
 			ERR_CONTINUE(bs > sbs);
 			const float *baseptr = skeleton->data.ptr();
 
 			bool found_bone_aabb = false;
-
-			if (skeleton->use_2d) {
-				for (int j = 0; j < bs; j++) {
-					if (skbones[j].size == Vector3(-1, -1, -1)) {
-						continue; //bone is unused
+			if (!surface.active_bone_indices.is_empty()) {
+				const int count = surface.active_bone_indices.size();
+				const int *bone_indices = surface.active_bone_indices.ptr();
+				const AABB *bone_aabbs = surface.active_bone_aabbs_skeleton_space.ptr();
+				if (skeleton->use_2d) {
+					for (int k = 0; k < count; k++) {
+						const int j = bone_indices[k];
+						const float *dataptr = baseptr + j * 8;
+						const float b00 = dataptr[0], b01 = dataptr[1], tx = dataptr[3];
+						const float b10 = dataptr[4], b11 = dataptr[5], ty = dataptr[7];
+						const AABB &baabb = bone_aabbs[k];
+						const float min_x = baabb.position.x, min_y = baabb.position.y, min_z = baabb.position.z;
+						const float max_x = min_x + baabb.size.x, max_y = min_y + baabb.size.y, max_z = min_z + baabb.size.z;
+						float tmin0 = tx, tmax0 = tx, tmin1 = ty, tmax1 = ty, tmin2 = 0.0f, tmax2 = 0.0f;
+						{
+							const float e = b00 * min_x, f = b00 * max_x;
+							tmin0 += e < f ? e : f;
+							tmax0 += e < f ? f : e;
+						}
+						{
+							const float e = b01 * min_y, f = b01 * max_y;
+							tmin0 += e < f ? e : f;
+							tmax0 += e < f ? f : e;
+						}
+						{
+							const float e = 0.0f * min_z, f = 0.0f * max_z;
+							tmin0 += e < f ? e : f;
+							tmax0 += e < f ? f : e;
+						}
+						{
+							const float e = b10 * min_x, f = b10 * max_x;
+							tmin1 += e < f ? e : f;
+							tmax1 += e < f ? f : e;
+						}
+						{
+							const float e = b11 * min_y, f = b11 * max_y;
+							tmin1 += e < f ? e : f;
+							tmax1 += e < f ? f : e;
+						}
+						{
+							const float e = 0.0f * min_z, f = 0.0f * max_z;
+							tmin1 += e < f ? e : f;
+							tmax1 += e < f ? f : e;
+						}
+						AABB xbaabb;
+						xbaabb.position = Vector3(tmin0, tmin1, tmin2);
+						xbaabb.size = Vector3(tmax0 - tmin0, tmax1 - tmin1, tmax2 - tmin2);
+						if (found_bone_aabb) {
+							_mesh_aabb_merge_inline(laabb, xbaabb);
+						} else {
+							laabb = xbaabb;
+							found_bone_aabb = true;
+						}
 					}
-
-					const float *dataptr = baseptr + j * 8;
-
-					Transform3D mtx;
-
-					mtx.basis.rows[0][0] = dataptr[0];
-					mtx.basis.rows[0][1] = dataptr[1];
-					mtx.origin.x = dataptr[3];
-
-					mtx.basis.rows[1][0] = dataptr[4];
-					mtx.basis.rows[1][1] = dataptr[5];
-					mtx.origin.y = dataptr[7];
-
-					// Transform bounds to skeleton's space before applying animation data.
-					AABB baabb = use_precomputed_bone_aabbs ? skbones[j] : surface.mesh_to_skeleton_xform.xform(skbones[j]);
-					baabb = mtx.xform(baabb);
-
-					if (!found_bone_aabb) {
-						laabb = baabb;
-						found_bone_aabb = true;
-					} else {
-						laabb.merge_with(baabb);
+				} else {
+					for (int k = 0; k < count; k++) {
+						const int j = bone_indices[k];
+						const float *dataptr = baseptr + j * 12;
+						const float r00 = dataptr[0], r01 = dataptr[1], r02 = dataptr[2], tx = dataptr[3];
+						const float r10 = dataptr[4], r11 = dataptr[5], r12 = dataptr[6], ty = dataptr[7];
+						const float r20 = dataptr[8], r21 = dataptr[9], r22 = dataptr[10], tz = dataptr[11];
+						const AABB &baabb = bone_aabbs[k];
+						const float min_x = baabb.position.x, min_y = baabb.position.y, min_z = baabb.position.z;
+						const float max_x = min_x + baabb.size.x, max_y = min_y + baabb.size.y, max_z = min_z + baabb.size.z;
+						float tmin0 = tx, tmax0 = tx, tmin1 = ty, tmax1 = ty, tmin2 = tz, tmax2 = tz;
+						{
+							const float e = r00 * min_x, f = r00 * max_x;
+							tmin0 += e < f ? e : f;
+							tmax0 += e < f ? f : e;
+						}
+						{
+							const float e = r01 * min_y, f = r01 * max_y;
+							tmin0 += e < f ? e : f;
+							tmax0 += e < f ? f : e;
+						}
+						{
+							const float e = r02 * min_z, f = r02 * max_z;
+							tmin0 += e < f ? e : f;
+							tmax0 += e < f ? f : e;
+						}
+						{
+							const float e = r10 * min_x, f = r10 * max_x;
+							tmin1 += e < f ? e : f;
+							tmax1 += e < f ? f : e;
+						}
+						{
+							const float e = r11 * min_y, f = r11 * max_y;
+							tmin1 += e < f ? e : f;
+							tmax1 += e < f ? f : e;
+						}
+						{
+							const float e = r12 * min_z, f = r12 * max_z;
+							tmin1 += e < f ? e : f;
+							tmax1 += e < f ? f : e;
+						}
+						{
+							const float e = r20 * min_x, f = r20 * max_x;
+							tmin2 += e < f ? e : f;
+							tmax2 += e < f ? f : e;
+						}
+						{
+							const float e = r21 * min_y, f = r21 * max_y;
+							tmin2 += e < f ? e : f;
+							tmax2 += e < f ? f : e;
+						}
+						{
+							const float e = r22 * min_z, f = r22 * max_z;
+							tmin2 += e < f ? e : f;
+							tmax2 += e < f ? f : e;
+						}
+						AABB xbaabb;
+						xbaabb.position = Vector3(tmin0, tmin1, tmin2);
+						xbaabb.size = Vector3(tmax0 - tmin0, tmax1 - tmin1, tmax2 - tmin2);
+						if (found_bone_aabb) {
+							_mesh_aabb_merge_inline(laabb, xbaabb);
+						} else {
+							laabb = xbaabb;
+							found_bone_aabb = true;
+						}
 					}
 				}
 			} else {
-				for (int j = 0; j < bs; j++) {
-					if (skbones[j].size == Vector3(-1, -1, -1)) {
-						continue; //bone is unused
+				// Fallback for surfaces created before the compact active-bone cache existed.
+				const AABB *skbones = surface.bone_aabbs.ptr();
+				if (skeleton->use_2d) {
+					for (int j = 0; j < bs; j++) {
+						if (skbones[j].size == Vector3(-1, -1, -1)) {
+							continue;
+						}
+						const float *dataptr = baseptr + j * 8;
+						Transform3D mtx;
+						mtx.basis.rows[0][0] = dataptr[0];
+						mtx.basis.rows[0][1] = dataptr[1];
+						mtx.origin.x = dataptr[3];
+						mtx.basis.rows[1][0] = dataptr[4];
+						mtx.basis.rows[1][1] = dataptr[5];
+						mtx.origin.y = dataptr[7];
+						AABB baabb = surface.mesh_to_skeleton_xform.xform(skbones[j]);
+						baabb = mtx.xform(baabb);
+						if (!found_bone_aabb) {
+							laabb = baabb;
+							found_bone_aabb = true;
+						} else {
+							laabb.merge_with(baabb);
+						}
 					}
-
-					const float *dataptr = baseptr + j * 12;
-
-					Transform3D mtx;
-
-					mtx.basis.rows[0][0] = dataptr[0];
-					mtx.basis.rows[0][1] = dataptr[1];
-					mtx.basis.rows[0][2] = dataptr[2];
-					mtx.origin.x = dataptr[3];
-					mtx.basis.rows[1][0] = dataptr[4];
-					mtx.basis.rows[1][1] = dataptr[5];
-					mtx.basis.rows[1][2] = dataptr[6];
-					mtx.origin.y = dataptr[7];
-					mtx.basis.rows[2][0] = dataptr[8];
-					mtx.basis.rows[2][1] = dataptr[9];
-					mtx.basis.rows[2][2] = dataptr[10];
-					mtx.origin.z = dataptr[11];
-
-					// Transform bounds to skeleton's space before applying animation data.
-					AABB baabb = use_precomputed_bone_aabbs ? skbones[j] : surface.mesh_to_skeleton_xform.xform(skbones[j]);
-					baabb = mtx.xform(baabb);
-
-					if (!found_bone_aabb) {
-						laabb = baabb;
-						found_bone_aabb = true;
-					} else {
-						laabb.merge_with(baabb);
+				} else {
+					for (int j = 0; j < bs; j++) {
+						if (skbones[j].size == Vector3(-1, -1, -1)) {
+							continue;
+						}
+						const float *dataptr = baseptr + j * 12;
+						Transform3D mtx;
+						mtx.basis.rows[0][0] = dataptr[0];
+						mtx.basis.rows[0][1] = dataptr[1];
+						mtx.basis.rows[0][2] = dataptr[2];
+						mtx.origin.x = dataptr[3];
+						mtx.basis.rows[1][0] = dataptr[4];
+						mtx.basis.rows[1][1] = dataptr[5];
+						mtx.basis.rows[1][2] = dataptr[6];
+						mtx.origin.y = dataptr[7];
+						mtx.basis.rows[2][0] = dataptr[8];
+						mtx.basis.rows[2][1] = dataptr[9];
+						mtx.basis.rows[2][2] = dataptr[10];
+						mtx.origin.z = dataptr[11];
+						AABB baabb = surface.mesh_to_skeleton_xform.xform(skbones[j]);
+						baabb = mtx.xform(baabb);
+						if (!found_bone_aabb) {
+							laabb = baabb;
+							found_bone_aabb = true;
+						} else {
+							laabb.merge_with(baabb);
+						}
 					}
 				}
 			}
 
 			if (found_bone_aabb) {
 				// Transform skeleton bounds back to mesh's space if any animated AABB applied.
+				const bool use_precomputed_bone_aabbs = surface.bone_aabbs_skeleton_space.size() == bs;
 				laabb = (use_precomputed_bone_aabbs ? surface.skeleton_to_mesh_xform : surface.mesh_to_skeleton_xform.affine_inverse()).xform(laabb);
 			}
 
@@ -968,7 +1104,7 @@ AABB MeshStorage::mesh_get_aabb(RID p_mesh, RID p_skeleton) {
 		if (i == 0) {
 			aabb = laabb;
 		} else {
-			aabb.merge_with(laabb);
+			_mesh_aabb_merge_inline(aabb, laabb);
 		}
 	}
 
@@ -977,6 +1113,112 @@ AABB MeshStorage::mesh_get_aabb(RID p_mesh, RID p_skeleton) {
 	mesh->skeleton_aabb_version = skeleton->version;
 	mesh->skeleton_aabb_rid = p_skeleton;
 	return aabb;
+}
+
+void MeshStorage::mesh_get_aabb_batch(const RendererMeshStorage::MeshAABBBatchRequest *p_requests, AABB *r_results, int p_count) {
+	if (p_count <= 0) {
+		return;
+	}
+
+#ifdef THREADS_ENABLED
+	if (ParallelExecution::is_enabled() && p_count >= (int)ParallelExecution::MIN_BATCH_ITEMS) {
+		ParallelMeshAABB::Batch &batch = mesh_aabb_batch_scratch;
+		batch.clear();
+		batch.items.resize(p_count);
+		const uint64_t batch_stamp = ++mesh_aabb_batch_stamp_counter;
+
+		for (int i = 0; i < p_count; i++) {
+			const RendererMeshStorage::MeshAABBBatchRequest &request = p_requests[i];
+			ParallelMeshAABB::WorkItem item;
+
+			if (request.has_custom_aabb) {
+				item.shortcut = true;
+				item.shortcut_aabb = request.custom_aabb;
+				batch.items[i] = item;
+				continue;
+			}
+
+			Mesh *mesh = mesh_owner.get_or_null(request.mesh);
+			if (mesh == nullptr) {
+				// Preserve the serial error path/output for invalid RIDs.
+				item.shortcut = true;
+				item.shortcut_aabb = mesh_get_aabb(request.mesh, request.skeleton);
+				batch.items[i] = item;
+				continue;
+			}
+
+			if (mesh->custom_aabb != AABB()) {
+				item.shortcut = true;
+				item.shortcut_aabb = mesh->custom_aabb;
+				batch.items[i] = item;
+				continue;
+			}
+
+			Skeleton *skeleton = skeleton_owner.get_or_null(request.skeleton);
+			if (!skeleton || skeleton->size == 0 || (mesh->skeleton_aabb_version == skeleton->version && mesh->skeleton_aabb_rid == request.skeleton)) {
+				item.shortcut = true;
+				item.shortcut_aabb = mesh->aabb;
+				batch.items[i] = item;
+				continue;
+			}
+
+			if (skeleton->data.is_empty()) {
+				item.shortcut = true;
+				item.shortcut_aabb = mesh_get_aabb(request.mesh, request.skeleton);
+				batch.items[i] = item;
+				continue;
+			}
+
+			item.shortcut = false;
+			item.skeleton_size = skeleton->size;
+			item.skeleton_use_2d = skeleton->use_2d;
+			item.skeleton_data = skeleton->data.ptr();
+
+			uint32_t surface_offset = 0;
+			if (mesh->aabb_batch_stamp == batch_stamp) {
+				surface_offset = mesh->aabb_batch_surface_offset;
+			} else {
+				surface_offset = batch.surfaces.size();
+				const uint32_t old_size = batch.surfaces.size();
+				const uint32_t surface_count = mesh->surface_count;
+				batch.surfaces.resize(old_size + surface_count);
+				for (uint32_t s = 0; s < surface_count; s++) {
+					const Mesh::Surface &src = *mesh->surfaces[s];
+					ParallelMeshAABB::SurfaceData dst;
+					dst.has_bone_aabbs = (src.format & RSE::ARRAY_FORMAT_BONES) && src.bone_aabbs.size() > 0;
+					dst.bone_aabb_count = src.bone_aabbs.size();
+					dst.compact_active = !src.active_bone_indices.is_empty();
+					dst.active_bone_count = src.active_bone_indices.size();
+					dst.active_bone_indices = src.active_bone_indices.ptr();
+					dst.active_bone_aabbs_skeleton_space = src.active_bone_aabbs_skeleton_space.ptr();
+					dst.bone_aabbs = src.bone_aabbs.ptr();
+					dst.use_precomputed_bone_aabbs = (int)src.bone_aabbs_skeleton_space.size() == dst.bone_aabb_count;
+					dst.bone_aabbs_skeleton_space = src.bone_aabbs_skeleton_space.ptr();
+					dst.mesh_to_skeleton_xform = src.mesh_to_skeleton_xform;
+					dst.skeleton_to_mesh_xform = src.skeleton_to_mesh_xform;
+					dst.surface_aabb = src.aabb;
+					batch.surfaces[old_size + s] = dst;
+				}
+				mesh->aabb_batch_stamp = batch_stamp;
+				mesh->aabb_batch_surface_offset = surface_offset;
+			}
+			item.surface_offset = surface_offset;
+			item.surface_count = mesh->surface_count;
+			batch.items[i] = item;
+		}
+
+		ParallelMeshAABB::compute_batch(batch, r_results, true);
+		return;
+	}
+#endif
+
+	for (int i = 0; i < p_count; i++) {
+		if (p_requests[i].has_custom_aabb) {
+			r_results[i] = p_requests[i].custom_aabb;
+		} else {
+			r_results[i] = mesh_get_aabb(p_requests[i].mesh, p_requests[i].skeleton);
+		}
+	}
 }
 
 void MeshStorage::mesh_set_path(RID p_mesh, const String &p_path) {
@@ -1175,6 +1417,9 @@ void MeshStorage::mesh_instance_set_skeleton(RID p_mesh_instance, RID p_skeleton
 	mi->skeleton = p_skeleton;
 	mi->skeleton_version = 0;
 	mi->dirty = true;
+	for (uint32_t i = 0; i < mi->surfaces.size(); i++) {
+		mi->surfaces[i].params_buffer_initialized = false;
+	}
 }
 
 void MeshStorage::mesh_instance_set_blend_shape_weight(RID p_mesh_instance, int p_shape, float p_weight) {
@@ -1205,7 +1450,11 @@ void MeshStorage::_mesh_instance_add_surface(MeshInstance *mi, Mesh *mesh, uint3
 
 	MeshInstance::Surface s;
 	if ((mesh->blend_shape_count > 0 || (mesh->surfaces[p_surface]->format & RSE::ARRAY_FORMAT_BONES)) && mesh->surfaces[p_surface]->vertex_buffer_size > 0) {
-		_mesh_instance_add_surface_buffer(mi, mesh, &s, p_surface, 0);
+		if (_skinning_pool_surface_eligible(mesh, mesh->surfaces[p_surface])) {
+			s.batch_slot = _skinning_pool_alloc_slot(mesh, p_surface, mesh->surfaces[p_surface]);
+		} else {
+			_mesh_instance_add_surface_buffer(mi, mesh, &s, p_surface, 0);
+		}
 	}
 
 	mi->surfaces.push_back(s);
@@ -1214,6 +1463,9 @@ void MeshStorage::_mesh_instance_add_surface(MeshInstance *mi, Mesh *mesh, uint3
 
 void MeshStorage::_mesh_instance_add_surface_buffer(MeshInstance *mi, Mesh *mesh, MeshInstance::Surface *s, uint32_t p_surface, uint32_t p_buffer_index) {
 	s->vertex_buffer[p_buffer_index] = RD::get_singleton()->vertex_buffer_create(mesh->surfaces[p_surface]->vertex_buffer_size, Vector<uint8_t>(), RD::BUFFER_CREATION_AS_STORAGE_BIT);
+	if (s->params_buffer.is_null()) {
+		s->params_buffer = RD::get_singleton()->storage_buffer_create(sizeof(SkeletonShader::PushConstant));
+	}
 
 	Vector<RD::Uniform> uniforms;
 	{
@@ -1234,11 +1486,293 @@ void MeshStorage::_mesh_instance_add_surface_buffer(MeshInstance *mi, Mesh *mesh
 		}
 		uniforms.push_back(u);
 	}
+	{
+		RD::Uniform u;
+		u.binding = 3;
+		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+		u.append_id(s->params_buffer);
+		uniforms.push_back(u);
+	}
 	s->uniform_set[p_buffer_index] = RD::get_singleton()->uniform_set_create(uniforms, skeleton_shader.version_shader[0], SkeletonShader::UNIFORM_SET_INSTANCE);
+}
+
+/* M4 batched compute skinning pool helpers (WebGPU skeleton-atlas fast path) */
+
+bool MeshStorage::_skinning_pool_surface_eligible(const Mesh *p_mesh, const Mesh::Surface *p_surface) const {
+	if (!use_skeleton_atlas || p_mesh->blend_shape_count > 0) {
+		return false;
+	}
+	if (p_surface->vertex_count == 0 || p_surface->vertex_buffer_size == 0) {
+		return false;
+	}
+	if (!(p_surface->format & RSE::ARRAY_FORMAT_BONES) || (p_surface->format & RSE::ARRAY_FLAG_USE_2D_VERTICES)) {
+		return false;
+	}
+	if (p_surface->skin_buffer.is_null() || p_surface->uniform_set.is_null()) {
+		return false;
+	}
+	return true;
+}
+
+void MeshStorage::_mesh_instance_release_cached_versions(Mesh::Surface *p_mesh_surface, MeshInstance::Surface *p_mi_surface) {
+	if (p_mi_surface->versions == nullptr) {
+		return;
+	}
+	p_mesh_surface->version_lock.lock();
+	if (p_mi_surface->versions != nullptr) {
+		for (uint32_t j = 0; j < p_mi_surface->version_count; j++) {
+			RD::get_singleton()->free_rid(p_mi_surface->versions[j].vertex_array);
+		}
+		memfree(p_mi_surface->versions);
+		p_mi_surface->versions = nullptr;
+		p_mi_surface->version_count = 0;
+	}
+	p_mesh_surface->version_lock.unlock();
+}
+
+void MeshStorage::_skinning_pool_rebuild_uniform_set(Mesh::Surface *p_surface) {
+	if (p_surface->batch_uniform_set.is_valid()) {
+		RD::get_singleton()->free_rid(p_surface->batch_uniform_set);
+		p_surface->batch_uniform_set = RID();
+	}
+	if (p_surface->batch_pool_buffer.is_null() || p_surface->batch_task_buffer.is_null() || p_surface->batch_params_buffer.is_null()) {
+		return;
+	}
+	Vector<RD::Uniform> uniforms;
+	{
+		RD::Uniform u;
+		u.binding = 1;
+		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+		u.append_id(p_surface->batch_pool_buffer);
+		uniforms.push_back(u);
+	}
+	{
+		RD::Uniform u;
+		u.binding = 2;
+		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+		u.append_id(p_surface->batch_task_buffer);
+		uniforms.push_back(u);
+	}
+	{
+		RD::Uniform u;
+		u.binding = 3;
+		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+		u.append_id(p_surface->batch_params_buffer);
+		uniforms.push_back(u);
+	}
+	p_surface->batch_uniform_set = RD::get_singleton()->uniform_set_create(uniforms, skeleton_shader.version_shader[SkeletonShader::SHADER_MODE_BATCHED_3D], SkeletonShader::UNIFORM_SET_INSTANCE);
+}
+
+void MeshStorage::_skinning_pool_invalidate_instances(Mesh *p_mesh, uint32_t p_surface_index, Mesh::Surface *p_surface) {
+	for (MeshInstance *mi : p_mesh->instances) {
+		if (p_surface_index >= mi->surfaces.size()) {
+			continue;
+		}
+		MeshInstance::Surface &mis = mi->surfaces[p_surface_index];
+		if (mis.batch_slot == UINT32_MAX) {
+			continue;
+		}
+		_mesh_instance_release_cached_versions(p_surface, &mis);
+		mi->skeleton_version = 0;
+		mi->dirty = true;
+		if (!mi->array_update_list.in_list()) {
+			dirty_mesh_instance_arrays.add(&mi->array_update_list);
+		}
+	}
+}
+
+void MeshStorage::_skinning_pool_resize(Mesh *p_mesh, uint32_t p_surface_index, Mesh::Surface *p_surface, uint32_t p_new_capacity) {
+	RID new_buffer = RD::get_singleton()->vertex_buffer_create(p_surface->vertex_buffer_size * p_new_capacity, Vector<uint8_t>(), RD::BUFFER_CREATION_AS_STORAGE_BIT);
+	_skinning_pool_invalidate_instances(p_mesh, p_surface_index, p_surface);
+	// Free the set-0 uniform set explicitly before its dependent pool buffer:
+	// RD::free_rid(buffer) frees dependent uniform sets automatically.
+	if (p_surface->batch_uniform_set.is_valid()) {
+		RD::get_singleton()->free_rid(p_surface->batch_uniform_set);
+		p_surface->batch_uniform_set = RID();
+	}
+	RID old_buffer = p_surface->batch_pool_buffer;
+	p_surface->batch_pool_buffer = new_buffer;
+	p_surface->batch_pool_capacity = p_new_capacity;
+	if (old_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(old_buffer);
+	}
+	_skinning_pool_rebuild_uniform_set(p_surface);
+}
+
+void MeshStorage::_skinning_pool_ensure_task_capacity(Mesh::Surface *p_surface, uint32_t p_task_count) {
+	if (p_surface->batch_task_buffer.is_valid() && p_task_count <= p_surface->batch_task_capacity) {
+		return;
+	}
+	uint32_t new_capacity = MAX(4u, p_surface->batch_task_capacity);
+	while (new_capacity < p_task_count) {
+		new_capacity *= 2;
+	}
+	RID new_buffer = RD::get_singleton()->storage_buffer_create(new_capacity * 2 * sizeof(uint32_t));
+	// Detach the uniform set before replacing its dependent task buffer.
+	if (p_surface->batch_uniform_set.is_valid()) {
+		RD::get_singleton()->free_rid(p_surface->batch_uniform_set);
+		p_surface->batch_uniform_set = RID();
+	}
+	RID old_buffer = p_surface->batch_task_buffer;
+	p_surface->batch_task_buffer = new_buffer;
+	p_surface->batch_task_capacity = new_capacity;
+	if (old_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(old_buffer);
+	}
+	if (p_surface->batch_pool_buffer.is_valid() && p_surface->batch_params_buffer.is_valid()) {
+		_skinning_pool_rebuild_uniform_set(p_surface);
+	}
+}
+
+uint32_t MeshStorage::_skinning_pool_alloc_slot(Mesh *p_mesh, uint32_t p_surface_index, Mesh::Surface *p_surface) {
+	uint32_t slot;
+	if (!p_surface->batch_free_slots.is_empty()) {
+		slot = p_surface->batch_free_slots[p_surface->batch_free_slots.size() - 1];
+		p_surface->batch_free_slots.resize(p_surface->batch_free_slots.size() - 1);
+	} else {
+		slot = p_surface->batch_next_slot++;
+		if (slot >= p_surface->batch_pool_capacity) {
+			uint32_t new_capacity = MAX(1u, p_surface->batch_pool_capacity);
+			while (new_capacity <= slot) {
+				new_capacity *= 2;
+			}
+			_skinning_pool_resize(p_mesh, p_surface_index, p_surface, new_capacity);
+		}
+	}
+	if (p_surface->batch_params_buffer.is_null()) {
+		Vector<uint8_t> zeros;
+		zeros.resize_initialized(sizeof(SkeletonShader::PushConstant));
+		p_surface->batch_params_buffer = RD::get_singleton()->storage_buffer_create(zeros.size(), zeros);
+		p_surface->batch_last_task_count = UINT32_MAX;
+	}
+	_skinning_pool_ensure_task_capacity(p_surface, 4);
+	if (p_surface->batch_uniform_set.is_null()) {
+		_skinning_pool_rebuild_uniform_set(p_surface);
+	}
+	return slot;
+}
+
+void MeshStorage::_skinning_pool_free_buffers(Mesh::Surface *p_surface) {
+	if (p_surface->batch_uniform_set.is_valid()) {
+		RD::get_singleton()->free_rid(p_surface->batch_uniform_set);
+		p_surface->batch_uniform_set = RID();
+	}
+	if (p_surface->batch_pool_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(p_surface->batch_pool_buffer);
+		p_surface->batch_pool_buffer = RID();
+	}
+	if (p_surface->batch_task_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(p_surface->batch_task_buffer);
+		p_surface->batch_task_buffer = RID();
+	}
+	if (p_surface->batch_params_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(p_surface->batch_params_buffer);
+		p_surface->batch_params_buffer = RID();
+	}
+	p_surface->batch_pool_capacity = 0;
+	p_surface->batch_next_slot = 0;
+	p_surface->batch_task_capacity = 0;
+	p_surface->batch_free_slots.clear();
+	p_surface->batch_task_data.clear();
+	p_surface->batch_frame_stamp = 0;
+	p_surface->batch_last_task_count = UINT32_MAX;
+}
+
+void MeshStorage::_fill_batch_push_constant(const Mesh::Surface *p_surface, uint32_t p_task_count, SkeletonShader::PushConstant &r_pc) const {
+	r_pc.has_normal = (p_surface->format & RSE::ARRAY_FORMAT_NORMAL) ? 1u : 0u;
+	r_pc.has_tangent = (p_surface->format & RSE::ARRAY_FORMAT_TANGENT) ? 1u : 0u;
+	r_pc.has_skeleton = 1u;
+	r_pc.has_blend_shape = 0u;
+	r_pc.normal_tangent_stride = r_pc.has_normal + r_pc.has_tangent;
+	r_pc.vertex_count = p_surface->vertex_count;
+	r_pc.vertex_stride = ((p_surface->vertex_buffer_size / p_surface->vertex_count) / 4) - r_pc.normal_tangent_stride;
+	r_pc.skin_stride = (p_surface->skin_buffer_size / p_surface->vertex_count) / 4;
+	r_pc.skin_weight_offset = (p_surface->format & RSE::ARRAY_FLAG_USE_8_BONE_WEIGHTS) ? 4u : 2u;
+	r_pc.skeleton_transform_x[0] = 1.0f;
+	r_pc.skeleton_transform_x[1] = 0.0f;
+	r_pc.skeleton_transform_y[0] = 0.0f;
+	r_pc.skeleton_transform_y[1] = 1.0f;
+	r_pc.skeleton_transform_offset[0] = 0.0f;
+	r_pc.skeleton_transform_offset[1] = 0.0f;
+	r_pc.inverse_transform_x[0] = 1.0f;
+	r_pc.inverse_transform_x[1] = 0.0f;
+	r_pc.inverse_transform_y[0] = 0.0f;
+	r_pc.inverse_transform_y[1] = 1.0f;
+	r_pc.inverse_transform_offset[0] = 0.0f;
+	r_pc.inverse_transform_offset[1] = 0.0f;
+	r_pc.blend_shape_count = 0;
+	r_pc.normalized_blend_shapes = 0;
+	// In MODE_BATCHED this field carries the number of tasks in the dispatch.
+	r_pc.bone_offset = p_task_count;
+}
+
+void MeshStorage::_mesh_instance_convert_batched_to_legacy(MeshInstance *p_mi, uint32_t p_surface_index) {
+	if (p_surface_index >= p_mi->surfaces.size() || p_surface_index >= p_mi->mesh->surface_count) {
+		return;
+	}
+	MeshInstance::Surface &mis = p_mi->surfaces[p_surface_index];
+	if (mis.batch_slot == UINT32_MAX) {
+		return;
+	}
+	Mesh::Surface *ms = p_mi->mesh->surfaces[p_surface_index];
+	uint32_t slot = mis.batch_slot;
+	mis.batch_slot = UINT32_MAX;
+	if (ms != nullptr) {
+		if (slot < ms->batch_next_slot) {
+			ms->batch_free_slots.push_back(slot);
+		}
+		_mesh_instance_release_cached_versions(ms, &mis);
+	}
+	mis.current_buffer = 0;
+	mis.previous_buffer = 0;
+	mis.last_change = 0;
+	mis.params_buffer_initialized = false;
+	mis.params_bone_offset = 0;
+	mis.vertex_buffer[0] = RID();
+	mis.vertex_buffer[1] = RID();
+	mis.uniform_set[0] = RID();
+	mis.uniform_set[1] = RID();
+	_mesh_instance_add_surface_buffer(p_mi, p_mi->mesh, &mis, p_surface_index, 0);
+	p_mi->skeleton_version = 0;
+	p_mi->dirty = true;
+	if (!p_mi->array_update_list.in_list()) {
+		dirty_mesh_instance_arrays.add(&p_mi->array_update_list);
+	}
+}
+
+void MeshStorage::_skinning_convert_all_batched_to_legacy() {
+	uint32_t rid_count = mesh_instance_owner.get_rid_count();
+	if (rid_count == 0) {
+		return;
+	}
+	Vector<RID> rids;
+	rids.resize(rid_count);
+	mesh_instance_owner.fill_owned_buffer(rids.ptrw());
+	for (uint32_t r = 0; r < rid_count; r++) {
+		MeshInstance *mi = mesh_instance_owner.get_or_null(rids[r]);
+		if (mi == nullptr) {
+			continue;
+		}
+		for (uint32_t i = 0; i < mi->surfaces.size(); i++) {
+			if (mi->surfaces[i].batch_slot != UINT32_MAX) {
+				_mesh_instance_convert_batched_to_legacy(mi, i);
+			}
+		}
+	}
 }
 
 void MeshStorage::_mesh_instance_remove_surface(MeshInstance *mi, int p_surface) {
 	MeshInstance::Surface &surface = mi->surfaces[p_surface];
+
+	if (surface.batch_slot != UINT32_MAX) {
+		if (mi->mesh != nullptr && p_surface >= 0 && (uint32_t)p_surface < mi->mesh->surface_count) {
+			Mesh::Surface *ms = mi->mesh->surfaces[p_surface];
+			if (ms != nullptr && surface.batch_slot < ms->batch_next_slot) {
+				ms->batch_free_slots.push_back(surface.batch_slot);
+			}
+		}
+		surface.batch_slot = UINT32_MAX;
+	}
 
 	if (surface.versions) {
 		for (uint32_t j = 0; j < surface.version_count; j++) {
@@ -1250,6 +1784,9 @@ void MeshStorage::_mesh_instance_remove_surface(MeshInstance *mi, int p_surface)
 		if (surface.vertex_buffer[i].is_valid()) {
 			RD::get_singleton()->free_rid(surface.vertex_buffer[i]);
 		}
+	}
+	if (surface.params_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(surface.params_buffer);
 	}
 
 	mi->surfaces.remove_at(p_surface);
@@ -1317,10 +1854,22 @@ void MeshStorage::update_mesh_instances() {
 		return; //nothing to do
 	}
 
-	//process skeletons and blend shapes
+	// Pre-pass: prepare motion-vector buffers, refresh per-surface parameter buffers
+	// (buffer updates are forbidden once a compute list is active), and collect
+	// legacy dispatches grouped by shared surface uniform set plus M4 batched tasks
+	// grouped per mesh surface.
 	uint64_t frame = RSG::rasterizer->get_frame_number();
 	bool uses_motion_vectors = (RSG::viewport->get_num_viewports_with_motion_vectors() > 0) || (RendererCompositorStorage::get_singleton()->get_num_compositor_effects_with_motion_vectors() > 0);
-	RD::ComputeListID compute_list = RD::get_singleton()->compute_list_begin();
+	int skinning_batch_count = 0;
+	const uint64_t skinning_batch_pass = ++skinning_batch_pass_counter;
+	bool any_atlas = use_skeleton_atlas && skeleton_atlas_uniform_set.is_valid();
+	const bool use_batched_skinning = use_skeleton_atlas && any_atlas && !uses_motion_vectors;
+	if (use_skeleton_atlas && uses_motion_vectors) {
+		// Motion-vector double buffering still uses the legacy per-instance buffers.
+		_skinning_convert_all_batched_to_legacy();
+	}
+	const uint64_t batch_frame = ++skinning_batch_frame_stamp;
+	skinning_batched_surfaces.clear();
 
 	while (dirty_mesh_instance_arrays.first()) {
 		MeshInstance *mi = dirty_mesh_instance_arrays.first()->self();
@@ -1328,88 +1877,143 @@ void MeshStorage::update_mesh_instances() {
 		Skeleton *sk = skeleton_owner.get_or_null(mi->skeleton);
 
 		for (uint32_t i = 0; i < mi->surfaces.size(); i++) {
-			if (mi->surfaces[i].uniform_set[0].is_null() || mi->mesh->surfaces[i]->uniform_set.is_null()) {
+			MeshInstance::Surface &mi_surf = mi->surfaces[i];
+			Mesh::Surface *mesh_surface = mi->mesh->surfaces[i];
+
+			if (mi_surf.batch_slot != UINT32_MAX) {
+				const bool sk_valid = sk != nullptr && !sk->use_2d && sk->size > 0 && !sk->data.is_empty();
+				const bool can_batch = use_batched_skinning && sk_valid && mesh_surface->uniform_set.is_valid() &&
+						mesh_surface->vertex_count > 0 && mi_surf.batch_slot < mesh_surface->batch_pool_capacity &&
+						mesh_surface->batch_params_buffer.is_valid() && mesh_surface->batch_task_buffer.is_valid() && mesh_surface->batch_uniform_set.is_valid();
+				if (can_batch) {
+					if (mesh_surface->batch_frame_stamp != batch_frame) {
+						mesh_surface->batch_frame_stamp = batch_frame;
+						mesh_surface->batch_task_data.clear();
+						skinning_batched_surfaces.push_back(mesh_surface);
+					}
+					mesh_surface->batch_task_data.push_back(mi_surf.batch_slot * (mesh_surface->vertex_buffer_size / sizeof(uint32_t)));
+					mesh_surface->batch_task_data.push_back(sk->atlas_offset);
+					mi_surf.previous_buffer = mi_surf.current_buffer;
+					mi_surf.last_change = frame;
+					continue;
+				}
+				_mesh_instance_convert_batched_to_legacy(mi, i);
+			}
+
+			if (mi_surf.uniform_set[0].is_null() || mesh_surface->uniform_set.is_null()) {
 				// Skip over mesh instances that don't require their own uniform buffers.
 				continue;
 			}
 
-			mi->surfaces[i].previous_buffer = mi->surfaces[i].current_buffer;
+			mi_surf.previous_buffer = mi_surf.current_buffer;
 
-			if (uses_motion_vectors && mi->surfaces[i].last_change && (frame - mi->surfaces[i].last_change) <= 2) {
+			if (uses_motion_vectors && mi_surf.last_change && (frame - mi_surf.last_change) <= 2) {
 				// Use a 2-frame tolerance so that stepped skeletal animations have correct motion vectors
 				// (stepped animation is common for distant NPCs).
-				uint32_t new_buffer_index = mi->surfaces[i].current_buffer ^ 1;
+				uint32_t new_buffer_index = mi_surf.current_buffer ^ 1;
 
-				if (mi->surfaces[i].uniform_set[new_buffer_index].is_null()) {
+				if (mi_surf.uniform_set[new_buffer_index].is_null()) {
 					// Create the new vertex buffer on demand where the result for the current frame will be stored.
-					_mesh_instance_add_surface_buffer(mi, mi->mesh, &mi->surfaces[i], i, new_buffer_index);
+					_mesh_instance_add_surface_buffer(mi, mi->mesh, &mi_surf, i, new_buffer_index);
 				}
 
-				mi->surfaces[i].current_buffer = new_buffer_index;
+				mi_surf.current_buffer = new_buffer_index;
 			}
 
-			mi->surfaces[i].last_change = frame;
+			mi_surf.last_change = frame;
 
-			RID mi_surface_uniform_set = mi->surfaces[i].uniform_set[mi->surfaces[i].current_buffer];
+			RID mi_surface_uniform_set = mi_surf.uniform_set[mi_surf.current_buffer];
 			if (mi_surface_uniform_set.is_null()) {
 				continue;
 			}
 
-			bool array_is_2d = mi->mesh->surfaces[i]->format & RSE::ARRAY_FLAG_USE_2D_VERTICES;
+			bool array_is_2d = mesh_surface->format & RSE::ARRAY_FLAG_USE_2D_VERTICES;
+			const uint32_t vertex_count = mesh_surface->vertex_count;
+			const bool sk_is_2d = sk && sk->use_2d;
+			const uint32_t new_bone_offset = (use_skeleton_atlas && sk) ? sk->atlas_offset : 0;
+			const bool dynamic_params = array_is_2d || sk_is_2d;
+			const bool need_params_update = !mi_surf.params_buffer_initialized || dynamic_params || mi_surf.params_bone_offset != new_bone_offset;
+			if (need_params_update) {
+				SkeletonShader::PushConstant push_constant;
 
-			RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, skeleton_shader.pipeline[array_is_2d ? SkeletonShader::SHADER_MODE_2D : SkeletonShader::SHADER_MODE_3D]);
+				push_constant.has_normal = mesh_surface->format & RSE::ARRAY_FORMAT_NORMAL;
+				push_constant.has_tangent = mesh_surface->format & RSE::ARRAY_FORMAT_TANGENT;
+				push_constant.has_skeleton = sk != nullptr && sk->use_2d == array_is_2d && (mesh_surface->format & RSE::ARRAY_FORMAT_BONES);
+				push_constant.has_blend_shape = mi->mesh->blend_shape_count > 0;
 
-			RD::get_singleton()->compute_list_bind_uniform_set(compute_list, mi_surface_uniform_set, SkeletonShader::UNIFORM_SET_INSTANCE);
-			RD::get_singleton()->compute_list_bind_uniform_set(compute_list, mi->mesh->surfaces[i]->uniform_set, SkeletonShader::UNIFORM_SET_SURFACE);
-			if (use_skeleton_atlas && skeleton_atlas_uniform_set.is_valid()) {
-				RD::get_singleton()->compute_list_bind_uniform_set(compute_list, skeleton_atlas_uniform_set, SkeletonShader::UNIFORM_SET_SKELETON);
-			} else if (sk && sk->uniform_set_mi.is_valid()) {
-				RD::get_singleton()->compute_list_bind_uniform_set(compute_list, sk->uniform_set_mi, SkeletonShader::UNIFORM_SET_SKELETON);
+				push_constant.normal_tangent_stride = (push_constant.has_normal ? 1 : 0) + (push_constant.has_tangent ? 1 : 0);
+
+				push_constant.vertex_count = vertex_count;
+				push_constant.vertex_stride = ((mesh_surface->vertex_buffer_size / vertex_count) / 4) - push_constant.normal_tangent_stride;
+				push_constant.skin_stride = (mesh_surface->skin_buffer_size / vertex_count) / 4;
+				push_constant.skin_weight_offset = (mesh_surface->format & RSE::ARRAY_FLAG_USE_8_BONE_WEIGHTS) ? 4 : 2;
+
+				if (sk_is_2d) {
+					Transform2D transform = mi->canvas_item_transform_2d.affine_inverse() * sk->base_transform_2d;
+					push_constant.skeleton_transform_x[0] = transform.columns[0][0];
+					push_constant.skeleton_transform_x[1] = transform.columns[0][1];
+					push_constant.skeleton_transform_y[0] = transform.columns[1][0];
+					push_constant.skeleton_transform_y[1] = transform.columns[1][1];
+					push_constant.skeleton_transform_offset[0] = transform.columns[2][0];
+					push_constant.skeleton_transform_offset[1] = transform.columns[2][1];
+
+					Transform2D inverse_transform = transform.affine_inverse();
+					push_constant.inverse_transform_x[0] = inverse_transform.columns[0][0];
+					push_constant.inverse_transform_x[1] = inverse_transform.columns[0][1];
+					push_constant.inverse_transform_y[0] = inverse_transform.columns[1][0];
+					push_constant.inverse_transform_y[1] = inverse_transform.columns[1][1];
+					push_constant.inverse_transform_offset[0] = inverse_transform.columns[2][0];
+					push_constant.inverse_transform_offset[1] = inverse_transform.columns[2][1];
+				} else {
+					// Identity transform values for the 3D path.
+					push_constant.skeleton_transform_x[0] = 1.0f;
+					push_constant.skeleton_transform_x[1] = 0.0f;
+					push_constant.skeleton_transform_y[0] = 0.0f;
+					push_constant.skeleton_transform_y[1] = 1.0f;
+					push_constant.skeleton_transform_offset[0] = 0.0f;
+					push_constant.skeleton_transform_offset[1] = 0.0f;
+					push_constant.inverse_transform_x[0] = 1.0f;
+					push_constant.inverse_transform_x[1] = 0.0f;
+					push_constant.inverse_transform_y[0] = 0.0f;
+					push_constant.inverse_transform_y[1] = 1.0f;
+					push_constant.inverse_transform_offset[0] = 0.0f;
+					push_constant.inverse_transform_offset[1] = 0.0f;
+				}
+
+				push_constant.blend_shape_count = mi->mesh->blend_shape_count;
+				push_constant.normalized_blend_shapes = mi->mesh->blend_shape_mode == RSE::BLEND_SHAPE_MODE_NORMALIZED;
+				push_constant.bone_offset = new_bone_offset;
+
+				RD::get_singleton()->buffer_update(mi_surf.params_buffer, 0, sizeof(SkeletonShader::PushConstant), &push_constant);
+				mi_surf.params_buffer_initialized = true;
+				mi_surf.params_bone_offset = new_bone_offset;
+			}
+
+			const RID skeleton_set = any_atlas ? skeleton_atlas_uniform_set : ((sk && sk->uniform_set_mi.is_valid()) ? sk->uniform_set_mi : skeleton_shader.default_skeleton_uniform_set);
+
+			int batch_index;
+			if (mesh_surface->skinning_batch_pass == skinning_batch_pass) {
+				batch_index = mesh_surface->skinning_batch_index;
 			} else {
-				RD::get_singleton()->compute_list_bind_uniform_set(compute_list, skeleton_shader.default_skeleton_uniform_set, SkeletonShader::UNIFORM_SET_SKELETON);
+				if (skinning_batch_count < (int)skinning_batches.size()) {
+					skinning_batches[skinning_batch_count].surface_uniform_set = mesh_surface->uniform_set;
+					skinning_batches[skinning_batch_count].array_is_2d = array_is_2d;
+					skinning_batches[skinning_batch_count].tasks.clear();
+				} else {
+					SkinningDispatchBatch batch;
+					batch.surface_uniform_set = mesh_surface->uniform_set;
+					batch.array_is_2d = array_is_2d;
+					skinning_batches.push_back(batch);
+				}
+				batch_index = skinning_batch_count++;
+				mesh_surface->skinning_batch_pass = skinning_batch_pass;
+				mesh_surface->skinning_batch_index = batch_index;
 			}
-
-			SkeletonShader::PushConstant push_constant;
-
-			push_constant.has_normal = mi->mesh->surfaces[i]->format & RSE::ARRAY_FORMAT_NORMAL;
-			push_constant.has_tangent = mi->mesh->surfaces[i]->format & RSE::ARRAY_FORMAT_TANGENT;
-			push_constant.has_skeleton = sk != nullptr && sk->use_2d == array_is_2d && (mi->mesh->surfaces[i]->format & RSE::ARRAY_FORMAT_BONES);
-			push_constant.has_blend_shape = mi->mesh->blend_shape_count > 0;
-
-			push_constant.normal_tangent_stride = (push_constant.has_normal ? 1 : 0) + (push_constant.has_tangent ? 1 : 0);
-
-			push_constant.vertex_count = mi->mesh->surfaces[i]->vertex_count;
-			push_constant.vertex_stride = ((mi->mesh->surfaces[i]->vertex_buffer_size / mi->mesh->surfaces[i]->vertex_count) / 4) - push_constant.normal_tangent_stride;
-			push_constant.skin_stride = (mi->mesh->surfaces[i]->skin_buffer_size / mi->mesh->surfaces[i]->vertex_count) / 4;
-			push_constant.skin_weight_offset = (mi->mesh->surfaces[i]->format & RSE::ARRAY_FLAG_USE_8_BONE_WEIGHTS) ? 4 : 2;
-
-			Transform2D transform = Transform2D();
-			if (sk && sk->use_2d) {
-				transform = mi->canvas_item_transform_2d.affine_inverse() * sk->base_transform_2d;
-			}
-			push_constant.skeleton_transform_x[0] = transform.columns[0][0];
-			push_constant.skeleton_transform_x[1] = transform.columns[0][1];
-			push_constant.skeleton_transform_y[0] = transform.columns[1][0];
-			push_constant.skeleton_transform_y[1] = transform.columns[1][1];
-			push_constant.skeleton_transform_offset[0] = transform.columns[2][0];
-			push_constant.skeleton_transform_offset[1] = transform.columns[2][1];
-
-			Transform2D inverse_transform = transform.affine_inverse();
-			push_constant.inverse_transform_x[0] = inverse_transform.columns[0][0];
-			push_constant.inverse_transform_x[1] = inverse_transform.columns[0][1];
-			push_constant.inverse_transform_y[0] = inverse_transform.columns[1][0];
-			push_constant.inverse_transform_y[1] = inverse_transform.columns[1][1];
-			push_constant.inverse_transform_offset[0] = inverse_transform.columns[2][0];
-			push_constant.inverse_transform_offset[1] = inverse_transform.columns[2][1];
-
-			push_constant.blend_shape_count = mi->mesh->blend_shape_count;
-			push_constant.normalized_blend_shapes = mi->mesh->blend_shape_mode == RSE::BLEND_SHAPE_MODE_NORMALIZED;
-			push_constant.bone_offset = (use_skeleton_atlas && sk) ? sk->atlas_offset : 0;
-
-			RD::get_singleton()->compute_list_set_push_constant(compute_list, &push_constant, sizeof(SkeletonShader::PushConstant));
-
-			//dispatch without barrier, so all is done at the same time
-			RD::get_singleton()->compute_list_dispatch_threads(compute_list, push_constant.vertex_count, 1, 1);
+			SkinningDispatchTask task;
+			task.instance_uniform_set = mi_surface_uniform_set;
+			task.skeleton_uniform_set = skeleton_set;
+			task.vertex_count = vertex_count;
+			skinning_batches[batch_index].tasks.push_back(task);
 			skinning_dispatches++;
 		}
 
@@ -1420,6 +2024,53 @@ void MeshStorage::update_mesh_instances() {
 		dirty_mesh_instance_arrays.remove(&mi->array_update_list);
 	}
 
+	// Batched skinning buffer updates must happen before any compute list is active.
+	for (Mesh::Surface *ms : skinning_batched_surfaces) {
+		const uint32_t task_count = ms->batch_task_data.size() / 2;
+		if (task_count == 0) {
+			continue;
+		}
+		_skinning_pool_ensure_task_capacity(ms, task_count);
+		RD::get_singleton()->buffer_update(ms->batch_task_buffer, 0, ms->batch_task_data.size() * sizeof(uint32_t), ms->batch_task_data.ptr());
+		if (ms->batch_last_task_count != task_count) {
+			SkeletonShader::PushConstant push_constant;
+			_fill_batch_push_constant(ms, task_count, push_constant);
+			RD::get_singleton()->buffer_update(ms->batch_params_buffer, 0, sizeof(SkeletonShader::PushConstant), &push_constant);
+			ms->batch_last_task_count = task_count;
+		}
+	}
+
+	RD::ComputeListID compute_list = RD::get_singleton()->compute_list_begin();
+	for (int b = 0; b < skinning_batch_count; b++) {
+		SkinningDispatchBatch &batch = skinning_batches[b];
+		RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, skeleton_shader.pipeline[batch.array_is_2d ? SkeletonShader::SHADER_MODE_2D : SkeletonShader::SHADER_MODE_3D]);
+		RD::get_singleton()->compute_list_bind_uniform_set(compute_list, batch.surface_uniform_set, SkeletonShader::UNIFORM_SET_SURFACE);
+		if (any_atlas) {
+			RD::get_singleton()->compute_list_bind_uniform_set(compute_list, skeleton_atlas_uniform_set, SkeletonShader::UNIFORM_SET_SKELETON);
+		}
+		for (uint32_t t = 0; t < batch.tasks.size(); t++) {
+			const SkinningDispatchTask &task = batch.tasks[t];
+			RD::get_singleton()->compute_list_bind_uniform_set(compute_list, task.instance_uniform_set, SkeletonShader::UNIFORM_SET_INSTANCE);
+			if (!any_atlas) {
+				RD::get_singleton()->compute_list_bind_uniform_set(compute_list, task.skeleton_uniform_set, SkeletonShader::UNIFORM_SET_SKELETON);
+			}
+			RD::get_singleton()->compute_list_dispatch_threads(compute_list, task.vertex_count, 1, 1);
+		}
+	}
+	for (Mesh::Surface *ms : skinning_batched_surfaces) {
+		const uint32_t task_count = ms->batch_task_data.size() / 2;
+		if (task_count == 0) {
+			continue;
+		}
+		RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, skeleton_shader.pipeline[SkeletonShader::SHADER_MODE_BATCHED_3D]);
+		RD::get_singleton()->compute_list_bind_uniform_set(compute_list, ms->batch_uniform_set, SkeletonShader::UNIFORM_SET_INSTANCE);
+		RD::get_singleton()->compute_list_bind_uniform_set(compute_list, ms->uniform_set, SkeletonShader::UNIFORM_SET_SURFACE);
+		RD::get_singleton()->compute_list_bind_uniform_set(compute_list, skeleton_atlas_uniform_set, SkeletonShader::UNIFORM_SET_SKELETON);
+		const uint64_t total_threads = uint64_t(task_count) * uint64_t(ms->vertex_count);
+		const uint32_t groups = uint32_t((total_threads + 63) / 64);
+		RD::get_singleton()->compute_list_dispatch(compute_list, groups, 1, 1);
+		skinning_dispatches++;
+	}
 	RD::get_singleton()->compute_list_end();
 
 	RuntimeProfiler *runtime_profiler = RuntimeProfiler::get_singleton();
@@ -1628,6 +2279,8 @@ void MeshStorage::_mesh_surface_generate_version_for_input_mask(Mesh::Surface::V
 	Vector<uint64_t> offsets;
 	RID buffer;
 	uint64_t offset = 0;
+	const bool batched_instance = mis != nullptr && mis->batch_slot != UINT32_MAX;
+	const uint64_t batched_base_offset = batched_instance ? (uint64_t(mis->batch_slot) * uint64_t(s->vertex_buffer_size)) : 0;
 	for (int i = 0; i < RSE::ARRAY_INDEX; i++) {
 		offset = 0;
 
@@ -1639,8 +2292,13 @@ void MeshStorage::_mesh_surface_generate_version_for_input_mask(Mesh::Surface::V
 			switch (i) {
 				case RSE::ARRAY_VERTEX:
 				case RSE::ARRAY_NORMAL:
-					offset = i == RSE::ARRAY_NORMAL ? position_stride * s->vertex_count : 0;
-					buffer = mis != nullptr ? mis->vertex_buffer[p_current_buffer] : s->vertex_buffer;
+					if (batched_instance) {
+						buffer = s->batch_pool_buffer;
+						offset = batched_base_offset + (i == RSE::ARRAY_NORMAL ? position_stride * s->vertex_count : 0);
+					} else {
+						offset = i == RSE::ARRAY_NORMAL ? position_stride * s->vertex_count : 0;
+						buffer = mis != nullptr ? mis->vertex_buffer[p_current_buffer] : s->vertex_buffer;
+					}
 					break;
 				case RSE::ARRAY_TANGENT:
 					buffer = mesh_default_rd_buffers[i];
@@ -1671,7 +2329,7 @@ void MeshStorage::_mesh_surface_generate_version_for_input_mask(Mesh::Surface::V
 		if (p_input_motion_vectors) {
 			// Push the buffer for motion vector inputs.
 			if (i == RSE::ARRAY_VERTEX || i == RSE::ARRAY_NORMAL || i == RSE::ARRAY_TANGENT) {
-				if (mis && buffer != mesh_default_rd_buffers[i]) {
+				if (mis && !batched_instance && buffer != mesh_default_rd_buffers[i]) {
 					buffers.push_back(mis->vertex_buffer[p_previous_buffer]);
 				} else {
 					buffers.push_back(buffer);
@@ -2508,6 +3166,10 @@ void MeshStorage::skeleton_free(RID p_rid) {
 	skeleton_allocate_data(p_rid, 0);
 	Skeleton *skeleton = skeleton_owner.get_or_null(p_rid);
 	skeleton->dependency.deleted_notify(p_rid);
+	if (last_bone_skeleton_rid == p_rid) {
+		last_bone_skeleton_rid = RID();
+		last_bone_skeleton = nullptr;
+	}
 	skeleton_owner.free(p_rid);
 }
 
@@ -2582,7 +3244,14 @@ int MeshStorage::skeleton_get_bone_count(RID p_skeleton) const {
 }
 
 void MeshStorage::skeleton_bone_set_transform(RID p_skeleton, int p_bone, const Transform3D &p_transform) {
-	Skeleton *skeleton = skeleton_owner.get_or_null(p_skeleton);
+	Skeleton *skeleton;
+	if (last_bone_skeleton_rid == p_skeleton && last_bone_skeleton != nullptr) {
+		skeleton = last_bone_skeleton;
+	} else {
+		skeleton = skeleton_owner.get_or_null(p_skeleton);
+		last_bone_skeleton_rid = skeleton ? p_skeleton : RID();
+		last_bone_skeleton = skeleton;
+	}
 
 	ERR_FAIL_NULL(skeleton);
 	ERR_FAIL_INDEX(p_bone, skeleton->size);
@@ -2634,7 +3303,14 @@ Transform3D MeshStorage::skeleton_bone_get_transform(RID p_skeleton, int p_bone)
 }
 
 void MeshStorage::skeleton_bone_set_transform_2d(RID p_skeleton, int p_bone, const Transform2D &p_transform) {
-	Skeleton *skeleton = skeleton_owner.get_or_null(p_skeleton);
+	Skeleton *skeleton;
+	if (last_bone_skeleton_rid == p_skeleton && last_bone_skeleton != nullptr) {
+		skeleton = last_bone_skeleton;
+	} else {
+		skeleton = skeleton_owner.get_or_null(p_skeleton);
+		last_bone_skeleton_rid = skeleton ? p_skeleton : RID();
+		last_bone_skeleton = skeleton;
+	}
 
 	ERR_FAIL_NULL(skeleton);
 	ERR_FAIL_INDEX(p_bone, skeleton->size);
@@ -2684,6 +3360,9 @@ void MeshStorage::skeleton_set_base_transform_2d(RID p_skeleton, const Transform
 
 void MeshStorage::_update_dirty_skeletons() {
 	RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_SKELETON_UPLOAD);
+#ifdef GPU_TRANSACTION_PROFILER_ENABLED
+	GpuTxnPassScope gpu_txn_skeleton_upload_scope(GpuTxnPass::UPLOAD);
+#endif
 	if (!skeleton_dirty_list) {
 		return;
 	}

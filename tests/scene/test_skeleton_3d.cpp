@@ -75,6 +75,53 @@ TEST_CASE("[Skeleton3D] Test per-bone meta") {
 	memdelete(skeleton);
 }
 
+TEST_CASE("[Skeleton3D] Test combined bone pose components setter") {
+	Skeleton3D *skeleton = memnew(Skeleton3D);
+	skeleton->add_bone("root");
+	skeleton->add_bone("child");
+	skeleton->set_bone_rest(0, Transform3D());
+	skeleton->set_bone_rest(1, Transform3D());
+	skeleton->set_bone_parent(1, 0);
+	skeleton->set_bone_pose_position(1, Vector3(1, 2, 3));
+	skeleton->set_bone_pose_rotation(1, Quaternion(Vector3(0, 1, 0), Math::PI * 0.5));
+	skeleton->set_bone_pose_scale(1, Vector3(2, 3, 4));
+
+	// Update all components at once.
+	const Vector3 pos(4, 5, 6);
+	const Quaternion rot(Vector3(1, 0, 0), Math::PI * 0.25);
+	const Vector3 scl(0.5, 1.5, 2.5);
+	skeleton->set_bone_pose_components(1, pos, rot, scl, true, true, true);
+	CHECK(skeleton->get_bone_pose_position(1).is_equal_approx(pos));
+	CHECK(skeleton->get_bone_pose_rotation(1).is_equal_approx(rot));
+	CHECK(skeleton->get_bone_pose_scale(1).is_equal_approx(scl));
+
+	// Only update the position; rotation and scale must be preserved.
+	const Vector3 new_pos(-7, 8, 9);
+	skeleton->set_bone_pose_components(1, new_pos, Quaternion(), Vector3(), true, false, false);
+	CHECK(skeleton->get_bone_pose_position(1).is_equal_approx(new_pos));
+	CHECK(skeleton->get_bone_pose_rotation(1).is_equal_approx(rot));
+	CHECK(skeleton->get_bone_pose_scale(1).is_equal_approx(scl));
+
+	// Only update the scale.
+	const Vector3 new_scl(3, 2, 1);
+	skeleton->set_bone_pose_components(1, Vector3(), Quaternion(), new_scl, false, false, true);
+	CHECK(skeleton->get_bone_pose_position(1).is_equal_approx(new_pos));
+	CHECK(skeleton->get_bone_pose_rotation(1).is_equal_approx(rot));
+	CHECK(skeleton->get_bone_pose_scale(1).is_equal_approx(new_scl));
+
+	// Calling with no used components must leave the pose untouched.
+	skeleton->set_bone_pose_components(1, Vector3(), Quaternion(), Vector3(), false, false, false);
+	CHECK(skeleton->get_bone_pose_position(1).is_equal_approx(new_pos));
+	CHECK(skeleton->get_bone_pose_rotation(1).is_equal_approx(rot));
+	CHECK(skeleton->get_bone_pose_scale(1).is_equal_approx(new_scl));
+
+	// Invalid bone index must not modify existing bones.
+	skeleton->set_bone_pose_components(2, Vector3(), Quaternion(), Vector3(), true, true, true);
+	CHECK(skeleton->get_bone_pose_position(1).is_equal_approx(new_pos));
+
+	memdelete(skeleton);
+}
+
 } // namespace TestSkeleton3D
 
 #endif // _3D_DISABLED

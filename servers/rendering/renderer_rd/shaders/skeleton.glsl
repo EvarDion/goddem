@@ -11,10 +11,21 @@ layout(set = 0, binding = 1, std430) buffer restrict writeonly DstVertexData {
 }
 dst_vertices;
 
+#ifdef MODE_BATCHED
+struct BatchTaskData {
+	uint dst_offset;
+	uint bone_offset;
+};
+layout(set = 0, binding = 2, std430) readonly buffer BatchTaskParams {
+	BatchTaskData data[];
+}
+batch_tasks;
+#else
 layout(set = 0, binding = 2, std430) buffer restrict readonly BlendShapeWeights {
 	float data[];
 }
 blend_shape_weights;
+#endif
 
 layout(set = 1, binding = 0, std430) buffer restrict readonly SrcVertexData {
 	uint data[];
@@ -36,11 +47,11 @@ layout(set = 2, binding = 0, std430) buffer restrict readonly SkeletonData {
 }
 bone_transforms;
 
-layout(push_constant, std430) uniform Params {
-	bool has_normal;
-	bool has_tangent;
-	bool has_skeleton;
-	bool has_blend_shape;
+layout(set = 0, binding = 3, std430) readonly buffer SkeletonParams {
+	uint has_normal;
+	uint has_tangent;
+	uint has_skeleton;
+	uint has_blend_shape;
 
 	uint vertex_count;
 	uint vertex_stride;
@@ -48,7 +59,7 @@ layout(push_constant, std430) uniform Params {
 	uint skin_weight_offset;
 
 	uint blend_shape_count;
-	bool normalized_blend_shapes;
+	uint normalized_blend_shapes;
 	uint normal_tangent_stride;
 	uint bone_offset; // vec4 offset into atlas buffer
 
@@ -122,16 +133,32 @@ uint encode_tang_to_uint_oct(vec4 base) {
 
 void main() {
 	uint index = gl_GlobalInvocationID.x;
+	uint dst_base_offset = 0u;
+	uint bone_offset = params.bone_offset;
+#ifdef MODE_BATCHED
+	// One dispatch covers task_count instances sharing this surface. The
+	// per-task table supplies each instance's destination slice and skeleton
+	// atlas offset; params.bone_offset carries the task count in this mode.
+	uint task_count = params.bone_offset;
+	uint task_index = index / params.vertex_count;
+	if (task_index >= task_count) {
+		return;
+	}
+	dst_base_offset = batch_tasks.data[task_index].dst_offset;
+	bone_offset = batch_tasks.data[task_index].bone_offset;
+	index -= task_index * params.vertex_count;
+#else
 	if (index >= params.vertex_count) {
 		return;
 	}
+#endif
 
 	uint src_offset = index * params.vertex_stride;
 
 #ifdef MODE_2D
 	vec2 vertex = uintBitsToFloat(uvec2(src_vertices.data[src_offset + 0], src_vertices.data[src_offset + 1]));
 
-	if (params.has_blend_shape) {
+	if (params.has_blend_shape != 0u) {
 		float blend_total = 0.0;
 		vec2 blend_vertex = vec2(0.0);
 
@@ -148,14 +175,14 @@ void main() {
 			}
 		}
 
-		if (params.normalized_blend_shapes) {
+		if (params.normalized_blend_shapes != 0u) {
 			vertex = (1.0 - blend_total) * vertex;
 		}
 
 		vertex += blend_vertex;
 	}
 
-	if (params.has_skeleton) {
+	if (params.has_skeleton != 0u) {
 		uint skin_offset = params.skin_stride * index;
 
 		uvec2 bones = uvec2(src_bone_weights.data[skin_offset + 0], src_bone_weights.data[skin_offset + 1]);
@@ -197,16 +224,23 @@ void main() {
 
 	uint src_normal = params.vertex_count * params.vertex_stride + index * params.normal_tangent_stride;
 
-	if (params.has_normal) {
+	if (params.has_normal != 0u) {
 		normal = decode_uint_oct_to_norm(src_vertices.data[src_normal]);
 		src_normal++;
 	}
 
-	if (params.has_tangent) {
+	if (params.has_tangent != 0u) {
 		tangent = decode_uint_oct_to_tang(src_vertices.data[src_normal]);
 	}
 
-	if (params.has_blend_shape) {
+#ifdef MODE_BATCHED
+	// Batched path is only selected for surfaces without blend shapes. Keep the
+	// binding referenced so the shared surface uniform set layout stays compatible.
+	if (params.has_blend_shape != 0u) {
+		dst_vertices.data[dst_base_offset] = src_blend_shapes.data[0];
+	}
+#else
+	if (params.has_blend_shape != 0u) {
 		float blend_total = 0.0;
 		vec3 blend_vertex = vec3(0.0);
 		vec3 blend_normal = vec3(0.0);
@@ -221,12 +255,12 @@ void main() {
 
 				uint base_normal = params.vertex_count * i * (params.vertex_stride + params.normal_tangent_stride) + params.vertex_count * params.vertex_stride + index * params.normal_tangent_stride;
 
-				if (params.has_normal) {
+				if (params.has_normal != 0u) {
 					blend_normal += decode_uint_oct_to_norm(src_blend_shapes.data[base_normal]) * w;
 					base_normal++;
 				}
 
-				if (params.has_tangent) {
+				if (params.has_tangent != 0u) {
 					blend_tangent += decode_uint_oct_to_tang(src_blend_shapes.data[base_normal]).rgb * w;
 				}
 
@@ -234,23 +268,32 @@ void main() {
 			}
 		}
 
-		if (params.normalized_blend_shapes) {
+		if (params.normalized_blend_shapes != 0u) {
 			vertex = (1.0 - blend_total) * vertex;
-			normal = (1.0 - blend_total) * normal;
-			tangent.rgb = (1.0 - blend_total) * tangent.rgb;
+			if (params.has_normal != 0u) {
+				normal = (1.0 - blend_total) * normal;
+			}
+			if (params.has_tangent != 0u) {
+				tangent.rgb = (1.0 - blend_total) * tangent.rgb;
+			}
 		}
 
 		vertex += blend_vertex;
-		normal = normalize(normal + blend_normal);
-		tangent.rgb = normalize(tangent.rgb + blend_tangent);
+		if (params.has_normal != 0u) {
+			normal = normalize(normal + blend_normal);
+		}
+		if (params.has_tangent != 0u) {
+			tangent.rgb = normalize(tangent.rgb + blend_tangent);
+		}
 	}
+#endif
 
-	if (params.has_skeleton) {
+	if (params.has_skeleton != 0u) {
 		uint skin_offset = params.skin_stride * index;
 
 		uvec2 bones = uvec2(src_bone_weights.data[skin_offset + 0], src_bone_weights.data[skin_offset + 1]);
-		uvec2 bones_01 = uvec2(bones.x & 0xFFFF, bones.x >> 16) * 3 + params.bone_offset; //pre-add xform offset + atlas offset
-		uvec2 bones_23 = uvec2(bones.y & 0xFFFF, bones.y >> 16) * 3 + params.bone_offset;
+		uvec2 bones_01 = uvec2(bones.x & 0xFFFF, bones.x >> 16) * 3 + bone_offset; //pre-add xform offset + atlas offset
+		uvec2 bones_23 = uvec2(bones.y & 0xFFFF, bones.y >> 16) * 3 + bone_offset;
 
 		skin_offset += params.skin_weight_offset;
 
@@ -259,18 +302,28 @@ void main() {
 		vec2 weights_01 = unpackUnorm2x16(weights.x);
 		vec2 weights_23 = unpackUnorm2x16(weights.y);
 
-		mat4 m = mat4(bone_transforms.data[bones_01.x], bone_transforms.data[bones_01.x + 1], bone_transforms.data[bones_01.x + 2], vec4(0.0, 0.0, 0.0, 1.0)) * weights_01.x;
-		m += mat4(bone_transforms.data[bones_01.y], bone_transforms.data[bones_01.y + 1], bone_transforms.data[bones_01.y + 2], vec4(0.0, 0.0, 0.0, 1.0)) * weights_01.y;
-		m += mat4(bone_transforms.data[bones_23.x], bone_transforms.data[bones_23.x + 1], bone_transforms.data[bones_23.x + 2], vec4(0.0, 0.0, 0.0, 1.0)) * weights_23.x;
-		m += mat4(bone_transforms.data[bones_23.y], bone_transforms.data[bones_23.y + 1], bone_transforms.data[bones_23.y + 2], vec4(0.0, 0.0, 0.0, 1.0)) * weights_23.y;
+		// Accumulate the affine rows directly (bone transforms are stored as
+		// three row vec4s) to avoid full 4x4 matrix construction and multiplications.
+		vec4 r0 = bone_transforms.data[bones_01.x] * weights_01.x;
+		vec4 r1 = bone_transforms.data[bones_01.x + 1] * weights_01.x;
+		vec4 r2 = bone_transforms.data[bones_01.x + 2] * weights_01.x;
+		r0 += bone_transforms.data[bones_01.y] * weights_01.y;
+		r1 += bone_transforms.data[bones_01.y + 1] * weights_01.y;
+		r2 += bone_transforms.data[bones_01.y + 2] * weights_01.y;
+		r0 += bone_transforms.data[bones_23.x] * weights_23.x;
+		r1 += bone_transforms.data[bones_23.x + 1] * weights_23.x;
+		r2 += bone_transforms.data[bones_23.x + 2] * weights_23.x;
+		r0 += bone_transforms.data[bones_23.y] * weights_23.y;
+		r1 += bone_transforms.data[bones_23.y + 1] * weights_23.y;
+		r2 += bone_transforms.data[bones_23.y + 2] * weights_23.y;
 
 		if (params.skin_weight_offset == 4) {
 			//using 8 bones/weights
 			skin_offset = params.skin_stride * index + 2;
 
 			bones = uvec2(src_bone_weights.data[skin_offset + 0], src_bone_weights.data[skin_offset + 1]);
-			bones_01 = uvec2(bones.x & 0xFFFF, bones.x >> 16) * 3 + params.bone_offset; //pre-add xform offset + atlas offset
-			bones_23 = uvec2(bones.y & 0xFFFF, bones.y >> 16) * 3 + params.bone_offset;
+			bones_01 = uvec2(bones.x & 0xFFFF, bones.x >> 16) * 3 + bone_offset; //pre-add xform offset + atlas offset
+			bones_23 = uvec2(bones.y & 0xFFFF, bones.y >> 16) * 3 + bone_offset;
 
 			skin_offset += params.skin_weight_offset;
 
@@ -279,33 +332,45 @@ void main() {
 			weights_01 = unpackUnorm2x16(weights.x);
 			weights_23 = unpackUnorm2x16(weights.y);
 
-			m += mat4(bone_transforms.data[bones_01.x], bone_transforms.data[bones_01.x + 1], bone_transforms.data[bones_01.x + 2], vec4(0.0, 0.0, 0.0, 1.0)) * weights_01.x;
-			m += mat4(bone_transforms.data[bones_01.y], bone_transforms.data[bones_01.y + 1], bone_transforms.data[bones_01.y + 2], vec4(0.0, 0.0, 0.0, 1.0)) * weights_01.y;
-			m += mat4(bone_transforms.data[bones_23.x], bone_transforms.data[bones_23.x + 1], bone_transforms.data[bones_23.x + 2], vec4(0.0, 0.0, 0.0, 1.0)) * weights_23.x;
-			m += mat4(bone_transforms.data[bones_23.y], bone_transforms.data[bones_23.y + 1], bone_transforms.data[bones_23.y + 2], vec4(0.0, 0.0, 0.0, 1.0)) * weights_23.y;
+			r0 += bone_transforms.data[bones_01.x] * weights_01.x;
+			r1 += bone_transforms.data[bones_01.x + 1] * weights_01.x;
+			r2 += bone_transforms.data[bones_01.x + 2] * weights_01.x;
+			r0 += bone_transforms.data[bones_01.y] * weights_01.y;
+			r1 += bone_transforms.data[bones_01.y + 1] * weights_01.y;
+			r2 += bone_transforms.data[bones_01.y + 2] * weights_01.y;
+			r0 += bone_transforms.data[bones_23.x] * weights_23.x;
+			r1 += bone_transforms.data[bones_23.x + 1] * weights_23.x;
+			r2 += bone_transforms.data[bones_23.x + 2] * weights_23.x;
+			r0 += bone_transforms.data[bones_23.y] * weights_23.y;
+			r1 += bone_transforms.data[bones_23.y + 1] * weights_23.y;
+			r2 += bone_transforms.data[bones_23.y + 2] * weights_23.y;
 		}
 
-		//reverse order because its transposed
-		vertex = (vec4(vertex, 1.0) * m).xyz;
-		normal = normalize((vec4(normal, 0.0) * m).xyz);
-		tangent.xyz = normalize((vec4(tangent.xyz, 0.0) * m).xyz);
+		vec4 v = vec4(vertex, 1.0);
+		vertex = vec3(dot(r0, v), dot(r1, v), dot(r2, v));
+		if (params.has_normal != 0u) {
+			normal = normalize(vec3(dot(r0.xyz, normal), dot(r1.xyz, normal), dot(r2.xyz, normal)));
+		}
+		if (params.has_tangent != 0u) {
+			tangent.xyz = normalize(vec3(dot(r0.xyz, tangent.xyz), dot(r1.xyz, tangent.xyz), dot(r2.xyz, tangent.xyz)));
+		}
 	}
 
-	uint dst_offset = index * params.vertex_stride;
+	uint dst_offset = dst_base_offset + index * params.vertex_stride;
 
 	uvec3 uvertex = floatBitsToUint(vertex);
 	dst_vertices.data[dst_offset + 0] = uvertex.x;
 	dst_vertices.data[dst_offset + 1] = uvertex.y;
 	dst_vertices.data[dst_offset + 2] = uvertex.z;
 
-	uint dst_normal = params.vertex_count * params.vertex_stride + index * params.normal_tangent_stride;
+	uint dst_normal = dst_base_offset + params.vertex_count * params.vertex_stride + index * params.normal_tangent_stride;
 
-	if (params.has_normal) {
+	if (params.has_normal != 0u) {
 		dst_vertices.data[dst_normal] = encode_norm_to_uint_oct(normal);
 		dst_normal++;
 	}
 
-	if (params.has_tangent) {
+	if (params.has_tangent != 0u) {
 		dst_vertices.data[dst_normal] = encode_tang_to_uint_oct(tangent);
 	}
 

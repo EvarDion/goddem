@@ -1238,6 +1238,12 @@ void AnimationMixer::_blend_process(double p_delta, bool p_update_only) {
 #ifdef TOOLS_ENABLED
 	bool can_call = is_inside_tree() && !Engine::get_singleton()->is_editor_hint();
 #endif // TOOLS_ENABLED
+#ifndef _3D_DISABLED
+	// One-entry skeleton lookup cache for position post-processing (motion scale).
+	ObjectID cached_post_process_skeleton_id;
+	Skeleton3D *cached_post_process_skeleton = nullptr;
+	real_t cached_post_process_motion_scale = 1.0f;
+#endif // _3D_DISABLED
 	for (const AnimationInstance &ai : animation_instances) {
 		const Ref<Animation> &a = ai.animation;
 		double time = ai.playback_info.time;
@@ -1261,6 +1267,8 @@ void AnimationMixer::_blend_process(double p_delta, bool p_update_only) {
 		Animation::Track *const *tracks_ptr = tracks.ptr();
 		double a_length = a->get_length();
 		int count = tracks.size();
+		Span<real_t> track_weights = ai.playback_info.track_weights;
+		const bool has_root_motion_track = !root_motion_track.is_empty();
 		for (int i = 0; i < count; i++) {
 			const Animation::Track *animation_track = tracks_ptr[i];
 			if (!animation_track->enabled) {
@@ -1273,7 +1281,6 @@ void AnimationMixer::_blend_process(double p_delta, bool p_update_only) {
 			int blend_idx = track->blend_idx;
 			ERR_CONTINUE(blend_idx < 0 || blend_idx >= track_count);
 			real_t blend;
-			Span<real_t> track_weights = ai.playback_info.track_weights;
 			if (!track_weights.is_empty() && blend_idx < static_cast<int>(track_weights.size())) {
 				blend = track_weights[blend_idx] * weight;
 			} else {
@@ -1286,10 +1293,12 @@ void AnimationMixer::_blend_process(double p_delta, bool p_update_only) {
 				if (Math::is_zero_approx(track->total_weight)) {
 					continue;
 				}
-				blend = blend / track->total_weight;
+				if (track->total_weight != 1.0) {
+					blend = blend / track->total_weight;
+				}
 			}
 			Animation::TrackType ttype = animation_track->type;
-			track->root_motion = root_motion_track == animation_track->path;
+			track->root_motion = has_root_motion_track && root_motion_track == animation_track->path;
 			switch (ttype) {
 				case Animation::TYPE_POSITION_3D: {
 #ifndef _3D_DISABLED
@@ -1429,7 +1438,20 @@ void AnimationMixer::_blend_process(double p_delta, bool p_update_only) {
 						if (err != OK) {
 							continue;
 						}
-						loc = post_process_key_value(a, i, loc, t->object_id, t->bone_idx);
+						if (is_GDVIRTUAL_CALL_post_process_key_value) {
+							loc = post_process_key_value(a, i, loc, t->object_id, t->bone_idx);
+						} else if (t->bone_idx >= 0) {
+							if (cached_post_process_skeleton_id != t->object_id || cached_post_process_skeleton == nullptr) {
+								cached_post_process_skeleton_id = t->object_id;
+								cached_post_process_skeleton = ObjectDB::get_instance<Skeleton3D>(t->object_id);
+								if (cached_post_process_skeleton) {
+									cached_post_process_motion_scale = cached_post_process_skeleton->get_motion_scale();
+								}
+							}
+							if (cached_post_process_skeleton && cached_post_process_motion_scale != 1.0f) {
+								loc *= cached_post_process_motion_scale;
+							}
+						}
 						t->loc += (loc - t->init_loc) * blend;
 					}
 #endif // _3D_DISABLED
@@ -1517,7 +1539,9 @@ void AnimationMixer::_blend_process(double p_delta, bool p_update_only) {
 						if (err != OK) {
 							continue;
 						}
-						rot = post_process_key_value(a, i, rot, t->object_id, t->bone_idx);
+						if (is_GDVIRTUAL_CALL_post_process_key_value) {
+							rot = post_process_key_value(a, i, rot, t->object_id, t->bone_idx);
+						}
 						t->rot = Animation::interpolate_via_rest(t->rot, rot, blend, t->init_rot);
 					}
 #endif // _3D_DISABLED
@@ -1914,6 +1938,10 @@ void AnimationMixer::_blend_process(double p_delta, bool p_update_only) {
 
 void AnimationMixer::_blend_apply() {
 	// Finally, set the tracks.
+#ifndef _3D_DISABLED
+	ObjectID cached_skeleton_id;
+	Skeleton3D *cached_skeleton = nullptr;
+#endif
 	for (const KeyValue<Animation::TrackCacheID, TrackCache *> &K : track_cache) {
 		TrackCache *track = K.value;
 		bool is_zero_amount = Math::is_zero_approx(track->total_weight);
@@ -1933,23 +1961,14 @@ void AnimationMixer::_blend_apply() {
 					root_motion_rotation_accumulator = t->rot;
 					root_motion_scale_accumulator = t->scale;
 				} else if (t->skeleton_id.is_valid() && t->bone_idx >= 0) {
-					Skeleton3D *t_skeleton = ObjectDB::get_instance<Skeleton3D>(t->skeleton_id);
-					if (!t_skeleton) {
+					if (t->skeleton_id != cached_skeleton_id || cached_skeleton == nullptr) {
+						cached_skeleton_id = t->skeleton_id;
+						cached_skeleton = ObjectDB::get_instance<Skeleton3D>(t->skeleton_id);
+					}
+					if (!cached_skeleton) {
 						return;
 					}
-
-					// TODO: Once https://github.com/godotengine/godot/pull/113441 makes it in
-					// Use set_bone_pose_components when loc_used, rot_used, and scale_used are all true.
-
-					if (t->loc_used) {
-						t_skeleton->set_bone_pose_position(t->bone_idx, t->loc);
-					}
-					if (t->rot_used) {
-						t_skeleton->set_bone_pose_rotation(t->bone_idx, t->rot);
-					}
-					if (t->scale_used) {
-						t_skeleton->set_bone_pose_scale(t->bone_idx, t->scale);
-					}
+					cached_skeleton->set_bone_pose_components(t->bone_idx, t->loc, t->rot, t->scale, t->loc_used, t->rot_used, t->scale_used);
 
 				} else if (!t->skeleton_id.is_valid()) {
 					Node3D *t_node_3d = ObjectDB::get_instance<Node3D>(t->object_id);

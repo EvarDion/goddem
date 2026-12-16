@@ -652,3 +652,488 @@ zone overhead. Disabled zones cost one atomic load (unprofiled FPS unchanged).
    W6 (~114 ms/frame for 100 avatars vs ~3.3 ms on WebGPU) and compare a
    C#/worker-threaded animator on the same 100-avatar scene once the deferred
    2Dogs/.NET integration is available.
+
+## GPU Transaction Profiler — non-C# 1000-avatar GDScript bench (2026-12-16 evening)
+
+Instrumented the vanilla GDScript bench (`W:\Work\Godot\animation-bench-webgpu`) with the
+GPU Transaction Profiler and RuntimeProfiler on the same frame. `main.gd` gained query
+options `gpu_txn=1|0`, `gpu_txn_detail=1|0`, `gpu_txn_events=N`, `gpu_txn_resources=1|0`;
+it emits `ANIM_BENCH_GPU_TXN` / `ANIM_BENCH_GPU_TXN_LINE` alongside the existing
+`ANIM_BENCH_PROFILE`. `gpu_txn=0` explicitly disables the profiler (it defaults enabled
+when compiled in), enabling an in-binary off/on A/B.
+
+Build/run: fresh PCK `.tmp/animb-gpu-txn.pck`, instrumented `template_debug` from HEAD
+`5c9e82f5f3` (`bundle-gpu-txn-debug`), clean reference `bundle-gpu-txn-release-clean`
+(release template, same PCK). Scene: 1000 avatars, Walk, 4 models, shadows off, 1280x720,
+Edge/CDP uncapped (`--disable-gpu-vsync --disable-frame-rate-limit`), one Edge at a time.
+Census: 1,000 skeletons, 8,250 skinned meshes, 10,250 mesh instances, 10,252 RS draws,
+~3.53M primitives. All runs `counter_ok=true`, screenshots correct.
+
+### End-to-end arms (median of 3 where listed)
+
+| Arm | FPS | Frame | Notes |
+|---|---:|---:|---|
+| Clean release animated | **17.58** | **56.88 ms** | 17.67 / 17.58 / 17.58; p95 60.32 ms |
+| Clean release static (`anim=0`) | 46.79 | 21.37 ms | same 8,513 RD draws, 0 dispatches |
+| Debug instrumented, profilers off | 16.25 | 61.55 ms | 16.25 / 16.43 / 15.58 |
+| Debug + GPU txn aggregates only | 15.87 | 63.00 ms | +1.45 ms (~2.3%) overhead |
+| Debug + RuntimeProfiler `profile=1` | 12.02 | 83.17 ms | +21.6 ms web per-instance zone overhead |
+| Debug + both, `gpu_txn_detail=0` | 12.01 | 83.28 ms | attribution-only |
+| Debug + both, `gpu_txn_detail=1` | 12.06 | 82.93 ms | 8,192 recorded + **33,453 dropped** = 41,645 events/frame (80.3% dropped); `complete=false` |
+| Debug 100 avatars, both profilers | 117.1 | 8.54 ms | 115.9 / 118.29; linear scaling |
+
+Clean release animation delta vs static: **~35.5 ms/frame** (62% of frame); static floor
+21.4 ms. Web per-instance profiler zones inflate the 82-84 ms profiled frames by ~21.6 ms;
+profiled FPS is attribution-only. GPU txn aggregates-only overhead is ~1.45 ms/frame.
+
+### GPU transactions (deterministic, 1000 animated vs static)
+
+| Transaction | Animated | Static | Delta |
+|---|---:|---:|---:|
+| draw_indexed / draw | 8,512 / 1 | 8,512 / 1 | 0 |
+| dispatch (workgroups) | 8,250 (237,500) | 0 | +8,250 |
+| bind_uniform_sets | 8,274 | 24 | +8,250 |
+| push_constants | 8,265 (792,400 B) | 15 (400 B) | +8,250 |
+| bind_vertex_buffers / bind_index_buffer | 8,260 / 55 | 8,260 / 55 | 0 |
+| bind_pipeline / state_change | 10 / 8 | 9 / 8 | +1 / 0 |
+| buffer_update | 5 (12,464 B) | 5 (12,464 B) | 0 |
+| buffer_update_direct | 1 (1,056,000 B) | 0 | +1 / +1.056 MB |
+| skeleton_upload_calls / bytes | 1 / 1,056,000 | 0 / 0 | +1 / +1.056 MB |
+| submit / sync_wait / present | 2 / 1 / 1 | 2 / 1 / 1 | 0 |
+| buffer/texture alloc/free | 0 | 0 | 0 steady-state churn |
+| indices / instances | 8,430,213 / 10,476 | 8,430,213 / 10,480 | — |
+
+Per avatar/frame: 8.25 skinning dispatches, 8.512 indexed draws, 8.274 uniform-set binds,
+1,056 B skeleton upload. Top upload: `rid=13` 1,056,000 B × 1 (skeleton atlas); others
+464 B, 5,728 B × 2. 100→1000 scaling: dispatch 825→8,250, draw_indexed 860→8,512,
+uniform sets 849→8,274, skeleton bytes 105,600→1,056,000, workgroups 23,750→237,500,
+profiled frame 8.54→83.28 ms (9.75x for 10x avatars). Pass rollup reported only `unknown`
+in this GDScript run (pass scope did not carry into graph execution); resource-ID lookups
+for top uploads returned `found=false`.
+
+WebGPU driver sampled recording estimates (1-in-64 x64): dispatch 3.2–8.3 ms (median ~4.5),
+draw 2.2–5.4 ms (median ~3.2), submit 5–15 us, graph_execute 35–45 us.
+
+### RuntimeProfiler CPU attribution (profiled 82 ms frame; zone-overhead caveat)
+
+| Scope | Inclusive | Notes |
+|---|---:|---|
+| rendering_scene_update | 32.05 ms | static 0.11 ms |
+| └ rendering_dirty_instances | 32.0 ms | 10,250 calls; static 0; real work ~10–11 ms after zone overhead |
+| &nbsp;&nbsp;├ rendering_update_instance | 18.7 ms (excl 11.7) | BVH 4.6, pair 2.4 |
+| &nbsp;&nbsp;└ rendering_instance_aabb | 6.4 ms | 10,250 calls |
+| └ rendering_skeleton_upload | 2.07 ms | static 0 |
+| rendering_rasterizer_end | 18.0 ms | static 9.19 ms → +8.8 ms animated |
+| rendering_viewport_draw | 14.7 ms | static 10.17 ms; rendering_skinning 5.3 ms |
+| scene_tree_process | 17.25 ms (excl 8.58) | animation_mixer 7.37 ms (1,000 calls) |
+| worker_tasks / present / indexer_optimize | 0.24 / 0.04 / 0.025 ms | negligible |
+
+Findings: dominant costs are per-instance dirty updates (10,250/frame; AABB recompute +
+update_instance + BVH/pair), skeleton compute transaction volume (8,250 dispatches + uniform
+binds + push-constant flushes per frame), and stock AnimationMixer/Skeleton3D processing
+(~7.4 ms + bone writes); static 8,513-draw submission floor is ~21.4 ms. Submission, GPU
+allocations, upload bytes, physics, worker tasks and present are not bottlenecks.
+
+Artifacts: logs `.tmp/gpu-txn-*.log`, `.tmp/clean-release-1000-*.log`, screenshots
+`animation-bench-webgpu/screenshots/gpu-txn-*.png`, clean-release-1000-*.png; bundles
+`bundle-gpu-txn-debug`, `bundle-gpu-txn-release-clean`; summarizer
+`.tmp/summarize-gpu-txn.py`.
+
+## Engine Optimization Results (2026-12-16 evening)
+
+Full phased plan and per-step attribution: `GodotEngineOptimizationPlan.Md` (fork root).
+Benchmark: `animation-bench-webgpu` (non-C# GDScript/Avatar, 1,000 avatars, Walk,
+shadows off, 1280x720, Edge/CDP uncapped, vsync disabled). Each step measured pre/post on
+its own instrumented `template_debug` bundle with profilers off (3-run median) and a
+profiled attribution arm (`profile=1&gpu_txn=1&gpu_txn_detail=0`). Same-config comparisons
+only; final reference is a separate clean-release template + clean PCK.
+
+| Step | Change | Debug off median FPS / frame | Profiled both FPS / frame | Key attribution |
+|---|---|---:|---:|---|
+| Baseline (pre-instrumentation debug) | Original fork | 16.25 / 61.55 ms | 12.01 / 83.28 ms | deterministic census unchanged |
+| Phase 0 | GPU transaction pass attribution + bind/flush driver buckets | 16.14 / 61.95 ms | 12.02 / 83.16 ms | `skinning`: 8,250 dispatches / 16,501 binds; `bind_compute_uniform_sets` 13.12 ms; `flush_push_constants` 3.84 ms |
+| Phase 1.3 | WebGPU `has_live_buffer_shadow` flag + RD same-RID compute bind skip | 16.83 / 59.42 ms | 12.54 / 79.73 ms | `bind_compute_uniform_sets` 13.12 -> 7.04 ms |
+| Phase 1.1 | AABB-only update path + skip unchanged quantized BVH/pair | 16.82 / 59.46 ms | 13.62 / 73.42 ms | BVH/pair calls 10,250 -> 2,354 (77% skipped); raw update_instance 18.7 -> 11.2 ms |
+| Phase 1.2 | Compact active-bone AABB lists + direct-matrix `mesh_get_aabb` | 16.62 / 60.17 ms | 13.38 / 74.72 ms | raw `rendering_instance_aabb` ~6.4-6.7 -> ~5.3-5.8 ms (within wall noise; kept, exact math) |
+| Phase 1.4 | Combined Skeleton3D pose setter, mixer skeleton cache, MeshStorage last-skeleton cache | 17.22 / 58.09 ms | 13.71 / 72.96 ms | +3.6% FPS / -2.08 ms vs p112; `animation_mixer` ~7.37 -> ~7.23 ms |
+| Phase 1.5 | Group skinning dispatches by shared surface uniform set | 17.44 / 57.35 ms | 14.02 / 71.33 ms | surface set bound ~33x/frame vs 8,250x; bind bucket ~7.0 -> ~6.1 ms |
+| Phase 2.1 | Skeleton compute params from per-dispatch push constants to per-surface storage buffer (set0 binding3) | 17.78 / 56.25 ms | 14.05 / 71.16 ms | `push_constants` 8,265 -> 15 (draw path only); `flush_push_constants` 3.84 -> 0 ms; `bind_compute_uniform_sets` ~4.16 ms |
+| Phase 2.1b | Skip rebuilding static skeleton params struct every frame | **18.05 / 55.39 ms** | 14.05 / 71.16 ms | +1.5% FPS / -0.86 ms vs p21; dispatch ~2.88 ms, draw ~2.24 ms |
+
+**Cumulative debug template:** 16.14 / 61.95 ms (Phase 0) -> 18.05 / 55.39 ms
+(+11.8% FPS, -10.6% frame time). Transaction invariants remain exact: `draw_indexed=8,512`,
+`draw=1`, `dispatch=8,250`, `workgroups=237,500`, `skeleton_upload_calls=1`,
+`skeleton_upload_bytes=1,056,000`, `submit=2`, `sync_wait=1`; primitives unchanged within
+run phase noise. Static `anim=0` screenshot scene pixels (rows >= 260, outside HUD)
+identical to pre-change baseline.
+
+### Final clean-release comparison (rebuilt release template + clean PCK)
+
+| Arm | Runs (FPS) | Median FPS | Median frame | Change vs baseline |
+|---|---:|---:|---:|---:|
+| Baseline clean release, animated | 17.67 / 17.58 / 17.58 | 17.58 | 56.88 ms | - |
+| Optimized clean release, animated | 19.10 / 18.97 / 19.15 | **19.10** | **52.36 ms** | +8.6% FPS, -7.9% frame |
+| Baseline clean release, static | - | 46.79 | 21.37 ms | - |
+| Optimized clean release, static | 47.34 / 46.99 | **47.34** | **21.13 ms** | +1.2% FPS, -1.1% frame |
+
+Correctness/validation:
+- Static screenshot pixel diff vs baseline clean release: **0 differing pixels** outside
+  the HUD (`max diff = 0`).
+- 100-avatar animated release: 203.28 FPS / 4.92 ms, draws=1027, counter_ok=true.
+- 100-avatar shadows-on release: 140.12 FPS / 7.14 ms, draws=2053, counter_ok=true.
+- Native `tests=yes` editor build; filtered unit suite (Skeleton3D, AnimationPlayer,
+  AnimationMixer, RuntimeProfiler, ShaderPreprocessor): **18 cases / 92 assertions passed**,
+  including added combined pose-components setter test.
+- Native Vulkan sanity (same source, NVIDIA Vulkan 1.4.351 Forward Mobile, 100 avatars):
+  825 skinning dispatches, 1,028 indexed draws, 100 skeleton uploads / 105,600 B,
+  pass rollup `skinning` 825 dispatches, no errors.
+- Logs/artifacts: `.tmp/p13-*`, `p111-*`, `p112-*`, `p14-*`, `p15-*`, `p21*`, `rel-p21b-*`,
+  `clean-release-*`, `native-vulkan-p21b.log`; bundles `bundle-p*` and
+  `bundle-p21b-release-clean`; screenshots `animation-bench-webgpu/screenshots/`.
+- No commits made; all engine changes remain in the working tree.
+
+
+## Second-pass optimization results (2026-12-17)
+
+Follow-up changes and final clean-release comparison (same clean PCK, interleaved
+runs under the same system conditions):
+
+- Skeleton shader: guarded unused normal/tangent transforms, blend-shape attribute
+  guards, explicit affine 3x4 row accumulation.
+- AnimationMixer `_blend_process`: cached skeleton/motion-scale lookup, skipped
+  rotation post-process when no override, hoisted track_weights/root-motion checks,
+  skipped unit total-weight division.
+- Animation interpolation: exact lower-bound `_find` binary search, last-key length
+  fast path, linear in-range fast path.
+- WebGPU driver/RD: compute bind fast path, compatible bind-group cache, guarded
+  push-constant flush calls, and `API_TRAIT_UNIFORM_SET_PREPARE_IS_NOOP` to skip
+  redundant per-set prepare-for-use graph instructions on WebGPU (~24.7k compute +
+  ~42k draw no-op instructions/frame).
+- MeshStorage: inlined AABB merge in `mesh_get_aabb`, persistent skinning batch
+  buffers with per-surface pass-cached batch slots.
+- Negative result reverted: skeleton uniform sets created with the matching 2D/3D
+  shader variant caused a reproducible clean-release regression (~1.3 ms/frame);
+  reverting that one change recovered and passed p21b performance.
+
+### Final clean release (1,000 avatars, Walk, shadows off, clean PCK)
+
+| Arm | Runs (FPS) | Median FPS | Median frame |
+|---|---:|---:|---:|
+| Original baseline bundle | 17.86 / 17.93 / 17.95 | 17.93 | 55.77 ms |
+| Previous p21b release | 19.22 / 19.07 / 19.04 | 19.07 | 52.43 ms |
+| Final p34 release | 19.29 / 19.16 / 19.17 | **19.17** | **52.16 ms** |
+
+- Final vs original baseline: **+6.9% FPS, -6.5% frame time**.
+- Final static: 49.14 / 48.51 FPS (20.35 / 20.62 ms); baseline 48.65 FPS / 20.56 ms;
+  static pixel diff outside HUD **0**.
+- Final 100-avatar animated: 215.91 FPS / 4.63 ms; shadows-on 153.85 FPS / 6.50 ms.
+- Final debug bundle-p35: off 18.69 / 19.39 / 19.12 FPS (median 19.12 / 52.29 ms);
+  both-profiled 15.46 FPS / 64.68 ms (`animation_mixer` 5.57 ms,
+  `rendering_rasterizer_end` 11.42 ms, `rendering_skinning` 6.11 ms); static diff 0.
+- Unit tests: 29 cases / 271 assertions passed on final source; native Vulkan
+  sanity: 121 frames / 24.02 FPS at 100 avatars, 825 skinning dispatches, 1,028
+  indexed draws, no errors.
+
+## Parallel execution M1 (2026-12-17)
+
+Isolated **M1: parallel dirty-instance AABB batch** (`RendererSceneCull` precompute
+via `RendererMeshStorage::mesh_get_aabb_batch` -> `ParallelMeshAABB` worker batch;
+serial path unchanged when `THREADS_ENABLED` absent or WorkerThreadPool <= 1 worker).
+See `ParallelExecutionOptimizationPlan.MD` for methodology, gate contract, module
+registry and detailed tables.
+
+Validation:
+- Synthetic `test_parallel_mesh_aabb`: 3 cases / 316 assertions passed (exact serial
+  vs parallel AABB equality across 1024-item mixed-mode batch, small/empty batches,
+  repeated determinism).
+- Regression filter: 29 cases / 271 assertions passed.
+- Debug transactions unchanged (`draw_indexed=8512`, `dispatch=8250`,
+  `skeleton_upload_calls=1`, 1,056,000 B); release static pixel diff outside HUD = 0.
+- Debug profiled attribution: `rendering_instance_aabb` 5.65/6.06/5.51 ms (10,250
+  calls) nothreads -> 1.175/1.000/0.870 ms (1 batch) threaded; worker CPU ~2.2-2.8 ms
+  across 4 workers. Main staging/cache overhead rose (`dirty_instances` excl
+  ~4.8-5.2 -> 6.3-7.3 ms; `update_instance` excl ~8.5-8.9 -> 10.3-11.9 ms).
+- Clean release 1000 avatars, same clean PCK hash `1C0D6849...`, 8 interleaved pairs:
+  - nothreads median 18.345 FPS / 54.525 ms (runs 19.23/19.19/17.49/17.46/18.18/18.40/18.29/19.24);
+  - threaded median 18.575 FPS / 53.84 ms (runs 19.29/19.02/18.22/18.36/17.55/18.48/18.67/19.08);
+  - paired median FPS +0.07 (mean +0.149, ~+1.25% on medians), frame median -0.21 ms
+    (mean -0.474 ms) - marginal gain inside large system drift (17.5-19.3 FPS spread).
+- Debug off median: nothreads 18.05 / 55.41 ms -> threaded 18.54 / 53.95 ms.
+- Static release: nothreads 45.58/44.46 FPS vs threaded 43.83/44.55 FPS; 0 pixel diff.
+- 100-avatar release sanity: nothreads 156.9 FPS / 6.37 ms; threaded 183.4 FPS / 5.45 ms
+  (noisy), shadows-on threaded 115.7 FPS / 8.65 ms.
+- Threaded browser runs log one Emscripten `Blocking on the main thread is very
+  dangerous` message at startup (main-thread WorkerThreadPool wait busy-wait); runs
+  complete with `counter_ok=true` and no exceptions.
+
+Artifacts/bundles: `bundle-m1-debug-{nothreads,threaded}`,
+`bundle-m1-release-{nothreads,threaded}`; logs `.tmp/m1-dbg-*.log`, `.tmp/m1-rel-*.log`.
+
+### M1 staging optimization and re-measurement (2026-12-17)
+
+The first M1 measurement above was marginal because main-thread staging consumed
+most of the worker win. Staging was then optimized without touching the serial
+path:
+
+- `ParallelMeshAABB::Batch` is pure input; `compute_batch(const Batch&, AABB*, bool)`
+  writes directly into the caller's result buffer (removed `Batch::results` and the
+  internal result resize/copy).
+- `RendererSceneCull` precompute no longer uses a per-frame `HashMap` (10k+ node
+  alloc/free): persistent scratch vectors + ordered cursor over the snapshot
+  sequence, using `MeshAABBBatchRequest` fields directly for validation; results
+  array gets `extra_margin` in place; validation block compiled only under
+  `THREADS_ENABLED`.
+- RD `MeshStorage::mesh_get_aabb_batch` no longer uses a per-batch surface-view
+  `HashMap`: per-`Mesh` `aabb_batch_stamp`/offset fields with a batch stamp
+  (rebuilt once per unique mesh per batch, no invalidation needed); result copy
+  removed.
+- Chunking unchanged (`workers*2` chunks / `min(chunks, workers)` tasks) so the
+  re-measure isolates staging.
+
+Validation (pre-GPU): native `tests=yes` build PASS; synthetic `*ParallelMeshAABB*`
+3 cases / 311 assertions PASS (tests now own result buffers, hence fewer size-check
+assertions than the original 316); regression filter 29 cases / 271 assertions
+PASS; all four web templates rebuilt; new bundles
+`bundle-m1s-debug-{nothreads,threaded}`, `bundle-m1s-release-{nothreads,threaded}`
+assembled with the same clean release PCK SHA256 (`1C0D6849...`) and debug PCK
+(`17778466...`). Logs: build `.tmp/wasm-m1-staging-*.log`, native
+`.tmp/parallel-m1-staging-native-build2.log`, tests
+`.tmp/parallel-m1-staging-{synth,regression}.log`.
+
+GPU re-measurement (2026-12-17, GPU confirmed free, one Edge/CDP capture at a time):
+- Clean release 1000 avatars, same clean PCK, 8 interleaved pairs with alternating
+  arm order (all `counter_ok=true`, threads flags verified, exit 0, no exceptions):
+
+| Pair (order) | Nothreads FPS / ms | Threaded FPS / ms | ΔFPS | Δms |
+|---|---:|---:|---:|---:|
+| 1 (not->thr) | 18.57 / 53.85 | 19.12 / 52.31 | +0.55 | -1.54 |
+| 2 (thr->not) | 16.57 / 60.34 | 17.07 / 58.57 | +0.50 | -1.77 |
+| 3 (not->thr) | 17.68 / 56.58 | 19.25 / 51.94 | +1.57 | -4.64 |
+| 4 (thr->not) | 19.18 / 52.13 | 18.67 / 53.56 | -0.51 | +1.43 |
+| 5 (not->thr) | 17.50 / 57.13 | 19.08 / 52.42 | +1.58 | -4.71 |
+| 6 (thr->not) | 19.16 / 52.20 | 18.90 / 52.91 | -0.26 | +0.71 |
+| 7 (not->thr) | 18.77 / 53.28 | 18.86 / 53.03 | +0.09 | -0.25 |
+| 8 (thr->not) | 18.40 / 54.35 | 18.70 / 53.47 | +0.30 | -0.88 |
+
+- Nothreads median **18.485 FPS / 54.10 ms** (mean 18.229 FPS); threaded median
+  **18.88 FPS / 52.97 ms** (mean 18.706 FPS). Paired median **+0.40 FPS / -1.21 ms**
+  (mean +0.478 FPS / -1.456 ms), 6/8 pairs positive; median FPS **+2.14%**, frame
+  **-2.09%**. Old pre-staging M1 paired median was +0.07 FPS / -0.21 ms.
+- Debug off (3 runs each, `profile=0&gpu_txn=0`): nothreads 18.76/18.77/17.50 FPS
+  (median 18.76 / 53.31 ms); threaded 18.96/18.29/18.67 FPS (median 18.67 / 53.55 ms).
+- Static release (`anim=0`, one run each): nothreads 44.45 FPS / 22.50 ms; threaded
+  48.09 FPS / 20.79 ms; outside-HUD pixel diff **0** (max 0) vs nothreads, vs p34
+  (`final34-static-r1.png`) and nothreads vs p34.
+- 100-avatar release sanity: nothreads 209.66 FPS / 4.77 ms; threaded 212.41 FPS /
+  4.71 ms; threaded shadows-on 151.64 FPS / 6.59 ms (`counter_ok=true`).
+- Debug profiled attribution (3 runs each, `profile=1&profile_nodes=20&gpu_txn=1&gpu_txn_detail=0&gpu_txn_resources=1`):
+  - nothreads frames 64.50/70.11/74.25 ms; `instance_aabb` 5.280/5.130/5.950 ms
+    (10,250 calls); `dirty_instances` excl 5.045/5.240/5.295 ms; `update_instance`
+    excl 8.595/8.935/9.545 ms; worker_tasks 0.235/0.315/0.260 ms.
+  - threaded frames 67.52/63.47/66.12 ms; `instance_aabb` 0.930/0.790/0.849 ms
+    (1 batch, excl 0.176/0.176/0.178); `dirty_instances` incl/excl
+    21.491/4.868, 20.370/4.874, 21.566/4.917 ms (old M1 excl 6.3-7.3 ms);
+    `update_instance` excl 10.303/9.796/10.579 ms (still ~1.2 ms higher threaded);
+    worker_tasks total 2.612/2.257/2.487 ms across 4 slots; worker_wait
+    0.894/0.740/0.801 ms.
+  - `rendering_skinning` 5.345-6.525 ms; `animation_mixer` 5.665-7.040 ms;
+    `scene_tree_process` incl 15.500-18.625 ms.
+- Debug transactions unchanged in all runs: `draw_indexed=8512`, `dispatch=8250`,
+  `workgroups=237500`, `skeleton_upload_calls=1`, `skeleton_upload_bytes=1,056,000`,
+  `complete=true`, `overflow_total=0`.
+- Native Vulkan sanity (same source, editor exe, 100 avatars, 1280x720):
+  Vulkan 1.4.351 Forward Mobile / NVIDIA RTX 3060; 120 frames, 24.00 FPS
+  (24 Hz VSync), `counter_ok=true`; `draw_indexed=1028`, `dispatch=825`,
+  `skeleton_upload_calls=100` / `105,600 B`, `complete=true`; stderr empty, exit 0.
+- Logs: `.tmp/m1s-rel-{not,thr}-{1..8}.log`, `.tmp/m1s-static-{not,thr}.log`,
+  `.tmp/m1s-dbg-{not,thr}-prof{1..3}.log` (+ `.u8.log`), `.tmp/m1s-dbg-off-*`,
+  `.tmp/m1s-rel-100-*.log`, `.tmp/native-m1s-vulkan.log/.err`; screenshots
+  `screenshots/m1s-*.png`.
+
+Evaluation: staging optimization worked; paired median frame saving went from
+-0.21 ms to -1.21 ms (median FPS +1.25% -> +2.14%), profiled staging overhead is
+gone (`dirty_instances` excl at serial level). M1 is a small but repeatable release
+win; remaining M1 upside is limited, so next is M2 (skinning dispatch preparation)
+then M3 (animation/skeleton).
+
+## M2/M3 evaluation experiments (2026-12-17, after M1 staging)
+
+### M2 diagnostic: skinning prep vs RD compute-list recording
+Temporary RuntimeProfiler subzones added around the descriptor prep loop and
+compute-list recording in `MeshStorage::update_mesh_instances()` (reverted after
+measurement), debug threaded template, 1000 avatars, `clip=Walk&anim=1&shadows=0&count=1000&models=4&profile=1&profile_nodes=20&gpu_txn=1&gpu_txn_detail=0&gpu_txn_resources=1`:
+- `rendering_skinning` incl **5.340 ms** = `rendering_skinning_prep` **0.719 ms**
+  (excl 0.719) + `rendering_skinning_record` **4.615 ms** (excl 4.615).
+- Prep is only 13.5% of skinning; parallel descriptor prep can save <0.72 ms debug
+  before worker wakeup/staging, while RD compute-list recording (4.62 ms) must
+  stay main-thread on web WebGPU (no secondary command buffers). Standalone M2 is
+  deferred and folded into M4 batched skinning.
+- Diagnostic zones were reverted; native build + tests rerun PASS (synthetic
+  3/311, regression 29/271); debug threaded template rebuilt from reverted source.
+- Log `.tmp/m2-diag-prof1.log`, screenshot `screenshots/m2-diag-prof1.png`.
+
+### M3 step 1: benchmark-only `process_thread_group = SUB_THREAD` experiment
+Temporary benchmark PCK exported from `main.gd` with query param `thread_group=1`
+setting `avatar.process_thread_group = Node.PROCESS_THREAD_GROUP_SUB_THREAD` after
+`add_child()` when `OS.has_feature("threads")`; original `main.gd` and clean PCK
+restored (`1C0D6849...` unchanged); experimental bundles removed after testing.
+Same experimental PCK/template, clean release, 8 interleaved pairs alternating arm
+order, all `counter_ok=true`, `threads=true`:
+
+| Pair | tg0 (baseline) FPS / ms | tg1 (process group) FPS / ms | ?FPS | ?ms |
+|---|---:|---:|---:|---:|
+| 1 | 19.31 / 51.78 | 19.13 / 52.27 | -0.18 | +0.49 |
+| 2 | 19.16 / 52.18 | 19.20 / 52.09 | +0.04 | -0.09 |
+| 3 | 19.05 / 52.51 | 18.98 / 52.68 | -0.07 | +0.17 |
+| 4 | 19.15 / 52.22 | 18.72 / 53.41 | -0.43 | +1.19 |
+| 5 | 19.27 / 51.89 | 19.19 / 52.11 | -0.08 | +0.22 |
+| 6 | 18.77 / 53.28 | 19.18 / 52.13 | +0.41 | -1.15 |
+| 7 | 19.17 / 52.17 | 19.13 / 52.26 | -0.04 | +0.09 |
+| 8 | 19.32 / 51.77 | 19.13 / 52.26 | -0.19 | +0.49 |
+- tg0 median **19.165 FPS / 52.175 ms** (mean 19.15); tg1 median **19.13 FPS /
+  52.26 ms** (mean 19.082); paired median **-0.075 FPS / +0.195 ms** (mean -0.068
+  / +0.176), 2/8 positive. **No release gain (neutral/slightly negative).**
+- Profiled runs were misleading: debug profiled tg0 vs tg1 frame 62.85 -> 54.72 ms,
+  `scene_tree_process` incl 16.405 -> 7.954 ms, fps 15.51 -> 17.55; release
+  profiled frame 68.25 -> 56.59 ms, fps 16.34 -> 18.45. The apparent gain is mostly
+  profiler node-zone overhead (`AnimationPlayer`/`Skeleton3D` by_class zones) being
+  skipped when nodes run on worker threads. In unprofiled release, worker-side
+  Skeleton3D RenderingServer calls (`skeleton_bone_set_transform`, etc.) are pushed
+  to `CommandQueueMT` from worker threads and offset the parallelized animation CPU.
+- Conclusion: existing `process_thread_group` on avatar roots is insufficient;
+  next options are M4 batched compute skinning / command reduction (primary) or
+  M3b pure pose/FK worker batch with ordered main-thread side effects.
+- Logs: `.tmp/m3exp-rel-tg{0,1}-{1..8}.log`, `.tmp/m3exp-dbg-prof-tg{0,1}.log`,
+  `.tmp/m3exp-rel-prof-tg{0,1}.log`, `.tmp/m3exp-thr-tg1-test.log`; screenshots
+  `screenshots/m3exp-*.png`.
+
+## M4 batched compute skinning (2026-12-17, major render-side win)
+
+WebGPU skeleton-atlas fast path: one compute dispatch per mesh surface batch
+(per-task `{dst_offset, bone_offset}` table, pooled output vertex slices) instead
+of one dispatch + one instance-uniform-set bind per skinned mesh instance.
+Non-atlas drivers (native Vulkan), motion-vector viewports, blend-shape surfaces,
+2D skeletons and not-yet-allocated slots use the legacy per-instance path.
+
+Debug profiled 1,000 avatars (`clip=Walk&anim=1&shadows=0&count=1000&models=4&profile=1&profile_nodes=20&gpu_txn=1&gpu_txn_detail=0&gpu_txn_resources=1`, 3 threaded + 3 nothreads runs):
+- Dispatches **8,250 -> 33**; `rendering_skinning` **5.34 -> 0.51-0.73 ms**;
+  first-frame frame ~63-66 ms -> **~47-53 ms**.
+- Unchanged/expected: `draw_indexed=8,512` (draws unchanged), `skeleton_upload_calls=1`
+  (1,056,000 B), `complete=true`, `overflow_total=0`, `counter_ok=true`, **0 errors**.
+- Changed by design: `dispatch=33`, `workgroups=233,711` (was 237,500),
+  `buffer_update=38` (was 5), `buffer_update_direct=1` (1,056,000 B),
+  `bind_uniform_sets=57`.
+- `rendering_rasterizer_end` 11.4 -> ~4.3-5.0 ms; `rendering_viewport_draw` ~8.4 -> ~6.7-8.5 ms.
+
+Clean release 1,000 avatars, 8 interleaved pairs alternating arm order
+(`bundle-m1s-release-threaded` vs `bundle-m4-release-threaded`, same clean PCK,
+all `counter_ok=true`):
+
+| Pair | old (M1) FPS / ms | M4 FPS / ms | ?FPS | ?ms |
+|---|---:|---:|---:|---:|
+| 1 | 19.12 / 52.30 | 31.07 / 32.19 | +11.95 | -20.11 |
+| 2 | 19.22 / 52.03 | 31.05 / 32.20 | +11.83 | -19.83 |
+| 3 | 19.09 / 52.39 | 31.22 / 32.03 | +12.13 | -20.36 |
+| 4 | 18.96 / 52.76 | 31.53 / 31.72 | +12.57 | -21.04 |
+| 5 | 19.29 / 51.85 | 31.36 / 31.89 | +12.07 | -19.96 |
+| 6 | 18.65 / 53.62 | 30.84 / 32.43 | +12.19 | -21.19 |
+| 7 | 19.15 / 52.21 | 30.49 / 32.79 | +11.34 | -19.42 |
+| 8 | 18.96 / 52.75 | 31.14 / 32.12 | +12.18 | -20.63 |
+- old median **19.105 FPS / 52.345 ms**; M4 median **31.105 FPS / 32.155 ms**;
+  paired median **+12.10 FPS / -20.235 ms** (mean +12.03 / -20.32); median FPS
+  **+62.81%**, frame **-38.57%**.
+- Nothreads 4 interleaved pairs: old ~19.1 / 52.7 -> new ~29.7 / 33.9 FPS (one
+  old outlier 16.84). M4 applies to both threaded and nothreads templates.
+- Static release (`anim=0`): outside-HUD pixel diff **0** vs both M1 bundles and
+  p34; static FPS ~44-48 -> **~74 FPS / 13.5 ms**.
+- 100-avatar release: 209.7/212.4 -> **265.9 (not) / 265.8 (thr) FPS**; shadows-on
+  threaded 151.6 -> **178.2 FPS**; all `counter_ok=true`.
+- Animated release screenshots visually indistinguishable (mean/fg-fraction match
+  old vs new); static diff 0 confirms pixel-exact skinned output.
+- Native Vulkan (100 avatars, legacy path): 1,028 draws, 825 dispatches, 24.00 FPS
+  (24 Hz VSync), `complete=true`, stderr empty, exit 0.
+- Fix note: an initial implementation double-freed the batch set-0 uniform set on
+  pool/task-buffer growth (RD frees dependent uniform sets when the buffer is
+  freed); freeing the uniform set before its buffers removed ~298
+  `Attempted to free invalid ID` errors.
+- Files: `servers/rendering/renderer_rd/shaders/skeleton.glsl`,
+  `servers/rendering/renderer_rd/storage_rd/mesh_storage.{h,cpp}` (+ regenerated
+  `skeleton.glsl.gen.h`). Bundles `bundle-m4-{debug,release}-{nothreads,threaded}`;
+  logs `.tmp/m4-*.log`; screenshots `screenshots/m4-*.png`.
+
+### Post-M4 attribution (2026-12-17)
+
+After M4 the frame cost is almost entirely CPU on the browser main thread (the
+render thread is clamped to it). Debug-profiled 1,000 avatars, one run each:
+
+| Phase (debug profiled) | Static (anim=0) | Animated | Animated delta |
+|---|---:|---:|---:|
+| frame | 14.20 ms | 49.42 ms | +35.2 ms |
+| rendering_viewport_draw (draw recording) | 7.10 ms | 7.42 ms | ~0 |
+| rendering_rasterizer_end (driver/graph) | 4.06 ms | 4.63 ms | ~0 |
+| scene_tree_process (excl) | 2.15 ms | 8.35 ms | +6.2 |
+| animation_mixer | 0 | 5.84 ms | +5.8 |
+| rendering_dirty_instances (excl) | 0 | 4.86 ms | +4.9 |
+| rendering_update_instance (excl) | 0 | 9.95 ms | +10.0 |
+| rendering_update_instance_bvh | 0 | 1.81 ms (1,772) | +1.8 |
+| rendering_update_instance_pair | 0 | 0.66 ms | +0.7 |
+| rendering_skeleton_upload | 0 | 2.24 ms | +2.2 |
+| rendering_skinning | 0 | 0.73 ms | +0.7 |
+| worker_tasks (all slots) | - | ~2.35 ms | +2.4 |
+- Static scene: **0 dirty instances, dispatch=0** (skinning happens once at load;
+  the static pose is reused) - the 14.2 ms is pure draw + minimal scene tree.
+- Animated: dirty-instance composition at steady state (temporary diagnostic,
+  reverted) = **8,250 skinned meshes (`update_transform=0`, AABB-only)** +
+  **2,000 non-skinned bone-attached meshes (`update_transform=1`)** + 0 other;
+  `update_dependencies=0`. All legitimate: the skinned meshes' AABBs change with
+  the skeletons, and the 2,000 non-skinned meshes follow animated bones. No
+  redundant re-dirtying to reclaim.
+- So the remaining animated CPU splits roughly: instance-update commit ~11 ms
+  (debug profiled; ~7 ms real), animation/skeleton ~9 ms, draw recording ~7 ms
+  (same as static), skeleton upload ~2 ms, workers ~2 ms.
+- Next levers (both large): (a) collapse the 8,512 draws via instanced/GPU-driven
+  draw (draw recording + driver draw ~7 ms, same in static and animated); (b)
+  parallelize the animation/skeleton CPU (M3b pure pose/FK worker batch with
+  ordered main-thread side effects) - `process_thread_group` alone is neutral.
+
+### M3b animation/skeleton parallelization via SUB_THREAD process groups (2026-12-17, post-M4)
+
+Pre-M4 this was neutral because the frame was dispatch-bound; after M4 the frame is
+animation-bound and the engine's existing `Node.process_thread_group` feature wins
+clearly. Benchmark-only experiment: a temporary PCK derived from `main.gd` with
+`thread_group=1` setting `avatar.process_thread_group = Node.PROCESS_THREAD_GROUP_SUB_THREAD`
+after `add_child()` when `OS.has_feature("threads")`; original `main.gd` restored
+(clean PCK `1C0D6849...` unchanged). Same M4 release template for both arms;
+`bundle-m3b-release-threaded` (+ debug) built from the experimental PCK.
+
+Clean release 1,000 avatars, 8 interleaved pairs (alternating arm order):
+
+| Pair | tg0 (off) FPS / ms | tg1 (SUB_THREAD) FPS / ms | ?FPS | ?ms |
+|---|---:|---:|---:|---:|
+| 1 | 31.34 / 31.91 | 36.14 / 27.67 | +4.80 | -4.24 |
+| 2 | 31.34 / 31.91 | 36.98 / 27.04 | +5.64 | -4.87 |
+| 3 | 31.55 / 31.70 | 36.13 / 27.68 | +4.58 | -4.02 |
+| 4 | 31.24 / 32.01 | 37.28 / 26.83 | +6.04 | -5.18 |
+| 5 | 31.43 / 31.81 | 36.60 / 27.32 | +5.17 | -4.49 |
+| 6 | 30.92 / 32.34 | 36.87 / 27.12 | +5.95 | -5.22 |
+| 7 | 30.70 / 32.57 | 36.80 / 27.18 | +6.10 | -5.39 |
+| 8 | 31.41 / 31.83 | 36.45 / 27.43 | +5.04 | -4.40 |
+- tg0 median **31.34 FPS / 31.91 ms**; tg1 median **36.70 FPS / 27.25 ms**; paired
+  median **+5.405 FPS / -4.68 ms** (mean +5.415 / -4.726), **8/8 positive**;
+  median FPS **+17.1%**, frame **-14.7%**. All `counter_ok=true`, 0 errors.
+- Static (`anim=0`) 3 interleaved pairs: tg0 ~72-76 FPS, tg1 ~78-80 FPS (one early
+  static tg0 sample of 56.9 FPS was a drift outlier). Static tg1 vs tg0 outside-HUD
+  pixel diff **0**; animated screenshots visually indistinguishable; no errors.
+- Debug profiled tg1: `scene_tree_process` incl 15.86 -> 8.76 ms, excl 8.35 ->
+  3.08 ms (animation+FK to workers), main-thread frame 49.42 -> 39.73 ms profiled.
+  Remaining main-thread cost is dominated by the instance-update path
+  (`rendering_update_instance` 9.06 + `rendering_dirty_instances` excl 5.01) and
+  draw recording (`rendering_viewport_draw` 6.40) + `rendering_rasterizer_end` 4.71
+  + `rendering_skeleton_upload` 1.85.
+- Caveat: this uses the engine's existing `Node.process_thread_group` (must be
+  opted in per subtree by the app; the engine does not auto-enable it). Worker-side
+  Skeleton3D `skeleton_bone_set_transform` calls go through `CommandQueueMT` and are
+  flushed on the main thread, so only the pure animation-eval + FK CPU is
+  parallelized. No engine source change kept; a usage/measurement finding.
+- Logs `.tmp/m3b-*.log`; screenshots `screenshots/m3b-*.png`; bundles
+  `bundle-m3b-{debug,release}-threaded`; experimental PCK `.tmp/animb-m3b.pck`.

@@ -54,6 +54,9 @@ static const char *gpu_txn_bucket_names[(uint32_t)GpuTxnDriverBucket::COUNT] = {
 	"buffer_write",
 	"submit",
 	"graph_execute",
+	"bind_compute_uniform_sets",
+	"bind_render_uniform_sets",
+	"flush_push_constants",
 };
 
 static thread_local uint8_t _gpu_txn_pass_stack[16] = { 0 };

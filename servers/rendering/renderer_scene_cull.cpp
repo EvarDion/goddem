@@ -37,6 +37,7 @@
 #include "core/object/worker_thread_pool.h"
 #include "main/runtime_profiler.h"
 #include "servers/rendering/rendering_light_culler.h"
+#include "servers/rendering/parallel_execution.h"
 #include "servers/rendering/rendering_server.h"
 #include "servers/rendering/rendering_server_default.h"
 
@@ -559,12 +560,15 @@ void RendererSceneCull::scenario_add_viewport_visibility_mask(RID p_scenario, RI
 
 /* INSTANCING API */
 
-void RendererSceneCull::_instance_queue_update(Instance *p_instance, bool p_update_aabb, bool p_update_dependencies) const {
+void RendererSceneCull::_instance_queue_update(Instance *p_instance, bool p_update_aabb, bool p_update_dependencies, bool p_update_transform) const {
 	if (p_update_aabb) {
 		p_instance->update_aabb = true;
 	}
 	if (p_update_dependencies) {
 		p_instance->update_dependencies = true;
+	}
+	if (p_update_transform) {
+		p_instance->update_transform = true;
 	}
 
 	if (p_instance->update_item.in_list()) {
@@ -1762,9 +1766,15 @@ void RendererSceneCull::_update_instance(Instance *p_instance) const {
 
 		ERR_FAIL_NULL(geom->geometry_instance);
 
-		geom->geometry_instance->set_transform(*instance_xform, p_instance->aabb, p_instance->transformed_aabb);
-		if (p_instance->teleported) {
-			geom->geometry_instance->reset_motion_vectors();
+		if (p_instance->update_transform) {
+			geom->geometry_instance->set_transform(*instance_xform, p_instance->aabb, p_instance->transformed_aabb);
+			if (p_instance->teleported) {
+				geom->geometry_instance->reset_motion_vectors();
+			}
+		} else {
+			// Skinning/skeleton-driven bounds change only: the instance transform is unchanged,
+			// so avoid re-deriving mirror/scale/lod data and previous-transform motion state.
+			geom->geometry_instance->set_aabb(p_instance->aabb, p_instance->transformed_aabb);
 		}
 	}
 
@@ -1797,12 +1807,15 @@ void RendererSceneCull::_update_instance(Instance *p_instance) const {
 		}
 	}
 
+	bool bvh_changed = true;
 	if (!p_instance->indexer_id.is_valid()) {
 		if ((1 << p_instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) {
 			p_instance->indexer_id = p_instance->scenario->indexers[Scenario::INDEXER_GEOMETRY].insert(bvh_aabb, p_instance);
 		} else {
 			p_instance->indexer_id = p_instance->scenario->indexers[Scenario::INDEXER_VOLUMES].insert(bvh_aabb, p_instance);
 		}
+		p_instance->prev_bvh_aabb = bvh_aabb;
+		p_instance->has_prev_bvh_aabb = true;
 
 		p_instance->array_index = p_instance->scenario->instance_data.size();
 		InstanceData idata;
@@ -1887,11 +1900,18 @@ void RendererSceneCull::_update_instance(Instance *p_instance) const {
 		p_instance->scenario->instance_aabbs.push_back(InstanceBounds(p_instance->transformed_aabb));
 		_update_instance_visibility_dependencies(p_instance);
 	} else {
-		RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_UPDATE_INSTANCE_BVH);
-		if ((1 << p_instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) {
-			p_instance->scenario->indexers[Scenario::INDEXER_GEOMETRY].update(p_instance->indexer_id, bvh_aabb);
+		if (p_instance->has_prev_bvh_aabb && p_instance->prev_bvh_aabb == bvh_aabb && !p_instance->update_dependencies && !p_instance->teleported) {
+			// Quantized bounds unchanged: the DynamicBVH entry and light/probe pairs are still valid.
+			bvh_changed = false;
 		} else {
-			p_instance->scenario->indexers[Scenario::INDEXER_VOLUMES].update(p_instance->indexer_id, bvh_aabb);
+			RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_UPDATE_INSTANCE_BVH);
+			if ((1 << p_instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) {
+				p_instance->scenario->indexers[Scenario::INDEXER_GEOMETRY].update(p_instance->indexer_id, bvh_aabb);
+			} else {
+				p_instance->scenario->indexers[Scenario::INDEXER_VOLUMES].update(p_instance->indexer_id, bvh_aabb);
+			}
+			p_instance->prev_bvh_aabb = bvh_aabb;
+			p_instance->has_prev_bvh_aabb = true;
 		}
 		p_instance->scenario->instance_aabbs[p_instance->array_index] = InstanceBounds(p_instance->transformed_aabb);
 	}
@@ -1901,56 +1921,58 @@ void RendererSceneCull::_update_instance(Instance *p_instance) const {
 	}
 
 	//move instance and repair
-	RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_UPDATE_INSTANCE_PAIR);
-	pair_pass++;
+	if (bvh_changed) {
+		RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_UPDATE_INSTANCE_PAIR);
+		pair_pass++;
 
-	PairInstances pair;
+		PairInstances pair;
 
-	pair.instance = p_instance;
-	pair.pair_allocator = &pair_allocator;
-	pair.pair_pass = pair_pass;
-	pair.pair_mask = 0;
+		pair.instance = p_instance;
+		pair.pair_allocator = &pair_allocator;
+		pair.pair_pass = pair_pass;
+		pair.pair_mask = 0;
 
-	if ((1 << p_instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) {
-		pair.pair_mask |= 1 << RSE::INSTANCE_LIGHT;
-		pair.pair_mask |= 1 << RSE::INSTANCE_VOXEL_GI;
-		pair.pair_mask |= 1 << RSE::INSTANCE_LIGHTMAP;
-		if (p_instance->base_type == RSE::INSTANCE_PARTICLES) {
-			pair.pair_mask |= 1 << RSE::INSTANCE_PARTICLES_COLLISION;
-		}
+		if ((1 << p_instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) {
+			pair.pair_mask |= 1 << RSE::INSTANCE_LIGHT;
+			pair.pair_mask |= 1 << RSE::INSTANCE_VOXEL_GI;
+			pair.pair_mask |= 1 << RSE::INSTANCE_LIGHTMAP;
+			if (p_instance->base_type == RSE::INSTANCE_PARTICLES) {
+				pair.pair_mask |= 1 << RSE::INSTANCE_PARTICLES_COLLISION;
+			}
 
-		pair.pair_mask |= geometry_instance_pair_mask;
+			pair.pair_mask |= geometry_instance_pair_mask;
 
-		pair.bvh2 = &p_instance->scenario->indexers[Scenario::INDEXER_VOLUMES];
-	} else if (p_instance->base_type == RSE::INSTANCE_LIGHT) {
-		pair.pair_mask |= RSE::INSTANCE_GEOMETRY_MASK;
-		pair.bvh = &p_instance->scenario->indexers[Scenario::INDEXER_GEOMETRY];
+			pair.bvh2 = &p_instance->scenario->indexers[Scenario::INDEXER_VOLUMES];
+		} else if (p_instance->base_type == RSE::INSTANCE_LIGHT) {
+			pair.pair_mask |= RSE::INSTANCE_GEOMETRY_MASK;
+			pair.bvh = &p_instance->scenario->indexers[Scenario::INDEXER_GEOMETRY];
 
-		RSE::LightBakeMode bake_mode = RSG::light_storage->light_get_bake_mode(p_instance->base);
-		if (bake_mode == RSE::LIGHT_BAKE_STATIC || bake_mode == RSE::LIGHT_BAKE_DYNAMIC) {
-			pair.pair_mask |= (1 << RSE::INSTANCE_VOXEL_GI);
+			RSE::LightBakeMode bake_mode = RSG::light_storage->light_get_bake_mode(p_instance->base);
+			if (bake_mode == RSE::LIGHT_BAKE_STATIC || bake_mode == RSE::LIGHT_BAKE_DYNAMIC) {
+				pair.pair_mask |= (1 << RSE::INSTANCE_VOXEL_GI);
+				pair.bvh2 = &p_instance->scenario->indexers[Scenario::INDEXER_VOLUMES];
+			}
+		} else if (p_instance->base_type == RSE::INSTANCE_LIGHTMAP) {
+			pair.pair_mask = RSE::INSTANCE_GEOMETRY_MASK;
+			pair.bvh = &p_instance->scenario->indexers[Scenario::INDEXER_GEOMETRY];
+		} else if (geometry_instance_pair_mask & (1 << RSE::INSTANCE_REFLECTION_PROBE) && (p_instance->base_type == RSE::INSTANCE_REFLECTION_PROBE)) {
+			pair.pair_mask = RSE::INSTANCE_GEOMETRY_MASK;
+			pair.bvh = &p_instance->scenario->indexers[Scenario::INDEXER_GEOMETRY];
+		} else if (geometry_instance_pair_mask & (1 << RSE::INSTANCE_DECAL) && (p_instance->base_type == RSE::INSTANCE_DECAL)) {
+			pair.pair_mask = RSE::INSTANCE_GEOMETRY_MASK;
+			pair.bvh = &p_instance->scenario->indexers[Scenario::INDEXER_GEOMETRY];
+		} else if (p_instance->base_type == RSE::INSTANCE_PARTICLES_COLLISION) {
+			pair.pair_mask = (1 << RSE::INSTANCE_PARTICLES);
+			pair.bvh = &p_instance->scenario->indexers[Scenario::INDEXER_GEOMETRY];
+		} else if (p_instance->base_type == RSE::INSTANCE_VOXEL_GI) {
+			//lights and geometries
+			pair.pair_mask = RSE::INSTANCE_GEOMETRY_MASK | (1 << RSE::INSTANCE_LIGHT);
+			pair.bvh = &p_instance->scenario->indexers[Scenario::INDEXER_GEOMETRY];
 			pair.bvh2 = &p_instance->scenario->indexers[Scenario::INDEXER_VOLUMES];
 		}
-	} else if (p_instance->base_type == RSE::INSTANCE_LIGHTMAP) {
-		pair.pair_mask = RSE::INSTANCE_GEOMETRY_MASK;
-		pair.bvh = &p_instance->scenario->indexers[Scenario::INDEXER_GEOMETRY];
-	} else if (geometry_instance_pair_mask & (1 << RSE::INSTANCE_REFLECTION_PROBE) && (p_instance->base_type == RSE::INSTANCE_REFLECTION_PROBE)) {
-		pair.pair_mask = RSE::INSTANCE_GEOMETRY_MASK;
-		pair.bvh = &p_instance->scenario->indexers[Scenario::INDEXER_GEOMETRY];
-	} else if (geometry_instance_pair_mask & (1 << RSE::INSTANCE_DECAL) && (p_instance->base_type == RSE::INSTANCE_DECAL)) {
-		pair.pair_mask = RSE::INSTANCE_GEOMETRY_MASK;
-		pair.bvh = &p_instance->scenario->indexers[Scenario::INDEXER_GEOMETRY];
-	} else if (p_instance->base_type == RSE::INSTANCE_PARTICLES_COLLISION) {
-		pair.pair_mask = (1 << RSE::INSTANCE_PARTICLES);
-		pair.bvh = &p_instance->scenario->indexers[Scenario::INDEXER_GEOMETRY];
-	} else if (p_instance->base_type == RSE::INSTANCE_VOXEL_GI) {
-		//lights and geometries
-		pair.pair_mask = RSE::INSTANCE_GEOMETRY_MASK | (1 << RSE::INSTANCE_LIGHT);
-		pair.bvh = &p_instance->scenario->indexers[Scenario::INDEXER_GEOMETRY];
-		pair.bvh2 = &p_instance->scenario->indexers[Scenario::INDEXER_VOLUMES];
-	}
 
-	pair.pair();
+		pair.pair();
+	}
 
 	p_instance->prev_transformed_aabb = p_instance->transformed_aabb;
 }
@@ -4188,10 +4210,82 @@ void RendererSceneCull::render_particle_colliders() {
 	}
 }
 
-void RendererSceneCull::_update_dirty_instance(Instance *p_instance) const {
-	if (p_instance->update_aabb) {
+void RendererSceneCull::_prepare_parallel_dirty_aabbs() const {
+	parallel_aabb_precompute.clear();
+	parallel_aabb_requests.clear();
+	parallel_aabb_results.clear();
+	if (!ParallelExecution::is_enabled() || !RSG::mesh_storage->mesh_get_aabb_batch_parallel_supported()) {
+		return;
+	}
+
+	for (const Instance &instance : _instance_update_list) {
+		if (!instance.update_aabb || instance.update_dependencies || instance.base_type != RSE::INSTANCE_MESH) {
+			continue;
+		}
+		if (instance.custom_aabb == nullptr && !instance.base.is_valid()) {
+			// Leave invalid-mesh error handling to the serial path.
+			continue;
+		}
+
+		RendererMeshStorage::MeshAABBBatchRequest request;
+		request.mesh = instance.base;
+		request.skeleton = instance.skeleton;
+		if (instance.custom_aabb != nullptr) {
+			request.has_custom_aabb = true;
+			request.custom_aabb = *instance.custom_aabb;
+		}
+
+		ParallelAABBPrecompute precomputed;
+		precomputed.instance = const_cast<Instance *>(&instance);
+		precomputed.extra_margin = instance.extra_margin;
+
+		parallel_aabb_requests.push_back(request);
+		parallel_aabb_precompute.push_back(precomputed);
+	}
+
+	const uint32_t count = parallel_aabb_requests.size();
+	if (count < ParallelExecution::MIN_BATCH_ITEMS) {
+		parallel_aabb_requests.clear();
+		parallel_aabb_precompute.clear();
+		return;
+	}
+
+	parallel_aabb_results.resize(count);
+	{
 		RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_INSTANCE_AABB);
-		_update_instance_aabb(p_instance);
+		RSG::mesh_storage->mesh_get_aabb_batch(parallel_aabb_requests.ptr(), parallel_aabb_results.ptr(), count);
+	}
+
+	for (uint32_t i = 0; i < count; i++) {
+		const float margin = parallel_aabb_precompute[i].extra_margin;
+		if (margin != 0.0f) {
+			parallel_aabb_results[i].grow_by(margin);
+		}
+	}
+}
+
+void RendererSceneCull::_update_dirty_instance(Instance *p_instance, int p_precomputed_index) const {
+	if (p_instance->update_aabb) {
+		bool used_precomputed = false;
+#ifdef THREADS_ENABLED
+		if (p_precomputed_index >= 0 && !p_instance->update_dependencies && p_instance->base_type == RSE::INSTANCE_MESH) {
+			const RendererMeshStorage::MeshAABBBatchRequest &request = parallel_aabb_requests[p_precomputed_index];
+			const float extra_margin = parallel_aabb_precompute[p_precomputed_index].extra_margin;
+			if (p_instance->base == request.mesh && p_instance->skeleton == request.skeleton &&
+					p_instance->extra_margin == extra_margin &&
+					((p_instance->custom_aabb != nullptr) == request.has_custom_aabb) &&
+					(p_instance->custom_aabb == nullptr || *p_instance->custom_aabb == request.custom_aabb)) {
+				p_instance->aabb = parallel_aabb_results[p_precomputed_index];
+				used_precomputed = true;
+			}
+		}
+#else
+		(void)p_precomputed_index;
+#endif
+		if (!used_precomputed) {
+			RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_INSTANCE_AABB);
+			_update_instance_aabb(p_instance);
+		}
 	}
 
 	if (p_instance->update_dependencies) {
@@ -4394,11 +4488,36 @@ void RendererSceneCull::_update_dirty_instance(Instance *p_instance) const {
 	p_instance->teleported = false;
 	p_instance->update_aabb = false;
 	p_instance->update_dependencies = false;
+	p_instance->update_transform = false;
 }
 
 void RendererSceneCull::update_dirty_instances() const {
+#ifdef THREADS_ENABLED
+	if (ParallelExecution::is_enabled()) {
+		_prepare_parallel_dirty_aabbs();
+		uint32_t precomputed_index = 0;
+		const uint32_t precomputed_count = parallel_aabb_precompute.size();
+		while (_instance_update_list.first()) {
+			Instance *instance = _instance_update_list.first()->self();
+			int precomputed = -1;
+			if (precomputed_index < precomputed_count && parallel_aabb_precompute[precomputed_index].instance == instance) {
+				precomputed = int(precomputed_index);
+				precomputed_index++;
+			}
+			_update_dirty_instance(instance, precomputed);
+		}
+		parallel_aabb_precompute.clear();
+		parallel_aabb_requests.clear();
+		parallel_aabb_results.clear();
+
+		// Update dirty resources after dirty instances as instance updates may affect resources.
+		RSG::utilities->update_dirty_resources();
+		return;
+	}
+#endif
 	while (_instance_update_list.first()) {
-		_update_dirty_instance(_instance_update_list.first()->self());
+		Instance *instance = _instance_update_list.first()->self();
+		_update_dirty_instance(instance);
 	}
 
 	// Update dirty resources after dirty instances as instance updates may affect resources.

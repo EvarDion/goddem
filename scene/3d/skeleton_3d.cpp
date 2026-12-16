@@ -954,6 +954,32 @@ void Skeleton3D::set_bone_pose_scale(int p_bone, const Vector3 &p_scale) {
 	}
 }
 
+void Skeleton3D::set_bone_pose_components(int p_bone, const Vector3 &p_position, const Quaternion &p_rotation, const Vector3 &p_scale, bool p_position_used, bool p_rotation_used, bool p_scale_used) {
+	const int bone_size = bones.size();
+	ERR_FAIL_INDEX(p_bone, bone_size);
+	if (!p_position_used && !p_rotation_used && !p_scale_used) {
+		return;
+	}
+	Bone &bone = bones[p_bone];
+	if (modifier_updating) {
+		bone.make_bone_modified();
+	}
+	if (p_position_used) {
+		bone.pose_position = p_position;
+	}
+	if (p_rotation_used) {
+		bone.pose_rotation = p_rotation;
+	}
+	if (p_scale_used) {
+		bone.pose_scale = p_scale;
+	}
+	bone.pose_cache_dirty = true;
+	if (is_inside_tree()) {
+		_make_dirty();
+		_make_bone_global_pose_subtree_dirty(p_bone);
+	}
+}
+
 Vector3 Skeleton3D::get_bone_pose_position(int p_bone) const {
 	const int bone_size = bones.size();
 	ERR_FAIL_INDEX_V(p_bone, bone_size, Vector3());

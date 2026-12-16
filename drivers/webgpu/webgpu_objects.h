@@ -298,6 +298,9 @@ struct WGUniformSet {
 	LocalVector<WGPUBindGroupEntry> cached_entries;
 	WGShader *source_shader = nullptr;
 	HashMap<WGPUBindGroupLayout, WGPUBindGroup> rebind_cache;
+	// Last resolved compatible bind group per target BGL, to avoid map lookups per bind.
+	WGPUBindGroupLayout cached_target_layout = nullptr;
+	WGPUBindGroup cached_target_bg = nullptr;
 
 	// Maps binding index → WGTexture* for texture entries, used during rebind
 	// to create compatible views when the target BGL has a different dimension.
@@ -306,6 +309,9 @@ struct WGUniformSet {
 	// Maps binding index -> WGBuffer* for buffer entries, used to invalidate
 	// creation shadows when a buffer is bound for compute (Plan A Phase 2.1).
 	HashMap<uint32_t, WGBuffer *> bound_buffers;
+	// True while any buffer in bound_buffers still has a live creation shadow.
+	// Avoids iterating bound_buffers on every compute bind once shadows are gone.
+	bool has_live_buffer_shadow = false;
 
 	// Dynamic buffers in binding order (Task 7.5). Populated by uniform_set_create
 	// whenever a UNIFORM_TYPE_*_BUFFER_DYNAMIC binding resolves to a WGBuffer with

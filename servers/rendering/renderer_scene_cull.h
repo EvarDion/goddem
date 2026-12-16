@@ -446,6 +446,8 @@ public:
 		AABB aabb;
 		AABB transformed_aabb;
 		AABB prev_transformed_aabb;
+		AABB prev_bvh_aabb;
+		bool has_prev_bvh_aabb = false;
 
 		InstanceUniforms instance_uniforms;
 
@@ -471,6 +473,7 @@ public:
 		//aabb stuff
 		bool update_aabb;
 		bool update_dependencies;
+		bool update_transform = false;
 
 		SelfList<Instance> update_item;
 
@@ -501,7 +504,7 @@ public:
 				case Dependency::DEPENDENCY_CHANGED_SKELETON_DATA:
 				case Dependency::DEPENDENCY_CHANGED_SKELETON_BONES:
 				case Dependency::DEPENDENCY_CHANGED_AABB: {
-					singleton->_instance_queue_update(instance, true, false);
+					singleton->_instance_queue_update(instance, true, false, false);
 
 				} break;
 				case Dependency::DEPENDENCY_CHANGED_MULTIMESH_VISIBLE_INSTANCES:
@@ -589,6 +592,8 @@ public:
 
 			update_aabb = false;
 			update_dependencies = false;
+			update_transform = false;
+			has_prev_bvh_aabb = false;
 
 			extra_margin = 0;
 
@@ -620,7 +625,7 @@ public:
 	};
 
 	mutable SelfList<Instance>::List _instance_update_list;
-	void _instance_queue_update(Instance *p_instance, bool p_update_aabb, bool p_update_dependencies = false) const;
+	void _instance_queue_update(Instance *p_instance, bool p_update_aabb, bool p_update_dependencies = false, bool p_update_transform = true) const;
 
 	struct InstanceGeometryData : public InstanceBaseData {
 		RenderGeometryInstance *geometry_instance = nullptr;
@@ -1078,7 +1083,19 @@ public:
 
 	_FORCE_INLINE_ void _update_instance(Instance *p_instance) const;
 	_FORCE_INLINE_ void _update_instance_aabb(Instance *p_instance) const;
-	_FORCE_INLINE_ void _update_dirty_instance(Instance *p_instance) const;
+
+	// M1 parallel AABB precompute scratch (reused across frames; validated again
+	// against instance state before use). Requests and results are index-aligned
+	// with this snapshot; no per-item hash map or allocation on the hot path.
+	struct ParallelAABBPrecompute {
+		Instance *instance = nullptr;
+		float extra_margin = 0.0f;
+	};
+	mutable LocalVector<ParallelAABBPrecompute> parallel_aabb_precompute;
+	mutable LocalVector<RendererMeshStorage::MeshAABBBatchRequest> parallel_aabb_requests;
+	mutable LocalVector<AABB> parallel_aabb_results;
+	void _prepare_parallel_dirty_aabbs() const;
+	_FORCE_INLINE_ void _update_dirty_instance(Instance *p_instance, int p_precomputed_index = -1) const;
 	_FORCE_INLINE_ void _update_instance_lightmap_captures(Instance *p_instance) const;
 	void _unpair_instance(Instance *p_instance);
 
