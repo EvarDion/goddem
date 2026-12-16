@@ -61,25 +61,29 @@ capture in SurvivorDemo.App (`39ff8409`).
 
 | Repo | Path | HEAD (code) | Notes |
 |---|---|---|---|
-| godot-mt-webgpu | `W:\Work\Godot\godot-mt-webgpu` | `a5f1fdd052` (engine) + docs on `integration/webgpu` | This fork; RD/WebGPU engine |
-| 2dogMT (+ `godot/`) | `W:\Work\Godot\2dogMT` | super `88c32c89`, godot `76d299586b` | Threaded mono web host + engine port (ledger #5) |
-| AlphiSoft | `W:\Work\Visual Studio\AlphiSoft` | `dd86da2b` | SurvivorDemo, PerformanceAnimator, plans, benchmarks |
+| godot-mt-webgpu | `W:\Work\Godot\godot-mt-webgpu` | `5c9e82f5f3` (profiler + bridge + docs) | This fork; RD/WebGPU engine |
+| 2dogMT (+ `godot/`) | `W:\Work\Godot\2dogMT` | super `0e72a566`, godot `8bf78cbfb0` | Threaded mono web host + engine port (ledger #6) |
+| AlphiSoft | `W:\Work\Visual Studio\AlphiSoft` | `e01de111` | SurvivorDemo, PerformanceAnimator, plans, benchmarks |
 
 Commit stacks (verify with `git log`):
 - godot-mt-webgpu: `c99b9ebca8` Plan A engine → `5db25d8c4d` docs →
   `cdcafcd1b3` handover #1 → `62751a6ee4` _update_instance split →
   `caed9c915f` docs → `dec3da9079` handover rewrite →
-  `a5f1fdd052` clear_buffer shadow fix → docs (this session update).
+  `a5f1fdd052` clear_buffer shadow fix → `9ed35fac54` docs → `566f8890ba`
+  GPU Transaction Profiler → `5c9e82f5f3` C# bridge + validation record.
 - 2dogMT godot: `c410099456` Plan A port → `a6c528a748` missing-scopes fix + split →
-  `76d299586b` Amendment 3 clear_buffer shadow fix.
+  `76d299586b` Amendment 3 clear_buffer shadow fix → `8bf78cbfb0` GPU
+  Transaction Profiler port + RuntimeProfiler bridge (ledger #6).
 - 2dogMT: `f4654f6f` Plan A Phase 2 → `7d00963b` handover addendum →
   `4b2c8649` ledger Amendment 2 + `?profile=1` gate + submodule pointer →
-  `0b03b02e` handover addendum → `88c32c89` ledger Amendment 3 + submodule pointer.
+  `0b03b02e` handover addendum → `88c32c89` ledger Amendment 3 + submodule pointer →
+  `0e72a566` ledger #6 + demo host fixes + SurvivorLib restamp.
 - AlphiSoft: `75c48f25` Plan A Phase 2 → `ae51b206` handover addendum →
   `8d2a8963` E7/E8 benchmarks → `d2ba1ba6` 4K check → `591901ca` native
   `--merge` switch + native run → `3d96a2c7` 5-gold-stars demo section →
   cleanup series (plan deletions + Plan A §11 implementation record) →
-  `39ff8409` App screenshot capture → `dd86da2b` merge opt-in + integrity correction.
+  `39ff8409` App screenshot capture → `dd86da2b` merge opt-in + integrity correction →
+  `e01de111` full-rate animation default + WebGPU label-atlas retry + SubViewport 1:1.
 
 **Commit rules:** 2dogMT and AlphiSoft have no-commit-until-owner-verified
 rules (`2dogMT/AGENTS.md` hard rule). All commits above were made at the
@@ -248,15 +252,32 @@ Validated: TU compiles native+web, compile-out checked, runtime smoke
 (dispatch=0 static known-answer, frozen capture E2E), overhead A/B at
 2,000 boxes within noise (1,976 vs 1,977 FPS).
 
-2dogMT portal (ledger #6, uncommitted): ported + threaded --webgpu
-instrumented build validated in the browser at the canonical arm:
-`dispatch=8250` (matches skinned surfaces), `draw_indexed=8512 + 1 draw`,
-`skinned_meshes=8250`, `skinned_meshes`-slash census `draws=10252`,
-`skeleton_upload_bytes=1056000` (one atlas direct upload),
-`driver_dispatch_est_us=5056` (~0.61 us/dispatch est), instrumented
-12.37 FPS vs default 12.65 FPS single runs (within noise; attribution
-only). Default release bundle clean (no profiler symbols; bench logs
-`GPU_TXN_BENCH unavailable (engine built without GpuTransactionProfiler)`).
+2dogMT port (ledger #6, committed: godot `8bf78cbfb0`, superproject
+`0e72a566`, owner-verified demo): threaded --webgpu instrumented build
+validated in the browser at the canonical arm: `dispatch=8250` (matches
+skinned surfaces), `draw_indexed=8512 + 1 draw`, `skinned_meshes=8250`,
+`skinned_meshes`-slash census `draws=10252`, `skeleton_upload_bytes=1056000`
+(one atlas direct upload), `driver_dispatch_est_us=5056` (~0.61 us/dispatch
+est), instrumented 12.37 FPS vs default 12.65 FPS single runs (within noise;
+attribution only). Default release bundle clean (no profiler symbols; bench
+logs `GPU_TXN_BENCH unavailable (engine built without GpuTransactionProfiler)`).
+
+Demo fixes committed with the verification (AlphiSoft `e01de111` +
+superproject `0e72a566`): full-rate animation default restored (removed
+web 1/16 throttle + native distance-tier default; `?svtiers=1` opt-in
+tiers, `?svsample=N` fixed period; full-rate browser sample at 221 rigs:
+`dispatch=1471`, `draw_indexed=3375`, `skeleton_bytes=271824`,
+`lod 1/1=221 applied=221 applyMs=4.32`); `LabelTextureFactory` retries
+WebGPU's frame-deferred `GetImage()` atlas readback once per frame
+(`CapturePending`) instead of falling back to per-avatar Label3D (labels-on
+now matches labels-off: ~94 vs ~96 FPS at ~50 rigs); `SubViewport` added
+to `SubViewportContainer` before the container enters the tree with
+build/resize resolution logs (`survivor viewport 550x505 (panel 550x505,
+window 1250x875)`); mtdemo host `?gpuprof=N` periodic `GPU_TXN` logging.
+Open follow-up: crispness/fuzzy-image report on Edge (no adaptive
+resolution in web demo; native App adaptive toggle defaults off). Edge
+WebGPU detection was Edge's own hardware acceleration disabled (software
+WARP), not the engine.
 
 C# access note: `Engine.GetSingleton("GpuTransactionProfiler")` returns
 null from C# (GodotSharp can only wrap classes in its glue;

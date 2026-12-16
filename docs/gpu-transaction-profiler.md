@@ -5,10 +5,11 @@ compute dispatches, buffer/texture uploads, copies and readbacks, resource
 allocations, pipeline/uniform/vertex/index bindings, state changes,
 barriers, submissions, sync waits, and sampled driver-side recording costs.
 
-Implemented in this fork (`godot-mt-webgpu`) first; the 2dogMT product fork
-gets it later via a ledger entry under `Godot Game Engine changes.md`
-(ledger #5 amendment) + owner approval, per process. See the Phase 0 audit
-notes below for why the hook map looks the way it does.
+Implemented in this fork (`godot-mt-webgpu`) first, then ported to the 2dogMT
+product fork under `Godot Game Engine changes.md` **ledger #6** (Amendment 1 =
+C# bridge): `godot/` commit `8bf78cbfb0`, superproject `0e72a566` (owner-verified
+demo). See the Phase 0 audit notes below for why the hook map looks the way it
+does.
 
 ## Build gating (owner decision, 2026-12-16)
 
@@ -220,3 +221,29 @@ Pending:
   allocation on the record path).
 - mt fork's own GDScript bench run with the profiler (same code, GDScript
   side validated on native smoke).
+
+Landed and verified (2026-12-16 late evening):
+
+- 2dogMT port committed: `godot/` `8bf78cbfb0` (profiler port + `RuntimeProfiler`
+  `gpu_txn_*` bridge), superproject `0e72a566` (ledger #6 + host changes +
+  SurvivorLib restamp). Owner-verified in-browser demo: "demo performance is
+  solid now".
+- Host periodic logging: `mtdemo.web` `?gpuprof=N` logs a `GPU_TXN ...` summary
+  every N seconds (1 = 3 s, 0/absent off); benchmark view logs `GPU_TXN_BENCH`.
+- Demo fixes landed with it (AlphiSoft `e01de111`):
+  - **full-rate animation default restored** (web 1/16 throttle and native
+    distance-tier default removed; `?svtiers=1` opt-in tiers, `?svsample=N`
+    fixed period). Full-rate browser sample (221 rigs): `dispatch=1471`,
+    `draw_indexed=3375`, `skeleton_bytes=271824`, `lod 1/1=221 ... applyMs=4.32`.
+  - **WebGPU label atlas capture** now retries the frame-deferred `GetImage()`
+    readback once per frame (`LabelTextureFactory.CapturePending`), removing the
+    per-avatar Label3D fallback (labels-on ~94 FPS vs labels-off ~96 FPS at
+    ~50 rigs; `Label atlas captured (2048x2048): 13 icon glyphs, 1024 names.`).
+  - **SubViewport 1:1 with panel**: viewport added to the container before the
+    container enters the tree; resize/build logging
+    (`survivor viewport 550x505 (panel 550x505, window 1250x875)`).
+- Follow-up open: crispness/fuzzy-image report on Edge; no adaptive-resolution
+  code in the web demo (native App adaptive toggle defaults off) - candidates
+  are SubViewport blit filter, no MSAA, mesh LOD (`?svlod=1`), label atlas
+  linear filter. Edge WebGPU detection issue was Edge hardware acceleration
+  disabled in the profile (software WARP), not the engine.
