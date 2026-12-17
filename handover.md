@@ -1,4 +1,4 @@
-# Handover: Godot 4.8 WebGPU fork — current state (updated 2026-12-17: M4 + opt1; open net11 frame-cap regression)
+# Handover: Godot 4.8 WebGPU fork — current state (updated 2026-12-17: opt1 + uncapped web loop committed, pin b17, baselines captured)
 
 This is the current-state handover for the **parallel execution + draw-path** workstream on
 the non-C# 1000-avatar WebGPU benchmark (pinned engine source for the 2Dog demos). It replaces the previous handover
@@ -9,10 +9,14 @@ the non-C# 1000-avatar WebGPU benchmark (pinned engine source for the 2Dog demos
 - `benchmarks.md` (benchmark records), `docs/webgpu-port.md` (fork ledger/port notes),
   `docs/gpu-transaction-profiler.md` (profiler + worker-thread profiling notes).
 
-Working tree: the earlier single-thread pass + M1/M4 work is committed at `3729e27bb`
-(`integration/webgpu`); the Opt1 draw-path follow-up below is uncommitted, and the
-2Dog libgodot port/host changes are uncommitted. Do not commit without explicit owner
-instruction.
+Working tree (2026-12-17 end): everything is committed and clean:
+- `90e72b59de4c` — 2Dog libgodot web/mono host port + opt1 batching draw path.
+- `23153362b45f` — timer-paced web main loop + runtime `Engine.MaxFps` cap (both `libgodot_web.cpp`
+  and plain-template `web_main.cpp`).
+- `e580276cd29f` — build number 20.
+New web pin: `pinned\godot-mt-webgpu\2026-12-17_23153362b4\` (current junction repointed;
+web libgodot b17; native is the unchanged pre-opt1 b3 copy). The 2Dog local engine feed's
+net10 AND net11 `twodog.dll` carry the timer-pacing receipt; band-11 mtdemo is republished.
 
 ## TL;DR — where things stand
 
@@ -136,7 +140,7 @@ instruction.
    `scene_tree_process` incl 15.86 -> 8.76 ms, frame 49.42 -> 39.73 ms. No engine
    source change kept (mechanism already exists in the engine). Deeper variant (bulk
    RS bone-transform API to also parallelize the deferred bone writes) NOT attempted.
-7. **Opt1 draw-path follow-up (2026-12-17, implemented + measured, uncommitted):**
+7. **Opt1 draw-path follow-up (2026-12-17, implemented + measured, committed at `90e72b59de4c`):**
    M4 shared batch vertex arrays + base-vertex draws + instance-buffer range flush.
    - M4 pool slices are interleaved `[position][normal(+tangent)]` with exact slice
      stride `Mesh::Surface::batch_slice_bytes` (+4 trailing slack); one shared VAO per
@@ -167,8 +171,9 @@ instruction.
      (strobe); shared attribute/skin buffers shifted by base vertex (dark instances ->
      replicate/fallback); 2-component normal format triggers compressed-branch normal
      corruption (keep `R16G16B16A16_UNORM`); slice stride must exclude the source
-     buffer's +4 pad. Pinned `libgodot` payloads / 2Dog host artifacts were NOT
-     rebuilt with opt1 yet.
+     buffer's +4 pad. Pinned `libgodot` payloads were rebuilt/repinned with opt1 at
+     `2026-12-17_23153362b4` (web b17; native remains the pre-opt1 b3 copy) and the band-11
+     mtdemo was republished (see RESOLVED section below).
 8. **Next direction:** the remaining big levers are the **instance-update path**
    (`rendering_update_instance` excl 9.705 ms + `rendering_dirty_instances` excl
    4.962 ms debug-profiled over 10,250 dirty meshes - all legitimate: 8,250 skinned
@@ -180,85 +185,127 @@ instruction.
    incl (graph_execute 0.046), down from ~7.4 + ~4.6 ms post-M4. Survivor demo stress
    test remains gated later.
 
-## OPEN: band-11 frame-rate cap regression + uncapped-default requirement (owner, 2026-12-17)
+## RESOLVED 2026-12-17: band-11 frame-cap regression, uncapped default, UI+URL toggle, baseline
 
-### 1. Regression: band 11 links a net11 `twodog.dll` without the host-side web-loop unlock
+### What changed (committed)
 
-- `2dogMT` commit `84b80423` ("mtdemo/twodog.engine: unlock threaded web loop host-side")
-  changed `twodog.engine/WebHost.cs::RunMainLoop` to
-  `emscripten_set_main_loop(MainLoopCallback, maxFps > 0 ? maxFps : 1000, 0)` and print
-  `[WebHost] main loop timing: Engine.MaxFps=0 -> emscripten fps=1000 (timer-paced)`.
-  - `fps=-1` -> requestAnimationFrame -> display-paced (24 Hz panel -> 24 FPS cap in every browser).
-  - `fps=1000` -> Emscripten timer scheduler -> production-bound iteration (presentation still panel-bound).
-- The restamp only reached the **net10** payload. Verified 2026-12-17:
-  - `W:\Work\Godot\2dogMT\packages\2dog.engine.4.8.0.228-rc2.nupkg`:
-    - `lib/net10.0/twodog.dll` 54,272 B -> contains the UTF-16 `main loop timing` receipt.
-    - `lib/net11.0/twodog.dll` 90,624 B (dated 12/05) -> **receipt absent**.
-  - `.packages\2dog.engine\4.8.0.228-rc2\lib\net11.0\twodog.dll` -> receipt absent.
-  - `demos\mtdemo\mtdemo.web\obj\Release\net11.0\linked\twodog.dll` (built 12/17 19:24) -> receipt absent.
-  - `2dogMT\twodog.engine\twodog.engine.csproj` only targets `net10.0`, while
-    `demos\Directory.Build.props` maps `-p:MtdemoBand=11` to `net11.0`, so band-11 builds link
-    the unpatched `lib/net11.0/twodog.dll` and run rAF-paced at 24 Hz in every browser.
-- Fix for next agent:
-  1. Build `twodog.engine` for `net11.0` from the current `WebHost.cs` (e.g. `dotnet build
-     twodog.engine\twodog.engine.csproj -c Release -p:TargetFramework=net11.0` with the 4.8
-     `TwoDogVersion=4.8.0.228-rc2` / `NativesVersion=4.8.0.227` props, or multi-target
-     `net10.0;net11.0`) and confirm the `main loop timing` receipt in the produced DLL.
-  2. Splice it into `packages\2dog.engine.4.8.0.228-rc2.nupkg` replacing
-     `lib/net11.0/twodog.dll` (keep the patched net10 payload), purge
-     `.packages\2dog.engine\4.8.0.228-rc2\`, republish band 11 (delete
-     `mtdemo.web\obj\Release\net11.0\wasm\for-publish\dotnet.native.*` first) and restage the
-     stable LAN serve copy.
-  3. Verify startup log shows `[WebHost] main loop timing: Engine.MaxFps=0 -> emscripten fps=1000
-     (timer-paced)` and `?fpsdiag=1` reports timer-paced (~180+/s, few ms), not 24/s @ 41.7 ms.
-  4. Update the `2dogMT\demos\mtdemo\AGENTS.md` restamp warning to cover **both**
-     `lib/net10.0/twodog.dll` and `lib/net11.0/twodog.dll`, and add a receipt check to the
-     wrapper/publish scripting so a band switch cannot silently drop the unlock again.
-- Note: the animation-benchmark plain web template (`platform/web/web_main.cpp`) also registers
-  `emscripten_set_main_loop(main_loop_callback, -1, false)` (rAF), so it is display-paced at
-  24 FPS in normal browsers. The 30.53 / 36.495 FPS numbers in `benchmarks.md` were measured with
-  the Edge/CDP harness (`--disable-gpu-vsync --disable-frame-rate-limit`), not in a normal browser.
+1. **Engine runtime pacing — `23153362b45f` (`libgodot_web.cpp`, `web_main.cpp`)**
+   - `web_main.cpp` now registers `emscripten_set_main_loop(main_loop_callback, 1000, false)`
+     (timer grid) instead of rAF (`-1`), so plain web templates iterate production-bound by
+     default (uncapped `Engine.MaxFps == 0`; presentation stays display-bound).
+   - Both `web_main.cpp` and `libgodot_web.cpp` now enforce `Engine.MaxFps` per iteration at
+     runtime on EVERY build, including `PROXY_TO_PTHREAD_ENABLED` (where Godot's own max_fps
+     skip is compiled out). `target_ticks`/skip logic is always compiled; `max_fps == 0` resets
+     `target_ticks` and runs every timer tick; a positive cap skips ticks until the interval is
+     reached; >1 s lag resets (tab focus loss). Cap changes take effect live: no reload/re-register.
+   - `twodog.engine/WebHost.cs` registers the loop at `fps=1000` unconditionally and logs
+     `[WebHost] main loop timing: Engine.MaxFps=<N> -> emscripten fps=1000 (timer-paced)`.
+   - `twodog.engine.csproj` gained `-p:TwoDogEngineTfm=net11.0` (custom property because a
+     project-set `TargetFramework` cannot be overridden for NuGet restore). Built BOTH net10
+     and net11 `twodog.dll` against 4.8.0.228-rc2/4.8.0.227 from the same `WebHost.cs`; both
+     are 54,272 B with the receipt and are spliced into
+     `2dogMT\packages\2dog.engine.4.8.0.228-rc2.nupkg`.
+2. **Owner contract implemented (`?fpscap=N`, UI live)**
+   - `?fpscap=N` (query forwarded as `--2dog-fpscap=N`): `0` = uncapped (default), positive N
+     caps `Engine.MaxFps` at N fps (UI choices: Uncapped, 30, 60, 120, 144; any non-negative
+     integer is accepted). Absent leaves the engine default (0 = uncapped).
+   - mtdemo: `Program.cs` parses/applies `?fpscap` after `engine.Start()`;
+     `SurvivorPage.StartSurvivorFromControls` re-applies it after `SurvivorDemoView._Ready`
+     (which unconditionally uncaps) when no carried escape-menu snapshot exists, so URL cap is
+     the initial cap and a UI choice survives Restart via `carried`. The existing simulation
+     settings escape menu -> Graphics -> Quality -> **Frame cap** choice writes `Engine.MaxFps`
+     and now changes the live rate (no reload).
+   - Animation benchmark `main.gd`: defaults `Engine.max_fps = 0` then applies `fpscap=N` from
+     query; `ANIM_BENCH_RESULT` unchanged. New clean PCK excludes scratch screenshots via
+     `screenshots\.gdignore`: `animation-bench-webgpu.pck` 1,036,692 B
+     `FD6524A91A9DA91332E7B12BAA36C1B2A313E8A6972CD40A23B793A0114FE009`; bundles
+     `bundle-uncap-release-threaded` (template b19) and `bundle-uncap-debug-threaded` (b20).
+   - 2Dog build support: `build-survivor-lib.ps1` now runs `dotnet` from `demos/` (SDK 11) so
+     net11 AlphiSoft.Common references resolve; SurvivorLib net10/net11 snapshots refreshed;
+     band-11 publish succeeded (`linked\twodog.dll` 51,200 B receipt=true, AppBundle rebuilt).
+3. **Pin / artifacts**
+   - Pin `W:\Work\Godot\pinned\godot-mt-webgpu\2026-12-17_23153362b4\`: web libgodot.a
+     `8f3e704f5527921e64d6925774f783c7249d2faca30dd5463ac17da0485fddcd` (182,675,172 B, b17),
+     config `dd86b2d6...`, shell godot.js `f73239e2...`; native copied unchanged b3
+     (`f15b6499...`); `PIN.txt` has full hashes and recipes. Old pin
+     `2026-12-17_3729e27bba` remains immutable.
+   - Package cache overlay: `2dogMT\.packages\2dog.browser-wasm.threads.release.net11\4.8.0.227\
+godot-web-threads-net11\libgodot` + `shell`; package cache `.packages\2dog.engine\4.8.0.228-rc2`
+     purged before publish so net10+net11 patched nupkg extracted.
+   - Build numbers after this round: `build_number.txt = 20` (libgodot web b17, template release
+     threaded b19, template debug threaded b20; b18 was a scons run whose wrapper aborted before
+     artifact copy, same source).
+   - Screenshots: `.tmp\cap-screenshots\cap-*` (built-in browser FPSDIAG uncapped/cap60,
+     menu Frame cap uncapped/30 fps, unpaused uncapped, benchmark built-in); Edge captures in
+     `.tmp\cap-base-*.png` and `animation-bench-webgpu\screenshots\cap-*`.
 
-### 2. Owner requirement (not implemented; documentation only so far)
+### Verified 2026-12-17 (GPU free, built-in browser then clean Edge/CDP runs)
 
-- The **frame-rate cap must be toggleable from the simulation settings UI and via the URL** for
-  easy agentic verification; **uncapped must be the default for both** the animation benchmark
-  and the MT demo (normal browsers then iterate production-bound; presentation stays
-  display/panel-bound).
-- Design constraints to resolve in the next implementation pass:
-  - mtdemo threaded: the host loop pacing is chosen at registration by
-    `WebHost.RunMainLoop`'s `emscripten_set_main_loop` fps argument and `Engine.MaxFps` is read
-    only once (live changes need a reload or a loop re-registration). The old `?uncapfps=1`
-    timer pump (mtdemo/showcase `index.html`) only reaches non-threaded page JS; `?fpsdiag=1` is
-    the empty-viewport rate check. Add a settings-UI control + URL switch (choose one clear
-    contract, e.g. `?fpscap=0|1` or `?uncapfps=0|1`, default uncapped) and a runtime mechanism
-    (re-register loop / host-side limiter / engine runtime pacing) so the UI toggle works without
-    a reload if possible; document reload semantics if not.
-  - animation benchmark: plain template has no host package and no settings UI yet; needs an
-    uncapped-by-default loop (timer-paced registration or rAF timer pump) plus URL switch (and a
-    UI control if the benchmark scene gets one). Keep `ANIM_BENCH_RESULT` verification intact.
-  - Verification: OpenCode built-in browser (one tab) for visual + live toggle; startup receipt
-    and `?fpsdiag=1` for pacing; keep clean performance numbers on the Edge/CDP uncapped harness.
-- Do **not** change the user's display refresh rate to "uncap"; the panel stays 24 Hz and
-  presentation remains display-bound.
+- Built-in browser mtdemo band-11 b17 (`2dog.b17.23153362b`):
+  - `?fpsdiag=1` startup receipt `[WebHost] main loop timing: Engine.MaxFps=0 -> emscripten
+    fps=1000 (timer-paced)`, `FPSDIAG iteration 169-182/s frame 5.5-5.9 ms Engine.MaxFps=0
+    [timer-paced (uncapped)]` (was 24/s @ 41.7 ms before).
+  - `?fpsdiag=1&fpscap=60`: `[fpscap] Engine.MaxFps=60`, receipt shows Engine.MaxFps=60,
+    `FPSDIAG iteration 59-61/s frame 16.5-17.0 ms Engine.MaxFps=60` (cap enforced live; FpsDiag's
+    fixed 8 ms verdict threshold still labels any >8 ms as "display-paced (capped, or slow
+    production)" - read the numbers/MaxFps).
+  - Simulation settings UI: escape menu (`?svautostart=1&svmenu=1&svseed=20261213`) -> Graphics ->
+    Quality -> Frame cap: `Uncapped` HUD 48-98 FPS -> select `30 fps`: HUD immediately
+    `30 FPS (Capped) 32.9 ms` -> select back `Uncapped`: HUD 98 FPS; Escape resumes at 62 FPS.
+    Canvas full-window 2277x1752 vs CSS 1821x1401 at inner 1822x1402/dpr 1.25.
+  - No uncaught page errors; known shader compilation warnings / one first-frame fpsdiag sample
+    at 107/s (9.4 ms) during warmup only.
+- Built-in browser pure benchmark `bundle-uncap-release-threaded` (banner `2dog.b19.23153362b`):
+  1000 avatars visible; `ANIM_BENCH_RESULT ... avg_fps=29.54 avg_frame_ms=33.86
+  counter_ok=true` (above the old 24 Hz rAF display cap in the same browser).
+- URL fpscap on pure benchmark: `count=100&fpscap=30` -> 30.01 FPS / 33.32 ms vs `count=100`
+  uncapped -> 124.07 FPS / 8.06 ms (`counter_ok=true`).
+- Clean release 1000-avatar baseline readings (Edge/CDP 1280x720, `--disable-gpu-vsync
+  --disable-frame-rate-limit`, all `counter_ok=true`, 5 runs each; same clean PCK FD6524A9...):
+  | Arm | Median FPS | Median frame ms | Runs FPS |
+  |---|---:|---:|---|
+  | Pure Godot 4.8 WebGPU non-C# (`bundle-uncap-release-threaded`, timer loop) | **30.33** | **32.97** | 29.79, 30.33, 30.63, 28.33, 30.40 |
+  | 2Dog C# mtdemo `?svbench=1` (PerformanceAnimator raw/render) | **24.95** | **40.08** | 25.33, 26.55, 24.95, 24.07, 24.31 |
+  | 2Dog C# mtdemo `?svbench=1&backend=godot` (AnimationPlayer reference) | **28.35** | **35.28** | 30.10, 27.67, 29.22, 28.35, 24.42 |
+  - mtdemo PA backend fields (median): `backend_last_apply_ms=10.810` (bones 5.910 +
+    attach 4.095), `backend_worker_cpu_ms_per_frame=29.760`, `backend_tasks_per_frame=63.98`,
+    `backend_group_avg_ms=0.465`, `time_process_avg_ms=51.39`; draws 10,252 / primitives
+    ~3,529,600 (pure draws 10,252).
+  - Old opt1 bundle (`bundle-opt1-release-threaded`, old PCK 1C0D6849, rAF template under the same
+    Edge flags) remeasured 3 runs: 36.06, 35.88, 36.59 FPS (median **36.06 FPS / 27.7 ms**).
+    **Important:** the timer-paced loop costs ~5.3 ms/frame (~-16% FPS) vs rAF under forced
+    uncap, because Emscripten's setTimeout scheduler hits the browser's ~4 ms nesting clamp even
+    when the frame already took ~27 ms. In a normal browser the old rAF default was pinned to
+    24 Hz (so timer loop is still a net normal-browser win: 24 -> ~30 FPS), but a low-latency
+    worker-safe scheduler (e.g. MessageChannel/postMessage pump or another non-clamped dispatch)
+    is the obvious next engine lever if we want the 36 FPS back while keeping uncapped-by-default.
+  - Progress read: opt1 + cap fix lifted the C# mtdemo benchmark from the old b5 20.80 FPS to
+    24.95 FPS median (different harness/session, indicative); against pure Godot on the same
+    timer loop, C# mtdemo PA is ~17.7% slower (5.4 FPS / 7.1 ms); the C# host with Godot's own
+    AnimationPlayer is ~6.5% slower than pure (host/scene overhead; ranges overlap), so the
+    larger remaining C# gap is app-side PerformanceAnimator apply/attach (~10.8 ms main thread)
+    + worker CPU (~29.8 ms/frame), not the engine core. Engine next levers remain instance-update
+    path and skinned draw collapse; M3b SUB_THREAD remains app opt-in.
 
 ## Workspace / repo map
 
 | Item | Path |
 |---|---|
-| Engine fork (this repo) | `W:\Work\Godot\godot-mt-webgpu` (HEAD `f6118c5eff`, 4.8-stable + fork commits) |
+| Engine fork (this repo) | `W:\Work\Godot\godot-mt-webgpu` (HEAD `e580276cd29f` docs/build; engine source `23153362b45f`; 4.8-stable + fork commits) |
 | 1000-avatar benchmark project | `W:\Work\Godot\animation-bench-webgpu` |
-| Clean release PCK | `W:\Work\Godot\animation-bench-webgpu\animation-bench-webgpu.pck` SHA256 `1C0D6849A1A8D1A79F7B56B0E9C252BB98419AA07A1C8282171E31FF58E726EC` |
+| Clean release PCK (post-fpscap, no scratch screenshots) | `W:\Work\Godot\animation-bench-webgpu\animation-bench-webgpu.pck` SHA256 `FD6524A91A9DA91332E7B12BAA36C1B2A313E8A6972CD40A23B793A0114FE009` (1,036,692 B) |
+| Prior opt1 clean PCK (bundles opt1) | SHA256 `1C0D6849...`; backup `.tmp\animb-pck-pre-fpscap.pck` |
 | Instrumented debug PCK | `W:\Work\Godot\.tmp\animb-gpu-txn.pck` SHA256 starts `17778466...` |
-| Temp scripts/logs | `W:\Work\Godot\.tmp\` (`assemble-bench-bundle.ps1`, `summarize-gpu-txn.py`, logs/build logs) |
+| New bundles | `bundle-uncap-release-threaded` (b19), `bundle-uncap-debug-threaded` (b20) |
+| Temp scripts/logs | `W:\Work\Godot\.tmp\` (`assemble-bench-bundle.ps1`, `capture-mtdemo.mjs`, `run-cap-baseline.ps1`, `summarize-gpu-txn.py`, `.tmp\cap-*` logs) |
 | Bundles | `W:\Work\Godot\animation-bench-webgpu\bundle-*` |
 | Active plan | `W:\Work\Godot\godot-mt-webgpu\ParallelExecutionOptimizationPlan.MD` |
 | Single-thread plan | `W:\Work\Godot\godot-mt-webgpu\GodotEngineOptimizationPlan.Md` |
 | History/pitfalls source | git history of this file + `benchmarks.md`, `docs/webgpu-port.md` |
 
 Rules:
-- Work in the fork only; all working-tree changes are currently uncommitted
-  (prior single-thread files + M1 files + docs). Do not reset/clean them.
+- Work in the fork only; working tree is committed/clean (docs updates follow this handover).
+  Do not reset/clean old pins or artifacts; scratch goes under `W:\Work\Godot\.tmp` or `W:\temp`.
 - GPU sharing: another agent may use the GPU; before any browser benchmark/capture,
   make sure the GPU is free (ask/stop when told to). One Edge/CDP capture at a time;
   never capture the full desktop (screenshot the game page/window only).
@@ -275,7 +322,7 @@ Rules:
   if another agent starts using it (one capture at a time; never full-desktop
   screenshots).
 
-## Code changes in the tree (uncommitted)
+## Code changes in the tree (committed at 90e72b59de4c / 23153362b45f)
 
 Prior single-thread pass (do not redo; see `GodotEngineOptimizationPlan.Md`):
 - Skeleton compute shader optimization (`servers/rendering/renderer_rd/shaders/skeleton.glsl`)

@@ -948,9 +948,12 @@ debug b16, release b15 threaded only (nothreads templates not rebuilt). Bundles
 Pitfalls fixed: dynamic slice base in flush_range (strobe), attribute/skin buffers
 shifted by base vertex (dark instances; replicate or fallback), 2-component normal
 format (compressed-branch normal corruption), pool slice stride vs +4 source pad.
-Display-cap note: plain web template runs rAF/display-paced in normal browsers
-(24 Hz panel -> 24 FPS HUD); the numbers above require the uncapped Edge/CDP harness.
-Band-11 mtdemo is separately capped at 24 Hz because its net11 `twodog.dll` lacks the
-`WebHost.RunMainLoop` timer-pacing receipt (only net10 was restamped). Owner requirement
-(not implemented): frame-rate cap toggle in the simulation settings UI + URL, uncapped
-by default for both benchmark and MT demo; see `handover.md` "OPEN" section.
+Display-cap note (superseded by web commit 23153362b45f / pin 2026-12-17_23153362b4): plain web
+template now registers timer-paced `emscripten_set_main_loop(..., 1000, false)` by default and
+enforces `Engine.MaxFps` per iteration at runtime on every web build including
+PROXY_TO_PTHREAD (`web_main.cpp` + `libgodot_web.cpp`), so normal-browser default is uncapped
+and `?fpscap=N` / the simulation settings Frame cap work live. Band-11 mtdemo links patched
+net10+net11 `twodog.dll` (receipt in both). New clean PCK FD6524A9...; templates release b19 /
+debug b20; libgodot web b17. See `handover.md` "RESOLVED 2026-12-17" and `benchmarks.md`
+"Post-opt1" for verification and baselines (pure Godot 30.33 FPS vs 2Dog C# mtdemo PA 24.95 FPS /
+backend=godot 28.35 FPS on the timer loop; old opt1 rAF+flags 36.06 FPS).

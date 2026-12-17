@@ -2,28 +2,23 @@
 
 ## Current priority
 
-The Hogdot WebGPU backend is usable on Godot 4.8, the W6 artifact/benchmark set
-is complete, and W7 added `RuntimeProfiler` plus exact 100/1000-avatar
-breakdowns. The WebGPU crowd track is now at M4 + opt1: clean release 1,000-avatar
-engine-only benchmark **36.495 FPS / 27.41 ms** (M4 baseline 30.53 / 32.76, original
-17.58 / 56.88), static **122.72 FPS / 9.46 ms** with pixel diff 0. Next levers:
-instance-update residual parallel path and skinned draw instancing (vertex pulling);
-M3b `process_thread_group=SUB_THREAD` remains an app-side opt-in (+17.1%). The
-2Dogs/.NET integration and its worker-threaded animator comparison (the C#
-`PerformanceAnimator` main-thread apply is the current app-side bottleneck) remain
-separate tracks.
+The WebGPU crowd track is now at M4 + opt1; the web default loop is uncapped and runtime-capped
+(`?fpscap=N` + settings UI live). Clean release 1,000-avatar baselines on the post-opt1 timer
+loop: pure Godot non-C# **30.33 FPS / 32.97 ms**; 2Dog C# mtdemo `svbench=1` PA **24.95 FPS /
+40.08 ms**; mtdemo `backend=godot` **28.35 FPS / 35.28 ms** (old opt1 rAF+Edge-flags bundle:
+36.06 FPS / 27.7 ms; timer loop overhead ~5.3 ms). Next levers: low-latency web loop scheduler
+to recover the timer clamp overhead, app-side C# PerformanceAnimator apply/attach + worker CPU,
+engine instance-update residual and skinned draw instancing (vertex pulling); M3b
+`process_thread_group=SUB_THREAD` remains an app-side opt-in (+17.1%). The 2Dogs/.NET
+integration and its worker-threaded animator comparison remain separate tracks.
 
-**Open (2026-12-17):** band-11 mtdemo links a net11 `twodog.dll` without the
-`WebHost.RunMainLoop` timer-pacing restamp (only net10 was patched in the local
-`2dog.engine` feed), so it is rAF display-paced at 24 Hz in every browser. Owner
-requirement (not implemented): frame-rate cap toggle in the simulation settings UI and via
-URL for easy agentic verification; uncapped by default for both the animation benchmark and
-the MT demo. Fix plan and verification: `handover.md` "OPEN: band-11 frame-rate cap
-regression + uncapped-default requirement". Pinned payloads remain pre-opt1 (b3 native /
-b5 web); opt1 templates/bundles are built and measured (native b14, web b16 debug / b15
-release threaded). The 2Dogs merge, .NET 10/11 runtime integration, .NET multithreading,
-RTS demo and GPU animation work remain deferred until that integration starts. They are
-listed at the end so they are not lost.
+**Resolved (2026-12-17):** band-11 net11 `twodog.dll` restamped (both TFMs in local nupkg),
+web pin `2026-12-17_23153362b4` (libgodot b17, templates release b19/debug b20), uncapped
+default + runtime `Engine.MaxFps` + `?fpscap=N`/UI live verified; full evidence and baselines
+in `handover.md` "RESOLVED 2026-12-17" and `benchmarks.md` "Post-opt1". Native pin remains the
+pre-opt1 b3 copy; nothreads templates remain M4. The 2Dogs merge, .NET 10/11 runtime
+integration, .NET multithreading, RTS demo and GPU animation work remain deferred until that
+integration starts. They are listed at the end so they are not lost.
 
 ## Repositories
 

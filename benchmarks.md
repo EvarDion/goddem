@@ -1229,12 +1229,62 @@ Clean release 1,000 avatars, Walk, shadows off, same clean PCK (`1C0D6849...`), 
   slice stride is `batch_slice_bytes` (without the source buffer's +4 pad); using
   `vertex_buffer_size` as the slice stride would shift `slot * vertex_count` base
   vertices by 4 bytes per slot when the pad is present.
-- Display-cap note (2026-12-17): a plain web template in a normal browser is rAF
-  display-paced (24 Hz panel -> 24 FPS HUD), so these numbers require the uncapped
-  Edge/CDP harness (`--disable-gpu-vsync --disable-frame-rate-limit`); built-in browser
-  tabs are for visual checks only. The band-11 mtdemo build separately lacks the net11
-  `twodog.dll` host-loop timer-pacing restamp (`[WebHost] main loop timing` receipt
-  only in net10), so it is 24 Hz capped in every browser. Owner requirement (not yet
-  implemented): frame-rate cap toggle in the simulation settings UI + URL for agentic
-  verification, uncapped by default for both the benchmark and MT demo - see
-  `handover.md` "OPEN: band-11 frame-rate cap regression + uncapped-default requirement".
+- Display-cap note (2026-12-17, superseded by post-opt1 b17): a plain web template in a normal
+  browser was rAF display-paced (24 Hz panel -> 24 FPS HUD), so the 36.495 FPS opt1 number above
+  required the uncapped Edge/CDP harness. As of web commit `23153362b45f` / pin b17 / template
+  b19, the template registers a timer-paced loop by default (normal-browser uncapped: ~30 FPS
+  production-bound) and enforces `Engine.MaxFps` at runtime on every web build; mtdemo band 11
+  links patched net10+net11 `twodog.dll`. See the post-opt1 section below.
+
+## Post-opt1: uncapped default loop, runtime cap, and 2026-12-17 baseline
+
+Engine web commit `23153362b45f` (pin `2026-12-17_23153362b4`, libgodot b17; templates release b19,
+debug b20):
+- `platform/web/web_main.cpp`: registers `emscripten_set_main_loop(main_loop_callback, 1000,
+  false)` (timer grid, not rAF) and enforces `Engine.MaxFps` per iteration at runtime on every
+  build including `PROXY_TO_PTHREAD_ENABLED`; `Engine.MaxFps == 0` (default) runs every tick.
+- `platform/web/libgodot_web.cpp`: same runtime `Engine.MaxFps` guard for the 2Dog host
+  (Godot's own max_fps skip is compiled out under `PROXY_TO_PTHREAD_ENABLED`); no re-register
+  needed when the cap changes.
+- `2dogMT` host: `WebHost.cs` always registers fps=1000 (`[WebHost] main loop timing:
+  Engine.MaxFps=<N> -> emscripten fps=1000 (timer-paced)`); `twodog.engine.csproj` builds the
+  net11 payload via `-p:TwoDogEngineTfm=net11.0`; local `2dog.engine.4.8.0.228-rc2.nupkg`
+  carries patched net10+net11 `twodog.dll` (both 54,272 B, receipt present); band-11 mtdemo
+  republished. URL contract `?fpscap=N` (0=uncapped default; 30/60/120/144 match UI; any
+  non-negative integer accepted) in mtdemo `Program.cs` + `SurvivorPage.cs` and animation-bench
+  `main.gd`; escape-menu Graphics -> Quality -> Frame cap writes `Engine.MaxFps` live.
+
+Verification (built-in browser, one tab, GPU free): mtdemo `?fpsdiag=1` startup receipt shows
+fps=1000 and iterations 169-182/s @ 5.5-5.9 ms Engine.MaxFps=0 [timer-paced (uncapped)];
+`?fpsdiag=1&fpscap=60` shows 59-61/s @ 16.5-17.0 ms Engine.MaxFps=60; settings UI toggling
+Frame cap Uncapped -> 30 fps drops HUD live to `30 FPS (Capped) 32.9 ms`, back to Uncapped
+returns 98 FPS; Escape resumes at 62 FPS; canvas full-window 2277x1752 vs CSS 1821x1401 at
+inner 1822x1402 dpr 1.25. Built-in browser pure benchmark (`bundle-uncap-release-threaded`,
+banner 2dog.b19.23153362b) renders all 1000 avatars, `ANIM_BENCH_RESULT avg_fps=29.54
+avg_frame_ms=33.86 counter_ok=true`. URL `count=100&fpscap=30` -> 30.01 FPS / 33.32 ms vs
+`count=100` uncapped -> 124.07 FPS / 8.06 ms.
+
+Clean release 1000-avatar baselines (Edge/CDP 1280x720, `--disable-gpu-vsync
+--disable-frame-rate-limit`, new clean PCK FD6524A9..., all counter_ok=true, 5 runs each):
+| Arm | Median FPS | Median frame ms | Runs FPS |
+|---|---:|---:|---|
+| Pure Godot 4.8 WebGPU non-C# (`bundle-uncap-release-threaded`, timer loop) | **30.33** | **32.97** | 29.79, 30.33, 30.63, 28.33, 30.40 |
+| 2Dog C# mtdemo `?svbench=1` (PerformanceAnimator raw/render) | **24.95** | **40.08** | 25.33, 26.55, 24.95, 24.07, 24.31 |
+| 2Dog C# mtdemo `?svbench=1&backend=godot` (AnimationPlayer reference) | **28.35** | **35.28** | 30.10, 27.67, 29.22, 28.35, 24.42 |
+- mtdemo PA backend medians: `backend_last_apply_ms=10.810` (bones 5.910 + attach 4.095),
+  `backend_worker_cpu_ms_per_frame=29.760`, `backend_tasks_per_frame=63.98`,
+  `backend_group_avg_ms=0.465`, `time_process_avg_ms=51.39`; draws 10,252 / primitives
+  ~3,529,600 (pure draws 10,252).
+- Old opt1 bundle (`bundle-opt1-release-threaded`, rAF template + Edge flags) remeasured 3 runs:
+  36.06, 35.88, 36.59 FPS (median **36.06 FPS / 27.7 ms**). The timer-paced loop costs ~5.3 ms
+  per frame (-16% FPS) vs rAF under forced uncap due to the browser's ~4 ms setTimeout nesting
+  clamp; in a normal browser old rAF was 24 Hz-capped, so timer loop is still a net normal-browser
+  win (24 -> ~30 FPS). A low-latency worker-safe scheduler (MessageChannel/postMessage dispatch)
+  is the next engine lever if we want the 36 FPS back while keeping uncapped default.
+- Progress read: C# mtdemo PA is ~17.7% slower than pure Godot on the same timer loop
+  (5.4 FPS / 7.1 ms); mtdemo with stock AnimationPlayer is ~6.5% slower (ranges overlap), so the
+  larger C# gap is app-side PerformanceAnimator apply/attach + worker CPU, not the engine core.
+- Clean release PCK changed (post-fpscap `main.gd`, scratch `screenshots/.gdignore` added):
+  1,036,692 B `FD6524A91A9DA91332E7B12BAA36C1B2A313E8A6972CD40A23B793A0114FE009`; old PCK
+  backup `.tmp/animb-pck-pre-fpscap.pck`. Logs `.tmp/cap-base-*`, `.tmp/cap-oldopt1-run*.log`,
+  `.tmp/cap-100-*.log`; screenshots `.tmp/cap-screenshots/cap-*` and `.tmp/cap-base-*.png`.
