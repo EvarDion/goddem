@@ -1729,3 +1729,39 @@ available (`config=editor-debug`).
 - Net: both now ~48 FPS median (web new 46.96-50.79; native new 47.29-54.53) despite web
   demo's heavier mesh/draw census. Next lever: draw collapse / vertex-stage skinning and
   skeleton upload/FK trimming.
+
+## 2026-12-18 late - Native non-C# 1K benchmark and Vulkan driver-trait gap
+
+- Native run of `W:\Work\Godot\animation-bench-webgpu` with pinned native editor b42
+  (`godot.windows.editor.x86_64.mono.console.exe`, Vulkan Forward Mobile, RTX 3060), command
+  `--path W:\Work\Godot\animation-bench-webgpu -- --clip=Walk --anim=1 --shadows=0 --count=1000 --models=4 --quit=1`:
+  - Run 1 (canonical): **21.06 FPS / 47.48 ms**, 106 frames, `counter_ok=true`,
+    `method=mobile driver=vulkan`, 1000 avatars, 8250 skinned meshes, 10252 draws,
+    3,529,606 primitives; log `.tmp\m6b-b42-native-noncsharp-1k-run1.log`.
+  - 3-run spread: 21.06 / 21.95 / 22.41 FPS (median **21.95 FPS / 45.55 ms**); logs
+    `.tmp\m6b-b42-native-noncsharp-1k-run{1,2,3}.log`.
+  - Compare web WebGPU clean release M6b: 44.835 FPS / 22.305 ms on same clean PCK
+    `FD6524A9...`.
+- Root cause is driver gating, not renderer selection:
+  - Native project already uses `rendering_method="mobile"` -> Forward Mobile on Vulkan;
+    SurvivorDemo uses `forward_plus` on Vulkan. Switching rendering method does not change
+    the RD driver traits.
+  - M4 skeleton atlas / batched compute skinning: `use_skeleton_atlas =
+    RD::get_singleton()->supports_buffer_direct_write()` (`mesh_storage.cpp:194`); only
+    `drivers/webgpu/rendering_device_driver_webgpu.cpp:9378` returns 1 for
+    `API_TRAIT_SKELETON_BUFFER_DIRECT_WRITE`. Vulkan returns 0 -> legacy per-mesh skinning
+    (8250 dispatches vs 33 on WebGPU).
+  - opt1 Forward Mobile batch-instance draws: `batch_instance_draws =
+    supports_batch_instance_draws()` / `use_first_instance = supports_first_instance_index()`
+    (`render_forward_mobile.cpp:3834-3835`); only WebGPU driver returns 1 for
+    `API_TRAIT_BATCH_INSTANCE_DRAWS` / `API_TRAIT_FIRST_INSTANCE_INDEX` (lines 9386/9389).
+    Vulkan falls back to unbatched 10252 draws.
+  - Native b42 also used `target=editor` debug features (`DEBUG_ENABLED`, `/O2 speed_trace`)
+    versus web `template_release`.
+  - Shared and active on Vulkan: M1/M5/M6 core animation/skeleton/instance/AABB +
+    `renderer_scene_cull` (SurvivorDemo native merged old b2 44.08 -> new b42 48.25 FPS);
+    WebGPU-only: loop scheduler + driver fast paths. Compatibility is a separate renderer.
+- TODO next session: implement Vulkan equivalents for skeleton direct buffer write/batch
+  skinning and batch-instance draw traits, validate tests/static diff 0, and benchmark native
+  `template_release`; plus SurvivorDemo GUI follow-ups (Mesh merge checkbox; 2Dog mtdemo
+  bottom-left details footer with Copy info).

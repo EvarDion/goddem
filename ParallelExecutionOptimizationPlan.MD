@@ -53,6 +53,47 @@ b2 44.08; working tree clean after build/docs commit.**
   native adds Vulkan rasterizer/submit + viewport draw + legacy skinning at 1232 draws. Both
   platforms ~48 FPS. Next levers: draw collapse / vertex-stage skinning, skeleton upload/FK
   trimming.
+- **Native Vulkan optimization gap (2026-12-18 late) + TODO:**
+  - Native non-C# 1K benchmark (pinned native b42 editor exe, Vulkan Forward Mobile,
+    `animation-bench-webgpu` `-- --clip=Walk --anim=1 --shadows=0 --count=1000 --models=4 --quit=1`):
+    21.06 / 21.95 / 22.41 FPS (median 21.95 FPS / 45.55 ms), 10,252 draws, 8,250 skinned
+    meshes; legacy skinning path (8,250 per-mesh dispatches vs 33 on WebGPU). Web WebGPU clean
+    release M6b is 44.835 FPS / 22.305 ms on the same clean PCK.
+  - Cause: M4 skeleton atlas/batched compute skinning and opt1 Forward Mobile batch-instance
+    draws live in shared `renderer_rd` files compiled for Vulkan too, but are runtime-gated by
+    RD traits only the WebGPU driver advertises:
+    - `use_skeleton_atlas = RD::get_singleton()->supports_buffer_direct_write()` in
+      `servers/rendering/renderer_rd/storage_rd/mesh_storage.cpp:194`
+      (`API_TRAIT_SKELETON_BUFFER_DIRECT_WRITE` returns 1 only at
+      `drivers/webgpu/rendering_device_driver_webgpu.cpp:9378`).
+    - `batch_instance_draws = supports_batch_instance_draws()` and
+      `use_first_instance = supports_first_instance_index()` in
+      `servers/rendering/renderer_rd/forward_mobile/render_forward_mobile.cpp:3834-3835`
+      (`API_TRAIT_BATCH_INSTANCE_DRAWS` / `API_TRAIT_FIRST_INSTANCE_INDEX` only in the WebGPU
+      driver at lines 9386/9389).
+    - Vulkan driver keeps default 0 and runs legacy paths. The web message-pump scheduler is
+      web-only; M1/M5/M6 core animation/skeleton/instance/AABB + `renderer_scene_cull` are
+      shared and active on Vulkan (native SurvivorDemo merged 44.08 -> 48.25 FPS old b2 -> b42).
+  - Renderer note: `animation-bench-webgpu` native already runs `rendering_method="mobile"`
+    (Vulkan Forward Mobile); SurvivorDemo uses `forward_plus` on Vulkan. Switching desktop
+    rendering method does not enable the WebGPU paths; the driver trait gate is the blocker.
+    Compatibility (OpenGL) is a separate renderer with neither path. Native b42 also used
+    `target=editor` debug features (`DEBUG_ENABLED`, `/O2 speed_trace`) vs web `template_release`.
+  - **TODO (Vulkan parity, next session):**
+    1. Implement Vulkan equivalent for `API_TRAIT_SKELETON_BUFFER_DIRECT_WRITE` (mapped/staging
+       direct upload) and validate skeleton atlas + `MODE_BATCHED` compute skinning on Vulkan;
+       check unit tests, static pixel diff 0, 1000-avatar A/B.
+    2. Implement Vulkan `API_TRAIT_BATCH_INSTANCE_DRAWS` / `API_TRAIT_FIRST_INSTANCE_INDEX`
+       where supported and validate Forward Mobile opt1 batch-instance draw path; otherwise
+       keep gates false and document why.
+    3. Rebuild native `template_release` benchmarks (not editor) and record renderer/driver
+       traits in result.
+  - **TODO (SurvivorDemo GUI follow-up):**
+    1. Add a `Mesh merge` checkbox to `SurvivorDemo.App` left panel (`_mergeRigMeshes`, default
+       false / CLI `--merge`; sync with parsed args, benchmark config and details footer).
+    2. Add the 2Dog mtdemo bottom-left details footer + Copy info button to `SurvivorDemo.App`:
+       engine version/git hash, renderer/driver/threads, animation backend + mesh merge state,
+       .NET version / tid / thread pool; clipboard copy with success/failure feedback.
 
 **EARLIER (2026-12-18): M6b committed — 44.835 FPS / 22.305 ms median; M6a 43.385;
 M5b 36.785** (M6b commit `17ae584490`, build 36, template release-threaded

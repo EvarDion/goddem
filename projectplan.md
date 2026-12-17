@@ -18,6 +18,18 @@ Re-pin / profiling baseline (2026-12-18 late):
 - Bottleneck profile: shared animation mixer + skeleton pose/upload; web adds instance
   AABB/dirty/BVH + render-list/fill + JS writeBuffer + 3002 draws; native adds Vulkan
   rasterizer/submit + viewport draw + legacy skinning at 1232 draws. Both ~48 FPS.
+- **Native Vulkan gap / TODO (2026-12-18 late):** native non-C# 1K benchmark (b42 editor,
+  Vulkan Forward Mobile) = 21.06/21.95/22.41 FPS (median 21.95 / 45.55 ms, 10,252 draws,
+  8,250 skinned meshes) vs web WebGPU M6b 44.835 / 22.305 ms on same PCK. M4 skeleton atlas
+  (mesh_storage.cpp `use_skeleton_atlas = supports_buffer_direct_write()`) and opt1 Forward
+  Mobile batch draws (render_forward_mobile.cpp `supports_batch_instance_draws()` /
+  `supports_first_instance_index()`) are compiled into Vulkan but gated off because only the
+  WebGPU driver returns those traits. Native pure benchmark already uses Mobile renderer on
+  Vulkan; switching renderer does not unlock them. Shared M1/M5/M6 core work is active on
+  Vulkan (SurvivorDemo merged 44.08 -> 48.25 FPS). TODO: implement Vulkan equivalents of the
+  skeleton direct-write/batch skinning + batch-instance draw traits, validate pixel diff/tests,
+  benchmark native `template_release`; GUI TODO: SurvivorDemo `Mesh merge` checkbox + 2Dog
+  mtdemo bottom-left details footer with Copy info button.
 
 Earlier priority state: M6b committed (44.835 FPS / 22.305 ms); M6a 43.385; refreshed b34 profile captured; working tree clean.
 

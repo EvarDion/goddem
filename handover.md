@@ -82,6 +82,33 @@ Working tree (2026-12-18 late — read this first):
     (web 46.96-50.79; native 47.29-54.53), so WebGPU and native are practically at parity
     despite the web demo's heavier mesh/draw census. Remaining next lever: draw collapse /
     vertex-stage skinning and skeleton upload/FK trimming.
+- **Native Vulkan optimization gap / TODO (2026-12-18 late):**
+  - Native non-C# 1K benchmark (pinned native b42 editor exe, Vulkan Forward Mobile,
+    `animation-bench-webgpu -- --clip=Walk --anim=1 --shadows=0 --count=1000 --models=4 --quit=1`):
+    21.06 / 21.95 / 22.41 FPS (median 21.95 FPS / 45.55 ms), 10,252 draws, 8,250 skinned meshes;
+    logs `.tmp\m6b-b42-native-noncsharp-1k-run{1,2,3}.log`. The native pure benchmark is already
+    `rendering_method="mobile"` on Vulkan; switching renderer does not unlock the WebGPU paths.
+  - Shared `renderer_rd` files compiled for Vulkan but runtime-gated by RD capability traits only
+    the WebGPU driver advertises: M4 skeleton atlas/batched skinning
+    (`use_skeleton_atlas = supports_buffer_direct_write()`, mesh_storage.cpp:194; trait only
+    `drivers/webgpu/rendering_device_driver_webgpu.cpp:9378`) and opt1 Forward Mobile
+    batch-instance draws (`supports_batch_instance_draws()` / `supports_first_instance_index()`,
+    render_forward_mobile.cpp:3834-3835; traits only WebGPU driver lines 9386/9389). Vulkan
+    returns default 0 -> 8,250 legacy per-mesh skinning dispatches vs 33 on WebGPU; 10,252 draws
+    stay unbatched. Native b42 also used `target=editor` (`DEBUG_ENABLED`, `/O2 speed_trace`) vs
+    web `template_release`.
+  - Shared and active on Vulkan: M1/M5/M6 core animation/skeleton/instance/AABB +
+    `renderer_scene_cull` (native SurvivorDemo merged b2 44.08 -> b42 48.25 FPS). Web-only:
+    message-pump loop scheduler + WebGPU driver paths. Compatibility/OpenGL is a separate
+    renderer and has none of these paths.
+  - **TODO next session (Vulkan parity):** (1) implement Vulkan equivalent of
+    `API_TRAIT_SKELETON_BUFFER_DIRECT_WRITE` (mapped/staging upload) and validate skeleton atlas +
+    `MODE_BATCHED` skinning; (2) implement Vulkan `API_TRAIT_BATCH_INSTANCE_DRAWS` /
+    `API_TRAIT_FIRST_INSTANCE_INDEX` where supported and validate Forward Mobile opt1 batch
+    draws; (3) rebuild/benchmark native `template_release` (not editor) vs WebGPU with trait
+    evidence. **TODO (SurvivorDemo GUI):** (1) add `Mesh merge` checkbox (`_mergeRigMeshes`, CLI
+    `--merge` sync) to left panel; (2) add 2Dog mtdemo bottom-left details footer + Copy info
+    button (engine version/hash, renderer/driver/threads, animator + merge state, .NET/tid/pool).
 - **Committed/clean at `17ae584490`: M6b (build 36, `build_number.txt=36`).** Commits in chain:
   message-pump scheduler `2043676876` (build 26); M5a `d742fa967f` + build 29 `9cb81cec6e`;
   M5b `76d3987463` + build 30 `69c3a53e56`; M5d rejection docs `9993c98895`; M6a
