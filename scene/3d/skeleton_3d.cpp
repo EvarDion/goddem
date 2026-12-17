@@ -1202,6 +1202,18 @@ void Skeleton3D::_force_update_bone_children_transforms(int p_bone_idx) const {
 
 	Bone *bonesptr = bones.ptr();
 
+#ifndef DISABLE_DEPRECATED
+	// When no bone has an active global pose override the deprecated no-override pose is
+	// identical to the regular global pose; skip the second transform chain in that case.
+	bool has_pose_overrides = false;
+	for (int i = 0; i < bone_size; i++) {
+		if (bonesptr[i].global_pose_override_amount >= CMP_EPSILON) {
+			has_pose_overrides = true;
+			break;
+		}
+	}
+#endif // _DISABLE_DEPRECATED
+
 	// Loop through nested set.
 	for (int offset = 0; offset < bone_size; offset++) {
 		if (rest_dirty) {
@@ -1236,25 +1248,32 @@ void Skeleton3D::_force_update_bone_children_transforms(int p_bone_idx) const {
 		}
 
 #ifndef DISABLE_DEPRECATED
-		if (bone_enabled) {
-			Transform3D pose = b.pose_cache;
-			if (b.parent >= 0) {
-				b.pose_global_no_override = bonesptr[b.parent].pose_global_no_override * pose;
+		if (has_pose_overrides) {
+			if (bone_enabled) {
+				Transform3D pose = b.pose_cache;
+				if (b.parent >= 0) {
+					b.pose_global_no_override = bonesptr[b.parent].pose_global_no_override * pose;
+				} else {
+					b.pose_global_no_override = pose;
+				}
 			} else {
-				b.pose_global_no_override = pose;
+				if (b.parent >= 0) {
+					b.pose_global_no_override = bonesptr[b.parent].pose_global_no_override * b.rest;
+				} else {
+					b.pose_global_no_override = b.rest;
+				}
+			}
+			if (b.global_pose_override_amount >= CMP_EPSILON) {
+				b.global_pose = b.global_pose.interpolate_with(b.global_pose_override, b.global_pose_override_amount);
+			}
+			if (b.global_pose_override_reset) {
+				b.global_pose_override_amount = 0.0;
 			}
 		} else {
-			if (b.parent >= 0) {
-				b.pose_global_no_override = bonesptr[b.parent].pose_global_no_override * b.rest;
-			} else {
-				b.pose_global_no_override = b.rest;
+			b.pose_global_no_override = b.global_pose;
+			if (b.global_pose_override_reset) {
+				b.global_pose_override_amount = 0.0;
 			}
-		}
-		if (b.global_pose_override_amount >= CMP_EPSILON) {
-			b.global_pose = b.global_pose.interpolate_with(b.global_pose_override, b.global_pose_override_amount);
-		}
-		if (b.global_pose_override_reset) {
-			b.global_pose_override_amount = 0.0;
 		}
 #endif // _DISABLE_DEPRECATED
 
@@ -1269,7 +1288,9 @@ void Skeleton3D::_find_modifiers() {
 	modifiers.clear();
 	for (int i = 0; i < get_child_count(); i++) {
 		SkeletonModifier3D *c = Object::cast_to<SkeletonModifier3D>(get_child(i));
-		if (c) {
+		// Inactive modifiers perform no work; keeping them out of the list avoids the
+		// per-update bone pose backup/restore and modifier dispatch for them.
+		if (c && c->is_active()) {
 			modifiers.push_back(c->get_instance_id());
 		}
 	}
@@ -1488,7 +1509,7 @@ void Skeleton3D::set_animate_physical_bones(bool p_enabled) {
 	if (!sim) {
 		return;
 	}
-	sim->set_active(animate_physical_bones || sim->is_simulating_physics());
+	sim->set_active((animate_physical_bones && sim->has_physical_bones()) || sim->is_simulating_physics());
 }
 
 bool Skeleton3D::get_animate_physical_bones() const {
@@ -1501,7 +1522,7 @@ void Skeleton3D::physical_bones_stop_simulation() {
 		return;
 	}
 	sim->physical_bones_stop_simulation();
-	sim->set_active(animate_physical_bones || sim->is_simulating_physics());
+	sim->set_active((animate_physical_bones && sim->has_physical_bones()) || sim->is_simulating_physics());
 }
 
 void Skeleton3D::physical_bones_start_simulation_on(const TypedArray<StringName> &p_bones) {

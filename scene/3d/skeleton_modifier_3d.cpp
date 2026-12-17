@@ -104,6 +104,10 @@ void SkeletonModifier3D::set_active(bool p_active) {
 	}
 	active = p_active;
 	_set_active(active);
+	if (Skeleton3D *skeleton = get_skeleton()) {
+		// Inactive modifiers are not listed by Skeleton3D; rescan on state changes.
+		skeleton->_make_modifiers_dirty();
+	}
 	_force_update_skeleton_skin();
 }
 

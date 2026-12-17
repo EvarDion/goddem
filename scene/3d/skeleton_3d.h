@@ -65,6 +65,9 @@ public:
 class Skeleton3D : public Node3D {
 	GDCLASS(Skeleton3D, Node3D);
 
+	friend class SkeletonModifier3D;
+	friend class PhysicalBoneSimulator3D;
+
 	const Vector3 DEFAULT_SKIN_SCALE = Vector3(1, 1, 1);
 
 #ifdef TOOLS_ENABLED

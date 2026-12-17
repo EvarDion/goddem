@@ -57,6 +57,7 @@ void PhysicalBoneSimulator3D::_skeleton_changed(Skeleton3D *p_old, Skeleton3D *p
 
 void PhysicalBoneSimulator3D::_bone_list_changed() {
 	bones.clear();
+	physical_bone_count = 0;
 	Skeleton3D *skeleton = get_skeleton();
 	if (!skeleton) {
 		return;
@@ -81,15 +82,17 @@ void PhysicalBoneSimulator3D::_pose_updated() {
 		// NOTE: this is re-entrant and will call _pose_updated again.
 		_bone_list_changed();
 	} else {
+		// pose_updated is emitted after all dirty global poses were recalculated; read the
+		// bone poses directly instead of going through get_bone_global_pose per bone.
 		for (int i = 0; i < skeleton->get_bone_count(); i++) {
-			_bone_pose_updated(skeleton, i);
+			bones[i].global_pose = skeleton->bones[i].global_pose;
 		}
 	}
 }
 
 void PhysicalBoneSimulator3D::_bone_pose_updated(Skeleton3D *p_skeleton, int p_bone_id) {
 	ERR_FAIL_UNSIGNED_INDEX((uint32_t)p_bone_id, bones.size());
-	bones[p_bone_id].global_pose = p_skeleton->get_bone_global_pose(p_bone_id);
+	bones[p_bone_id].global_pose = p_skeleton->bones[p_bone_id].global_pose;
 }
 
 void PhysicalBoneSimulator3D::_set_active(bool p_active) {
@@ -144,6 +147,15 @@ void PhysicalBoneSimulator3D::bind_physical_bone_to_bone(int p_bone, PhysicalBon
 	ERR_FAIL_COND(bones[p_bone].physical_bone);
 	ERR_FAIL_NULL(p_physical_bone);
 	bones[p_bone].physical_bone = p_physical_bone;
+	physical_bone_count++;
+
+	if (physical_bone_count == 1) {
+#if !defined(DISABLE_DEPRECATED) && !defined(PHYSICS_3D_DISABLED)
+		if (Skeleton3D *sk = get_skeleton()) {
+			sk->set_animate_physical_bones(sk->get_animate_physical_bones());
+		}
+#endif
+	}
 
 	_rebuild_physical_bones_cache();
 }
@@ -151,7 +163,18 @@ void PhysicalBoneSimulator3D::bind_physical_bone_to_bone(int p_bone, PhysicalBon
 void PhysicalBoneSimulator3D::unbind_physical_bone_from_bone(int p_bone) {
 	const int bone_size = bones.size();
 	ERR_FAIL_INDEX(p_bone, bone_size);
+	if (bones[p_bone].physical_bone) {
+		physical_bone_count--;
+	}
 	bones[p_bone].physical_bone = nullptr;
+
+	if (physical_bone_count == 0) {
+#if !defined(DISABLE_DEPRECATED) && !defined(PHYSICS_3D_DISABLED)
+		if (Skeleton3D *sk = get_skeleton()) {
+			sk->set_animate_physical_bones(sk->get_animate_physical_bones());
+		}
+#endif
+	}
 
 	_rebuild_physical_bones_cache();
 }
@@ -373,6 +396,9 @@ void PhysicalBoneSimulator3D::_process_modification(double p_delta) {
 		return;
 	}
 	ERR_FAIL_COND(skeleton->get_bone_count() != (int)bones.size());
+	if (physical_bone_count == 0) {
+		return; // No physical bones bound: nothing to drive.
+	}
 	for (int i = 0; i < skeleton->get_bone_count(); i++) {
 		if (!bones[i].physical_bone) {
 			continue;
