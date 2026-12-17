@@ -2,7 +2,7 @@
 
 ## Current priority
 
-**State: 2026-12-18 late — M6a committed (43.385 FPS / 23.05 ms, 40 FPS median broken); refreshed b34 profile captured; working tree clean.**
+**State: 2026-12-18 late — M6b committed (44.835 FPS / 22.305 ms); M6a 43.385; refreshed b34 profile captured; working tree clean.**
 
 The active track is engine-only optimization on the pure Godot non-C# 1000-avatar benchmark
 (owner decision: PerformanceAnimator retired; 2Dog demos stay on stock AnimationPlayer + mesh
@@ -14,9 +14,12 @@ merging). Clean release medians, 1280x720 Edge/CDP vsync-off, same clean PCK `FD
   static 106.26 FPS.
 - **M5b skeleton modifier/pose cleanup (b30, committed `76d3987463`):** 36.785 FPS /
   27.185 ms in its session; static 146.53 FPS.
-- **M6a skeleton signal + animation fast paths (b35, committed `b13244e874`):** **43.385 FPS /
-  23.05 ms** in its session; static ~159 FPS (outside-HUD diff 0). Cumulative vs b19 timer
-  loop ~**+44.8% FPS / -31.0% frame** (per-session medians; all A/Bs 8 interleaved pairs, all
+- **M6a skeleton signal + animation fast paths (b35, committed `b13244e874`):** 43.385 FPS /
+  23.05 ms in its session; static ~159 FPS (outside-HUD diff 0).
+- **M6b transform-cache AABB fast path + compact Bone layout (b36, committed `17ae584490`):**
+  **44.835 FPS / 22.305 ms** in its session; static ~161 FPS (outside-HUD diff 0). M6a -> M6b
+  paired median +1.315 FPS / -0.675 ms, 8/8 positive. Cumulative vs b19 timer loop
+  ~**+49.7% FPS / -33.2% frame** (per-session medians; all A/Bs 8 interleaved pairs, all
   `counter_ok=true`, static outside-HUD pixel diff 0).
 
 M5c (b31 fattened DynamicBVH leaves) was rejected: paired median -0.265 FPS (4/8 positive) and
@@ -28,6 +31,11 @@ median 39.88 FPS / 25.075 ms -> new 43.385 FPS / 23.05 ms; paired median +3.81 F
 only when active with bound physical bones; `Animation::interpolate_via_rest` weight 1/0 fast
 paths; direct `Basis::set_quaternion_scale`; per-player linear animation key-search hints.
 Bundle `bundle-m6a-release-threaded`, logs `.tmp\m6a-*`.
+**M6b (`17ae584490`, build 36, template b36 `BA89B4EC...`):** 8 interleaved pairs vs M6a, old
+median 43.635 / 22.92 -> new 44.835 / 22.305; paired median +1.315 FPS / -0.675 ms, 8/8
+positive. Changes: `Instance` caches identity/singular transform; translation-only AABB path
+in `_update_instance`; hot-first `Skeleton3D::Bone` layout; skip deprecated no-override pose
+copy when none active. Bundle `bundle-m6b-release-threaded`, logs `.tmp\m6b-*`.
 
 The formal pin remains `2026-12-18_2043676876` (libgodot web b26; templates b21-b24; 2Dog
 net10/net11 host verified with band-11 mtdemo); M5/M6 are pure-benchmark template changes
@@ -45,12 +53,11 @@ JS `writeBuffer` 1.364, `_blend_process` 1.265, `_render_list` 1.200,
 0.448; `pose_updated` emission 0.965 (fixed by M6a) and `skeleton_updated` 1.555 (BoneAttachment
 chain incl required transform work).
 
-**Next levers (from refreshed profile, largest first):** `update_dirty_instances` fast path
-(identity-basis `Transform3D::xform(AABB)`, cached singular-transform state, tighter skinned
-bounds-only update), Skeleton3D hot/cold `Bone` layout + dirty-subtree marking + atlas copy in
-`_update_dirty_skeletons` + bulk bone transform upload, AnimationMixer residuals
-(`AnimationData*` cache, flat track-cache list for `_blend_init`/`_blend_apply`), signal
-dispatch overhead, render list/fill (~2.4 ms) + JS `writeBuffer` (~1.36 ms), then skinned draw
+**Next levers (from refreshed b34 profile, largest first):** AnimationMixer residuals
+(`AnimationData*` cache for hash lookup ~0.24 ms, flat track-cache list for `_blend_init`/
+`_blend_apply`), signal/callable dispatch overhead (BoneAttachment chain), Skeleton3D dirty
+marking + `_update_dirty_skeletons` atlas copy 1.47 ms + bulk bone transform upload/render
+upload, render list/fill (~2.4 ms) + JS `writeBuffer` (~1.36 ms), then skinned draw
 collapse/vertex pulling (8,512 draws). M3b `process_thread_group=SUB_THREAD` remains an
 app-side opt-in (+17.1%). Always ask the owner to free the GPU before any benchmark/capture
 and wait for confirmation.

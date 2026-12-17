@@ -1,4 +1,4 @@
-# Handover: Godot 4.8 WebGPU fork — current state (updated 2026-12-18 late: M6a committed — pure Godot clean release median 43.385 FPS / 23.05 ms, static ~159 FPS; earlier M5a/M5b committed, M5d rejected; refreshed b34 named CPU profile captured; working tree clean; pin remains b26; next levers are dirty-instance/skeleton layout and upload residuals)
+# Handover: Godot 4.8 WebGPU fork — current state (updated 2026-12-18 late: M6b committed — pure Godot clean release median 44.835 FPS / 22.305 ms; M6a 43.385, M5a/M5b earlier; M5d rejected; refreshed b34 named CPU profile captured; working tree clean; pin remains b26; next levers animation mixer/skeleton upload/render list)
 
 This is the current-state handover for the **parallel execution + draw-path** workstream on
 the non-C# 1000-avatar WebGPU benchmark (pinned engine source for the 2Dog demos). It replaces the previous handover
@@ -10,23 +10,30 @@ the non-C# 1000-avatar WebGPU benchmark (pinned engine source for the 2Dog demos
   `docs/gpu-transaction-profiler.md` (profiler + worker-thread profiling notes).
 
 Working tree (2026-12-18 late — read this first):
-- **Committed/clean at `b13244e874`: M6a (build 35, `build_number.txt=35`).** Commits in chain:
+- **Committed/clean at `17ae584490`: M6b (build 36, `build_number.txt=36`).** Commits in chain:
   message-pump scheduler `2043676876` (build 26); M5a `d742fa967f` + build 29 `9cb81cec6e`;
-  M5b `76d3987463` + build 30 `69c3a53e56`; M5d rejection docs `9993c98895`; **M6a
-  `b13244e874` + build 35** (template release-threaded `B7ED450D24A4867748086799AFB1145D8B2DBCC13C65D5EF46816F9B235121DE`;
-  bundle `bundle-m6a-release-threaded`, wasm `1C6E3D09...`, js `FC9D4710...`, clean PCK
+  M5b `76d3987463` + build 30 `69c3a53e56`; M5d rejection docs `9993c98895`; M6a
+  `b13244e874` + build 35 (template `B7ED450D...`); docs `a81fcb893f`; **M6b `17ae584490` +
+  build 36** (template release-threaded `BA89B4ECEE2004A78C04ED594DA96E7C002B348EC718A0E9C1A2B94FAD78E878`;
+  bundle `bundle-m6b-release-threaded`, wasm `F58445BC...`, js `FC9D4710...`, clean PCK
   `FD6524A9...`). Working tree is clean.
-- **M6a verified win (8 interleaved clean-release pairs vs M5b b30):** old median
-  **39.88 FPS / 25.075 ms** -> new median **43.385 FPS / 23.05 ms**; paired median
-  **+3.81 FPS / -2.185 ms** (mean +4.2588 FPS), **8/8 positive**, all `counter_ok=true` +
+- **M6b verified win (8 interleaved clean-release pairs vs M6a b35):** old median
+  **43.635 FPS / 22.92 ms** -> new median **44.835 FPS / 22.305 ms**; paired median
+  **+1.315 FPS / -0.675 ms** (mean +1.1012), **8/8 positive**, all `counter_ok=true` +
   `measurement_verified=true`; static `anim=0` 3 interleaved pairs outside-HUD pixel diff
-  **0** (m5b 165.39/159.26/160.92 median 160.92 FPS; m6a 160.48/142.07/159.27 median
-  159.27 FPS, noisy/no regression). This breaks the **40 FPS median** milestone.
-  Changes: `PhysicalBoneSimulator3D` connects `pose_updated` only while active with bound
-  physical bones (internal inactive simulator no longer pays a per-skeleton signal callback
-  each frame); `Animation::interpolate_via_rest` weight 1/0 fast paths (skip redundant slerp);
-  direct `Basis::set_quaternion_scale` (no diagonal 3x3 multiply); per-player linear
-  key-search hints in `TrackCacheTransform` / `Animation::_interpolate` fast path.
+  **0** (m6a 156.36/156.39/163.83 median 156.39 FPS vs m6b 155.70/161.04/162.86 median
+  161.04 FPS). Changes: `Instance` caches `transform_basis_identity` / `transform_singular`
+  when the transform updates; `_update_instance` uses an exact translation-only AABB path
+  for unchanged identity-basis skinned meshes and skips per-frame determinant; `Skeleton3D::Bone`
+  packs hot pose/FK fields first; deprecated no-override pose copy skipped when no override
+  is active (fallback getter returns global pose).
+- **M6a verified win (8 pairs vs M5b b30):** old median **39.88 FPS / 25.075 ms** -> new
+  median **43.385 FPS / 23.05 ms**; paired median **+3.81 FPS / -2.185 ms** (mean +4.2588),
+  **8/8 positive**, all `counter_ok=true` + `measurement_verified=true`; static outside-HUD
+  pixel diff **0**. Changes: internal `PhysicalBoneSimulator3D` connects `pose_updated` only
+  when active with bound physical bones; `Animation::interpolate_via_rest` weight 1/0 fast
+  paths; direct `Basis::set_quaternion_scale`; per-player linear key-search hints. This broke
+  the **40 FPS median** milestone. (Detailed M6a entry in item 11.)
 - **Refreshed named CPU profile (b34 `debug_symbols=yes`, stripped DWARF/name kept):**
   captured with `.tmp\capture-prof.mjs` on `bundle-m5prof-b34-release-threaded` at 36.63 FPS
   (`counter_ok=true`, 12 s V8 sampling); `.tmp\m5prof-b34.cpuprofile` + `.tmp\parse-cpuprofile.py`.
@@ -43,7 +50,7 @@ Working tree (2026-12-18 late — read this first):
   bundle `bundle-m5d-release-threaded`): paired median -0.435 FPS (3/8 positive), static diff 0;
   reverted. Logs `.tmp\m5d-*`.
 - Pin unchanged: `pinned\godot-mt-webgpu\2026-12-18_2043676876\` (web libgodot b26; native
-  pre-opt1 b3 copy). 2Dog package cache / local nupkg remain b26; M5a/M5b/M6a are pure-benchmark
+  pre-opt1 b3 copy). 2Dog package cache / local nupkg remain b26; M5a/M5b/M6a/M6b are pure-benchmark
   template optimizations not yet rebuilt into libgodot or repinned. Old pins
   `2026-12-17_23153362b4` / `2026-12-17_3729e27bba` remain immutable.
 
@@ -370,6 +377,26 @@ Working tree (2026-12-18 late — read this first):
       wasm `1C6E3D09...`, js `FC9D4710...`. Logs `.tmp\m6a-*`; build log
       `.tmp\m6a-b35-web-release-threaded.log`; screenshots
       `screenshots/m6a-static-p{1,2,3}-{m5b,m6a}.png`.
+12. **M6b — transform-cache AABB fast path + compact Skeleton3D::Bone layout (DONE 2026-12-18
+    late, committed `17ae584490`, build 36, template `BA89B4EC...`):**
+    - `Instance` caches `transform_basis_identity` / `transform_singular` when
+      `update_transform` is processed; `_update_instance` uses an exact translation-only
+      transformed-AABB path for identity-basis transforms (all 10,250 skinned meshes in the
+      benchmark have translation-only world transforms) and uses the cached singular flag
+      instead of recomputing the determinant each frame.
+    - `Skeleton3D::Bone` reordered hot first (parent/nested offsets, enabled/dirty,
+      pose_cache/pose components/global_pose, override amount) before cold
+      name/rest/skin/modifier/deprecated fields.
+    - Deprecated `pose_global_no_override` copy skipped when no override is active; getter
+      falls back to global pose when valid flag is false (flag updates in force-update,
+      non-dirty bones refreshed when overrides active).
+    - Clean release 8 interleaved pairs vs M6a b35: old median **43.635 FPS / 22.92 ms** ->
+      new median **44.835 FPS / 22.305 ms**; paired median **+1.315 FPS / -0.675 ms** (mean
+      +1.1012), **8/8 positive** (~+3.0% FPS / -2.9% frame). Static `anim=0`: outside-HUD
+      pixel diff **0** all 3 pairs; m6a median 156.39 FPS vs m6b 161.04 FPS. Bundle wasm
+      `F58445BC...`, js `FC9D4710...`, template b36 `BA89B4EC...`; logs `.tmp\m6b-*`; build
+      log `.tmp\m6b-b36-web-release-threaded.log`; screenshots
+      `screenshots/m6b-static-p{1,2,3}-{m6a,m6b}.png`.
 
 ## RESOLVED 2026-12-17: band-11 frame-cap regression, uncapped default, UI+URL toggle, baseline
 
@@ -499,12 +526,13 @@ godot-web-threads-net11\libgodot` + `shell`; package cache `.packages\2dog.engin
   1. **Web loop scheduler overhead — DONE (triple win):** timer loop 30.33 FPS / 32.97 ms ->
      message-pump scheduler b21 33.85 FPS / 29.55 ms (+13.0% FPS); committed `2043676876`,
      pin b26, 2Dog host verified.
-  2. **Instance-update / skeleton path (M5/M6a):** clean release **43.385 FPS / 23.05 ms**
-     at M6a b35 (`b13244e874`; vs 39.88 / 25.075 at M5b; **8/8 positive**, +3.81 FPS paired
-     median). M5a `d742fa967f` (+8.6% FPS vs b21), M5b `76d3987463` (+2.9% FPS vs M5a),
-     M5c/M5d rejected. M6a: PhysicalBoneSimulator pose signal gated off without physical
-     bones, `interpolate_via_rest` weight 1/0 fast path, direct `Basis::set_quaternion_scale`,
-     linear animation key-search hints. Static `anim=0`: outside-HUD pixel diff 0.
+  2. **Instance-update / skeleton path (M5/M6):** clean release **44.835 FPS / 22.305 ms**
+     at M6b b36 (`17ae584490`; vs 43.635 / 22.92 at M6a; **8/8 positive**, +1.315 FPS paired
+     median). M6a `b13244e874` (43.385 vs 39.88 M5b, 8/8), M5a `d742fa967f` (+8.6% vs b21),
+     M5b `76d3987463` (+2.9% vs M5a), M5c/M5d rejected. M6b: cached identity/singular
+     transform state + translation-only AABB path in `_update_instance`, compact hot-first
+     `Skeleton3D::Bone`, skipped deprecated no-override copy when no override active. Static
+     `anim=0`: outside-HUD pixel diff 0.
   3. **Next levers after refreshed b34 named profile:** `update_dirty_instances` 2.77 ms
      (identity-basis `Transform3D::xform(AABB)` fast path, cached singular-transform state,
      tighter fast path for skinned bounds-only updates), `Skeleton3D` 1.88 ms force-update +
@@ -530,20 +558,20 @@ godot-web-threads-net11\libgodot` + `shell`; package cache `.packages\2dog.engin
 
 | Item | Path |
 |---|---|
-| Engine fork (this repo) | `W:\Work\Godot\godot-mt-webgpu` (branch `integration/webgpu`; engine commits through M6a `b13244e874` + build 35 `B7ED450D...` template; docs updated 2026-12-18 late; working tree clean) |
+| Engine fork (this repo) | `W:\Work\Godot\godot-mt-webgpu` (branch `integration/webgpu`; engine commits through M6b `17ae584490` + build 36 `BA89B4EC...` template; docs updated 2026-12-18 late; working tree clean) |
 | 1000-avatar benchmark project | `W:\Work\Godot\animation-bench-webgpu` |
 | Clean release PCK (post-fpscap, no scratch screenshots) | `W:\Work\Godot\animation-bench-webgpu\animation-bench-webgpu.pck` SHA256 `FD6524A91A9DA91332E7B12BAA36C1B2A313E8A6972CD40A23B793A0114FE009` (1,036,692 B) |
 | Prior opt1 clean PCK (bundles opt1) | SHA256 `1C0D6849...`; backup `.tmp\animb-pck-pre-fpscap.pck` |
 | Instrumented debug PCK | `W:\Work\Godot\.tmp\animb-gpu-txn.pck` SHA256 starts `17778466...` |
-| Current bundles | `bundle-loop-release-threaded` (b21), `bundle-m5a-release-threaded` (b29), `bundle-m5b-release-threaded` (b30), `bundle-m5c-release-threaded` (rejected b31), `bundle-m5d-release-threaded` (rejected b32), **`bundle-m6a-release-threaded` (b35 win)**; diag `bundle-m5diag-release-threaded`, `bundle-m5prof-release-threaded` (b28), `bundle-m5prof-b34-release-threaded`; old b19/b20 `bundle-uncap-*` |
-| Temp scripts/logs | `W:\Work\Godot\.tmp\` (`assemble-bench-bundle.ps1`, `run-loop-ab.ps1`, `capture.mjs`, `capture-prof.mjs`, `parse-cpuprofile.py`, `.tmp\m5prof-b34.cpuprofile`, `.tmp\m5d-tested-rejected.patch`, `.tmp\m5a-*` / `m5b-*` / `m5c-*` / `m5d-*` / `m6a-*` logs) |
+| Current bundles | `bundle-loop-release-threaded` (b21), `bundle-m5a-release-threaded` (b29), `bundle-m5b-release-threaded` (b30), `bundle-m5c-release-threaded` (rejected b31), `bundle-m5d-release-threaded` (rejected b32), `bundle-m6a-release-threaded` (b35 win), **`bundle-m6b-release-threaded` (b36 win)**; diag `bundle-m5diag-release-threaded`, `bundle-m5prof-release-threaded` (b28), `bundle-m5prof-b34-release-threaded`; old b19/b20 `bundle-uncap-*` |
+| Temp scripts/logs | `W:\Work\Godot\.tmp\` (`assemble-bench-bundle.ps1`, `run-loop-ab.ps1`, `capture.mjs`, `capture-prof.mjs`, `parse-cpuprofile.py`, `.tmp\m5prof-b34.cpuprofile`, `.tmp\m5d-tested-rejected.patch`, `.tmp\m5a-*` / `m5b-*` / `m5c-*` / `m5d-*` / `m6a-*` / `m6b-*` logs) |
 | Bundles | `W:\Work\Godot\animation-bench-webgpu\bundle-*` |
 | Active plan | `W:\Work\Godot\godot-mt-webgpu\ParallelExecutionOptimizationPlan.MD` |
 | Single-thread plan | `W:\Work\Godot\godot-mt-webgpu\GodotEngineOptimizationPlan.Md` |
 | History/pitfalls source | git history of this file + `benchmarks.md`, `docs/webgpu-port.md` |
 
 Rules:
-- Work in the fork only; committed work is clean at M6a `b13244e874` (rejected M5d patch
+- Work in the fork only; committed work is clean at M6b `17ae584490` (rejected M5d patch
   preserved at `.tmp\m5d-tested-rejected.patch`). Do not reset/clean old pins or artifacts;
   scratch goes under `W:\Work\Godot\.tmp` or `W:\temp`.
 - GPU sharing: **always ask the owner to free the GPU before any benchmark/capture/browser
@@ -807,11 +835,11 @@ or launch GPU work when another agent holds the GPU. New logs for this stage:
 
 ## Next steps (priority order)
 
-0. **Message-pump main loop (DONE, pin b26) + M5a/M5b + M6a (DONE, commits
-   d742fa967f / 76d3987463 / b13244e874, build 35):** latest pure clean release median
-   **43.385 FPS / 23.05 ms** (8/8 positive vs M5b 39.88 / 25.075; static ~159 FPS, diff 0).
-   Refreshed b34 named CPU profile captured (`.tmp/m5prof-b34.cpuprofile`). M5d rejected
-   (paired median -0.435 FPS; reverted).
+0. **Message-pump main loop (DONE, pin b26) + M5a/M5b + M6a/M6b (DONE, commits
+   d742fa967f / 76d3987463 / b13244e874 / 17ae584490, build 36):** latest pure clean release
+   median **44.835 FPS / 22.305 ms** (8/8 positive vs M6a 43.635 / 22.92; static ~161 FPS,
+   diff 0). Refreshed b34 named CPU profile captured (`.tmp/m5prof-b34.cpuprofile`). M5d
+   rejected (paired median -0.435 FPS; reverted).
    **Next tasks (from the refreshed profile, largest first):**
    - `update_dirty_instances` 2.77 ms/frame: identity-basis `Transform3D::xform(AABB)` fast
      path, cache transform-singular state instead of determinant per frame, tighten skinned

@@ -1571,17 +1571,47 @@ FPS (noisy/neutral; static path does not exercise animation callbacks). Bundle w
 `.tmp/m6a-b35-web-release-threaded.log`; screenshots `screenshots/m6a-static-p{1,2,3}-{m5b,m6a}.png`.
 This breaks the **40 FPS median** milestone (43.385 median in this session).
 
+### M6b — transform-cache AABB fast path + compact `Skeleton3D::Bone` layout (committed `17ae584490`, build 36, template `BA89B4ECEE2004A78C04ED594DA96E7C002B348EC718A0E9C1A2B94FAD78E878`)
+
+- `Instance` caches `transform_basis_identity` and `transform_singular` when
+  `update_transform` is processed. `_update_instance` uses an exact translation-only
+  transformed-AABB path for identity-basis transforms (all 10,250 skinned mesh instances have
+  translation-only world transforms) and uses the cached singular flag instead of recomputing
+  `basis.determinant()` every frame.
+- `Skeleton3D::Bone` reordered hot first (parent/nested offsets, enabled/dirty, pose cache,
+  pose position/rotation/scale, global pose, override amount) before cold structure/rest/
+  skin/modifier/deprecated data.
+- Deprecated `pose_global_no_override` copy skipped when no override is active; getter falls
+  back to `global_pose` when the validity flag is false (non-dirty bones refreshed when
+  overrides are active).
+
+| Arm (vs M6a b35) | Median FPS | Median frame ms | Static median FPS |
+|---|---:|---:|---:|
+| Old M6a `bundle-m6a-release-threaded` | 43.635 | 22.92 | 156.39 |
+| New M6b `bundle-m6b-release-threaded` | **44.835** | **22.305** | 161.04 |
+
+8 interleaved clean-release pairs: paired median **+1.315 FPS / -0.675 ms** (mean +1.1012),
+**8/8 positive**, all `counter_ok=true` + `measurement_verified=true`, ~**+3.0% median FPS /
+-2.9% frame**. Old FPS 43.44/43.33/44.02/43.99/43.67/43.57/43.6/43.67; new
+44.85/44.79/44.37/45.15/43.87/45.17/44.82/45.08. Static `anim=0` 3 interleaved pairs:
+outside-HUD pixel diff **0**; m6a 156.36/156.39/163.83 FPS vs m6b 155.70/161.04/162.86 FPS
+(noisy). Bundle wasm `F58445BC32407083EC4BA16A04851CCE2CD4397EBAE6E734B3D25CDB12A9BE64`, js
+`FC9D4710...`, clean PCK `FD6524A9...`. Logs `.tmp/m6b-*`, build log
+`.tmp/m6b-b36-web-release-threaded.log`; screenshots
+`screenshots/m6b-static-p{1,2,3}-{m6a,m6b}.png`.
+
 Pin remains `pinned/godot-mt-webgpu/2026-12-18_2043676876/` (libgodot web b26; 2Dog package
 cache/local nupkg b26): M5/M6 are pure-benchmark template changes not yet rebuilt into
 libgodot or repinned. Re-pin to a new immutable directory after M6 work. Logs `.tmp/m5a-*`,
 `.tmp/m5b-*`, `.tmp/m5c-*`, `.tmp/m5d-*`, `.tmp/m5diag-*`, `.tmp/m5prof-*`,
-`.tmp/m5prof-b34*`, `.tmp/m6a-*`, `.tmp/loop-rel-prof.log`; bundles
+`.tmp/m5prof-b34*`, `.tmp/m6a-*`, `.tmp/m6b-*`, `.tmp/loop-rel-prof.log`; bundles
 `animation-bench-webgpu/bundle-m5{a,b,c,d}-release-threaded`,
-`bundle-m6a-release-threaded`, `bundle-m5diag-release-threaded`,
-`bundle-m5prof-release-threaded`, `bundle-m5prof-b34-release-threaded`; screenshots
-`screenshots/m5{a,b,c}-static-*`, `screenshots/m5d-*`, `screenshots/m6a-static-*`. Next levers
-from the refreshed profile: `update_dirty_instances` fast path (identity-basis AABB xform,
-cached singular-state), Skeleton3D hot/cold `Bone` layout + dirty marks + atlas copy in
-`_update_dirty_skeletons` + bulk bone upload, AnimationMixer residuals (`AnimationData*`
-cache, flat track list), signal dispatch, render list/fill + JS `writeBuffer`, skinned draw
-collapse/vertex pulling.
+`bundle-m6a-release-threaded`, `bundle-m6b-release-threaded`,
+`bundle-m5diag-release-threaded`, `bundle-m5prof-release-threaded`,
+`bundle-m5prof-b34-release-threaded`; screenshots `screenshots/m5{a,b,c}-static-*`,
+`screenshots/m5d-*`, `screenshots/m6a-static-*`, `screenshots/m6b-static-*`. Next levers
+from the refreshed profile: AnimationMixer residuals (`AnimationData*` cache, flat
+track-cache list for `_blend_init`/`_blend_apply`), signal/callable dispatch overhead
+(BoneAttachment chain), Skeleton3D dirty marking + `_update_dirty_skeletons` atlas copy 1.47
+ms + bulk bone transform upload/render upload, render list/fill + JS `writeBuffer`, skinned
+draw collapse/vertex pulling.
