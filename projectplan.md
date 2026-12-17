@@ -2,15 +2,42 @@
 
 ## Current priority
 
-The WebGPU crowd track is now at M4 + opt1; the web default loop is uncapped and runtime-capped
-(`?fpscap=N` + settings UI live). Clean release 1,000-avatar baselines on the post-opt1 timer
-loop: pure Godot non-C# **30.33 FPS / 32.97 ms**; 2Dog C# mtdemo `svbench=1` PA **24.95 FPS /
-40.08 ms**; mtdemo `backend=godot` **28.35 FPS / 35.28 ms** (old opt1 rAF+Edge-flags bundle:
-36.06 FPS / 27.7 ms; timer loop overhead ~5.3 ms). Next levers: low-latency web loop scheduler
-to recover the timer clamp overhead, app-side C# PerformanceAnimator apply/attach + worker CPU,
-engine instance-update residual and skinned draw instancing (vertex pulling); M3b
-`process_thread_group=SUB_THREAD` remains an app-side opt-in (+17.1%). The 2Dogs/.NET
-integration and its worker-threaded animator comparison remain separate tracks.
+**State: 2026-12-18 late — engine optimizations M5a/M5b banked; M5d WIP awaiting A/B.**
+
+The active track is engine-only optimization on the pure Godot non-C# 1000-avatar benchmark
+(owner decision: PerformanceAnimator retired; 2Dog demos stay on stock AnimationPlayer + mesh
+merging). Clean release medians, 1280x720 Edge/CDP vsync-off, same clean PCK `FD6524A9...`:
+
+- Timer loop baseline (b19): 29.95 FPS / 33.39 ms; static `anim=0` 72.94 FPS.
+- Message-pump loop (b21, pin b26): 33.85 FPS / 29.55 ms; static 104.55 FPS.
+- **M5a dirty-instance fast path (b29, committed `d742fa967f`):** 37.555 FPS / 26.625 ms;
+  static 106.26 FPS.
+- **M5b skeleton modifier/pose cleanup (b30, committed `76d3987463`):** **36.785 FPS /
+  27.185 ms** in its session; static **146.53 FPS**. Cumulative vs b19 timer loop ~**+22.8% FPS
+  / -18.6% frame** (per-session medians; all A/Bs 8 interleaved pairs, all `counter_ok=true`,
+  static outside-HUD pixel diff 0).
+
+M5c (b31 fattened DynamicBVH leaves) was rejected: paired median -0.265 FPS (4/8 positive) and
+static regressed 135.34 -> 124.75 FPS. **M5d unverified WIP is in the working tree (b32 template
+built, no bundle/A-B yet; patch backup `.tmp\m5d-wip.patch`):** kept the M5c-safe inline
+`Instance::dependency_changed` AABB queue + `memset` skeleton dirty span, and added a hot
+`Instance` geometry pointer/flags cache so `_update_instance` skips `InstanceGeometryData` /
+`lightmap_sh` dereferences. First task next session: assemble
+`bundle-m5d-release-threaded` from the b32 artifact + clean PCK and A/B vs
+`bundle-m5b-release-threaded`; keep/commit only if clearly positive.
+
+The formal pin remains `2026-12-18_2043676876` (libgodot web b26; templates b21-b24; 2Dog
+net10/net11 host verified with band-11 mtdemo); M5a/M5b are pure-benchmark template changes
+not yet rebuilt into libgodot or repinned. Re-pin to a new immutable directory after M5 work.
+
+**Next levers after refreshing the named CPU profile:** animation/skeleton CPU (AnimationMixer
+blend/init/apply/interpolate, Skeleton3D update/dirty/notify, BoneAttachment/Node3D transform
+propagation), dirty-path residuals (`_update_dirty_skeletons`, `DynamicBVH::update`, prepare,
+apply loop), render list/fill (~2.4 ms) + JS `writeBuffer` (~1.5 ms), then skinned draw
+collapse/vertex pulling (8,512 skinned draws unchanged; instancing needs vertex pulling).
+Milestone: break **40 FPS median**. M3b `process_thread_group=SUB_THREAD` remains an app-side
+opt-in (+17.1%). Always ask the owner to free the GPU before any benchmark/capture and wait
+for confirmation.
 
 **DONE 2026-12-18 — message-pump web main-loop scheduler:** replaced the ~1 ms Emscripten
 timer grid with a `MessageChannel` posted-task scheduler (`library_godot_web_loop.js` +
@@ -26,23 +53,15 @@ diff 0; count=100 caps exact (`fpscap=30` 30.00 FPS, `fpscap=60` 60.18 FPS, unca
 182,676,372 B `BB62866E...` + `js_library/library_godot_web_loop.js`), shell `godot.js`
 unchanged `f73239e2...`; templates release threaded b21 (`680D2408...`), debug threaded b22
 (`C03C3CC3...`), release nothreads b23 (`6F3E2FFD...`), debug nothreads b24 (`85D48B91...`);
-`build_number.txt = 26`. 2Dog net10/net11 `twodog.dll` rebuilt (`D614A203...` /
-`EDD81CE1...`) and spliced into the local nupkg; band-11 mtdemo republished. Next lever:
-instance-update residual path (M5; `rendering_update_instance` excl ~9.7 ms +
-`rendering_dirty_instances` excl ~5.0 ms debug-profiled over 10,250 dirty meshes), then
-skinned draw collapse/vertex pulling. Logs `.tmp\loop-*`; bundle
-`animation-bench-webgpu\bundle-loop-release-threaded`. GPU free; always ask the owner first.
+`build_number.txt = 26` at the pin. 2Dog net10/net11 `twodog.dll` rebuilt (`D614A203...` /
+`EDD81CE1...`) and spliced into the local nupkg; band-11 mtdemo republished. Logs
+`.tmp\loop-*`; bundle `animation-bench-webgpu\bundle-loop-release-threaded`.
 
 **Owner decision (2026-12-18): PerformanceAnimator retired; next workstream is engine-only
 optimization measured on pure Godot (non-C#) 1000-avatar benchmarks.** Stock Godot
 AnimationPlayer wins both unmerged (28.35 vs 24.95 FPS) and with Mesh merging (35.69 vs 33.31
 FPS; both 5-run medians) while PA still pays ~10.4 ms apply + ~29.5 ms/frame worker CPU. Mesh
-merging is a major win (draws 10,252 -> 3,002; +33.5% PA / +25.9% AnimationPlayer). Pure
-non-C# post-opt1 baseline on the timer loop is **30.33 FPS / 32.97 ms** (old opt1 rAF+flags
-36.06 FPS / 27.7 ms; timer loop overhead ~5.3 ms). Next engine levers in priority order:
-low-latency worker-safe web loop scheduler, instance-update residual parallel path, skinned
-draw instancing/vertex pulling. Always ask the owner to free the GPU before any
-benchmark/capture and wait for confirmation.
+merging is a major win (draws 10,252 -> 3,002; +33.5% PA / +25.9% AnimationPlayer).
 
 **Resolved (2026-12-17):** band-11 net11 `twodog.dll` restamped (both TFMs in local nupkg),
 web pin `2026-12-17_23153362b4` (libgodot b17, templates release b19/debug b20), uncapped

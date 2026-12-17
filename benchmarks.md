@@ -1396,4 +1396,108 @@ Files/logs: `.tmp/loop-ab-*.log`, `.tmp/cap-loop-*.log`, `.tmp/loop-static-*.log
 `.tmp/loop-b2{1,2,3,4,6}-*.log`, `.tmp/loop-mtdemo-publish*.log`;
 screenshots `animation-bench-webgpu/screenshots/loop-*`; bundle
 `animation-bench-webgpu/bundle-loop-release-threaded`; new pin
-`pinned/godot-mt-webgpu/2026-12-18_2043676876/`. Next lever: instance-update residual (M5).
+`pinned/godot-mt-webgpu/2026-12-18_2043676876/`.
+
+## M5a/M5b engine optimizations (2026-12-18, committed)
+
+Pure Godot non-C# 1000-avatar benchmark, clean release threaded templates, 1280x720 Edge/CDP
+`--disable-gpu-vsync --disable-frame-rate-limit`, same clean PCK
+`FD6524A9A9DA91332E7B12BAA36C1B2A313E8A6972CD40A23B793A0114FE009`, query
+`clip=Walk&anim=1&shadows=0&count=1000&models=4`, 8 interleaved pairs alternating arm order;
+all runs `counter_ok=true` and `measurement_verified=true`. Static checks use `anim=0` and
+compare outside the HUD (`m[:300,:1000]=False`).
+
+### Attribution before M5 (profile correction)
+
+The earlier opt1 debug profile numbers (`rendering_update_instance` excl 9.705 ms +
+`rendering_dirty_instances` excl 4.962 ms over 10,250 dirty meshes) were inflated by
+per-instance RuntimeProfiler zones (~0.76 us/zone clock overhead; ~10k zones/frame). A b27
+coarse-zone diagnostic in release `profile=1` (per-instance zones removed) gave the real dirty
+path: `dbg_dirty_apply` 5.415 ms, `dbg_dirty_prepare` 1.295 ms (request build 0.480 + batch
+0.785), skeleton upload 1.720 ms. A b28 `debug_symbols=yes` (`--profiling-funcs`) build with
+names kept after stripping DWARF (`bundle-m5prof-release-threaded`) at 35.77 FPS attributed
+per-frame self time (pre-M5a): `update_dirty_instances` 3.34 ms, `_update_dirty_skeletons`
+1.42, `_render_list` 1.28, `AnimationMixer::_blend_process` 1.09, `DynamicBVH::update` 0.79,
+`Skeleton3D::_force_update_bone_children_transforms` 0.78,
+`_make_bone_global_pose_subtree_dirty` 0.74, `Skeleton3D::_notification` 0.69, JS
+`writeBuffer` ~1.5 total, `try_rotation_track_interpolate` 0.59, `_fill_instance_data` 0.58,
+`fmodf` 0.57, `_fill_render_list` 0.56, `_blend_apply` 0.54, `_blend_init` 0.53,
+`Node3D::_propagate_transform_changed` 0.51, `_prepare_parallel_dirty_aabbs` 0.42,
+BoneAttachment/PhysicalBoneSimulator callable wrappers ~0.5-0.6 each, `emit_signalp` ~0.31.
+
+### M5a — dirty-instance fast path (`d742fa967f`, build 29 `9cb81cec6e`, template b29)
+
+- `_update_instance`: conservative fat-leaf fast path; when the existing quantized DynamicBVH
+  leaf encloses the new transformed AABB (and no dependency/teleport update), skip motion
+  merge/quantize and keep the leaf loose until the bounds escape.
+- `AABB::quantize`: floor-based grid snap removing per-component `fmodf`/`fposmodp`; old
+  path kept as fallback for negative/non-finite input.
+- `_update_dirty_instance`: consume M1 precomputed AABBs directly without re-validation.
+- Hot-first `Instance`/`InstanceGeometryData` field order; switch-based base-type dispatch.
+- Template b29 `DF66A0644540128094E91C9E94397E545EF66323CB56D6D852DD47F507BC0B4C`.
+
+| Arm (vs b21 message pump) | Median FPS | Median frame ms |
+|---|---:|---:|
+| Old b21 `bundle-loop-release-threaded` | 34.58 | 28.92 |
+| **New M5a b29** | **37.555** | **26.625** |
+
+Paired median **+2.73 FPS / -2.11 ms** (mean +2.62), 8/8 positive, **+8.6% FPS / -7.9% frame**.
+Static `anim=0`: 100.20 -> **106.26 FPS** (9.98 -> 9.41 ms); outside-HUD pixel diff **0**.
+
+### M5b — skeleton modifier / pose cleanup (`76d3987463`, build 30 `69c3a53e56`, template b30)
+
+- `SkeletonModifier3D::set_active` marks the skeleton `_make_modifiers_dirty`;
+  `Skeleton3D::_find_modifiers` excludes inactive modifiers, avoiding per-frame bone pose
+  backup/restore and modifier dispatch for inactive modifiers (including the internal
+  `PhysicalBoneSimulator3D`, previously active by default with zero physical bones).
+- `PhysicalBoneSimulator3D`: tracks bound physical bone count; active only when physical bones
+  exist or simulating; `_process_modification` returns immediately when none; direct global
+  pose copy from skeleton in `_pose_updated`/`_bone_pose_updated`.
+- `Skeleton3D::_force_update_bone_children_transforms`: scans for active global pose
+  overrides; when none, skips the duplicate deprecated `pose_global_no_override` transform
+  chain.
+- Template b30 `A4399662C7D6C6EFDC126E16301FA6352010B0CBDA5FA732F8100BFF716D5FE4`.
+
+| Arm (vs M5a b29) | Median FPS | Median frame ms |
+|---|---:|---:|
+| Old M5a b29 `bundle-m5a-release-threaded` | 35.76 | 27.965 |
+| **New M5b b30** | **36.785** | **27.185** |
+
+Paired median **+0.895 FPS / -0.695 ms** (mean +1.184), 8/8 positive, **+2.9% FPS / -2.5% frame**.
+Static `anim=0`: 109.48 -> **146.53 FPS** (9.13 -> 6.82 ms); outside-HUD pixel diff **0**.
+
+Cumulative pure benchmark: b19 timer loop 29.95 FPS / 33.39 ms -> b21 message pump 33.85 /
+29.55 -> M5a 37.555 / 26.625 -> M5b **36.785 / 27.185** (~+22.8% median FPS / -18.6% frame vs
+timer loop; static 72.94 -> 146.53 FPS). Per-session medians fluctuate; highest single run
+seen was 39.81 FPS on the old M5b arm during the M5c session (noise, not a gain).
+
+### M5c — rejected (b31 `BD383926E826F04844BA62F5E570A28E6C723B04FF44B7709A4044650C2DBD5C`)
+
+Leaf fattening (`bvh_aabb.grow_by(quantize_size * 0.5f)`) + inline dependency queue + `memset`
+skeleton dirty span. 8 pairs vs M5b: old median 37.005 / new 37.775 FPS, paired median
+**-0.265 FPS** (4/8 positive); static regressed **135.34 -> 124.75 FPS** because fatter BVH
+leaves increased cull candidates more than the saved `DynamicBVH::update` work. Reverted; no
+part of M5c banked.
+
+### M5d — unverified WIP in working tree (b32 template built, no A/B yet)
+
+Leaf fattening dropped; kept the M5c-safe inline `Instance::dependency_changed` AABB queue
+update and `memset` skeleton dirty span; added a hot `Instance` geometry cache
+(`geometry_instance` pointer + `geometry_flags` bits
+`CAN_CAST_SHADOWS`/`HAS_LIGHTS`/`HAS_LIGHTMAP_CAPTURES`/`HAS_LIGHTMAP_SH`, maintained at all
+pair/unpair/cast/base sites) so `_update_instance` skips `InstanceGeometryData` and cold
+`lightmap_sh` dereferences. `build_number.txt = 32`; b32 release threaded template
+`1AD1B5474553D4EE52F67B6BDDD6D81CB12B9DF85ED58AEC6A55F18D3BAD8A44`; patch backup
+`W:\Work\Godot\.tmp\m5d-wip.patch`. Not committed, not bundled, not measured. Next session:
+assemble `bundle-m5d-release-threaded` from the b32 artifact + clean PCK and A/B vs
+`bundle-m5b-release-threaded`; keep/commit only if clearly positive.
+
+Pin remains `pinned/godot-mt-webgpu/2026-12-18_2043676876/` (libgodot web b26; 2Dog package
+cache/local nupkg b26): M5a/M5b are pure-benchmark template changes not yet rebuilt into
+libgodot or repinned. Re-pin to a new immutable directory after M5 work. Logs `.tmp/m5a-*`,
+`.tmp/m5b-*`, `.tmp/m5c-*`, `.tmp/m5d-b32-*`, `.tmp/m5diag-*`, `.tmp/m5prof-*`,
+`.tmp/loop-rel-prof.log`; bundles `animation-bench-webgpu/bundle-m5{a,b,c}*-release-threaded`,
+`bundle-m5diag-release-threaded`, `bundle-m5prof-release-threaded`; screenshots
+`screenshots/m5{a,b,c}-static-*`. Next levers: animation/skeleton CPU, dirty residuals
+(`_update_dirty_skeletons`, `DynamicBVH::update`), render list/fill + JS `writeBuffer`,
+skinned draw collapse/vertex pulling; milestone break **40 FPS median**.
