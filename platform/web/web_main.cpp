@@ -32,6 +32,7 @@
 #include "godot_js.h"
 #include "gpu_frame_pacing.h"
 #include "os_web.h"
+#include "web_loop.h"
 
 #include "core/config/engine.h"
 #include "core/io/resource_loader.h"
@@ -49,6 +50,7 @@
 #endif
 
 #include <emscripten/emscripten.h>
+#include <emscripten/eventloop.h>
 
 #include <cstdlib>
 
@@ -58,6 +60,13 @@ static uint64_t target_ticks = 0;
 static GpuFramePacing pacing;
 static bool main_started = false;
 static bool shutdown_complete = false;
+
+// 2dog: ask the JS message-pump scheduler to invoke the next frame after the
+// delay computed by the shared web_loop.h policy.
+static void schedule_next_iteration(uint64_t p_now_usec, bool p_paced_skip) {
+	const int max_fps = Engine::get_singleton()->get_max_fps();
+	godot_js_web_loop_arm(godot_web_loop_delay_ms(max_fps, p_now_usec, target_ticks, p_paced_skip));
+}
 
 void exit_callback() {
 	if (!shutdown_complete) {
@@ -87,16 +96,18 @@ void main_loop_callback() {
 	}
 
 	// 2dog: runtime Engine.MaxFps pacing for every web template build. The loop is
-	// registered timer-paced (see godot_web_main) so uncapped production iterates as fast
-	// as the work allows while presentation stays display-bound; a positive Engine.MaxFps
-	// (URL switch, script, settings UI) is enforced here per iteration, including under
-	// PROXY_TO_PTHREAD where Godot's own max_fps skip is compiled out. Changing the cap at
-	// runtime therefore takes effect immediately without re-registering the loop.
+	// driven by the low-latency message-pump scheduler (see godot_js_web_loop_start)
+	// so uncapped production iterates as fast as the work allows while presentation
+	// stays display-bound; a positive Engine.MaxFps (URL switch, script, settings UI)
+	// is enforced here per iteration, including under PROXY_TO_PTHREAD where Godot's
+	// own max_fps skip is compiled out. Changing the cap at runtime therefore takes
+	// effect immediately without re-registering the loop.
 	const int max_fps = Engine::get_singleton()->get_max_fps();
 	if (max_fps > 0) {
 		if (target_ticks == 0) {
 			target_ticks = current_ticks;
 		} else if (!force_draw && current_ticks < target_ticks) {
+			schedule_next_iteration(current_ticks, false);
 			return; // Skip frame: frame cap.
 		}
 		if (current_ticks - target_ticks > 1000000) {
@@ -110,16 +121,22 @@ void main_loop_callback() {
 	}
 
 	if (!pacing.begin_frame(true)) {
+		schedule_next_iteration(os->get_ticks_usec(), true);
 		return; // Skip frame: pipelines are compiling or the GPU queue is full.
 	}
 
 	const bool quit = os->main_loop_iterate();
 	pacing.end_frame();
 	if (quit) {
-		emscripten_cancel_main_loop(); // Cancel current loop and set the cleanup one.
+		// 2dog: the frame grid is our own scheduler now; release its keepalive and
+		// hand the final async teardown to emscripten's main loop poller.
+		godot_js_web_loop_stop();
+		emscripten_runtime_keepalive_pop();
 		emscripten_set_main_loop(exit_callback, -1, false);
 		godot_js_os_finish_async(cleanup_after_sync);
+		return;
 	}
+	schedule_next_iteration(os->get_ticks_usec(), false);
 }
 
 void print_web_header() {
@@ -184,13 +201,15 @@ extern EMSCRIPTEN_KEEPALIVE int godot_web_main(int argc, char *argv[]) {
 		SceneTree::get_singleton()->get_root()->emit_signal(SNAME("files_dropped"), ps);
 	}
 #endif
-	// 2dog: timer-paced main-loop grid instead of requestAnimationFrame. Emscripten's
-	// fps > 0 scheduler posts the loop on a timer, so uncapped production iterates as fast
-	// as the work allows (presentation stays display-bound) and Engine.MaxFps is enforced
-	// per-iteration in main_loop_callback for live updates without re-registration. This is
-	// also the only place that reaches the loop in a threaded template (main runs in the
-	// main pthread's worker global, where page-level rAF overrides do not apply).
-	emscripten_set_main_loop(main_loop_callback, 1000, false);
+	// 2dog: low-latency message-pump main loop instead of requestAnimationFrame or
+	// Emscripten's ~1 ms timer grid. Uncapped production iterates as fast as the work
+	// allows (presentation stays display-bound) without the browser's ~4 ms nested
+	// timer clamp; Engine.MaxFps is enforced per iteration in main_loop_callback for
+	// live updates without re-registration. This is also the only place that reaches
+	// the loop in a threaded template (main runs in the main pthread's worker global,
+	// where page-level rAF overrides do not apply).
+	godot_js_web_loop_start(main_loop_callback);
+	emscripten_runtime_keepalive_push();
 	// Immediately run the first iteration.
 	// We are inside an animation frame, we want to immediately draw on the newly setup canvas.
 	main_loop_callback();

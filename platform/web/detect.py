@@ -338,6 +338,8 @@ def configure(env: "SConsEnvironment"):
             "_libgodot_destroy_godot_instance",
             "_libgodot_web_iteration",
             "_libgodot_web_iteration_with_delta",
+            "_libgodot_web_start_main_loop",
+            "_libgodot_web_cancel_main_loop",
         ]
 
     # Run the main application in a web worker

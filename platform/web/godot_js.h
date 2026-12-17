@@ -61,6 +61,11 @@ extern int godot_js_os_has_feature(const char *p_ftr);
 extern int godot_js_pwa_cb(void (*p_callback)());
 extern int godot_js_pwa_update();
 
+// Main loop
+extern void godot_js_web_loop_start(void (*p_callback)());
+extern void godot_js_web_loop_arm(double p_delay_ms);
+extern void godot_js_web_loop_stop();
+
 #ifdef WEB_SIDE_MODULE_LOADER_ENABLED
 // 2dog: GDExtension side modules (library_godot_dylink.js).
 extern int godot_js_dylink_open(const char *p_name, const uint8_t *p_bytes, int p_size);

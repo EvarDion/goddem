@@ -5,6 +5,7 @@
 #include "godot_js.h"
 #include "gpu_frame_pacing.h"
 #include "os_web.h"
+#include "web_loop.h"
 
 #include "core/core_globals.h"
 #include "core/profiling/profiling.h"
@@ -20,6 +21,7 @@
 #include "servers/rendering/rendering_server_globals.h"
 
 #include <emscripten/emscripten.h>
+#include <emscripten/eventloop.h>
 
 #include <cstdlib>
 
@@ -29,6 +31,11 @@ static GodotInstance *instance = nullptr;
 static GpuFramePacing pacing;
 static uint64_t last_frame_usec = 0;
 uint64_t target_ticks = 0;
+static bool main_loop_active = false;
+static bool main_loop_keepalive = false;
+
+extern "C" LIBGODOT_API void libgodot_web_start_main_loop(void (*p_callback)());
+extern "C" LIBGODOT_API void libgodot_web_cancel_main_loop();
 
 static void print_web_header() {
 	char *emscripten_version_char = godot_js_emscripten_get_version();
@@ -92,6 +99,8 @@ void libgodot_destroy_godot_instance(GDExtensionObjectPtr p_godot_instance) {
 	ERR_FAIL_COND_MSG(instance == nullptr || instance != static_cast<GodotInstance *>(p_godot_instance),
 			"libgodot_destroy_godot_instance needs the instance returned by libgodot_create_godot_instance.");
 
+	// 2dog: hosts should cancel the loop first; make sure a stale wake cannot reach a freed instance.
+	libgodot_web_cancel_main_loop();
 	instance->stop();
 	memdelete(instance);
 	instance = nullptr;
@@ -119,17 +128,20 @@ static GDExtensionBool web_iteration(double p_delta_seconds) {
 	}
 
 	// 2dog: runtime Engine.MaxFps pacing on every web build, including proxy-to-pthread.
-	// The threaded host registers one timer-paced loop and the cap can change live from the
-	// settings UI / URL, so the skip has to live here: Godot's own max_fps guard is compiled
-	// out under PROXY_TO_PTHREAD_ENABLED. When max_fps is 0 (default, uncapped) every timer
-	// tick iterates, i.e. production-bound like native vsync-off (presentation stays
-	// display-bound). A positive cap skips ticks until the elapsed target is reached.
+	// The threaded host registers one message-pump loop and the cap can change live from
+	// the settings UI / URL, so the skip has to live here: Godot's own max_fps guard is
+	// compiled out under PROXY_TO_PTHREAD_ENABLED. When max_fps is 0 (default, uncapped)
+	// every tick iterates, i.e. production-bound like native vsync-off (presentation
+	// stays display-bound). A positive cap skips ticks until the elapsed target is reached.
 	if (automatic) {
 		const int max_fps = Engine::get_singleton()->get_max_fps();
 		if (max_fps > 0) {
 			if (target_ticks == 0) {
 				target_ticks = current_ticks;
 			} else if (!force_draw && current_ticks < target_ticks) {
+				if (main_loop_active) {
+					godot_js_web_loop_arm(godot_web_loop_delay_ms(max_fps, current_ticks, target_ticks, false));
+				}
 				return false;
 			}
 			if (current_ticks - target_ticks > 1000000) {
@@ -143,6 +155,9 @@ static GDExtensionBool web_iteration(double p_delta_seconds) {
 	}
 
 	if (!pacing.begin_frame(automatic)) {
+		if (automatic && main_loop_active) {
+			godot_js_web_loop_arm(godot_web_loop_delay_ms(Engine::get_singleton()->get_max_fps(), os->get_ticks_usec(), target_ticks, true));
+		}
 		return false;
 	}
 
@@ -174,6 +189,9 @@ static GDExtensionBool web_iteration(double p_delta_seconds) {
 	if (pacing.end_frame()) {
 		MAIN_THREAD_ASYNC_EM_ASM({ dispatchEvent(new CustomEvent('2dog:frame', { detail : $0 })); }, pacing.complete_frames);
 	}
+	if (automatic && !exit && main_loop_active) {
+		godot_js_web_loop_arm(godot_web_loop_delay_ms(Engine::get_singleton()->get_max_fps(), os->get_ticks_usec(), target_ticks, false));
+	}
 	return exit;
 }
 
@@ -184,4 +202,29 @@ extern "C" LIBGODOT_API GDExtensionBool libgodot_web_iteration() {
 extern "C" LIBGODOT_API GDExtensionBool libgodot_web_iteration_with_delta(double p_delta_seconds) {
 	ERR_FAIL_COND_V_MSG(!Math::is_finite(p_delta_seconds) || p_delta_seconds < 0.0, false, "Iteration delta must be finite and nonnegative.");
 	return web_iteration(p_delta_seconds);
+}
+
+// 2dog: drives p_callback from the low-latency web message-pump scheduler
+// (library_godot_web_loop.js). The callback runs one host frame (which calls
+// libgodot_web_iteration to iterate) and the automatic iteration below arms the
+// next wake, enforcing Engine.MaxFps live without the browser timer clamp.
+extern "C" LIBGODOT_API void libgodot_web_start_main_loop(void (*p_callback)()) {
+	if (p_callback == nullptr || os == nullptr) {
+		return;
+	}
+	main_loop_active = true;
+	if (!main_loop_keepalive) {
+		main_loop_keepalive = true;
+		emscripten_runtime_keepalive_push();
+	}
+	godot_js_web_loop_start(p_callback);
+}
+
+extern "C" LIBGODOT_API void libgodot_web_cancel_main_loop() {
+	main_loop_active = false;
+	godot_js_web_loop_stop();
+	if (main_loop_keepalive) {
+		main_loop_keepalive = false;
+		emscripten_runtime_keepalive_pop();
+	}
 }
