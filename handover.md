@@ -1,4 +1,4 @@
-# Handover: Godot 4.8 WebGPU fork — current state (updated 2026-12-18: opt1 + uncapped web loop committed, pin b17, baselines captured; owner decision: PA retired, engine-only optimization next)
+# Handover: Godot 4.8 WebGPU fork — current state (updated 2026-12-18: message-pump web loop shipped, pin b26, templates b21-b24, mtdemo verified; owner decision: PA retired, engine-only optimization continues on pure Godot benchmark)
 
 This is the current-state handover for the **parallel execution + draw-path** workstream on
 the non-C# 1000-avatar WebGPU benchmark (pinned engine source for the 2Dog demos). It replaces the previous handover
@@ -9,14 +9,17 @@ the non-C# 1000-avatar WebGPU benchmark (pinned engine source for the 2Dog demos
 - `benchmarks.md` (benchmark records), `docs/webgpu-port.md` (fork ledger/port notes),
   `docs/gpu-transaction-profiler.md` (profiler + worker-thread profiling notes).
 
-Working tree (2026-12-17 end): everything is committed and clean:
+Working tree (2026-12-18 end): everything is committed and clean:
 - `90e72b59de4c` — 2Dog libgodot web/mono host port + opt1 batching draw path.
-- `23153362b45f` — timer-paced web main loop + runtime `Engine.MaxFps` cap (both `libgodot_web.cpp`
-  and plain-template `web_main.cpp`).
+- `23153362b45f` — timer-paced web main loop + runtime `Engine.MaxFps` cap.
 - `e580276cd29f` — build number 20.
-New web pin: `pinned\godot-mt-webgpu\2026-12-17_23153362b4\` (current junction repointed;
-web libgodot b17; native is the unchanged pre-opt1 b3 copy). The 2Dog local engine feed's
-net10 AND net11 `twodog.dll` carry the timer-pacing receipt; band-11 mtdemo is republished.
+- `2043676876` / `e996c7f65c6cf` — low-latency message-pump web main loop scheduler
+  (replaces the timer grid) and build number 26.
+New web pin: `pinned\godot-mt-webgpu\2026-12-18_2043676876\` (current junction repointed;
+web libgodot b26; native is the unchanged pre-opt1 b3 copy). The 2Dog local engine feed's
+net10 AND net11 `twodog.dll` carry the new `libgodot_web_start_main_loop`/`_cancel` host API
+and message-pump receipt; band-11 mtdemo is republished. Engine artifact/bundle details are
+recorded in `PIN.txt` and the DONE section below.
 
 ## TL;DR — where things stand
 
@@ -175,7 +178,8 @@ net10 AND net11 `twodog.dll` carry the timer-pacing receipt; band-11 mtdemo is r
      `2026-12-17_23153362b4` (web b17; native remains the pre-opt1 b3 copy) and the band-11
      mtdemo was republished (see RESOLVED section below).
 8. **Next direction (updated by owner decision 2026-12-18):** PA retired; engine-only
-   optimization on the pure Godot non-C# benchmark. Remaining big levers are the
+   optimization on the pure Godot non-C# benchmark. The **message-pump main-loop scheduler
+   is DONE** (item 9 below; pin b26). Remaining big levers are the
    **instance-update path**
    (`rendering_update_instance` excl 9.705 ms + `rendering_dirty_instances` excl
    4.962 ms debug-profiled over 10,250 dirty meshes - all legitimate: 8,250 skinned
@@ -186,6 +190,43 @@ net10 AND net11 `twodog.dll` carry the timer-pacing receipt; band-11 mtdemo is r
    1.379/2, draw_list_end 0.024, rest 1.281) and `rendering_rasterizer_end` 1.245 ms
    incl (graph_execute 0.046), down from ~7.4 + ~4.6 ms post-M4. Survivor demo stress
    test remains gated later.
+9. **Message-pump web main-loop scheduler (DONE 2026-12-18, committed 2043676876, pin
+   `2026-12-18_2043676876` / libgodot b26, templates b21-b24):**
+   - `library_godot_web_loop.js` + `web_loop.h`: the frame callback runs from a
+     `MessageChannel` posted task (not a timer), so the browser's ~4 ms nested-timer
+     clamp no longer applies. Positive waits arm `setTimeout` from inside the message
+     task (timer nesting reset). Functions are not proxied, so in `PROXY_TO_PTHREAD`
+     hosts they use the main pthread worker's own event loop; non-proxied templates use
+     the page window's.
+   - `web_main.cpp` + `libgodot_web.cpp` keep uncapped default + runtime `Engine.MaxFps`
+     enforcement; uncapped wakes immediately via the posted task (4 ms wait only for
+     GPU/pipeline-paced skips); capped wakes at `target_ticks` at most 8 ms apart so
+     force-redraw stays responsive. Runtime keepalive push/pop balances the emscripten
+     loop handoff for exit polling.
+   - New libgodot exports `libgodot_web_start_main_loop` / `libgodot_web_cancel_main_loop`;
+     2Dog `WebHost.cs` uses them, receipt now
+     `[WebHost] main loop timing: Engine.MaxFps=<N> -> message-pump scheduler (runtime cap)`.
+   - **Pure Godot 1000-avatar clean release (Edge/CDP 1280x720 vsync-off, 8 interleaved
+     pairs b19 vs b21, same clean PCK `FD6524A9...`, all `counter_ok=true` / verified,
+     8/8 positive):** old timer loop median **29.95 FPS / 33.39 ms** -> new message pump
+     median **33.85 FPS / 29.55 ms**; paired median **+3.215 FPS / -3.095 ms** (mean
+     +4.02 FPS); **+13.0% median FPS / -11.5% frame**. Runs old 28.96, 27.86, 27.79,
+     30.48, 30.15, 29.75, 30.79, 31.55; new 30.93, 32.32, 35.27, 33.73, 32.71, 35.90,
+     33.97, 34.67.
+   - Runtime cap (count=100): `fpscap=30` **30.00 FPS / 33.33 ms**, `fpscap=60`
+     **60.18 FPS / 16.62 ms**, uncapped **295.23 FPS / 3.39 ms** (was 124.07 / 8.06 ms).
+     Static `anim=0` 72.94 -> **104.55 FPS** (13.71 -> 9.57 ms); outside-HUD pixel diff
+     **0** (`loop-static-old/new.png`).
+   - Built-in browser pure b21: banner `b21.260abf750`, `ANIM_BENCH_RESULT avg_fps=31.70
+     avg_frame_ms=31.55 counter_ok=true` (b19 built-in 29.54 / 33.86), 1000 avatars, 0
+     errors. mtdemo band 11 (b26, built-in browser): fpsdiag uncapped **732-834
+     iterations/s @ 1.2-1.5 ms** (was 169-182/s @ 5.5-5.9 ms), fpscap=60 **60/s @
+     16.6-16.7 ms**, `svbench=1&merge=1&backend=godot` **38.56 FPS / 25.93 ms**
+     `counter_ok=true`.
+   - Remaining gap vs old opt1 rAF+Edge-flags reference (36.06 FPS / 27.7 ms, earlier
+     session/old PCK) is ~2 FPS; possible micro-pass: `scheduler.postTask` user-blocking
+     immediate wake when available. Logs `.tmp\loop-*`; bundle
+     `animation-bench-webgpu\bundle-loop-release-threaded` (b21, PCK `FD6524A9...`).
 
 ## RESOLVED 2026-12-17: band-11 frame-cap regression, uncapped default, UI+URL toggle, baseline
 
@@ -615,6 +656,15 @@ or launch GPU work when another agent holds the GPU. New logs for this stage:
 
 ## Next steps (priority order)
 
+0. **Web main-loop message-pump scheduler: DONE 2026-12-18** (pin `2026-12-18_2043676876`,
+   libgodot b26, templates b21-b24; +13.0% median FPS / -11.5% frame on the pure benchmark,
+   mtdemo verified; see the DONE section above).
+   **Next lever: instance-update residual path (M5)** - `rendering_update_instance` excl
+   ~9.7 ms + `rendering_dirty_instances` excl ~5.0 ms debug-profiled over 10,250 dirty
+   meshes, then skinned draw collapse / instancing with vertex pulling. Keep using clean
+   releases + clean PCK (`FD6524A9...`), interleaved pairs, `counter_ok=true`, static
+   pixel diff 0, debug profiler attribution only, and ask the owner to free the GPU
+   before every benchmark/capture.
 1. **M4 - batched compute skinning (DONE, major win)** — implemented and measured
    on the WebGPU skeleton-atlas path: dispatches 8,250 -> 33, `rendering_skinning`
    5.34 -> 0.56 ms; clean release 8 interleaved pairs median FPS +62.81% / frame
@@ -656,7 +706,7 @@ or launch GPU work when another agent holds the GPU. New logs for this stage:
 3. **M2 - parallel skinning descriptor prep**: deferred; standalone ceiling
    <0.72 ms debug (prep only 13.5% of skinning) before staging/wakeup. M4 has since
    collapsed the dispatch count, so revisit only if a batched prep phase reappears.
-4. **Next big lever (not started)**: the instance-update path
+4. **Next big lever (not started; loop scheduler is now DONE):** the instance-update path
    (`rendering_update_instance` + `rendering_dirty_instances` ~14 ms profiled / ~9 ms
    real; 10,250 dirty meshes, all legitimate) and **draw collapse** (8,512 draws,
    ~7 ms CPU recording + ~2.8 ms driver, identical static/animated). Survivor demo

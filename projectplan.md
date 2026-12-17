@@ -12,6 +12,27 @@ engine instance-update residual and skinned draw instancing (vertex pulling); M3
 `process_thread_group=SUB_THREAD` remains an app-side opt-in (+17.1%). The 2Dogs/.NET
 integration and its worker-threaded animator comparison remain separate tracks.
 
+**DONE 2026-12-18 — message-pump web main-loop scheduler:** replaced the ~1 ms Emscripten
+timer grid with a `MessageChannel` posted-task scheduler (`library_godot_web_loop.js` +
+`web_loop.h`; `web_main.cpp` / `libgodot_web.cpp`; new `libgodot_web_start_main_loop` /
+`libgodot_web_cancel_main_loop` used by `twodog.engine/WebHost.cs`). Pure Godot 1000-avatar
+clean release, 8 interleaved pairs vs b19 timer loop: median **29.95 -> 33.85 FPS**
+(33.39 -> 29.55 ms), paired median **+3.215 FPS / -3.095 ms**, 8/8 positive, **+13.0% FPS /
+-11.5% frame**; static `anim=0` 72.94 -> **104.55 FPS** (13.71 -> 9.57 ms), outside-HUD pixel
+diff 0; count=100 caps exact (`fpscap=30` 30.00 FPS, `fpscap=60` 60.18 FPS, uncapped
+295.23 FPS / 3.39 ms). mtdemo band 11 built-in browser: fpsdiag uncapped **732-834/s @
+1.2-1.5 ms** (was 169-182/s), `fpscap=60` 60/s @ 16.7 ms, `svbench merge=1 backend=godot`
+38.56 FPS / 25.93 ms. Pin `2026-12-18_2043676876`: libgodot web b26 (`libgodot.a`
+182,676,372 B `BB62866E...` + `js_library/library_godot_web_loop.js`), shell `godot.js`
+unchanged `f73239e2...`; templates release threaded b21 (`680D2408...`), debug threaded b22
+(`C03C3CC3...`), release nothreads b23 (`6F3E2FFD...`), debug nothreads b24 (`85D48B91...`);
+`build_number.txt = 26`. 2Dog net10/net11 `twodog.dll` rebuilt (`D614A203...` /
+`EDD81CE1...`) and spliced into the local nupkg; band-11 mtdemo republished. Next lever:
+instance-update residual path (M5; `rendering_update_instance` excl ~9.7 ms +
+`rendering_dirty_instances` excl ~5.0 ms debug-profiled over 10,250 dirty meshes), then
+skinned draw collapse/vertex pulling. Logs `.tmp\loop-*`; bundle
+`animation-bench-webgpu\bundle-loop-release-threaded`. GPU free; always ask the owner first.
+
 **Owner decision (2026-12-18): PerformanceAnimator retired; next workstream is engine-only
 optimization measured on pure Godot (non-C#) 1000-avatar benchmarks.** Stock Godot
 AnimationPlayer wins both unmerged (28.35 vs 24.95 FPS) and with Mesh merging (35.69 vs 33.31

@@ -1326,3 +1326,74 @@ Clean release 1000-avatar baselines (Edge/CDP 1280x720, `--disable-gpu-vsync
      `scene_tree_process` ~8.8 ms excl; M3b `process_thread_group=SUB_THREAD` app opt-in (+17.1%).
 - GPU coordination: ask the owner to free the GPU before any benchmark/capture and wait for
   confirmation; report free when finished. No GPU job is running now.
+
+## Message-pump web main-loop scheduler (2026-12-18, committed 2043676876, pin b26)
+
+Replaces the ~1 ms Emscripten timer grid (which paid the browser's ~4 ms nested-timer clamp)
+with a low-latency posted-task scheduler that keeps uncapped default + runtime
+`Engine.MaxFps` live:
+
+- Engine: `platform/web/js/libs/library_godot_web_loop.js` (new) runs the frame callback from
+  a `MessageChannel` posted task; positive waits arm `setTimeout` from inside that task
+  (timer nesting level reset, so short waits are not clamped). Not proxied, so
+  `PROXY_TO_PTHREAD` hosts use the main pthread worker's event loop and plain templates use
+  the page window's. `platform/web/web_loop.h` holds the shared delay policy:
+  uncapped -> immediate posted task (4 ms wait only for GPU/pipeline-paced skips); capped ->
+  wake at `target_ticks`, at most 8 ms at a time so force-redraw (canvas resize) stays
+  responsive. `web_main.cpp` and `libgodot_web.cpp` keep runtime `Engine.MaxFps` enforcement
+  and keepalive push/pop; new libgodot exports `libgodot_web_start_main_loop` /
+  `libgodot_web_cancel_main_loop` drive the host frame loop (exit pollers stay on Emscripten's
+  MainLoop). 2Dog `twodog.engine/WebHost.cs` calls them; receipt is now
+  `[WebHost] main loop timing: Engine.MaxFps=<N> -> message-pump scheduler (runtime cap)`.
+- Builds: templates b21 (release threaded), b22 (debug threaded), b23 (release nothreads),
+  b24 (debug nothreads); libgodot static release b26 (b25 was an aborted wrapper run with
+  no outputs). `build_number.txt = 26`.
+
+### Pure Godot 1000-avatar clean release, 8 interleaved pairs (b19 timer loop vs b21 message pump)
+
+Edge/CDP 1280x720 `--disable-gpu-vsync --disable-frame-rate-limit`, same clean PCK
+`FD6524A9...`, query `clip=Walk&anim=1&shadows=0&count=1000&models=4`, alternating arm
+order; all runs `counter_ok=true` and `measurement_verified=true`.
+
+| Pair | Order | Old b19 FPS / ms | New b21 FPS / ms | dFPS | dms |
+|---|---|---:|---:|---:|---:|
+| 1 | old->new | 28.96 / 34.53 | 30.93 / 32.33 | +1.97 | -2.20 |
+| 2 | new->old | 27.86 / 35.89 | 32.32 / 30.94 | +4.46 | -4.95 |
+| 3 | old->new | 27.79 / 35.98 | 35.27 / 28.35 | +7.48 | -7.63 |
+| 4 | new->old | 30.48 / 32.81 | 33.73 / 29.65 | +3.25 | -3.16 |
+| 5 | old->new | 30.15 / 33.16 | 32.71 / 30.57 | +2.56 | -2.59 |
+| 6 | new->old | 29.75 / 33.62 | 35.90 / 27.86 | +6.15 | -5.76 |
+| 7 | old->new | 30.79 / 32.47 | 33.97 / 29.44 | +3.18 | -3.03 |
+| 8 | new->old | 31.55 / 31.69 | 34.67 / 28.84 | +3.12 | -2.85 |
+
+- Old b19 median **29.95 FPS / 33.39 ms** -> new b21 median **33.85 FPS / 29.55 ms**.
+- Paired median **+3.215 FPS / -3.095 ms** (mean +4.021 FPS); 8/8 positive; median FPS
+  **+13.0%**, frame **-11.5%**.
+- Runtime cap on b21 (count=100, 5 s sample, all `counter_ok=true`): `fpscap=30` ->
+  **30.00 FPS / 33.33 ms** (previously 30.01); `fpscap=60` -> **60.18 FPS / 16.62 ms**;
+  uncapped -> **295.23 FPS / 3.39 ms** (previously 124.07 / 8.06 ms on b19, recovering
+  ~4.7 ms of loop clamp on the light scene).
+- Static (`anim=0`, 1000 avatars): old 72.94 FPS / 13.71 ms -> new **104.55 FPS / 9.57 ms**;
+  outside-HUD pixel diff **0** vs old (`screenshots/loop-static-old.png` vs `-new.png`).
+- Built-in browser pure b21: banner `2dog.b21.260abf750`, 1000 avatars visible,
+  `ANIM_BENCH_RESULT ... avg_fps=31.70 avg_frame_ms=31.55 frames=159 counter_ok=true`
+  (b19 built-in 29.54 / 33.86); 0 page errors.
+
+### 2Dog host verification (band 11, libgodot b26, built-in browser)
+
+- Host rebuilt: `WebHost.cs` calls `libgodot_web_start_main_loop`; net10/net11 `twodog.dll`
+  spliced into `2dog.engine.4.8.0.228-rc2.nupkg`; libgodot b26 overlaid; mtdemo republished
+  (linked `twodog.dll` 51,712 B, `dotnet.native.js` 614,543 B, `godot.wasm` 81,069,787 B).
+- Banner `Godot Engine v4.8.stable.mono.2dog.b26.260abf750`; receipt
+  `[WebHost] main loop timing: Engine.MaxFps=0 -> message-pump scheduler (runtime cap)`.
+- `?fpsdiag=1` uncapped: **732-834 iterations/s @ 1.2-1.5 ms** (previously 169-182/s @
+  5.5-5.9 ms); `?fpscap=60`: **60/s @ 16.6-16.7 ms** `Engine.MaxFps=60`; 0 errors.
+  (FpsDiag's bracket word still reads `[timer-paced (uncapped)]` / `[display-paced ...]`;
+  it is a fixed 8 ms heuristic label and was not changed here.)
+- `?svbench=1&merge=1&backend=godot`: 38.56 FPS / 25.93 ms, `counter_ok=true`, 1000 avatars.
+
+Files/logs: `.tmp/loop-ab-*.log`, `.tmp/cap-loop-*.log`, `.tmp/loop-static-*.log`,
+`.tmp/loop-b2{1,2,3,4,6}-*.log`, `.tmp/loop-mtdemo-publish*.log`;
+screenshots `animation-bench-webgpu/screenshots/loop-*`; bundle
+`animation-bench-webgpu/bundle-loop-release-threaded`; new pin
+`pinned/godot-mt-webgpu/2026-12-18_2043676876/`. Next lever: instance-update residual (M5).

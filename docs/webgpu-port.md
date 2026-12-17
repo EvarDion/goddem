@@ -958,6 +958,19 @@ debug b20; libgodot web b17. See `handover.md` "RESOLVED 2026-12-17" and `benchm
 "Post-opt1" for verification and baselines (pure Godot 30.33 FPS vs 2Dog C# mtdemo PA 24.95 FPS /
 backend=godot 28.35 FPS on the timer loop; old opt1 rAF+flags 36.06 FPS).
 
+DONE 2026-12-18: message-pump web main-loop scheduler (`library_godot_web_loop.js` +
+`web_loop.h`, `web_main.cpp`/`libgodot_web.cpp`, new libgodot start/cancel exports used by
+2Dog `WebHost.cs`; commits `2043676876`/`e996c7f65c6cf`, pin `2026-12-18_2043676876`, libgodot
+web b26, templates b21-b24). Pure Godot 1000-avatar clean release 8 interleaved pairs:
+29.95 -> 33.85 FPS median (33.39 -> 29.55 ms), +3.215 FPS / -3.095 ms paired median, 8/8
+positive (+13.0% FPS / -11.5% frame); static 72.94 -> 104.55 FPS, outside-HUD pixel diff 0;
+caps exact (fpscap=30 30.00, fpscap=60 60.18, count=100 uncapped 295.23 FPS / 3.39 ms).
+mtdemo band 11 built-in browser: uncapped fpsdiag 732-834/s @ 1.2-1.5 ms (was 169-182/s),
+cap60 60/s @ 16.7 ms, svbench merge+AnimationPlayer 38.56 FPS / 25.93 ms. Net10+net11
+twodog.dll rebuilt and spliced; band-11 mtdemo republished (`godot.wasm` 81,069,787 B).
+Next lever: instance-update residual (M5), then skinned draw collapse/vertex pulling. See
+`handover.md` DONE section + `benchmarks.md` "Message-pump web main-loop scheduler".
+
 Decision 2026-12-18: 2Dog C# PerformanceAnimator retired (stock AnimationPlayer wins unmerged
 28.35 vs 24.95 FPS and with `merge=1` 35.69 vs 33.31 FPS; PA apply ~10.4 ms + worker CPU ~29.5
 ms/frame; mesh merging cuts draws 10,252 -> 3,002). Next work: engine-only optimization measured

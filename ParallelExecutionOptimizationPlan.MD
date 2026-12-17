@@ -1,13 +1,32 @@
 # Godot 4.8 WebGPU Fork - Parallel Execution Optimization Plan
 
-Status: **M1 COMPLETE (+2.14%); M2 DIAGNOSED (LOW CEILING); M3b SUB_THREAD PROCESS GROUPS WIN +17.1% POST-M4 (APP OPT-IN); M4 BATCHED COMPUTE SKINNING (MAJOR WIN: +62.8% MEDIAN FPS / -38.6% MEDIAN FRAME); OPT1 M4 SHARED BATCH VERTEX ARRAYS + BASE-VERTEX DRAWS + INSTANCE-BUFFER RANGE FLUSH (DRAW-PATH WIN: +19.54% MEDIAN FPS / -16.33% FRAME vs M4, STATIC 72 -> 122.7 FPS, STATIC DIFF 0); OWNER DECISION 2026-12-18: PA RETIRED, ENGINE OPTIMIZATION CONTINUES ON PURE GODOT NON-C# BENCHMARK (web pin b17 committed at 23153362b45f, templates b19/b20, uncapped loop/runtime cap)**
-- **Current stage (2026-12-18):** committed/pinned b17 (`2026-12-17_23153362b4`); uncapped web
-  timer loop + runtime `Engine.MaxFps` + `?fpscap=N`/UI live verified; pure non-C# baseline
-  30.33 FPS / 32.97 ms (timer loop) vs old opt1 rAF+Edge-flags 36.06 FPS / 27.7 ms (~5.3 ms
-  timer-loop overhead); 2Dog C# PA retired (AnimationPlayer wins unmerged 28.35 vs 24.95 FPS and
-  merge=1 35.69 vs 33.31 FPS). Focus next: pure Godot non-C# engine optimization — low-latency
-  worker-safe loop scheduler, instance-update residual, skinned draw collapse/vertex pulling.
-  Ask owner to free GPU before any benchmark/capture.
+**LATEST (2026-12-18): message-pump web main-loop scheduler DONE** (commits `2043676876` /
+`e996c7f65c6cf`; pin `2026-12-18_2043676876`, libgodot web b26, templates b21-b24;
+`build_number.txt=26`). `library_godot_web_loop.js` runs the frame callback from a
+`MessageChannel` posted task (no ~4 ms nested-timer clamp) with timer relay for positive
+waits; `web_main.cpp` and `libgodot_web.cpp` keep runtime `Engine.MaxFps` and expose
+`libgodot_web_start_main_loop` / `libgodot_web_cancel_main_loop` (used by
+`twodog.engine/WebHost.cs`; receipt `Engine.MaxFps=<N> -> message-pump scheduler (runtime cap)`).
+Pure Godot 1000-avatar clean release, 8 interleaved pairs vs b19 timer loop: median
+**29.95 -> 33.85 FPS** / 33.39 -> 29.55 ms (+3.215 FPS / -3.095 ms paired median, 8/8
+positive, +13.0% FPS / -11.5% frame); static `anim=0` 72.94 -> 104.55 FPS, outside-HUD pixel
+diff 0; count=100 caps: `fpscap=30` 30.00 FPS, `fpscap=60` 60.18 FPS, uncapped 295.23 FPS /
+3.39 ms. mtdemo band 11 built-in browser: uncapped fpsdiag 732-834/s @ 1.2-1.5 ms (was
+169-182/s @ 5.5-5.9 ms), `fpscap=60` 60/s @ 16.7 ms, `svbench=1&merge=1&backend=godot`
+38.56 FPS / 25.93 ms. 2Dog net10+net11 `twodog.dll` rebuilt and spliced into local nupkg;
+band-11 mtdemo republished (`godot.wasm` 81,069,787 B). Details: `handover.md` DONE section,
+`benchmarks.md` "Message-pump web main-loop scheduler", `PIN.txt` of the new pin. Next
+lever: instance-update residual path (M5), then skinned draw collapse/vertex pulling.
+
+Status: **M1 COMPLETE (+2.14%); M2 DIAGNOSED (LOW CEILING); M3b SUB_THREAD PROCESS GROUPS WIN +17.1% POST-M4 (APP OPT-IN); M4 BATCHED COMPUTE SKINNING (MAJOR WIN: +62.8% MEDIAN FPS / -38.6% MEDIAN FRAME); OPT1 M4 SHARED BATCH VERTEX ARRAYS + BASE-VERTEX DRAWS + INSTANCE-BUFFER RANGE FLUSH (DRAW-PATH WIN: +19.54% MEDIAN FPS / -16.33% FRAME vs M4, STATIC 72 -> 122.7 FPS, STATIC DIFF 0); MESSAGE-PUMP WEB MAIN-LOOP SCHEDULER DONE 2026-12-18 (+13.0% MEDIAN FPS / -11.5% FRAME vs TIMER LOOP, PIN b26 TEMPLATES b21-b24); OWNER DECISION 2026-12-18: PA RETIRED, ENGINE OPTIMIZATION CONTINUES ON PURE GODOT NON-C# BENCHMARK**
+- **Current stage (2026-12-18):** committed/pinned b26 (`2026-12-18_2043676876`); message-pump
+  main loop + runtime cap verified on the pure benchmark (33.85 FPS / 29.55 ms clean release)
+  and 2Dog host (fpsdiag 732-834/s uncapped; cap60 60/s). 2Dog C# PA retired (AnimationPlayer
+  wins unmerged 28.35 vs 24.95 FPS and merge=1 35.69 vs 33.31 FPS). Focus next: pure Godot
+  non-C# engine optimization — **instance-update residual path (M5)** (`rendering_update_instance`
+  excl ~9.7 ms + `rendering_dirty_instances` excl ~5.0 ms debug-profiled over 10,250 dirty
+  meshes), then skinned draw collapse/vertex pulling. Ask owner to free GPU before any
+  benchmark/capture.
 - M1 (parallel dirty-instance AABB batch) is complete under the strict gate and
   re-measured after staging optimization: clean release 8 interleaved pairs
   nothreads median 18.485 FPS / 54.10 ms vs threaded median 18.88 FPS / 52.97 ms;
