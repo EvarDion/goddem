@@ -177,6 +177,9 @@ protected:
 		Vector3 loc;
 		Quaternion rot;
 		Vector3 scale;
+		int last_pos_key = -1;
+		int last_rot_key = -1;
+		int last_scale_key = -1;
 
 		TrackCacheTransform(const TrackCacheTransform &p_other) :
 				TrackCache(p_other),

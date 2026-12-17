@@ -48,11 +48,28 @@ void PhysicalBoneSimulator3D::_skeleton_changed(Skeleton3D *p_old, Skeleton3D *p
 		if (!p_new->is_connected(SNAME("bone_list_changed"), callable_mp(this, &PhysicalBoneSimulator3D::_bone_list_changed))) {
 			p_new->connect(SNAME("bone_list_changed"), callable_mp(this, &PhysicalBoneSimulator3D::_bone_list_changed));
 		}
-		if (!p_new->is_connected(SceneStringName(pose_updated), callable_mp(this, &PhysicalBoneSimulator3D::_pose_updated))) {
-			p_new->connect(SceneStringName(pose_updated), callable_mp(this, &PhysicalBoneSimulator3D::_pose_updated));
-		}
 	}
 	_bone_list_changed();
+	_update_pose_updated_connection();
+}
+
+void PhysicalBoneSimulator3D::_update_pose_updated_connection() {
+	Skeleton3D *skeleton = get_skeleton();
+	if (!skeleton) {
+		return;
+	}
+	const Callable pose_callable = callable_mp(this, &PhysicalBoneSimulator3D::_pose_updated);
+	const bool connected = skeleton->is_connected(SceneStringName(pose_updated), pose_callable);
+	// With no physical bones the pose cache is never used by physics; keep the signal
+	// disconnected so every animated skeleton with the internal inactive simulator pays
+	// no per-frame signal callback cost.
+	const bool want_connected = is_active() && physical_bone_count > 0;
+	if (want_connected && !connected) {
+		skeleton->connect(SceneStringName(pose_updated), pose_callable);
+		_pose_updated();
+	} else if (!want_connected && connected) {
+		skeleton->disconnect(SceneStringName(pose_updated), pose_callable);
+	}
 }
 
 void PhysicalBoneSimulator3D::_bone_list_changed() {
@@ -99,6 +116,7 @@ void PhysicalBoneSimulator3D::_set_active(bool p_active) {
 	if (!Engine::get_singleton()->is_editor_hint()) {
 		_reset_physical_bones_state();
 	}
+	_update_pose_updated_connection();
 }
 
 void PhysicalBoneSimulator3D::_reset_physical_bones_state() {
@@ -158,6 +176,7 @@ void PhysicalBoneSimulator3D::bind_physical_bone_to_bone(int p_bone, PhysicalBon
 	}
 
 	_rebuild_physical_bones_cache();
+	_update_pose_updated_connection();
 }
 
 void PhysicalBoneSimulator3D::unbind_physical_bone_from_bone(int p_bone) {
@@ -177,6 +196,7 @@ void PhysicalBoneSimulator3D::unbind_physical_bone_from_bone(int p_bone) {
 	}
 
 	_rebuild_physical_bones_cache();
+	_update_pose_updated_connection();
 }
 
 PhysicalBone3D *PhysicalBoneSimulator3D::get_physical_bone(int p_bone) {
@@ -381,6 +401,11 @@ void PhysicalBoneSimulator3D::physical_bones_remove_collision_exception(RID p_ex
 Transform3D PhysicalBoneSimulator3D::get_bone_global_pose(int p_bone) const {
 	const int bone_size = bones.size();
 	ERR_FAIL_INDEX_V(p_bone, bone_size, Transform3D());
+	if (physical_bone_count == 0 && !simulating) {
+		if (Skeleton3D *skeleton = const_cast<PhysicalBoneSimulator3D *>(this)->get_skeleton()) {
+			return skeleton->get_bone_global_pose(p_bone);
+		}
+	}
 	return bones[p_bone].global_pose;
 }
 

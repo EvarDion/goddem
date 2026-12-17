@@ -63,6 +63,7 @@ class PhysicalBoneSimulator3D : public SkeletonModifier3D {
 	PhysicalBone3D *_get_physical_bone_parent(int p_bone);
 	void _rebuild_physical_bones_cache();
 	void _reset_physical_bones_state();
+	void _update_pose_updated_connection();
 
 protected:
 	static void _bind_methods();

@@ -879,8 +879,17 @@ void Basis::set_euler_scale(const Vector3 &p_euler, const Vector3 &p_scale, Eule
 }
 
 void Basis::set_quaternion_scale(const Quaternion &p_quaternion, const Vector3 &p_scale) {
-	_set_diagonal(p_scale);
-	rotate(p_quaternion);
+	// B(q) * diag(scale): avoid the general 3x3 multiply against a diagonal matrix.
+	set_quaternion(p_quaternion);
+	rows[0][0] *= p_scale.x;
+	rows[0][1] *= p_scale.y;
+	rows[0][2] *= p_scale.z;
+	rows[1][0] *= p_scale.x;
+	rows[1][1] *= p_scale.y;
+	rows[1][2] *= p_scale.z;
+	rows[2][0] *= p_scale.x;
+	rows[2][1] *= p_scale.y;
+	rows[2][2] *= p_scale.z;
 }
 
 // This also sets the non-diagonal elements to 0, which is misleading from the

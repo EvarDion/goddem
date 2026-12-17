@@ -1180,7 +1180,7 @@ Error Animation::position_track_get_key(int p_track, int p_key, Vector3 *r_posit
 	return OK;
 }
 
-Error Animation::try_position_track_interpolate(int p_track, double p_time, Vector3 *r_interpolation, bool p_backward) const {
+Error Animation::try_position_track_interpolate(int p_track, double p_time, Vector3 *r_interpolation, bool p_backward, int *p_key_hint) const {
 	ERR_FAIL_UNSIGNED_INDEX_V((uint32_t)p_track, tracks.size(), ERR_INVALID_PARAMETER);
 	Track *t = tracks[p_track];
 	ERR_FAIL_COND_V(t->type != TYPE_POSITION_3D, ERR_INVALID_PARAMETER);
@@ -1197,7 +1197,7 @@ Error Animation::try_position_track_interpolate(int p_track, double p_time, Vect
 
 	bool ok = false;
 
-	Vector3 tk = _interpolate(tt->positions, p_time, tt->interpolation, tt->loop_wrap, &ok, p_backward);
+	Vector3 tk = _interpolate(tt->positions, p_time, tt->interpolation, tt->loop_wrap, &ok, p_backward, p_key_hint);
 
 	if (!ok) {
 		return ERR_UNAVAILABLE;
@@ -1260,7 +1260,7 @@ Error Animation::rotation_track_get_key(int p_track, int p_key, Quaternion *r_ro
 	return OK;
 }
 
-Error Animation::try_rotation_track_interpolate(int p_track, double p_time, Quaternion *r_interpolation, bool p_backward) const {
+Error Animation::try_rotation_track_interpolate(int p_track, double p_time, Quaternion *r_interpolation, bool p_backward, int *p_key_hint) const {
 	ERR_FAIL_UNSIGNED_INDEX_V((uint32_t)p_track, tracks.size(), ERR_INVALID_PARAMETER);
 	Track *t = tracks[p_track];
 	ERR_FAIL_COND_V(t->type != TYPE_ROTATION_3D, ERR_INVALID_PARAMETER);
@@ -1277,7 +1277,7 @@ Error Animation::try_rotation_track_interpolate(int p_track, double p_time, Quat
 
 	bool ok = false;
 
-	Quaternion tk = _interpolate(rt->rotations, p_time, rt->interpolation, rt->loop_wrap, &ok, p_backward);
+	Quaternion tk = _interpolate(rt->rotations, p_time, rt->interpolation, rt->loop_wrap, &ok, p_backward, p_key_hint);
 
 	if (!ok) {
 		return ERR_UNAVAILABLE;
@@ -1340,7 +1340,7 @@ Error Animation::scale_track_get_key(int p_track, int p_key, Vector3 *r_scale) c
 	return OK;
 }
 
-Error Animation::try_scale_track_interpolate(int p_track, double p_time, Vector3 *r_interpolation, bool p_backward) const {
+Error Animation::try_scale_track_interpolate(int p_track, double p_time, Vector3 *r_interpolation, bool p_backward, int *p_key_hint) const {
 	ERR_FAIL_UNSIGNED_INDEX_V((uint32_t)p_track, tracks.size(), ERR_INVALID_PARAMETER);
 	Track *t = tracks[p_track];
 	ERR_FAIL_COND_V(t->type != TYPE_SCALE_3D, ERR_INVALID_PARAMETER);
@@ -1357,7 +1357,7 @@ Error Animation::try_scale_track_interpolate(int p_track, double p_time, Vector3
 
 	bool ok = false;
 
-	Vector3 tk = _interpolate(st->scales, p_time, st->interpolation, st->loop_wrap, &ok, p_backward);
+	Vector3 tk = _interpolate(st->scales, p_time, st->interpolation, st->loop_wrap, &ok, p_backward, p_key_hint);
 
 	if (!ok) {
 		return ERR_UNAVAILABLE;
@@ -2795,7 +2795,7 @@ T Animation::_interpolate_makima_angle(const LocalVector<TKey<T>> &p_keys, const
 }
 
 template <typename T>
-T Animation::_interpolate(const LocalVector<TKey<T>> &p_keys, double p_time, InterpolationType p_interp, bool p_loop_wrap, bool *p_ok, bool p_backward) const {
+T Animation::_interpolate(const LocalVector<TKey<T>> &p_keys, double p_time, InterpolationType p_interp, bool p_loop_wrap, bool *p_ok, bool p_backward, int *p_key_hint) const {
 	int len = 0;
 	if (!p_keys.is_empty()) {
 		// Fast path for the common case where the last key is within the animation length.
@@ -2823,8 +2823,58 @@ T Animation::_interpolate(const LocalVector<TKey<T>> &p_keys, double p_time, Int
 
 	// Fast path for the common linear case where both keys are inside the track range.
 	if (p_interp == INTERPOLATION_LINEAR && !p_backward) {
-		int base_idx = MIN(_find(p_keys, p_time), len - 1);
+		int base_idx;
+		bool resolved = false;
+		if (p_key_hint && *p_key_hint >= 0 && *p_key_hint < len - 1) {
+			const int h = *p_key_hint;
+			const double th = (double)p_keys[h].time;
+			const double tn = (double)p_keys[h + 1].time;
+			int low = -1;
+			if (p_time == th) {
+				base_idx = h;
+				resolved = true;
+			} else if (p_time == tn) {
+				base_idx = h + 1;
+				resolved = true;
+			} else if (p_time > th && p_time < tn) {
+				low = h + 1;
+			} else if (p_time < th && h > 0) {
+				const double tp = (double)p_keys[h - 1].time;
+				if (p_time == tp) {
+					base_idx = h - 1;
+					resolved = true;
+				} else if (p_time > tp) {
+					low = h;
+				}
+			} else if (p_time > tn && h + 2 < len) {
+				const double tn2 = (double)p_keys[h + 2].time;
+				if (p_time == tn2) {
+					base_idx = h + 2;
+					resolved = true;
+				} else if (p_time < tn2) {
+					low = h + 2;
+				}
+			}
+			if (!resolved && low >= 0) {
+				// Same approximate-boundary behavior as _find() for the forward exact search.
+				if (low > 0 && Math::is_equal_approx(p_time, (double)p_keys[low - 1].time)) {
+					base_idx = low - 1;
+				} else if (low < len && Math::is_equal_approx(p_time, (double)p_keys[low].time)) {
+					base_idx = low;
+				} else {
+					base_idx = low - 1;
+				}
+				resolved = true;
+			}
+		}
+		if (!resolved) {
+			base_idx = _find(p_keys, p_time);
+		}
+		base_idx = MIN(base_idx, len - 1);
 		if (base_idx >= 0 && base_idx < len - 1) {
+			if (p_key_hint) {
+				*p_key_hint = base_idx;
+			}
 			if (p_ok) {
 				*p_ok = true;
 			}
@@ -5876,6 +5926,14 @@ Quaternion Animation::interpolate_via_rest(const Quaternion &p_from, const Quate
 	ERR_FAIL_COND_V_MSG(!p_to.is_normalized(), Quaternion(), "The end quaternion must be normalized.");
 	ERR_FAIL_COND_V_MSG(!p_rest.is_normalized(), Quaternion(), "The rest quaternion must be normalized.");
 #endif
+	// Single-animation playback uses a full weight. At weight 1 the rest-relative slerp
+	// collapses to p_from * (p_from^-1 * p_to) = p_to; skip the slerp/quaternion products.
+	if (p_weight == 1.0f) {
+		return p_to.normalized();
+	}
+	if (p_weight == 0.0f) {
+		return p_from.normalized();
+	}
 	return (p_from * Quaternion().slerp(p_rest.inverse() * p_to, p_weight)).normalized();
 }
 
