@@ -1,4 +1,4 @@
-# Handover: Godot 4.8 WebGPU fork — current state (updated 2026-12-18 late: M5a/M5b engine optimizations committed (pure Godot clean release median 36.8 FPS / 27.2 ms, static 146.5 FPS); unverified M5d candidate b32 in working tree; pin remains b26; next session continues engine optimization toward 40+ FPS)
+# Handover: Godot 4.8 WebGPU fork — current state (updated 2026-12-18 late: M5a/M5b engine optimizations committed (pure Godot clean release median 36.8 FPS / 27.2 ms, static 146.5 FPS); M5d tested and rejected; working tree clean; pin remains b26; next session refreshes the CPU profile and continues engine optimization toward 40+ FPS)
 
 This is the current-state handover for the **parallel execution + draw-path** workstream on
 the non-C# 1000-avatar WebGPU benchmark (pinned engine source for the 2Dog demos). It replaces the previous handover
@@ -10,18 +10,21 @@ the non-C# 1000-avatar WebGPU benchmark (pinned engine source for the 2Dog demos
   `docs/gpu-transaction-profiler.md` (profiler + worker-thread profiling notes).
 
 Working tree (2026-12-18 late — read this first):
-- Committed: `2043676876` / `e996c7f65c6cf` message-pump scheduler + build 26; docs
-  `d6c9be1b515e9d`; M5a `d742fa967f` + build 29 `9cb81cec6e`; M5b `76d3987463` + build 30
-  `69c3a53e56`.
-- **UNVERIFIED WIP in the working tree (do NOT commit as-is):** M5c-safe micro-changes (inline
-  `Instance::dependency_changed` AABB queue, `memset` skeleton dirty span) + M5d hot `Instance`
-  geometry cache (`geometry_instance` pointer + `geometry_flags` bits
-  CAN_CAST_SHADOWS/HAS_LIGHTS/HAS_LIGHTMAP_CAPTURES/HAS_LIGHTMAP_SH so `_update_instance` skips
-  `InstanceGeometryData`/`lightmap_sh` dereferences). `build_number.txt=32`; release threaded
-  template b32 built cleanly (`1AD1B5474553D4EE52F67B6BDDD6D81CB12B9DF85ED58AEC6A55F18D3BAD8A44`);
-  no bundle assembled or A/B yet. Patch backup `W:\Work\Godot\.tmp\m5d-wip.patch`. First task
-  next session: assemble `bundle-m5d-release-threaded` from the b32 artifact + clean PCK and
-  A/B vs `bundle-m5b-release-threaded`; keep/commit only if clearly positive, else revert.
+- Committed/clean at `fbd9260172`: message-pump scheduler `2043676876` / `e996c7f65c6cf`
+  (build 26); M5a `d742fa967f` + build 29 `9cb81cec6e`; M5b `76d3987463` + build 30
+  `69c3a53e56`; docs `fbd9260172`. `build_number.txt` is `30`; working tree is clean.
+- **M5d tested 2026-12-18 late and REJECTED.** Built `bundle-m5d-release-threaded` from the
+  clean b32 release-threaded template (`1AD1B5474553D4EE52F67B6BDDD6D81CB12B9DF85ED58AEC6A55F18D3BAD8A44`)
+  + clean PCK `FD6524A9...`; verified `godot.wasm` `F3E30F48...` and `godot.js`
+  `819CD343...` match the template zip. 8 interleaved clean-release pairs vs
+  `bundle-m5b-release-threaded`: old median **38.68 FPS / 25.855 ms** -> new median
+  **37.735 FPS / 26.505 ms**; paired median **-0.435 FPS / +0.31 ms** (mean -0.8825 FPS),
+  3/8 positive, all `counter_ok=true` + `measurement_verified=true`. Static `anim=0`
+  (3 runs/arm): m5b 98.84, 143.59, 159.99 FPS (median 143.59; first run cold) vs m5d 150.55,
+  150.49, 152.92 FPS (median 150.55); outside-HUD pixel diff **0**. Not clearly positive on
+  the primary dynamic benchmark, so the WIP was reverted (all M5d code changes removed).
+  Preserved for reference: static patch `.tmp\m5d-tested-rejected.patch` (identical to
+  `.tmp\m5d-wip.patch`), logs `.tmp\m5d-*`, bundle `bundle-m5d-release-threaded`.
 - Pin unchanged: `pinned\godot-mt-webgpu\2026-12-18_2043676876\` (web libgodot b26; native
   pre-opt1 b3 copy). 2Dog package cache / local nupkg remain b26; M5a/M5b are pure-benchmark
   template optimizations not yet rebuilt into libgodot or repinned. Old pins
@@ -265,13 +268,20 @@ Working tree (2026-12-18 late — read this first):
    - **M5c rejected (b31):** fattened quantized BVH leaves + inline dependency queue + memset
      skeleton span. Paired median -0.265 FPS (4/8 positive) and static 135.34 -> 124.75 FPS
      regression; leaf fattening hurt culling more than it saved `DynamicBVH::update`. Reverted.
-   - **M5d unverified WIP (working tree, b32):** left fattening out; kept M5c-safe inline
-     `Instance::dependency_changed` AABB queue + `memset` skeleton dirty span; added hot
+   - **M5d rejected (tested 2026-12-18 late, reverted):** left fattening out; kept M5c-safe
+     inline `Instance::dependency_changed` AABB queue + `memset` skeleton dirty span; added hot
      `Instance` geometry cache (`geometry_instance` pointer + `geometry_flags` bits
      CAN_CAST_SHADOWS/HAS_LIGHTS/HAS_LIGHTMAP_CAPTURES/HAS_LIGHTMAP_SH) so `_update_instance`
-     skips `InstanceGeometryData` and cold `lightmap_sh` dereferences. Built b32 template
-     (`1AD1B5474553D4EE52F67B6BDDD6D81CB12B9DF85ED58AEC6A55F18D3BAD8A44`); no bundle/A-B yet;
-     patch backup `.tmp\m5d-wip.patch`. Test A/B vs `bundle-m5b-release-threaded` first.
+     skips `InstanceGeometryData` and cold `lightmap_sh` dereferences. Built template b32
+     (`1AD1B5474553D4EE52F67B6BDDD6D81CB12B9DF85ED58AEC6A55F18D3BAD8A44`) and
+     `bundle-m5d-release-threaded` (wasm `F3E30F48...`, js `819CD343...`, pck `FD6524A9...`).
+     8 interleaved clean-release pairs vs M5b: old median **38.68 FPS / 25.855 ms** -> new
+     **37.735 FPS / 26.505 ms**; paired median **-0.435 FPS / +0.31 ms** (mean -0.8825),
+     3/8 positive, all `counter_ok=true` + `measurement_verified=true`. Static `anim=0`
+     (3 runs/arm): m5b 98.84/143.59/159.99 (median 143.59) vs m5d 150.55/150.49/152.92
+     (median 150.55); outside-HUD pixel diff **0**. Not clearly positive on the primary
+     dynamic benchmark; reverted, no part banked. Patch `.tmp\m5d-tested-rejected.patch`
+     (same as `.tmp\m5d-wip.patch`); bundle kept for reference only.
    - **Attribution correction:** b27 coarse-zone diagnostic (per-instance zones removed) showed
      real dirty path: `dbg_dirty_apply` 5.415 ms, prepare 1.295 ms (build 0.480 + batch 0.785),
      skeleton upload 1.720 ms; old per-instance zone numbers (update_instance 9.4 ms excl) were
@@ -286,12 +296,13 @@ Working tree (2026-12-18 late — read this first):
      `_prepare_parallel_dirty_aabbs` 0.42, BoneAttachment/PhysicalBoneSimulator callables
      ~0.5-0.6 each (M5b removed modifier path), `emit_signalp` ~0.31. Profile not refreshed
      after M5a/M5b: rerun a name build or coarse zones before sizing next lever.
-   - Logs: `.tmp/m5a-*`, `.tmp/m5b-*`, `.tmp/m5c-*`, `.tmp/m5d-b32-*`, `.tmp/m5diag-*`,
+   - Logs: `.tmp/m5a-*`, `.tmp/m5b-*`, `.tmp/m5c-*`, `.tmp/m5d-*`, `.tmp/m5diag-*`,
      `.tmp/m5prof-*`, `.tmp/loop-rel-prof.log`, `.tmp/parse-*.py`, `.tmp/wasm-names.py`;
      bundles `bundle-m5a-release-threaded`, `bundle-m5b-release-threaded`,
-     `bundle-m5c-release-threaded` (rejected), `bundle-m5prof-release-threaded`,
-     `bundle-m5diag-release-threaded`; screenshots `screenshots/m5a-static-*`,
-     `screenshots/m5b-static-*`, `screenshots/m5c-static-*`.
+     `bundle-m5c-release-threaded` (rejected), `bundle-m5d-release-threaded` (rejected),
+     `bundle-m5prof-release-threaded`, `bundle-m5diag-release-threaded`; screenshots
+     `screenshots/m5a-static-*`, `screenshots/m5b-static-*`, `screenshots/m5c-static-*`,
+     `screenshots/m5d-*`.
 
 ## RESOLVED 2026-12-17: band-11 frame-cap regression, uncapped default, UI+URL toggle, baseline
 
@@ -424,8 +435,8 @@ godot-web-threads-net11\libgodot` + `shell`; package cache `.packages\2dog.engin
   2. **Instance-update / skeleton path (M5) — M5a + M5b banked:** clean release 36.785 FPS /
      27.185 ms at b30 M5b (+22.8% FPS vs the b19 timer loop; static `anim=0` 146.53 FPS).
      M5a `d742fa967f` (+8.6% FPS vs b21), M5b `76d3987463` (+2.9% FPS vs M5a). M5c rejected
-     (fat BVH leaves regressed static culling). **Unverified M5d WIP is in the working tree
-     (b32 template built, no A/B yet) — test first next session.**
+     (fat BVH leaves regressed static culling). **M5d tested and rejected** (paired median
+     -0.435 FPS, 3/8 positive; static outside-HUD diff 0); WIP reverted, working tree clean.
   3. **Next levers after profile refresh:** animation/skeleton CPU (AnimationMixer,
      Skeleton3D, BoneAttachment/Node3D transform propagation), dirty-path residuals
      (`_update_dirty_skeletons`, `DynamicBVH::update`, prepare, apply), render list/fill
@@ -447,22 +458,22 @@ godot-web-threads-net11\libgodot` + `shell`; package cache `.packages\2dog.engin
 
 | Item | Path |
 |---|---|
-| Engine fork (this repo) | `W:\Work\Godot\godot-mt-webgpu` (branch `integration/webgpu`; engine commits through M5b `76d3987463` + build 30 `69c3a53e56`; docs updated 2026-12-18 late; unverified M5d WIP in working tree) |
+| Engine fork (this repo) | `W:\Work\Godot\godot-mt-webgpu` (branch `integration/webgpu`; engine commits through M5b `76d3987463` + build 30 `69c3a53e56`; docs updated 2026-12-18 late; working tree clean) |
 | 1000-avatar benchmark project | `W:\Work\Godot\animation-bench-webgpu` |
 | Clean release PCK (post-fpscap, no scratch screenshots) | `W:\Work\Godot\animation-bench-webgpu\animation-bench-webgpu.pck` SHA256 `FD6524A91A9DA91332E7B12BAA36C1B2A313E8A6972CD40A23B793A0114FE009` (1,036,692 B) |
 | Prior opt1 clean PCK (bundles opt1) | SHA256 `1C0D6849...`; backup `.tmp\animb-pck-pre-fpscap.pck` |
 | Instrumented debug PCK | `W:\Work\Godot\.tmp\animb-gpu-txn.pck` SHA256 starts `17778466...` |
-| Current bundles | `bundle-loop-release-threaded` (b21), `bundle-m5a-release-threaded` (b29), `bundle-m5b-release-threaded` (b30), `bundle-m5c-release-threaded` (rejected b31); diag `bundle-m5diag-release-threaded`, `bundle-m5prof-release-threaded`; old b19/b20 `bundle-uncap-*` |
-| Temp scripts/logs | `W:\Work\Godot\.tmp\` (`assemble-bench-bundle.ps1`, `run-loop-ab.ps1`, `capture-mtdemo.mjs`, `.tmp\m5d-wip.patch`, `.tmp\m5a-*` / `m5b-*` / `m5c-*` / `m5d-*` logs) |
+| Current bundles | `bundle-loop-release-threaded` (b21), `bundle-m5a-release-threaded` (b29), `bundle-m5b-release-threaded` (b30), `bundle-m5c-release-threaded` (rejected b31), `bundle-m5d-release-threaded` (rejected b32); diag `bundle-m5diag-release-threaded`, `bundle-m5prof-release-threaded`; old b19/b20 `bundle-uncap-*` |
+| Temp scripts/logs | `W:\Work\Godot\.tmp\` (`assemble-bench-bundle.ps1`, `run-loop-ab.ps1`, `capture-mtdemo.mjs`, `.tmp\m5d-wip.patch`, `.tmp\m5d-tested-rejected.patch`, `.tmp\m5a-*` / `m5b-*` / `m5c-*` / `m5d-*` logs) |
 | Bundles | `W:\Work\Godot\animation-bench-webgpu\bundle-*` |
 | Active plan | `W:\Work\Godot\godot-mt-webgpu\ParallelExecutionOptimizationPlan.MD` |
 | Single-thread plan | `W:\Work\Godot\godot-mt-webgpu\GodotEngineOptimizationPlan.Md` |
 | History/pitfalls source | git history of this file + `benchmarks.md`, `docs/webgpu-port.md` |
 
 Rules:
-- Work in the fork only; committed work is clean except the unverified M5d WIP in the working
-  tree (code + `build_number.txt=32`; see top section). Do not reset/clean old pins or artifacts;
-  scratch goes under `W:\Work\Godot\.tmp` or `W:\temp`.
+- Work in the fork only; committed work is clean (M5d reverted; `.tmp/m5d-tested-rejected.patch`
+  preserves the rejected attempt). Do not reset/clean old pins or artifacts; scratch goes under
+  `W:\Work\Godot\.tmp` or `W:\temp`.
 - GPU sharing: **always ask the owner to free the GPU before any benchmark/capture/browser
   run and wait for confirmation; report GPU free when done** (owner, 2026-12-18). One Edge/CDP
   capture at a time; never capture the full desktop (screenshot the game page/window only).
@@ -726,10 +737,10 @@ or launch GPU work when another agent holds the GPU. New logs for this stage:
 
 0. **Message-pump main loop (DONE, pin b26) + M5a/M5b (DONE, commits d742fa967f /
    76d3987463):** latest pure clean release median **36.785 FPS / 27.185 ms**, static 146.53 FPS.
-   **First next-session task: A/B the unverified M5d candidate (working tree, b32, patch
-   `.tmp\m5d-wip.patch`) vs M5b**; assemble `bundle-m5d-release-threaded` from the b32 artifact
-   + clean PCK. Keep only if clearly positive.
-   **Next engine levers (largest first, refresh profile first):** animation/skeleton CPU
+   **M5d tested 2026-12-18 late and rejected** (paired median -0.435 FPS, 3/8 positive;
+   static outside-HUD diff 0; reverted; patch `.tmp\m5d-tested-rejected.patch`).
+   **Next tasks: refresh the named CPU profile on b30/M5b, then tackle the next engine levers
+   (largest first):** animation/skeleton CPU
    (`AnimationMixer` blend/init/apply/interpolate ~3.5 ms, `Skeleton3D` update/dirty/notify ~3 ms,
    BoneAttachment/signal/Node3D transform propagation ~1.5 ms); dirty-path residuals
    (`_update_dirty_skeletons` 1.42 ms incl dependency notify, `DynamicBVH::update` 0.79 ms,

@@ -1,8 +1,9 @@
 # Godot 4.8 WebGPU Fork - Parallel Execution Optimization Plan
 
-**LATEST (2026-12-18 late): M5a + M5b engine optimizations committed** (d742fa967f /
-9cb81cec6e template b29; 76d3987463 / 69c3a53e56 template b30). Pure Godot 1000-avatar clean
-release, 8 interleaved pairs each:
+**LATEST (2026-12-18 late): M5a + M5b engine optimizations committed; M5d tested and
+rejected; working tree clean** (d742fa967f / 9cb81cec6e template b29; 76d3987463 /
+69c3a53e56 template b30; docs fbd9260172). Pure Godot 1000-avatar clean release, 8 interleaved
+pairs each:
 - b21 message pump -> M5a: 34.58 -> **37.555 FPS** (28.92 -> 26.625 ms); paired median
   +2.73 FPS / -2.11 ms, 8/8 positive (+8.6% FPS / -7.9% frame). Static 100.20 -> 106.26 FPS,
   outside-HUD pixel diff 0.
@@ -10,11 +11,16 @@ release, 8 interleaved pairs each:
   -0.695 ms, 8/8 positive (+2.9% FPS / -2.5% frame). Static 109.48 -> **146.53 FPS**, diff 0.
 - Cumulative b19 timer loop 29.95 FPS / 33.39 ms -> b30 36.785 FPS / 27.185 ms (~+22.8% FPS /
   -18.6% frame). M5c (b31 fattened BVH leaves) rejected: paired median -0.265 FPS (4/8), static
-  135.34 -> 124.75 FPS. Unverified M5d WIP in working tree (b32 template built, no A/B yet):
-  M5c-safe inline dependency queue + memset dirty span + hot Instance geometry pointer/flags
-  cache; patch `.tmp\m5d-wip.patch`. Pin remains `2026-12-18_2043676876` (libgodot b26) — M5
-  changes are template/pure-benchmark only, re-pin later. Next: test M5d, then animation/skeleton
-  CPU, dirty residuals, render path; target break 40 FPS median.
+  135.34 -> 124.75 FPS. **M5d (b32 inline dependency queue + memset dirty span + hot Instance
+  geometry pointer/flags cache) rejected:** 8 interleaved clean-release pairs vs M5b, old
+  median 38.68 FPS / 25.855 ms -> new 37.735 FPS / 26.505 ms; paired median **-0.435 FPS /
+  +0.31 ms** (mean -0.8825), 3/8 positive, all `counter_ok=true` +
+  `measurement_verified=true`; static `anim=0` 3 runs/arm m5b 98.84/143.59/159.99 (median
+  143.59) vs m5d 150.55/150.49/152.92 (median 150.55), outside-HUD pixel diff 0. Reverted;
+  patch `.tmp\m5d-tested-rejected.patch`, bundle kept for reference. Pin remains
+  `2026-12-18_2043676876` (libgodot b26) — M5 changes are template/pure-benchmark only,
+  re-pin later. Next: refresh named CPU profile on b30/M5b, then animation/skeleton CPU,
+  dirty residuals, render path; target break 40 FPS median.
 
 **Previous (2026-12-18): message-pump web main-loop scheduler DONE** (commits `2043676876` /
 `e996c7f65c6cf`; pin `2026-12-18_2043676876`, libgodot web b26, templates b21-b24;
@@ -34,17 +40,16 @@ band-11 mtdemo republished (`godot.wasm` 81,069,787 B). Details: `handover.md` D
 `benchmarks.md` "Message-pump web main-loop scheduler", `PIN.txt` of the new pin. Next
 lever: instance-update residual path (M5), then skinned draw collapse/vertex pulling.
 
-Status: **M1 COMPLETE (+2.14%); M2 DIAGNOSED (LOW CEILING); M3b SUB_THREAD PROCESS GROUPS WIN +17.1% POST-M4 (APP OPT-IN); M4 BATCHED COMPUTE SKINNING (MAJOR WIN: +62.8% MEDIAN FPS / -38.6% MEDIAN FRAME); OPT1 DRAW-PATH PASS (+19.54% FPS / -16.33% FRAME); MESSAGE-PUMP WEB MAIN-LOOP SCHEDULER +13.0% FPS / -11.5% FRAME (PIN b26); M5a DIRTY-INSTANCE FAST PATH +8.6% FPS / -7.9% FRAME (b29, 37.555 FPS); M5b SKELETON MODIFIER/NO-OVERRIDE POSE CLEANUP +2.9% FPS / -2.5% FRAME (b30, 36.785 FPS, STATIC 146.53 FPS); M5c REJECTED; M5d WIP b32 UNVERIFIED**
+Status: **M1 COMPLETE (+2.14%); M2 DIAGNOSED (LOW CEILING); M3b SUB_THREAD PROCESS GROUPS WIN +17.1% POST-M4 (APP OPT-IN); M4 BATCHED COMPUTE SKINNING (MAJOR WIN: +62.8% MEDIAN FPS / -38.6% MEDIAN FRAME); OPT1 DRAW-PATH PASS (+19.54% FPS / -16.33% FRAME); MESSAGE-PUMP WEB MAIN-LOOP SCHEDULER +13.0% FPS / -11.5% FRAME (PIN b26); M5a DIRTY-INSTANCE FAST PATH +8.6% FPS / -7.9% FRAME (b29, 37.555 FPS); M5b SKELETON MODIFIER/NO-OVERRIDE POSE CLEANUP +2.9% FPS / -2.5% FRAME (b30, 36.785 FPS, STATIC 146.53 FPS); M5c REJECTED; M5d REJECTED**
 - **Current stage (2026-12-18 late):** engine committed through M5b (`69c3a53e56`, template b30);
-  pure benchmark clean release median **36.785 FPS / 27.185 ms** (M5a 37.555/26.625 in its
-  session), static 146.53 FPS. Pin still b26 (`2026-12-18_2043676876`) — M5 engine commits are
-  not yet rebuilt into libgodot/pin/2Dog host. **Working tree has unverified M5d WIP (b32 built,
-  not A/B'd; patch `.tmp\m5d-wip.patch`) — test first next session, keep only if clearly
-  positive.** Next levers after profile refresh: animation/skeleton CPU (AnimationMixer,
-  Skeleton3D, BoneAttachment/transform ~8-10 ms/frame pre-M5), dirty residuals (`_update_dirty_skeletons`
-  1.42, `DynamicBVH::update` 0.79, prepare 0.55, apply ~1.5-2 ms), render list/fill (~2.4 ms)
-  + JS writeBuffer (~1.5 ms), skinned draw collapse. Target break 40 FPS median. Ask owner to
-  free GPU before any benchmark/capture.
+  working tree clean (M5d reverted). Pure benchmark clean release median **36.785 FPS /
+  27.185 ms** (M5a 37.555/26.625 in its session), static 146.53 FPS. Pin still b26
+  (`2026-12-18_2043676876`) — M5 engine commits are not yet rebuilt into libgodot/pin/2Dog host.
+  Next: refresh the named CPU profile on b30/M5b, then tackle animation/skeleton CPU
+  (AnimationMixer, Skeleton3D, BoneAttachment/transform ~8-10 ms/frame pre-M5), dirty residuals
+  (`_update_dirty_skeletons` 1.42, `DynamicBVH::update` 0.79, prepare 0.55, apply ~1.5-2 ms),
+  render list/fill (~2.4 ms) + JS writeBuffer (~1.5 ms), skinned draw collapse. Target break
+  40 FPS median. Ask owner to free GPU before any benchmark/capture.
 - M1 (parallel dirty-instance AABB batch) is complete under the strict gate and
   re-measured after staging optimization: clean release 8 interleaved pairs
   nothreads median 18.485 FPS / 54.10 ms vs threaded median 18.88 FPS / 52.97 ms;
@@ -906,17 +911,24 @@ inline queue/memset micro-changes. 8 pairs vs M5b: old median 37.005 / new 37.77
 median **-0.265 FPS**, 4/8 positive; static regressed 135.34 -> 124.75 FPS (fat leaves increased
 cull candidates). Reverted leaf fattening; no gain banked.
 
-**M5d unverified WIP (working tree, b32 template `1AD1B547...`, patch `.tmp\m5d-wip.patch`):**
-reverted leaf fattening; kept inline `Instance::dependency_changed` AABB queue update and
-`memset` skeleton dirty span; added hot `Instance` geometry cache (`geometry_instance` pointer +
-`geometry_flags` bits CAN_CAST_SHADOWS/HAS_LIGHTS/HAS_LIGHTMAP_CAPTURES/HAS_LIGHTMAP_SH,
-maintained at all pair/unpair/can_cast/base sites) so `_update_instance` skips
-`InstanceGeometryData` and cold `lightmap_sh` Dereferences. Built cleanly b32; **not bundled or
-A/B tested**. Next session: assemble `bundle-m5d-release-threaded`, A/B vs M5b, keep only if
-clearly positive.
+**M5d rejected (tested 2026-12-18 late, reverted):** reverted leaf fattening; kept inline
+`Instance::dependency_changed` AABB queue update and `memset` skeleton dirty span; added hot
+`Instance` geometry cache (`geometry_instance` pointer + `geometry_flags` bits
+CAN_CAST_SHADOWS/HAS_LIGHTS/HAS_LIGHTMAP_CAPTURES/HAS_LIGHTMAP_SH, maintained at all
+pair/unpair/can_cast/base sites) so `_update_instance` skips `InstanceGeometryData` and cold
+`lightmap_sh` dereferences. Built cleanly b32 (`1AD1B547...`) and bundle
+`bundle-m5d-release-threaded`. Clean release 8 interleaved pairs vs M5b: old median
+**38.68 FPS / 25.855 ms** -> new **37.735 FPS / 26.505 ms**; paired median **-0.435 FPS /
++0.31 ms** (mean -0.8825), 3/8 positive, all `counter_ok=true` +
+`measurement_verified=true`. Static `anim=0` (3 runs/arm): m5b 98.84/143.59/159.99 (median
+143.59) vs m5d 150.55/150.49/152.92 (median 150.55), outside-HUD pixel diff 0. Not clearly
+positive on the primary dynamic benchmark; reverted, no part banked. Patch preserved at
+`.tmp\m5d-tested-rejected.patch` (same as `.tmp\m5d-wip.patch`); bundle kept for reference.
 
 **Cumulative pure benchmark:** b19 timer loop 29.95 FPS / 33.39 ms -> b21 loop 33.85 / 29.55 ->
 M5a 37.555 / 26.625 -> M5b **36.785 / 27.185** (~+22.8% FPS / -18.6% frame vs b19; static
 72.94 -> 146.53 FPS). Pin remains `2026-12-18_2043676876` (libgodot b26); M5a/M5b not yet in
-libgodot/pin/2Dog host — re-pin after M5 work. Break 40 FPS median is the next milestone.
-Logs `.tmp/m5a-*`, `m5b-*`, `m5c-*`, `m5d-b32-*`, `m5diag-*`, `m5prof-*`, `loop-rel-prof.log`.
+libgodot/pin/2Dog host — re-pin after M5 work. Next: refresh named CPU profile on b30/M5b,
+then animation/skeleton CPU, dirty residuals, render list/fill + JS writeBuffer, skinned draw
+collapse/vertex pulling; target break 40 FPS median. Logs `.tmp/m5a-*`, `m5b-*`, `m5c-*`,
+`m5d-*`, `m5diag-*`, `m5prof-*`, `loop-rel-prof.log`.
