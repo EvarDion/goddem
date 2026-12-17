@@ -407,26 +407,23 @@ public:
 	};
 
 	struct Instance {
+		// Hot fields touched by the dirty-instance update path, queueing and pairing.
+		// Kept grouped at the front for cache locality (10k instance updates/frame).
 		RSE::InstanceType base_type;
 		RID base;
-
 		RID skeleton;
-		RID material_override;
-		RID material_overlay;
-
-		RID mesh_instance; //only used for meshes and when skeleton/blendshapes exist
+		RID self;
 
 		Transform3D transform;
+		AABB aabb;
+		AABB transformed_aabb;
+		AABB prev_transformed_aabb;
+		AABB prev_bvh_aabb;
+		bool has_prev_bvh_aabb = false;
 		bool teleported = false;
-
-		float lod_bias;
-
-		bool ignore_occlusion_culling;
-		bool ignore_all_culling;
-
-		Vector<RID> materials;
-
-		RSE::ShadowCastingSetting cast_shadows;
+		bool update_aabb;
+		bool update_dependencies;
+		bool update_transform = false;
 
 		uint32_t layer_mask;
 		// Fit in 32 bits.
@@ -437,27 +434,34 @@ public:
 		bool dynamic_gi : 1; // Same as above for dynamic objects.
 		bool redraw_if_visible : 1;
 
+		InstanceBaseData *base_data = nullptr;
+		Scenario *scenario = nullptr;
+		DynamicBVH::ID indexer_id;
+		int32_t array_index = -1;
+		int32_t visibility_index = -1;
+		AABB *custom_aabb = nullptr; // <Zylann> would using aabb directly with a bool be better?
+		float extra_margin;
+		uint64_t version; // changes to this, and changes to base increase version
+
+		SelfList<Instance> update_item;
+		SelfList<InstancePair>::List pairs;
+		uint64_t pair_check;
+
+		// Cold / less frequent fields.
+		RID material_override;
+		RID material_overlay;
+		RID mesh_instance; //only used for meshes and when skeleton/blendshapes exist
+		Vector<RID> materials;
+		RSE::ShadowCastingSetting cast_shadows;
+		float lod_bias;
+		bool ignore_occlusion_culling;
+		bool ignore_all_culling;
 		Instance *lightmap = nullptr;
 		Rect2 lightmap_uv_scale;
 		int lightmap_slice_index;
 		uint32_t lightmap_cull_index;
 		Vector<Color> lightmap_sh; //spherical harmonic
-
-		AABB aabb;
-		AABB transformed_aabb;
-		AABB prev_transformed_aabb;
-		AABB prev_bvh_aabb;
-		bool has_prev_bvh_aabb = false;
-
 		InstanceUniforms instance_uniforms;
-
-		//
-
-		RID self;
-		//scenario stuff
-		DynamicBVH::ID indexer_id;
-		int32_t array_index = -1;
-		int32_t visibility_index = -1;
 		float visibility_range_begin = 0.0f;
 		float visibility_range_end = 0.0f;
 		float visibility_range_begin_margin = 0.0f;
@@ -467,35 +471,12 @@ public:
 		HashSet<Instance *> visibility_dependencies;
 		uint32_t visibility_dependencies_depth = 0;
 		float transparency = 0.0f;
-		Scenario *scenario = nullptr;
 		SelfList<Instance> scenario_item;
-
-		//aabb stuff
-		bool update_aabb;
-		bool update_dependencies;
-		bool update_transform = false;
-
-		SelfList<Instance> update_item;
-
-		AABB *custom_aabb = nullptr; // <Zylann> would using aabb directly with a bool be better?
-		float extra_margin;
 		ObjectID object_id;
-
-		// sorting
-		float sorting_offset = 0.0;
+		float sorting_offset = 0.0f;
 		bool use_aabb_center = true;
-
 		Vector<Color> lightmap_target_sh; //target is used for incrementally changing the SH over time, this avoids pops in some corner cases and when going interior <-> exterior
-
 		uint64_t last_frame_pass;
-
-		uint64_t version; // changes to this, and changes to base increase version
-
-		InstanceBaseData *base_data = nullptr;
-
-		SelfList<InstancePair>::List pairs;
-		uint64_t pair_check;
-
 		DependencyTracker dependency_tracker;
 
 		static void dependency_changed(Dependency::DependencyChangedNotification p_notification, DependencyTracker *tracker) {
@@ -570,8 +551,8 @@ public:
 		}
 
 		Instance() :
-				scenario_item(this),
-				update_item(this) {
+				update_item(this),
+				scenario_item(this) {
 			base_type = RSE::INSTANCE_NONE;
 			cast_shadows = RSE::SHADOW_CASTING_SETTING_ON;
 			receive_shadows = true;
@@ -628,17 +609,20 @@ public:
 	void _instance_queue_update(Instance *p_instance, bool p_update_aabb, bool p_update_dependencies = false, bool p_update_transform = true) const;
 
 	struct InstanceGeometryData : public InstanceBaseData {
+		// Hot fields first: the dirty-instance update path reads geometry_instance,
+		// the shadow flag, lights and lightmap_captures for every skinned mesh.
 		RenderGeometryInstance *geometry_instance = nullptr;
-		HashSet<Instance *> lights;
 		bool can_cast_shadows;
 		bool material_is_animated;
 		uint32_t projector_count = 0;
 		uint32_t softshadow_count = 0;
+		HashSet<Instance *> lights;
+		HashSet<Instance *> lightmap_captures;
 
+		// Rarely used by the update path; kept cold.
 		HashSet<Instance *> decals;
 		HashSet<Instance *> reflection_probes;
 		HashSet<Instance *> voxel_gi_instances;
-		HashSet<Instance *> lightmap_captures;
 
 		InstanceGeometryData() {
 			can_cast_shadows = true;

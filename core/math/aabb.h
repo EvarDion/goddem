@@ -492,6 +492,27 @@ void AABB::grow_by(real_t p_amount) {
 }
 
 void AABB::quantize(real_t p_unit) {
+	if (p_unit > 0.0f && Math::is_finite(p_unit)) {
+		size += position;
+
+		// For a positive unit floor(x / unit) * unit equals x - fposmodp(x, unit)
+		// without the libm fmod call per component (hot in the dirty-instance path).
+		position.x = Math::floor(position.x / p_unit) * p_unit;
+		position.y = Math::floor(position.y / p_unit) * p_unit;
+		position.z = Math::floor(position.z / p_unit) * p_unit;
+
+		size.x = Math::floor(size.x / p_unit) * p_unit;
+		size.y = Math::floor(size.y / p_unit) * p_unit;
+		size.z = Math::floor(size.z / p_unit) * p_unit;
+
+		size.x += p_unit;
+		size.y += p_unit;
+		size.z += p_unit;
+
+		size -= position;
+		return;
+	}
+
 	size += position;
 
 	position.x -= Math::fposmodp(position.x, p_unit);

@@ -1678,48 +1678,63 @@ void RendererSceneCull::_update_instance(Instance *p_instance) const {
 			light->max_sdfgi_cascade = max_sdfgi_cascade; //should most likely make sdfgi dirty in scenario
 		}
 		light->cull_mask = RSG::light_storage->light_get_cull_mask(p_instance->base);
-	} else if (p_instance->base_type == RSE::INSTANCE_REFLECTION_PROBE) {
-		InstanceReflectionProbeData *reflection_probe = static_cast<InstanceReflectionProbeData *>(p_instance->base_data);
+	} else {
+		switch (p_instance->base_type) {
+			case RSE::INSTANCE_REFLECTION_PROBE: {
+				InstanceReflectionProbeData *reflection_probe = static_cast<InstanceReflectionProbeData *>(p_instance->base_data);
 
-		RSG::light_storage->reflection_probe_instance_set_transform(reflection_probe->instance, *instance_xform);
+				RSG::light_storage->reflection_probe_instance_set_transform(reflection_probe->instance, *instance_xform);
 
-		if (p_instance->scenario && p_instance->array_index >= 0) {
-			InstanceData &idata = p_instance->scenario->instance_data[p_instance->array_index];
-			idata.flags |= InstanceData::FLAG_REFLECTION_PROBE_DIRTY;
+				if (p_instance->scenario && p_instance->array_index >= 0) {
+					InstanceData &idata = p_instance->scenario->instance_data[p_instance->array_index];
+					idata.flags |= InstanceData::FLAG_REFLECTION_PROBE_DIRTY;
+				}
+			} break;
+			case RSE::INSTANCE_DECAL: {
+				InstanceDecalData *decal = static_cast<InstanceDecalData *>(p_instance->base_data);
+
+				RSG::texture_storage->decal_instance_set_transform(decal->instance, *instance_xform);
+				decal->cull_mask = RSG::texture_storage->decal_get_cull_mask(p_instance->base);
+			} break;
+			case RSE::INSTANCE_LIGHTMAP: {
+				InstanceLightmapData *lightmap = static_cast<InstanceLightmapData *>(p_instance->base_data);
+
+				RSG::light_storage->lightmap_instance_set_transform(lightmap->instance, *instance_xform);
+			} break;
+			case RSE::INSTANCE_VOXEL_GI: {
+				InstanceVoxelGIData *voxel_gi = static_cast<InstanceVoxelGIData *>(p_instance->base_data);
+
+				scene_render->voxel_gi_instance_set_transform_to_data(voxel_gi->probe_instance, *instance_xform);
+			} break;
+			case RSE::INSTANCE_PARTICLES: {
+				RSG::particles_storage->particles_set_emission_transform(p_instance->base, *instance_xform);
+			} break;
+			case RSE::INSTANCE_PARTICLES_COLLISION: {
+				InstanceParticlesCollisionData *collision = static_cast<InstanceParticlesCollisionData *>(p_instance->base_data);
+
+				//remove materials no longer used and un-own them
+				if (RSG::particles_storage->particles_collision_is_heightfield(p_instance->base)) {
+					heightfield_particle_colliders_update_list.insert(p_instance);
+				}
+				RSG::particles_storage->particles_collision_instance_set_transform(collision->instance, *instance_xform);
+				collision->cull_mask = RSG::particles_storage->particles_collision_get_cull_mask(p_instance->base);
+			} break;
+			case RSE::INSTANCE_FOG_VOLUME: {
+				InstanceFogVolumeData *volume = static_cast<InstanceFogVolumeData *>(p_instance->base_data);
+				scene_render->fog_volume_instance_set_transform(volume->instance, *instance_xform);
+			} break;
+			case RSE::INSTANCE_OCCLUDER: {
+				if (p_instance->scenario) {
+					RendererSceneOcclusionCull::get_singleton()->scenario_set_instance(p_instance->scenario->self, p_instance->self, p_instance->base, *instance_xform, p_instance->visible);
+				}
+			} break;
+			case RSE::INSTANCE_NONE: {
+				return;
+			} break;
+			default: {
+				// Geometry/multimesh/visibility notifier instances fall through to the AABB update.
+			} break;
 		}
-	} else if (p_instance->base_type == RSE::INSTANCE_DECAL) {
-		InstanceDecalData *decal = static_cast<InstanceDecalData *>(p_instance->base_data);
-
-		RSG::texture_storage->decal_instance_set_transform(decal->instance, *instance_xform);
-		decal->cull_mask = RSG::texture_storage->decal_get_cull_mask(p_instance->base);
-	} else if (p_instance->base_type == RSE::INSTANCE_LIGHTMAP) {
-		InstanceLightmapData *lightmap = static_cast<InstanceLightmapData *>(p_instance->base_data);
-
-		RSG::light_storage->lightmap_instance_set_transform(lightmap->instance, *instance_xform);
-	} else if (p_instance->base_type == RSE::INSTANCE_VOXEL_GI) {
-		InstanceVoxelGIData *voxel_gi = static_cast<InstanceVoxelGIData *>(p_instance->base_data);
-
-		scene_render->voxel_gi_instance_set_transform_to_data(voxel_gi->probe_instance, *instance_xform);
-	} else if (p_instance->base_type == RSE::INSTANCE_PARTICLES) {
-		RSG::particles_storage->particles_set_emission_transform(p_instance->base, *instance_xform);
-	} else if (p_instance->base_type == RSE::INSTANCE_PARTICLES_COLLISION) {
-		InstanceParticlesCollisionData *collision = static_cast<InstanceParticlesCollisionData *>(p_instance->base_data);
-
-		//remove materials no longer used and un-own them
-		if (RSG::particles_storage->particles_collision_is_heightfield(p_instance->base)) {
-			heightfield_particle_colliders_update_list.insert(p_instance);
-		}
-		RSG::particles_storage->particles_collision_instance_set_transform(collision->instance, *instance_xform);
-		collision->cull_mask = RSG::particles_storage->particles_collision_get_cull_mask(p_instance->base);
-	} else if (p_instance->base_type == RSE::INSTANCE_FOG_VOLUME) {
-		InstanceFogVolumeData *volume = static_cast<InstanceFogVolumeData *>(p_instance->base_data);
-		scene_render->fog_volume_instance_set_transform(volume->instance, *instance_xform);
-	} else if (p_instance->base_type == RSE::INSTANCE_OCCLUDER) {
-		if (p_instance->scenario) {
-			RendererSceneOcclusionCull::get_singleton()->scenario_set_instance(p_instance->scenario->self, p_instance->self, p_instance->base, *instance_xform, p_instance->visible);
-		}
-	} else if (p_instance->base_type == RSE::INSTANCE_NONE) {
-		return;
 	}
 
 	if (!p_instance->aabb.has_surface()) {
@@ -1786,24 +1801,33 @@ void RendererSceneCull::_update_instance(Instance *p_instance) const {
 
 	//quantize to improve moving object performance
 	AABB bvh_aabb = p_instance->transformed_aabb;
+	const bool keep_leaf_allowed = p_instance->has_prev_bvh_aabb && !p_instance->update_dependencies && !p_instance->teleported;
+	bool keep_existing_leaf = false;
 
-	if (p_instance->indexer_id.is_valid() && bvh_aabb != p_instance->prev_transformed_aabb) {
-		//assume motion, see if bounds need to be quantized
-		AABB motion_aabb = bvh_aabb.merge(p_instance->prev_transformed_aabb);
-		float motion_longest_axis = motion_aabb.get_longest_axis_size();
-		float longest_axis = p_instance->transformed_aabb.get_longest_axis_size();
+	if (p_instance->indexer_id.is_valid()) {
+		if (keep_leaf_allowed && p_instance->prev_bvh_aabb.encloses(bvh_aabb)) {
+			// Conservative fat-bounds fast path: the existing quantized leaf already covers the
+			// new bounds, so motion resolution and quantization can be skipped entirely; the
+			// leaf stays loose until the bounds escape it.
+			keep_existing_leaf = true;
+		} else if (bvh_aabb != p_instance->prev_transformed_aabb) {
+			//assume motion, see if bounds need to be quantized
+			AABB motion_aabb = bvh_aabb.merge(p_instance->prev_transformed_aabb);
+			float motion_longest_axis = motion_aabb.get_longest_axis_size();
+			float longest_axis = p_instance->transformed_aabb.get_longest_axis_size();
 
-		if (motion_longest_axis < longest_axis * 2) {
-			//moved but not a lot, use motion aabb quantizing
-			// Exact pow2 ceiling via frexp (this runs per dirty instance per frame;
-			// log/pow measured as a measurable slice of _update_instance on web).
-			// frexp: motion = frac * 2^exp, frac in [0.5, 1), so ceil(log2(motion))
-			// is exp when frac > 0.5 and exp - 1 when frac == 0.5 (exact pow2).
-			int exp = 0;
-			float frac = std::frexp(motion_longest_axis, &exp);
-			int ceil_log2 = (frac > 0.5f) ? exp : (exp - 1);
-			float quantize_size = Math::pow(2.0, double(ceil_log2)) * 0.5f; //one fifth
-			bvh_aabb.quantize(quantize_size);
+			if (motion_longest_axis < longest_axis * 2) {
+				//moved but not a lot, use motion aabb quantizing
+				// Exact pow2 ceiling via frexp (this runs per dirty instance per frame;
+				// log/pow measured as a measurable slice of _update_instance on web).
+				// frexp: motion = frac * 2^exp, frac in [0.5, 1), so ceil(log2(motion))
+				// is exp when frac > 0.5 and exp - 1 when frac == 0.5 (exact pow2).
+				int exp = 0;
+				float frac = std::frexp(motion_longest_axis, &exp);
+				int ceil_log2 = (frac > 0.5f) ? exp : (exp - 1);
+				float quantize_size = Math::pow(2.0, double(ceil_log2)) * 0.5f; //one fifth
+				bvh_aabb.quantize(quantize_size);
+			}
 		}
 	}
 
@@ -1900,8 +1924,8 @@ void RendererSceneCull::_update_instance(Instance *p_instance) const {
 		p_instance->scenario->instance_aabbs.push_back(InstanceBounds(p_instance->transformed_aabb));
 		_update_instance_visibility_dependencies(p_instance);
 	} else {
-		if (p_instance->has_prev_bvh_aabb && p_instance->prev_bvh_aabb == bvh_aabb && !p_instance->update_dependencies && !p_instance->teleported) {
-			// Quantized bounds unchanged: the DynamicBVH entry and light/probe pairs are still valid.
+		if (keep_existing_leaf || (keep_leaf_allowed && p_instance->prev_bvh_aabb == bvh_aabb)) {
+			// Quantized/kept bounds unchanged: the DynamicBVH entry and light/probe pairs are still valid.
 			bvh_changed = false;
 		} else {
 			RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_UPDATE_INSTANCE_BVH);
@@ -4266,26 +4290,20 @@ void RendererSceneCull::_prepare_parallel_dirty_aabbs() const {
 
 void RendererSceneCull::_update_dirty_instance(Instance *p_instance, int p_precomputed_index) const {
 	if (p_instance->update_aabb) {
-		bool used_precomputed = false;
 #ifdef THREADS_ENABLED
-		if (p_precomputed_index >= 0 && !p_instance->update_dependencies && p_instance->base_type == RSE::INSTANCE_MESH) {
-			const RendererMeshStorage::MeshAABBBatchRequest &request = parallel_aabb_requests[p_precomputed_index];
-			const float extra_margin = parallel_aabb_precompute[p_precomputed_index].extra_margin;
-			if (p_instance->base == request.mesh && p_instance->skeleton == request.skeleton &&
-					p_instance->extra_margin == extra_margin &&
-					((p_instance->custom_aabb != nullptr) == request.has_custom_aabb) &&
-					(p_instance->custom_aabb == nullptr || *p_instance->custom_aabb == request.custom_aabb)) {
-				p_instance->aabb = parallel_aabb_results[p_precomputed_index];
-				used_precomputed = true;
-			}
-		}
-#else
-		(void)p_precomputed_index;
-#endif
-		if (!used_precomputed) {
+		if (p_precomputed_index >= 0) {
+			// The precompute pass and this apply loop run back-to-back with no engine
+			// mutation in between, so the index-aligned result is directly valid.
+			p_instance->aabb = parallel_aabb_results[p_precomputed_index];
+		} else {
 			RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_INSTANCE_AABB);
 			_update_instance_aabb(p_instance);
 		}
+#else
+		(void)p_precomputed_index;
+		RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_INSTANCE_AABB);
+		_update_instance_aabb(p_instance);
+#endif
 	}
 
 	if (p_instance->update_dependencies) {
