@@ -12,13 +12,25 @@ engine instance-update residual and skinned draw instancing (vertex pulling); M3
 `process_thread_group=SUB_THREAD` remains an app-side opt-in (+17.1%). The 2Dogs/.NET
 integration and its worker-threaded animator comparison remain separate tracks.
 
+**Owner decision (2026-12-18): PerformanceAnimator retired; next workstream is engine-only
+optimization measured on pure Godot (non-C#) 1000-avatar benchmarks.** Stock Godot
+AnimationPlayer wins both unmerged (28.35 vs 24.95 FPS) and with Mesh merging (35.69 vs 33.31
+FPS; both 5-run medians) while PA still pays ~10.4 ms apply + ~29.5 ms/frame worker CPU. Mesh
+merging is a major win (draws 10,252 -> 3,002; +33.5% PA / +25.9% AnimationPlayer). Pure
+non-C# post-opt1 baseline on the timer loop is **30.33 FPS / 32.97 ms** (old opt1 rAF+flags
+36.06 FPS / 27.7 ms; timer loop overhead ~5.3 ms). Next engine levers in priority order:
+low-latency worker-safe web loop scheduler, instance-update residual parallel path, skinned
+draw instancing/vertex pulling. Always ask the owner to free the GPU before any
+benchmark/capture and wait for confirmation.
+
 **Resolved (2026-12-17):** band-11 net11 `twodog.dll` restamped (both TFMs in local nupkg),
 web pin `2026-12-17_23153362b4` (libgodot b17, templates release b19/debug b20), uncapped
 default + runtime `Engine.MaxFps` + `?fpscap=N`/UI live verified; full evidence and baselines
-in `handover.md` "RESOLVED 2026-12-17" and `benchmarks.md` "Post-opt1". Native pin remains the
-pre-opt1 b3 copy; nothreads templates remain M4. The 2Dogs merge, .NET 10/11 runtime
-integration, .NET multithreading, RTS demo and GPU animation work remain deferred until that
-integration starts. They are listed at the end so they are not lost.
+in `handover.md` "RESOLVED 2026-12-17" + "OWNER DECISION 2026-12-18" and `benchmarks.md`
+"Post-opt1"/"Decision". Native pin remains the pre-opt1 b3 copy; nothreads templates remain
+M4. The 2Dogs merge, .NET 10/11 runtime integration, .NET multithreading, RTS demo and GPU
+animation work remain deferred until that integration starts. They are listed at the end so
+they are not lost.
 
 ## Repositories
 

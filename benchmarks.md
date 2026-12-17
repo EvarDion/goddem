@@ -1302,3 +1302,27 @@ Clean release 1000-avatar baselines (Edge/CDP 1280x720, `--disable-gpu-vsync
   1,036,692 B `FD6524A91A9DA91332E7B12BAA36C1B2A313E8A6972CD40A23B793A0114FE009`; old PCK
   backup `.tmp/animb-pck-pre-fpscap.pck`. Logs `.tmp/cap-base-*`, `.tmp/cap-oldopt1-run*.log`,
   `.tmp/cap-100-*.log`; screenshots `.tmp/cap-screenshots/cap-*` and `.tmp/cap-base-*.png`.
+
+## Decision 2026-12-18: PerformanceAnimator retired; engine-only optimization on pure Godot benchmark
+
+- Owner decision: the 2Dog C# `PerformanceAnimator` is retired / no longer a performance path.
+  Stock Godot `AnimationPlayer` wins both unmerged (28.35 vs 24.95 FPS, +13.6%) and with Mesh
+  merging (35.69 vs 33.31 FPS, +7.1%) on 5-run Edge/CDP medians, while PA still pays ~10.4 ms
+  main-thread apply (bones ~5.6 + attach ~4.1) + ~29.5 ms/frame worker CPU. No more PA
+  optimization; use stock AnimationPlayer + `merge=1` where applicable.
+- Mesh merging (`merge=1`) is a major lever: draws 10,252 -> 3,002; PA 24.95 -> 33.31 FPS
+  (+33.5%), AnimationPlayer 28.35 -> 35.69 FPS (+25.9%); primitives 3.53M -> 5.72M,
+  skinned_meshes 8,250 -> 9,250, meshes 10,250 -> 11,250.
+- Next workstream: optimize the engine using the **pure Godot non-C# 1000-avatar benchmark**
+  (`animation-bench-webgpu`) as the measurement target. Priority levers:
+  1. Low-latency worker-safe web main-loop scheduler to remove the timer grid's ~5.3 ms/frame
+     overhead (old rAF+Edge-flags 36.06 FPS vs current timer loop 30.33 FPS) while keeping
+     uncapped default + runtime `Engine.MaxFps`.
+  2. Instance-update residual path (`rendering_update_instance` excl 9.7 ms +
+     `rendering_dirty_instances` excl 4.96 ms debug-profiled, 10,250 dirty meshes).
+  3. Skinned draw collapse / instancing with vertex pulling (8,512 draws unchanged; static
+     122.72 FPS vs animated ~30-36 FPS).
+  4. Residuals: `rendering_skeleton_upload` ~1.9 ms, `animation_mixer` ~5.6 ms,
+     `scene_tree_process` ~8.8 ms excl; M3b `process_thread_group=SUB_THREAD` app opt-in (+17.1%).
+- GPU coordination: ask the owner to free the GPU before any benchmark/capture and wait for
+  confirmation; report free when finished. No GPU job is running now.

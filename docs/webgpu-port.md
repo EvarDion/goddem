@@ -957,3 +957,12 @@ net10+net11 `twodog.dll` (receipt in both). New clean PCK FD6524A9...; templates
 debug b20; libgodot web b17. See `handover.md` "RESOLVED 2026-12-17" and `benchmarks.md`
 "Post-opt1" for verification and baselines (pure Godot 30.33 FPS vs 2Dog C# mtdemo PA 24.95 FPS /
 backend=godot 28.35 FPS on the timer loop; old opt1 rAF+flags 36.06 FPS).
+
+Decision 2026-12-18: 2Dog C# PerformanceAnimator retired (stock AnimationPlayer wins unmerged
+28.35 vs 24.95 FPS and with `merge=1` 35.69 vs 33.31 FPS; PA apply ~10.4 ms + worker CPU ~29.5
+ms/frame; mesh merging cuts draws 10,252 -> 3,002). Next work: engine-only optimization measured
+on the pure Godot non-C# 1000-avatar benchmark; priority = low-latency worker-safe loop scheduler
+(timer grid overhead ~5.3 ms/frame), instance-update residual, skinned draw instancing/vertex
+pulling. Ask the owner to free the GPU before any benchmark/capture and wait for confirmation
+(no GPU job running now). See `handover.md` "OWNER DECISION 2026-12-18" + `benchmarks.md`
+"Decision 2026-12-18".

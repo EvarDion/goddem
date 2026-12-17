@@ -1,4 +1,4 @@
-# Handover: Godot 4.8 WebGPU fork — current state (updated 2026-12-17: opt1 + uncapped web loop committed, pin b17, baselines captured)
+# Handover: Godot 4.8 WebGPU fork — current state (updated 2026-12-18: opt1 + uncapped web loop committed, pin b17, baselines captured; owner decision: PA retired, engine-only optimization next)
 
 This is the current-state handover for the **parallel execution + draw-path** workstream on
 the non-C# 1000-avatar WebGPU benchmark (pinned engine source for the 2Dog demos). It replaces the previous handover
@@ -174,7 +174,9 @@ net10 AND net11 `twodog.dll` carry the timer-pacing receipt; band-11 mtdemo is r
      buffer's +4 pad. Pinned `libgodot` payloads were rebuilt/repinned with opt1 at
      `2026-12-17_23153362b4` (web b17; native remains the pre-opt1 b3 copy) and the band-11
      mtdemo was republished (see RESOLVED section below).
-8. **Next direction:** the remaining big levers are the **instance-update path**
+8. **Next direction (updated by owner decision 2026-12-18):** PA retired; engine-only
+   optimization on the pure Godot non-C# benchmark. Remaining big levers are the
+   **instance-update path**
    (`rendering_update_instance` excl 9.705 ms + `rendering_dirty_instances` excl
    4.962 ms debug-profiled over 10,250 dirty meshes - all legitimate: 8,250 skinned
    AABB-driven + 2,000 bone-attached transform-driven) and **skinned draw collapse**
@@ -292,6 +294,47 @@ godot-web-threads-net11\libgodot` + `shell`; package cache `.packages\2dog.engin
     + worker CPU (~29.8 ms/frame), not the engine core. Engine next levers remain instance-update
     path and skinned draw collapse; M3b SUB_THREAD remains app opt-in.
 
+## OWNER DECISION (2026-12-18): PerformanceAnimator retired; engine optimization continues on pure Godot non-C# benchmarks
+
+- **The 2Dog C# `PerformanceAnimator` path is retired / not a performance path anymore.**
+  Evidence (both 5-run clean release Edge/CDP arms, all `counter_ok=true`):
+  - Unmerged: stock Godot `AnimationPlayer` backend 28.35 FPS / 35.28 ms beats PA raw/render
+    24.95 FPS / 40.08 ms (~+13.6% FPS).
+  - Mesh merging (`merge=1`): PA 33.31 FPS / 30.02 ms vs stock AnimationPlayer **35.69 FPS /
+    28.02 ms** (~+7.1% FPS). PA's own cost is unchanged (main-thread apply ~10.4 ms = bones
+    5.6 + attach 4.1; worker CPU ~29.5 ms/frame, 64 tasks/frame) and it still loses to the
+    stock engine path in both modes. Do not spend further time optimizing PA unless a
+    non-benchmark feature specifically requires it; prefer stock engine AnimationPlayer +
+    Mesh merging (`merge=1`) in the C# demo and record the decision in any survivor docs.
+  - Mesh merging is a major win: draws 10,252 -> 3,002; PA +33.5% FPS, AnimationPlayer +25.9%.
+    Merged 2Dog mtdemo arms (33.31 / 35.69 FPS) also beat the unmerged pure non-C# benchmark
+    (30.33 FPS) by +9.8% / +17.7%.
+- **Next workstream: engine optimization only, measured on the pure Godot (non-C#) 1000-avatar
+  benchmark (`animation-bench-webgpu` / `bundle-*` on the current engine) — "squeeze every last
+  drop out of this engine".** Working order / levers:
+  1. **Web loop scheduler overhead (~5.3 ms/frame, ~16% FPS):** the timer-paced
+     `emscripten_set_main_loop(..., 1000)` grid pays the browser's ~4 ms setTimeout nesting clamp
+     even when a frame already took ~27 ms. Old opt1 rAF+Edge flags remeasured 36.06 FPS / 27.7 ms
+     vs new default timer loop 30.33 FPS / 32.97 ms. Investigate a low-latency worker-safe
+     scheduler (MessageChannel/postMessage pump or equivalent) while keeping uncapped-by-default
+     and runtime `Engine.MaxFps` cap working.
+  2. **Instance-update path:** `rendering_update_instance` excl 9.705 ms +
+     `rendering_dirty_instances` excl 4.962 ms (debug-profiled over 10,250 dirty meshes) — M5
+     parallel residual work / data layout.
+  3. **Skinned draw collapse:** 8,512 draw_indexed calls with ~10,250 meshes; instancing needs
+     vertex pulling; static 122.72 FPS vs animated ~30-36 FPS shows the draw/instance/anim cost.
+  4. Other measured residuals: `rendering_skeleton_upload` ~1.9 ms, `animation_mixer` ~5.6 ms,
+     `scene_tree_process` ~8.8 ms excl; M3b `process_thread_group=SUB_THREAD` is an existing app
+     opt-in (+17.1% post-M4) — consider for the pure benchmark if appropriate, but keep engine
+     changes measured on the pure benchmark.
+  - Keep using clean release templates + same clean PCK (FD6524A9...), interleaved pairs for A/B,
+    `counter_ok=true`, static outside-HUD pixel diff 0, and debug profiler attribution only.
+- **GPU coordination (owner, 2026-12-18): always ask the owner to free the GPU first before any
+  benchmark/capture/browser run, wait for confirmation, then report GPU free when done** (also
+  recorded in `W:\Work\Godot\AGENTS.md` and `2dogMT\handover.md`). Test utilities: pure benchmark
+  `node capture.mjs bundle-uncap-release-threaded ...`; mtdemo worker-console harness
+  `.tmp\capture-mtdemo.mjs`. No browser/GPU job is running now.
+
 ## Workspace / repo map
 
 | Item | Path |
@@ -311,9 +354,9 @@ godot-web-threads-net11\libgodot` + `shell`; package cache `.packages\2dog.engin
 Rules:
 - Work in the fork only; working tree is committed/clean (docs updates follow this handover).
   Do not reset/clean old pins or artifacts; scratch goes under `W:\Work\Godot\.tmp` or `W:\temp`.
-- GPU sharing: another agent may use the GPU; before any browser benchmark/capture,
-  make sure the GPU is free (ask/stop when told to). One Edge/CDP capture at a time;
-  never capture the full desktop (screenshot the game page/window only).
+- GPU sharing: **always ask the owner to free the GPU before any benchmark/capture/browser
+  run and wait for confirmation; report GPU free when done** (owner, 2026-12-18). One Edge/CDP
+  capture at a time; never capture the full desktop (screenshot the game page/window only).
 - Scratch files go under `W:\Work\Godot\.tmp` or `W:\temp`, never on `C:` scratch
   unless sanctioned; docs/markdown LF or CRLF matching existing file (check with
   Python/editor; `git diff --check` warnings about CRLF in existing modified C++

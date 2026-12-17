@@ -1,6 +1,13 @@
 # Godot 4.8 WebGPU Fork - Parallel Execution Optimization Plan
 
-Status: **M1 COMPLETE (+2.14%); M2 DIAGNOSED (LOW CEILING); M3b SUB_THREAD PROCESS GROUPS WIN +17.1% POST-M4 (APP OPT-IN); M4 BATCHED COMPUTE SKINNING (MAJOR WIN: +62.8% MEDIAN FPS / -38.6% MEDIAN FRAME); OPT1 M4 SHARED BATCH VERTEX ARRAYS + BASE-VERTEX DRAWS + INSTANCE-BUFFER RANGE FLUSH (DRAW-PATH WIN: +19.54% MEDIAN FPS / -16.33% FRAME vs M4, STATIC 72 -> 122.7 FPS, STATIC DIFF 0)**
+Status: **M1 COMPLETE (+2.14%); M2 DIAGNOSED (LOW CEILING); M3b SUB_THREAD PROCESS GROUPS WIN +17.1% POST-M4 (APP OPT-IN); M4 BATCHED COMPUTE SKINNING (MAJOR WIN: +62.8% MEDIAN FPS / -38.6% MEDIAN FRAME); OPT1 M4 SHARED BATCH VERTEX ARRAYS + BASE-VERTEX DRAWS + INSTANCE-BUFFER RANGE FLUSH (DRAW-PATH WIN: +19.54% MEDIAN FPS / -16.33% FRAME vs M4, STATIC 72 -> 122.7 FPS, STATIC DIFF 0); OWNER DECISION 2026-12-18: PA RETIRED, ENGINE OPTIMIZATION CONTINUES ON PURE GODOT NON-C# BENCHMARK (web pin b17 committed at 23153362b45f, templates b19/b20, uncapped loop/runtime cap)**
+- **Current stage (2026-12-18):** committed/pinned b17 (`2026-12-17_23153362b4`); uncapped web
+  timer loop + runtime `Engine.MaxFps` + `?fpscap=N`/UI live verified; pure non-C# baseline
+  30.33 FPS / 32.97 ms (timer loop) vs old opt1 rAF+Edge-flags 36.06 FPS / 27.7 ms (~5.3 ms
+  timer-loop overhead); 2Dog C# PA retired (AnimationPlayer wins unmerged 28.35 vs 24.95 FPS and
+  merge=1 35.69 vs 33.31 FPS). Focus next: pure Godot non-C# engine optimization — low-latency
+  worker-safe loop scheduler, instance-update residual, skinned draw collapse/vertex pulling.
+  Ask owner to free GPU before any benchmark/capture.
 - M1 (parallel dirty-instance AABB batch) is complete under the strict gate and
   re-measured after staging optimization: clean release 8 interleaved pairs
   nothreads median 18.485 FPS / 54.10 ms vs threaded median 18.88 FPS / 52.97 ms;
