@@ -28,9 +28,7 @@ static OS_Web *os = nullptr;
 static GodotInstance *instance = nullptr;
 static GpuFramePacing pacing;
 static uint64_t last_frame_usec = 0;
-#ifndef PROXY_TO_PTHREAD_ENABLED
 uint64_t target_ticks = 0;
-#endif
 
 static void print_web_header() {
 	char *emscripten_version_char = godot_js_emscripten_get_version();
@@ -113,29 +111,36 @@ static GDExtensionBool web_iteration(double p_delta_seconds) {
 	ERR_FAIL_NULL_V(os, true);
 	ERR_FAIL_NULL_V(DisplayServerWeb::get_singleton(), true);
 	[[maybe_unused]] const bool automatic = p_delta_seconds < 0.0;
-#ifndef PROXY_TO_PTHREAD_ENABLED
-	uint64_t current_ticks = os->get_ticks_usec();
-#endif
+	const uint64_t current_ticks = os->get_ticks_usec();
 
 	bool force_draw = DisplayServerWeb::get_singleton()->check_size_force_redraw();
 	if (force_draw) {
 		Main::force_redraw();
-#ifndef PROXY_TO_PTHREAD_ENABLED
-	} else if (automatic && current_ticks < target_ticks) {
-		return false;
-#endif
 	}
 
-#ifndef PROXY_TO_PTHREAD_ENABLED
-	int max_fps = Engine::get_singleton()->get_max_fps();
-	if (automatic && max_fps > 0) {
-		if (current_ticks - target_ticks > 1000000) {
-			// 2dog: reset accumulated delay after focus loss.
-			target_ticks = current_ticks;
+	// 2dog: runtime Engine.MaxFps pacing on every web build, including proxy-to-pthread.
+	// The threaded host registers one timer-paced loop and the cap can change live from the
+	// settings UI / URL, so the skip has to live here: Godot's own max_fps guard is compiled
+	// out under PROXY_TO_PTHREAD_ENABLED. When max_fps is 0 (default, uncapped) every timer
+	// tick iterates, i.e. production-bound like native vsync-off (presentation stays
+	// display-bound). A positive cap skips ticks until the elapsed target is reached.
+	if (automatic) {
+		const int max_fps = Engine::get_singleton()->get_max_fps();
+		if (max_fps > 0) {
+			if (target_ticks == 0) {
+				target_ticks = current_ticks;
+			} else if (!force_draw && current_ticks < target_ticks) {
+				return false;
+			}
+			if (current_ticks - target_ticks > 1000000) {
+				// 2dog: reset accumulated delay after focus loss.
+				target_ticks = current_ticks;
+			}
+			target_ticks += (uint64_t)(1000000 / max_fps);
+		} else {
+			target_ticks = 0;
 		}
-		target_ticks += (uint64_t)(1000000 / max_fps);
 	}
-#endif
 
 	if (!pacing.begin_frame(automatic)) {
 		return false;

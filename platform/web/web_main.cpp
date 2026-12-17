@@ -53,9 +53,7 @@
 #include <cstdlib>
 
 static OS_Web *os = nullptr;
-#ifndef PROXY_TO_PTHREAD_ENABLED
 static uint64_t target_ticks = 0;
-#endif
 
 static GpuFramePacing pacing;
 static bool main_started = false;
@@ -81,30 +79,35 @@ void cleanup_after_sync() {
 }
 
 void main_loop_callback() {
-#ifndef PROXY_TO_PTHREAD_ENABLED
 	uint64_t current_ticks = os->get_ticks_usec();
-#endif
 
 	bool force_draw = DisplayServerWeb::get_singleton()->check_size_force_redraw();
 	if (force_draw) {
 		Main::force_redraw();
-#ifndef PROXY_TO_PTHREAD_ENABLED
-	} else if (current_ticks < target_ticks) {
-		return; // Skip frame.
-#endif
 	}
 
-#ifndef PROXY_TO_PTHREAD_ENABLED
-	int max_fps = Engine::get_singleton()->get_max_fps();
+	// 2dog: runtime Engine.MaxFps pacing for every web template build. The loop is
+	// registered timer-paced (see godot_web_main) so uncapped production iterates as fast
+	// as the work allows while presentation stays display-bound; a positive Engine.MaxFps
+	// (URL switch, script, settings UI) is enforced here per iteration, including under
+	// PROXY_TO_PTHREAD where Godot's own max_fps skip is compiled out. Changing the cap at
+	// runtime therefore takes effect immediately without re-registering the loop.
+	const int max_fps = Engine::get_singleton()->get_max_fps();
 	if (max_fps > 0) {
+		if (target_ticks == 0) {
+			target_ticks = current_ticks;
+		} else if (!force_draw && current_ticks < target_ticks) {
+			return; // Skip frame: frame cap.
+		}
 		if (current_ticks - target_ticks > 1000000) {
 			// When the window loses focus, we stop getting updates and accumulate delay.
 			// For this reason, if the difference is too big, we reset target ticks to the current ticks.
 			target_ticks = current_ticks;
 		}
 		target_ticks += (uint64_t)(1000000 / max_fps);
+	} else {
+		target_ticks = 0;
 	}
-#endif
 
 	if (!pacing.begin_frame(true)) {
 		return; // Skip frame: pipelines are compiling or the GPU queue is full.
@@ -181,7 +184,13 @@ extern EMSCRIPTEN_KEEPALIVE int godot_web_main(int argc, char *argv[]) {
 		SceneTree::get_singleton()->get_root()->emit_signal(SNAME("files_dropped"), ps);
 	}
 #endif
-	emscripten_set_main_loop(main_loop_callback, -1, false);
+	// 2dog: timer-paced main-loop grid instead of requestAnimationFrame. Emscripten's
+	// fps > 0 scheduler posts the loop on a timer, so uncapped production iterates as fast
+	// as the work allows (presentation stays display-bound) and Engine.MaxFps is enforced
+	// per-iteration in main_loop_callback for live updates without re-registration. This is
+	// also the only place that reaches the loop in a threaded template (main runs in the
+	// main pthread's worker global, where page-level rAF overrides do not apply).
+	emscripten_set_main_loop(main_loop_callback, 1000, false);
 	// Immediately run the first iteration.
 	// We are inside an animation frame, we want to immediately draw on the newly setup canvas.
 	main_loop_callback();
