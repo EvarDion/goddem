@@ -1,4 +1,4 @@
-# Handover: Godot 4.8 WebGPU fork — current state (updated 2026-12-18 late: M6b committed — pure Godot clean release median 44.835 FPS / 22.305 ms; M6a 43.385, M5a/M5b earlier; M5d rejected; refreshed b34 named CPU profile captured; working tree clean; pin remains b26; next levers animation mixer/skeleton upload/render list)
+# Handover: Godot 4.8 WebGPU fork — current state (updated 2026-12-18 late: new pin `2026-12-18_17ae584490` built from M6b — native b42 / web libgodot b40 + mtdemo republished; fresh post-M6b named CPU profile and cross-platform web/native profiles captured; pure benchmark median 44.835 FPS / 22.305 ms; 2Dog mtdemo b40 48.18 FPS vs b26 39.56; SurvivorDemo native b42 merged 48.25 FPS vs b2 44.08; working tree clean)
 
 This is the current-state handover for the **parallel execution + draw-path** workstream on
 the non-C# 1000-avatar WebGPU benchmark (pinned engine source for the 2Dog demos). It replaces the previous handover
@@ -10,6 +10,78 @@ the non-C# 1000-avatar WebGPU benchmark (pinned engine source for the 2Dog demos
   `docs/gpu-transaction-profiler.md` (profiler + worker-thread profiling notes).
 
 Working tree (2026-12-18 late — read this first):
+- **NEW PIN `2026-12-18_17ae584490` built/repinned from M6b (`build_number.txt=42`):**
+  `pinned\godot-mt-webgpu\2026-12-18_17ae584490\`; sibling `current` junction now points
+  here (old `2026-12-18_2043676876` remains immutable). Web `libgodot.a` build **b40**
+  (`F1F0C14E5D6F565C9B995B107394463D0B39B4A53099AC2B72522EF16A323F3D`, 182,681,800 B;
+  banner `2dog.b40`), shell unchanged (`godot.js` `f73239E2...`). Native mono editor build
+  **b42** (`3d0d12f9123763F58977291B89B2D71BFC2EA2F6DE80114F97E685F8CB262287`, console
+  `d849066A...`; banner `4.8.stable.mono.2dog.b42.a2656bd0b`). Native glue note: generated
+  glue from the 4.8 editor now provides RuntimeProfiler/Trail3D wrappers, so tracked web-only
+  `RuntimeProfilerCompat.cs` / `Trail3DCompat.cs` and their `GodotSharp.csproj` entries were
+  removed; `bin\GodotSharp\Api` + `Tools` copied to the pin. 2Dog package-cache overlay
+  updated and mtdemo band-11 republished: `godot.wasm` 81,073,187 B `4B49D170...` (contains
+  `2dog.b40`), `godot.pck` `858E015A...`, `godot.js` `91E74AC0...`; old b26 AppBundle backed
+  up at `.tmp\mtdemo-b26-AppBundle`. New templates: **b39** profiling release-threaded
+  (`debug_symbols=yes`, stripped DWARF/name kept -> `bundle-m6bprof-b39-release-threaded`
+  wasm 63,525,592 B `C03E7F21...`, 170,748 names; zip `.tmp\m6bprof-b39-template.zip`
+  `3856882F...`) and **b41** clean release-threaded
+  (`artifacts\webgpu\release\godot.web.template_release.wasm32.zip`
+  `DB6001C1CB1A97439A4CB939C080AD04DBFCEBC9046E852520C42FF9D379F841`). Logs
+  `.tmp\m6bprof-b39-*`, `.tmp\m6b-b40-*`, `.tmp\m6b-b41-*`, `.tmp\m6b-b42-*`,
+  `.tmp\m6b-mtdemo-*`; `PIN.txt` has full hashes/recipes.
+- **Fresh post-M6b named CPU profile (b39, 39.09 FPS profiling run, 12 s V8 sampling):**
+  `.tmp\m6bprof-b39.cpuprofile`, parsed `.tmp\m6bprof-b39-self.txt`. Top self ms/frame:
+  `update_dirty_instances` 2.549, `_update_dirty_skeletons` 1.654,
+  `_force_update_bone_children_transforms` 1.446, `_render_list` 1.436, JS `writeBuffer`
+  1.390, `Skeleton3D::_notification` 0.859, `_fill_instance_data` 0.700, `_blend_apply`
+  0.612, `_fill_render_list` 0.592, `_emscripten_get_now` 0.553,
+  `_prepare_parallel_dirty_aabbs` 0.550, `try_rotation_track_interpolate` 0.549,
+  `update_mesh_instances` 0.539, `Node3D::_propagate_transform_changed` 0.499,
+  `_blend_init` 0.499, `Node3D::get_global_transform` 0.488, `_make_bone_global_pose_subtree_dirty`
+  0.487, `_blend_process` 0.393, BoneAttachment callable 0.382, `Object::emit_signalp` 0.315,
+  AnimationData hash lookup 0.287. vs b34 pre-M6a (36.63 FPS): `_blend_process` 1.294 ->
+  0.393, `try_rotation_track_interpolate` 0.749 -> 0.549, `_make_bone_global_pose_subtree_dirty`
+  0.697 -> 0.487, `_force_update_bone_children_transforms` 1.882 -> 1.446, PhysicalBoneSimulator
+  callback absent (0.326 -> 0); top residual remains instance-update/skeleton-upload/render-list
+  + JS writeBuffer.
+- **Cross-platform demo A/B (old pin b26/b2 vs new pin b40/b42, owner GPU confirmed):**
+  - 2Dog mtdemo web clean `?svbench=1&merge=1&backend=godot`, 3 interleaved pairs:
+    old b26 median **39.56 FPS / 25.28 ms** (38.66/39.56/39.87; ms 25.87/25.28/25.08) ->
+    new b40 median **48.18 FPS / 20.76 ms** (48.18/50.79/46.96; ms 20.76/19.69/21.29);
+    paired median **+9.52 FPS / -4.52 ms**, 3/3 positive, all verified. Scene census: 1000
+    avatars, 9250 skinned meshes, 11250 meshes, 3002 draws, 5,715,750 primitives.
+  - SurvivorDemo native merged `--svbench --method=4 --merge --count=1000 --quit-after=25`
+    (Vulkan Forward+, RTX 3060), 3 interleaved pairs: old b2 median **44.08 FPS / 22.69 ms**
+    (41.78/44.08/45.97; ms 23.93/22.69/21.75) -> new b42 median **48.25 FPS / 20.72 ms**
+    (54.53/48.25/47.29; ms 18.34/20.72/21.15); paired median **+4.17 FPS / -1.97 ms** (mean
+    +6.08), 3/3 positive; draws 1232-1234, primitives 6,008,492, skinned 1000/meshes 3000.
+    Logs `.tmp\m6b-mtdemo-*`, `.tmp\m6b-native-ab-*`; screenshots `.tmp\mtdemo-clean-*`.
+  - Web mtdemo RuntimeProfiler (`profile=1`, attribution only) new startup blob frame_time
+    68.7 ms: `scene_tree_process` 13.28 excl/22.57 incl, `rendering_update_instance` 17.14/22.34
+    (11250 calls), `rendering_dirty_instances` 9.46/38.16, `animation_mixer` 6.15 (1000),
+    `rendering_skeleton_upload` 4.92 (2), `rendering_update_instance_bvh` 3.70,
+    `rendering_rasterizer_end` 3.48, `rendering_update_instance_pair` 1.50,
+    `rendering_viewport_draw` 1.43/3.44; `GPU_TXN_BENCH unavailable` (release static payload
+    built without `gpu_profiler=yes`; release RuntimeProfiler works). Pure benchmark profile
+    above gives steady-state function attribution.
+  - Native SurvivorDemo RuntimeProfiler new startup blob (frame 2) frame_time 23.7 ms:
+    `scene_tree_process` 6.96 excl/12.34 incl (old 9.25/15.80), `animation_mixer` 4.97 (old
+    6.04), `rendering_rasterizer_end` 2.68/3.08, `rendering_viewport_draw` 2.56/4.04,
+    `rendering_update_instance_bvh` 1.73, `rendering_skinning` 1.20 (1 call),
+    `rendering_update_instance` 1.19/3.05 (3000), `rendering_skeleton_upload` 0.67,
+    `rendering_present` 0.39, `rendering_dirty_instances` 0.20/4.15; AnimationPlayer class
+    5.12 ms over 1000 (old 6.21), Skeleton3D 0.17/168 (old 0.24/240). Native GPU_TXN_BENCH
+    available (`config=editor-debug`).
+  - **Bottleneck picture:** shared main-thread cost is animation mixer + skeleton pose/upload
+    (native ~5 ms mixer + ~0.7 ms upload; web 6.15 ms mixer + 1.65 ms skeleton atlas upload +
+    1.45 ms FK update); web uniquely pays per-instance AABB/dirty/BVH (~2.5 ms JS-level plus
+    ~9 ms startup zone), render-list/fill (~1.3 ms) + JS `writeBuffer` (~1.4 ms) + 3002 draws
+    (WebGPU/Mobile); native uniquely pays Vulkan rasterizer/submit (~3 ms) + viewport draw
+    (~4 ms) + legacy skinning (1.20 ms) at 1232 draws. Both platforms now land ~48 FPS
+    (web 46.96-50.79; native 47.29-54.53), so WebGPU and native are practically at parity
+    despite the web demo's heavier mesh/draw census. Remaining next lever: draw collapse /
+    vertex-stage skinning and skeleton upload/FK trimming.
 - **Committed/clean at `17ae584490`: M6b (build 36, `build_number.txt=36`).** Commits in chain:
   message-pump scheduler `2043676876` (build 26); M5a `d742fa967f` + build 29 `9cb81cec6e`;
   M5b `76d3987463` + build 30 `69c3a53e56`; M5d rejection docs `9993c98895`; M6a
@@ -61,10 +133,10 @@ Working tree (2026-12-18 late — read this first):
 - **M5d tested 2026-12-18 late and REJECTED** (preserved patch `.tmp\m5d-tested-rejected.patch`,
   bundle `bundle-m5d-release-threaded`): paired median -0.435 FPS (3/8 positive), static diff 0;
   reverted. Logs `.tmp\m5d-*`.
-- Pin unchanged: `pinned\godot-mt-webgpu\2026-12-18_2043676876\` (web libgodot b26; native
-  pre-opt1 b3 copy). 2Dog package cache / local nupkg remain b26; M5a/M5b/M6a/M6b are pure-benchmark
-  template optimizations not yet rebuilt into libgodot or repinned. Old pins
-  `2026-12-17_23153362b4` / `2026-12-17_3729e27bba` remain immutable.
+- Previous pin (superseded): `pinned\godot-mt-webgpu\2026-12-18_2043676876\` (web libgodot
+  b26; native pre-opt1 copy). Old pins `2026-12-17_23153362b4` / `2026-12-17_3729e27bba`
+  remain immutable; M5a/M5b/M6a/M6b are now built into new pin `2026-12-18_17ae584490`
+  (web b40, native b42).
 
 ## TL;DR — where things stand
 

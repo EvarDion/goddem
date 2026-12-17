@@ -1634,3 +1634,98 @@ libgodot or repinned. Re-pin to a new immutable directory after M6 work. Logs `.
 `screenshots/m5d-*`, `screenshots/m6a-static-*`, `screenshots/m6b-static-*`,
 `screenshots/m6c-static-*`, `screenshots/m6d-static-*`. Next levers: refreshed post-M6b
 profile, then remaining skeleton/upload/render work; M6c/M6d are documented rejections.
+
+## 2026-12-18 late - fresh rebuild, re-pin, and cross-platform profiles (web + native)
+
+**Source/pin:** M6b code `17ae584490`; build numbers b39 (profiling template), b40 (web
+`libgodot.a`), b41 (clean release-threaded template), b42 (native mono editor). New immutable
+pin `pinned/godot-mt-webgpu/2026-12-18_17ae584490/` (`PIN.txt` has full recipes/hashes); old
+`2026-12-18_2043676876` untouched. 2Dog package-cache overlay updated and mtdemo band-11
+republished; old b26 mtdemo AppBundle backed up at `.tmp/mtdemo-b26-AppBundle`.
+
+### Fresh post-M6b named CPU profile (web pure benchmark)
+
+- Build b39 release-threaded WebGPU template with `debug_symbols=yes`; stripped `.debug*`
+  sections while keeping the wasm name section (170,748 names, 63,525,592 B; wasm
+  `C03E7F21CA3FD765D477AD8BBB70CF262040A69E4A369ED5BCB16F2EC606C13A`), assembled with clean
+  PCK `FD6524A9...` into `animation-bench-webgpu/bundle-m6bprof-b39-release-threaded`.
+- Captured `.tmp/capture-prof.mjs` (Edge/CDP 1280x720, vsync-off, 12 s V8 sampling) ->
+  `.tmp/m6bprof-b39.cpuprofile`; result during profiling run `avg_fps=39.09`
+  `counter_ok=true` (profiling bundle is attribution-only; clean release median remains
+  44.835 FPS / 22.305 ms). Parsed `.tmp/m6bprof-b39-self.txt`.
+- Top self ms/frame: `update_dirty_instances` 2.549, `_update_dirty_skeletons` 1.654,
+  `_force_update_bone_children_transforms` 1.446, `_render_list` 1.436, JS `writeBuffer`
+  1.390, `Skeleton3D::_notification` 0.859, `_fill_instance_data` 0.700, `_blend_apply`
+  0.612, `_fill_render_list` 0.592, `_emscripten_get_now` 0.553,
+  `_prepare_parallel_dirty_aabbs` 0.550, `try_rotation_track_interpolate` 0.549,
+  `update_mesh_instances` 0.539, `Node3D::_propagate_transform_changed` 0.499,
+  `_blend_init` 0.499, `Node3D::get_global_transform` 0.488,
+  `_make_bone_global_pose_subtree_dirty` 0.487, `_blend_process` 0.393, BoneAttachment
+  callable 0.382, `Object::emit_signalp` 0.315, AnimationData hash lookup 0.287.
+- vs b34 pre-M6a profile (36.63 FPS): `_blend_process` 1.294 -> 0.393,
+  `try_rotation_track_interpolate` 0.749 -> 0.549,
+  `_make_bone_global_pose_subtree_dirty` 0.697 -> 0.487,
+  `_force_update_bone_children_transforms` 1.882 -> 1.446, PhysicalBoneSimulator callback
+  absent (0.326 -> 0). Remaining top: instance-update, skeleton upload/FK, render list/fill,
+  JS writeBuffer.
+
+### 2Dog mtdemo web (band 11) old b26 vs new b40
+
+Query `?svbench=1&merge=1&backend=godot`, 1280x720 Edge/CDP harness (`capture-mtdemo.mjs`,
+vsync disabled), 3 interleaved pairs; all `counter_ok=true`, measurement verified.
+
+| Arm | Runs FPS | Median FPS | Median ms |
+|---|---:|---:|---:|
+| old b26 (`.tmp/mtdemo-b26-AppBundle`) | 38.66 / 39.56 / 39.87 | 39.56 | 25.28 |
+| new b40 (`AppBundle`, 2dog.b40) | 48.18 / 50.79 / 46.96 | **48.18** | **20.76** |
+
+Paired median **+9.52 FPS / -4.52 ms** (mean +9.28 FPS), **3/3 positive** (~+21.8% FPS /
+-17.9% frame). Logs `.tmp/mtdemo-clean-{old,new}-run{1,2,3}.log`, screenshots
+`.tmp/mtdemo-clean-{old,new}-run{1,2,3}.png`; old backup `.tmp/mtdemo-b26-AppBundle`.
+Scene census: 1000 avatars, 9250 skinned meshes, 11250 meshes, 3002 draws, 5,715,750
+primitives. Instrumented `profile=1` run (attribution only) old 58.4 ms blob -> new 68.7 ms
+startup blob: `scene_tree_process` 13.28 excl/22.57 incl, `rendering_update_instance`
+17.14/22.34 (11250 calls), `rendering_dirty_instances` 9.46/38.16, `animation_mixer` 6.15
+(1000 calls), `rendering_skeleton_upload` 4.92 (2 calls), `rendering_update_instance_bvh`
+3.70, `rendering_rasterizer_end` 3.48, `rendering_update_instance_pair` 1.50,
+`rendering_viewport_draw` 1.43/3.44; `GPU_TXN_BENCH unavailable` (release static payload
+built with default `gpu_profiler=auto`; release RuntimeProfiler works). Logs
+`.tmp/mtdemo-prof-{old,new}.log` / `-unique.txt`.
+
+### SurvivorDemo native merged old b2 vs new b42
+
+Command `--svbench --method=4 --merge --count=1000 --quit-after=25` (Vulkan Forward+, RTX
+3060), 3 interleaved pairs; all `counter_ok=true` and clean exits.
+
+| Arm | Runs FPS | Median FPS | Median ms |
+|---|---:|---:|---:|
+| old pin native b2 (3729e27bb) | 41.78 / 44.08 / 45.97 | 44.08 | 22.69 |
+| new pin native b42 (a2656bd0b) | 54.53 / 48.25 / 47.29 | **48.25** | **20.72** |
+
+Paired median **+4.17 FPS / -1.97 ms** (mean +6.08), **3/3 positive** (~+9.5% FPS /
+-8.7% frame). Logs `.tmp/m6b-native-ab-{old,new}-pair{1,2,3}.log`; census 1000 avatars,
+1000 skinned meshes, 3000 meshes, 1232-1234 draws, 6,008,492 primitives.
+RuntimeProfiler blob (frame 2, attribution only): new 23.7 ms frame (`scene_tree_process`
+6.96 excl/12.34 incl vs old 9.25/15.80; `animation_mixer` 4.97 vs old 6.04;
+`rendering_rasterizer_end` 2.68/3.08; `rendering_viewport_draw` 2.56/4.04;
+`rendering_update_instance_bvh` 1.73; `rendering_skinning` 1.20; `rendering_update_instance`
+1.19/3.05 over 3000 calls; `rendering_skeleton_upload` 0.67; `rendering_present` 0.39;
+`rendering_dirty_instances` 0.20/4.15). AnimationPlayer class 5.12 ms over 1000 active
+(old 6.21); Skeleton3D 0.17/168 active (old 0.24/240). Old later blob frame 434:
+24.0 ms; `scene_tree_process` 8.04/14.15, `animation_mixer` 5.68, `viewport_draw` 2.73/3.90,
+`update_instance` 1.25/1.82, skinning 1.12, skeleton_upload 1.04. Native `GPU_TXN_BENCH`
+available (`config=editor-debug`).
+
+### Cross-platform bottleneck summary
+
+- Shared main-thread cost: animation mixer (~5-6 ms native/web) + skeleton pose/upload
+  (web `_update_dirty_skeletons` 1.65 ms + FK 1.45 ms; native skeleton upload 0.7 ms +
+  smaller FK in scene_tree).
+- Web unique: per-instance AABB/dirty/BVH (`update_dirty_instances` 2.55 ms + parallel AABB
+  0.55 ms + BVH 0.22 ms), render-list/fill (~1.3 ms), JS `writeBuffer` 1.39 ms, and 3002
+  draws (WebGPU Mobile) with `_render_list` 1.44 ms.
+- Native unique: Vulkan rasterizer/submit (~2.7 ms + present 0.4) + viewport draw (~4.0 ms)
+  + legacy skinning (~1.2 ms) at 1232 draws.
+- Net: both now ~48 FPS median (web new 46.96-50.79; native new 47.29-54.53) despite web
+  demo's heavier mesh/draw census. Next lever: draw collapse / vertex-stage skinning and
+  skeleton upload/FK trimming.

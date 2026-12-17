@@ -2,7 +2,24 @@
 
 ## Current priority
 
-**State: 2026-12-18 late — M6b committed (44.835 FPS / 22.305 ms); M6a 43.385; refreshed b34 profile captured; working tree clean.**
+**State: 2026-12-18 late — new pin `2026-12-18_17ae584490` (web b40 + native b42) built from M6b; fresh named CPU profile + web/native demo profiles captured; working tree clean.**
+
+Re-pin / profiling baseline (2026-12-18 late):
+- Pin `pinned\godot-mt-webgpu\2026-12-18_17ae584490\` replaces `2026-12-18_2043676876`
+  (old pin immutable). Web libgodot b40 `F1F0C14E...`, native b42 `3D0D12F9...`; 2Dog
+  package overlay updated and mtdemo band-11 republished (wasm `4B49D170...`, 2dog.b40).
+  Templates b39 profiling (`debug_symbols=yes`, stripped/name-retained) and b41 clean
+  release-threaded (`DB6001C1...`); `build_number.txt=42`; generated mono glue now supplies
+  RuntimeProfiler/Trail3D wrappers (compat sources removed).
+- Web mtdemo old b26 -> new b40 (3 pairs, `?svbench=1&merge=1&backend=godot`): median
+  **39.56 -> 48.18 FPS** (25.28 -> 20.76 ms), paired median +9.52 FPS, 3/3 positive.
+- Native SurvivorDemo merged old b2 -> new b42 (3 pairs, `--svbench --method=4 --merge`):
+  median **44.08 -> 48.25 FPS** (22.69 -> 20.72 ms), paired median +4.17 FPS, 3/3 positive.
+- Bottleneck profile: shared animation mixer + skeleton pose/upload; web adds instance
+  AABB/dirty/BVH + render-list/fill + JS writeBuffer + 3002 draws; native adds Vulkan
+  rasterizer/submit + viewport draw + legacy skinning at 1232 draws. Both ~48 FPS.
+
+Earlier priority state: M6b committed (44.835 FPS / 22.305 ms); M6a 43.385; refreshed b34 profile captured; working tree clean.
 
 The active track is engine-only optimization on the pure Godot non-C# 1000-avatar benchmark
 (owner decision: PerformanceAnimator retired; 2Dog demos stay on stock AnimationPlayer + mesh
