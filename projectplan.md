@@ -2,7 +2,7 @@
 
 ## Current priority
 
-**State: 2026-12-18 late — engine optimizations M5a/M5b banked; M5d rejected; working tree clean.**
+**State: 2026-12-18 late — M6a committed (43.385 FPS / 23.05 ms, 40 FPS median broken); refreshed b34 profile captured; working tree clean.**
 
 The active track is engine-only optimization on the pure Godot non-C# 1000-avatar benchmark
 (owner decision: PerformanceAnimator retired; 2Dog demos stay on stock AnimationPlayer + mesh
@@ -12,33 +12,48 @@ merging). Clean release medians, 1280x720 Edge/CDP vsync-off, same clean PCK `FD
 - Message-pump loop (b21, pin b26): 33.85 FPS / 29.55 ms; static 104.55 FPS.
 - **M5a dirty-instance fast path (b29, committed `d742fa967f`):** 37.555 FPS / 26.625 ms;
   static 106.26 FPS.
-- **M5b skeleton modifier/pose cleanup (b30, committed `76d3987463`):** **36.785 FPS /
-  27.185 ms** in its session; static **146.53 FPS**. Cumulative vs b19 timer loop ~**+22.8% FPS
-  / -18.6% frame** (per-session medians; all A/Bs 8 interleaved pairs, all `counter_ok=true`,
-  static outside-HUD pixel diff 0).
+- **M5b skeleton modifier/pose cleanup (b30, committed `76d3987463`):** 36.785 FPS /
+  27.185 ms in its session; static 146.53 FPS.
+- **M6a skeleton signal + animation fast paths (b35, committed `b13244e874`):** **43.385 FPS /
+  23.05 ms** in its session; static ~159 FPS (outside-HUD diff 0). Cumulative vs b19 timer
+  loop ~**+44.8% FPS / -31.0% frame** (per-session medians; all A/Bs 8 interleaved pairs, all
+  `counter_ok=true`, static outside-HUD pixel diff 0).
 
 M5c (b31 fattened DynamicBVH leaves) was rejected: paired median -0.265 FPS (4/8 positive) and
-static regressed 135.34 -> 124.75 FPS. **M5d (b32 inline dependency queue + memset dirty span +
-hot Instance geometry pointer/flags cache) was tested 2026-12-18 late and rejected:** 8
-interleaved clean-release pairs vs M5b, old median 38.68 FPS / 25.855 ms -> new 37.735 FPS /
-26.505 ms; paired median **-0.435 FPS / +0.31 ms** (mean -0.8825), 3/8 positive, all
-`counter_ok=true` + `measurement_verified=true`; static `anim=0` 3 runs/arm m5b
-98.84/143.59/159.99 (median 143.59) vs m5d 150.55/150.49/152.92 (median 150.55), outside-HUD
-pixel diff 0. Reverted; working tree is clean at `fbd9260172` with `build_number.txt=30`;
-rejected patch preserved at `.tmp\m5d-tested-rejected.patch`, bundle kept for reference.
+static regressed 135.34 -> 124.75 FPS. **M5d (b32) was tested and rejected:** paired median
+-0.435 FPS (3/8 positive), static diff 0; reverted, patch `.tmp\m5d-tested-rejected.patch`.
+**M6a (b13244e874, build 35, template b35 `B7ED450D...`):** 8 interleaved pairs vs M5b, old
+median 39.88 FPS / 25.075 ms -> new 43.385 FPS / 23.05 ms; paired median +3.81 FPS /
+-2.185 ms, 8/8 positive. Changes: internal `PhysicalBoneSimulator3D` connects `pose_updated`
+only when active with bound physical bones; `Animation::interpolate_via_rest` weight 1/0 fast
+paths; direct `Basis::set_quaternion_scale`; per-player linear animation key-search hints.
+Bundle `bundle-m6a-release-threaded`, logs `.tmp\m6a-*`.
 
 The formal pin remains `2026-12-18_2043676876` (libgodot web b26; templates b21-b24; 2Dog
-net10/net11 host verified with band-11 mtdemo); M5a/M5b are pure-benchmark template changes
-not yet rebuilt into libgodot or repinned. Re-pin to a new immutable directory after M5 work.
+net10/net11 host verified with band-11 mtdemo); M5/M6 are pure-benchmark template changes
+not yet rebuilt into libgodot or repinned. Re-pin to a new immutable directory after M6 work.
 
-**Next task: refresh the named CPU profile on b30/M5b, then tackle the next levers:**
-animation/skeleton CPU (AnimationMixer blend/init/apply/interpolate, Skeleton3D
-update/dirty/notify, BoneAttachment/Node3D transform propagation), dirty-path residuals
-(`_update_dirty_skeletons`, `DynamicBVH::update`, prepare, apply loop), render list/fill
-(~2.4 ms) + JS `writeBuffer` (~1.5 ms), then skinned draw collapse/vertex pulling (8,512
-skinned draws unchanged; instancing needs vertex pulling). Milestone: break **40 FPS median**.
-M3b `process_thread_group=SUB_THREAD` remains an app-side opt-in (+17.1%). Always ask the
-owner to free the GPU before any benchmark/capture and wait for confirmation.
+**Refreshed b34 named CPU profile (pre-M6a, 36.63 FPS clean release, `.tmp/m5prof-b34.cpuprofile`):**
+top self ms/frame: `update_dirty_instances` 2.768,
+`Skeleton3D::_force_update_bone_children_transforms` 1.882, `_update_dirty_skeletons` 1.475,
+JS `writeBuffer` 1.364, `_blend_process` 1.265, `_render_list` 1.200,
+`try_rotation_track_interpolate` 0.749, `_make_bone_global_pose_subtree_dirty` 0.697,
+`_notification` 0.623, `_fill_instance_data` 0.619, `_blend_apply` 0.589,
+`_emscripten_get_now` 0.563, `_blend_init` 0.558, `_propagate_transform_changed` 0.552,
+`_fill_render_list` 0.493, `emit_signalp` 0.494, `_prepare_parallel_dirty_aabbs` 0.500,
+`DynamicBVH::update` 0.227, AnimationData hash lookup 0.241, `skeleton_bone_set_transform`
+0.448; `pose_updated` emission 0.965 (fixed by M6a) and `skeleton_updated` 1.555 (BoneAttachment
+chain incl required transform work).
+
+**Next levers (from refreshed profile, largest first):** `update_dirty_instances` fast path
+(identity-basis `Transform3D::xform(AABB)`, cached singular-transform state, tighter skinned
+bounds-only update), Skeleton3D hot/cold `Bone` layout + dirty-subtree marking + atlas copy in
+`_update_dirty_skeletons` + bulk bone transform upload, AnimationMixer residuals
+(`AnimationData*` cache, flat track-cache list for `_blend_init`/`_blend_apply`), signal
+dispatch overhead, render list/fill (~2.4 ms) + JS `writeBuffer` (~1.36 ms), then skinned draw
+collapse/vertex pulling (8,512 draws). M3b `process_thread_group=SUB_THREAD` remains an
+app-side opt-in (+17.1%). Always ask the owner to free the GPU before any benchmark/capture
+and wait for confirmation.
 
 **DONE 2026-12-18 — message-pump web main-loop scheduler:** replaced the ~1 ms Emscripten
 timer grid with a `MessageChannel` posted-task scheduler (`library_godot_web_loop.js` +

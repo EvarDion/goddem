@@ -1503,13 +1503,85 @@ working tree clean at `fbd9260172` with `build_number.txt=30`. Patch preserved a
 `W:\Work\Godot\.tmp\m5d-tested-rejected.patch` (identical to `.tmp\m5d-wip.patch`); logs
 `.tmp/m5d-*`; screenshots `screenshots/m5d-*`; bundle kept for reference only.
 
+### M6a — skeleton signal + animation fast paths (committed `b13244e874`, build 35, template `B7ED450D24A4867748086799AFB1145D8B2DBCC13C65D5EF46816F9B235121DE`)
+
+**Refreshed named CPU profile first.** Built b34 release-threaded template with
+`debug_symbols=yes` (`bin/godot.web.template_release.wasm32.zip`, 570,802,859 B), assembled
+`bundle-m5prof-b34-release-threaded` with clean PCK `FD6524A9...`, stripped DWARF/debug
+sections while retaining the wasm name section (`godot.wasm` 63,523,227 B, 170,748 names,
+SHA256 `774D2B5379F6D7E8A84491463515B829DC68C2E215ACE1B42EB3597E907CD324`). Captured with
+`.tmp\capture-prof.mjs` (Edge/CDP 1280x720 vsync-off, 3 s post-ready warmup, 12 s V8 CPU
+sampling at 200 us requested, clean query `profile=0`) on the **b34 baseline**: median run
+**36.63 FPS / 27.30 ms**, `counter_ok=true`, 184 sample frames; 22,239 profile samples over
+442 frames across 12.081 s. Saved `.tmp\m5prof-b34.cpuprofile` and
+`.tmp\m5prof-b34-capture.log`; parser `.tmp\parse-cpuprofile.py` (self ms/frame, `--tree`).
+
+Top self attribution (ms/frame) before M6a:
+
+| Function | ms/frame |
+|---|---:|
+| `RendererSceneCull::update_dirty_instances` | 2.768 |
+| `Skeleton3D::_force_update_bone_children_transforms` | 1.882 |
+| `RendererRD::MeshStorage::_update_dirty_skeletons` | 1.475 |
+| JS `writeBuffer` | 1.364 |
+| `AnimationMixer::_blend_process` | 1.265 |
+| `RenderForwardMobile::_render_list` | 1.200 |
+| `Animation::try_rotation_track_interpolate` | 0.749 |
+| `Skeleton3D::_make_bone_global_pose_subtree_dirty` | 0.697 |
+| `Skeleton3D::_notification` | 0.623 |
+| `RenderForwardMobile::_fill_instance_data` | 0.619 |
+| `AnimationMixer::_blend_apply` | 0.589 |
+| `_emscripten_get_now` (JS clock) | 0.563 |
+| `AnimationMixer::_blend_init` | 0.558 |
+| `Node3D::_propagate_transform_changed` | 0.552 |
+| `RenderForwardMobile::_fill_render_list` | 0.493 |
+| `Object::emit_signalp` | 0.494 |
+| `_prepare_parallel_dirty_aabbs` | 0.500 |
+| `DynamicBVH::update` | 0.227 |
+| AnimationData hash lookup | 0.241 |
+| `skeleton_bone_set_transform` (RS + MeshStorage) | 0.448 |
+
+Signal subtrees: `pose_updated` emission 0.965 ms/frame dominated by the internal
+`PhysicalBoneSimulator3D::_pose_updated` callback chain even with zero physical bones;
+`skeleton_updated` emission 1.555 ms/frame including required BoneAttachment transform updates
+(callable chain 0.967 incl Node3D propagation 0.552). `Skeleton3D::_notification` total incl
+5.777 ms/frame; `update_dirty_instances` incl 6.281 (resources 1.862, prepare 1.273, self 2.768).
+
+**Changes:** internal `PhysicalBoneSimulator3D` connects `pose_updated` only when
+`is_active() && physical_bone_count > 0` (helper `_update_pose_updated_connection` on
+skeleton/bind/unbind/active changes; getter falls back to skeleton pose when no physical bones);
+`Animation::interpolate_via_rest` returns normalized `p_to`/`p_from` at weight 1/0 (skip
+redundant rest-relative slerp in single-animation playback); `Basis::set_quaternion_scale` builds
+`set_quaternion(q)` and scales columns directly instead of `Basis(q) * diag`; `TrackCacheTransform`
+keeps per-type last-key hints passed through `try_{position,rotation,scale}_track_interpolate`
+into `_interpolate`'s linear fast path with exact/approximate `_find` boundary behavior preserved.
+
+| Arm (vs M5b b30) | Median FPS | Median frame ms | Static median FPS |
+|---|---:|---:|---:|
+| Old M5b `bundle-m5b-release-threaded` | 39.88 | 25.075 | 160.92 |
+| New M6a `bundle-m6a-release-threaded` | **43.385** | **23.05** | 159.27 |
+
+8 interleaved clean-release pairs: paired median **+3.81 FPS / -2.185 ms** (mean +4.2588),
+**8/8 positive**, all `counter_ok=true` + `measurement_verified=true`, ~**+9.55% median FPS /
+-8.7% frame**. Old FPS 39.68/40.47/40.41/37.91/32.5/40.08/38.47/40.38; new
+43.31/42.48/40.98/42.59/43.46/44.07/43.48/43.6. Static `anim=0` 3 interleaved pairs:
+outside-HUD pixel diff **0** on all; m5b 165.39/159.26/160.92 FPS vs m6a 160.48/142.07/159.27
+FPS (noisy/neutral; static path does not exercise animation callbacks). Bundle wasm
+`1C6E3D09...`, js `FC9D4710...`, clean PCK `FD6524A9...`. Logs `.tmp/m6a-*`, build log
+`.tmp/m6a-b35-web-release-threaded.log`; screenshots `screenshots/m6a-static-p{1,2,3}-{m5b,m6a}.png`.
+This breaks the **40 FPS median** milestone (43.385 median in this session).
+
 Pin remains `pinned/godot-mt-webgpu/2026-12-18_2043676876/` (libgodot web b26; 2Dog package
-cache/local nupkg b26): M5a/M5b are pure-benchmark template changes not yet rebuilt into
-libgodot or repinned. Re-pin to a new immutable directory after M5 work. Logs `.tmp/m5a-*`,
+cache/local nupkg b26): M5/M6 are pure-benchmark template changes not yet rebuilt into
+libgodot or repinned. Re-pin to a new immutable directory after M6 work. Logs `.tmp/m5a-*`,
 `.tmp/m5b-*`, `.tmp/m5c-*`, `.tmp/m5d-*`, `.tmp/m5diag-*`, `.tmp/m5prof-*`,
-`.tmp/loop-rel-prof.log`; bundles `animation-bench-webgpu/bundle-m5{a,b,c,d}-release-threaded`,
-`bundle-m5diag-release-threaded`, `bundle-m5prof-release-threaded`; screenshots
-`screenshots/m5{a,b,c}-static-*`, `screenshots/m5d-*`. Next: refresh the named CPU profile on
-b30/M5b, then animation/skeleton CPU, dirty residuals (`_update_dirty_skeletons`,
-`DynamicBVH::update`), render list/fill + JS `writeBuffer`, skinned draw collapse/vertex
-pulling; milestone break **40 FPS median**.
+`.tmp/m5prof-b34*`, `.tmp/m6a-*`, `.tmp/loop-rel-prof.log`; bundles
+`animation-bench-webgpu/bundle-m5{a,b,c,d}-release-threaded`,
+`bundle-m6a-release-threaded`, `bundle-m5diag-release-threaded`,
+`bundle-m5prof-release-threaded`, `bundle-m5prof-b34-release-threaded`; screenshots
+`screenshots/m5{a,b,c}-static-*`, `screenshots/m5d-*`, `screenshots/m6a-static-*`. Next levers
+from the refreshed profile: `update_dirty_instances` fast path (identity-basis AABB xform,
+cached singular-state), Skeleton3D hot/cold `Bone` layout + dirty marks + atlas copy in
+`_update_dirty_skeletons` + bulk bone upload, AnimationMixer residuals (`AnimationData*`
+cache, flat track list), signal dispatch, render list/fill + JS `writeBuffer`, skinned draw
+collapse/vertex pulling.
