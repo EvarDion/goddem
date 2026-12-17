@@ -27,6 +27,18 @@ Working tree (2026-12-18 late — read this first):
   for unchanged identity-basis skinned meshes and skips per-frame determinant; `Skeleton3D::Bone`
   packs hot pose/FK fields first; deprecated no-override pose copy skipped when no override
   is active (fallback getter returns global pose).
+- **M6c and M6d tested 2026-12-18 and REJECTED:**
+  - M6c (b37: flat `track_cache_list` + direct atlas-mirror bone writes removing the
+    `_update_dirty_skeletons` memcpy + force-inline dirty-subtree marking): 8 pairs vs M6b,
+    old median 43.865 FPS / 22.795 ms vs new 43.83 / 22.815; paired median **-0.255 FPS**
+    (3/8 positive; mean +0.216), static outside-HUD diff 0. Reverted; patch
+    `.tmp\m6c-tested-rejected.patch`, bundle `bundle-m6c-release-threaded` reference only.
+  - M6d (b38: single-lookup `CallableCustomMethodPointer` validity + skip duplicate
+    ObjectDB checks in `emit_signalp`/`call`): 8 pairs vs M6b, old median 42.72 / 23.41 vs
+    new 43.635 / 22.92 but paired median **-0.015 FPS** (4/8 positive; mean +0.199), static
+    outside-HUD diff 0 (static m6b median 158.05 vs m6d 137.48). Not clearly positive;
+    reverted; patch `.tmp\m6d-tested-rejected.patch`, bundle `bundle-m6d-release-threaded`
+    reference only.
 - **M6a verified win (8 pairs vs M5b b30):** old median **39.88 FPS / 25.075 ms** -> new
   median **43.385 FPS / 23.05 ms**; paired median **+3.81 FPS / -2.185 ms** (mean +4.2588),
   **8/8 positive**, all `counter_ok=true` + `measurement_verified=true`; static outside-HUD
@@ -397,6 +409,12 @@ Working tree (2026-12-18 late — read this first):
       `F58445BC...`, js `FC9D4710...`, template b36 `BA89B4EC...`; logs `.tmp\m6b-*`; build
       log `.tmp\m6b-b36-web-release-threaded.log`; screenshots
       `screenshots/m6b-static-p{1,2,3}-{m6a,m6b}.png`.
+    - **M6c/M6d rejected:** M6c b37 coupled flat track list + direct atlas write + inline
+      dirty mark: paired median -0.255 FPS (3/8, mean +0.216), static diff 0; M6d b38
+      callable validity/emit dedupe: paired median -0.015 FPS (4/8, mean +0.199), static
+      diff 0. Both reverted and patches preserved (`.tmp\m6c-tested-rejected.patch`,
+      `.tmp\m6d-tested-rejected.patch`); worktree clean at M6b. Logs `.tmp\m6c-*`,
+      `.tmp\m6d-*`; bundles reference only.
 
 ## RESOLVED 2026-12-17: band-11 frame-cap regression, uncapped default, UI+URL toggle, baseline
 
@@ -532,7 +550,8 @@ godot-web-threads-net11\libgodot` + `shell`; package cache `.packages\2dog.engin
      M5b `76d3987463` (+2.9% vs M5a), M5c/M5d rejected. M6b: cached identity/singular
      transform state + translation-only AABB path in `_update_instance`, compact hot-first
      `Skeleton3D::Bone`, skipped deprecated no-override copy when no override active. Static
-     `anim=0`: outside-HUD pixel diff 0.
+     `anim=0`: outside-HUD pixel diff 0. M6c (flat track list/atlas direct/inline) and M6d
+     (callable/emit validity dedupe) tested and rejected (paired medians -0.255 / -0.015 FPS).
   3. **Next levers after refreshed b34 named profile:** `update_dirty_instances` 2.77 ms
      (identity-basis `Transform3D::xform(AABB)` fast path, cached singular-transform state,
      tighter fast path for skinned bounds-only updates), `Skeleton3D` 1.88 ms force-update +
@@ -563,17 +582,18 @@ godot-web-threads-net11\libgodot` + `shell`; package cache `.packages\2dog.engin
 | Clean release PCK (post-fpscap, no scratch screenshots) | `W:\Work\Godot\animation-bench-webgpu\animation-bench-webgpu.pck` SHA256 `FD6524A91A9DA91332E7B12BAA36C1B2A313E8A6972CD40A23B793A0114FE009` (1,036,692 B) |
 | Prior opt1 clean PCK (bundles opt1) | SHA256 `1C0D6849...`; backup `.tmp\animb-pck-pre-fpscap.pck` |
 | Instrumented debug PCK | `W:\Work\Godot\.tmp\animb-gpu-txn.pck` SHA256 starts `17778466...` |
-| Current bundles | `bundle-loop-release-threaded` (b21), `bundle-m5a-release-threaded` (b29), `bundle-m5b-release-threaded` (b30), `bundle-m5c-release-threaded` (rejected b31), `bundle-m5d-release-threaded` (rejected b32), `bundle-m6a-release-threaded` (b35 win), **`bundle-m6b-release-threaded` (b36 win)**; diag `bundle-m5diag-release-threaded`, `bundle-m5prof-release-threaded` (b28), `bundle-m5prof-b34-release-threaded`; old b19/b20 `bundle-uncap-*` |
-| Temp scripts/logs | `W:\Work\Godot\.tmp\` (`assemble-bench-bundle.ps1`, `run-loop-ab.ps1`, `capture.mjs`, `capture-prof.mjs`, `parse-cpuprofile.py`, `.tmp\m5prof-b34.cpuprofile`, `.tmp\m5d-tested-rejected.patch`, `.tmp\m5a-*` / `m5b-*` / `m5c-*` / `m5d-*` / `m6a-*` / `m6b-*` logs) |
+| Current bundles | `bundle-loop-release-threaded` (b21), `bundle-m5a-release-threaded` (b29), `bundle-m5b-release-threaded` (b30), `bundle-m5c-release-threaded` (rejected b31), `bundle-m5d-release-threaded` (rejected b32), `bundle-m6a-release-threaded` (b35 win), **`bundle-m6b-release-threaded` (b36 win)**, `bundle-m6c-release-threaded` (rejected b37), `bundle-m6d-release-threaded` (rejected b38); diag `bundle-m5diag-release-threaded`, `bundle-m5prof-release-threaded` (b28), `bundle-m5prof-b34-release-threaded`; old b19/b20 `bundle-uncap-*` |
+| Temp scripts/logs | `W:\Work\Godot\.tmp\` (`assemble-bench-bundle.ps1`, `run-loop-ab.ps1`, `capture.mjs`, `capture-prof.mjs`, `parse-cpuprofile.py`, `.tmp\m5prof-b34.cpuprofile`, `.tmp\m5d-tested-rejected.patch`, `.tmp\m6c-tested-rejected.patch`, `.tmp\m6d-tested-rejected.patch`, `.tmp\m5a-*` / `m5b-*` / `m5c-*` / `m5d-*` / `m6a-*` / `m6b-*` / `m6c-*` / `m6d-*` logs) |
 | Bundles | `W:\Work\Godot\animation-bench-webgpu\bundle-*` |
 | Active plan | `W:\Work\Godot\godot-mt-webgpu\ParallelExecutionOptimizationPlan.MD` |
 | Single-thread plan | `W:\Work\Godot\godot-mt-webgpu\GodotEngineOptimizationPlan.Md` |
 | History/pitfalls source | git history of this file + `benchmarks.md`, `docs/webgpu-port.md` |
 
 Rules:
-- Work in the fork only; committed work is clean at M6b `17ae584490` (rejected M5d patch
-  preserved at `.tmp\m5d-tested-rejected.patch`). Do not reset/clean old pins or artifacts;
-  scratch goes under `W:\Work\Godot\.tmp` or `W:\temp`.
+- Work in the fork only; committed work is clean at M6b `17ae584490` (rejected M5d/M6c/M6d
+  patches preserved at `.tmp\m5d-tested-rejected.patch`, `.tmp\m6c-tested-rejected.patch`,
+  `.tmp\m6d-tested-rejected.patch`). Do not reset/clean old pins or artifacts; scratch goes
+  under `W:\Work\Godot\.tmp` or `W:\temp`.
 - GPU sharing: **always ask the owner to free the GPU before any benchmark/capture/browser
   run and wait for confirmation; report GPU free when done** (owner, 2026-12-18). One Edge/CDP
   capture at a time; never capture the full desktop (screenshot the game page/window only).

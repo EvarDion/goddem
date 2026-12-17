@@ -16,6 +16,14 @@ M5d rejected docs `9993c98895`; working tree clean). Pure Godot 1000-avatar clea
   `_update_instance` exact translation-only AABB fast path (all 10,250 skinned meshes);
   `Skeleton3D::Bone` hot-first layout; skip deprecated no-override pose copy when no
   override active.
+- **M6c/M6d rejected (2026-12-18 late):** M6c (b37 flat `track_cache_list` + direct atlas
+  mirror writes + force-inline dirty mark): 8 pairs vs M6b, old median 43.865 / 22.795 vs
+  new 43.83 / 22.815, paired median **-0.255 FPS** (3/8 positive, mean +0.216), static
+  outside-HUD diff 0; patch `.tmp\m6c-tested-rejected.patch`. M6d (b38 single-lookup
+  `CallableCustomMethodPointer` validity + skip duplicate ObjectDB checks):
+  8 pairs vs M6b, old 42.72 / 23.41 vs new 43.635 / 22.92 but paired median **-0.015 FPS**
+  (4/8 positive, mean +0.199), static diff 0; patch `.tmp\m6d-tested-rejected.patch`. Both
+  reverted; worktree clean at M6b.
 - b21 message pump -> M5a: 34.58 -> **37.555 FPS** (28.92 -> 26.625 ms); paired median
   +2.73 FPS / -2.11 ms, 8/8 positive (+8.6% FPS / -7.9% frame). Static 100.20 -> 106.26 FPS,
   outside-HUD pixel diff 0.
@@ -1015,13 +1023,33 @@ template `BA89B4ECEE2004A78C04ED594DA96E7C002B348EC718A0E9C1A2B94FAD78E878`):**
   `.tmp\m6b-b36-web-release-threaded.log`; screenshots
   `screenshots/m6b-static-p{1,2,3}-{m6a,m6b}.png`.
 
+**M6c rejected (b37 template `B4F73D16...`, reference bundle `bundle-m6c-release-threaded`):**
+flat `track_cache_list` mirror of `track_cache` for `_blend_init`/`_blend_apply`, direct
+atlas-mirror bone writes in `skeleton_bone_set_transform` (removing `_update_dirty_skeletons`
+memcpy), force-inline `_make_bone_global_pose_subtree_dirty`. 8 interleaved pairs vs M6b:
+old median 43.865 FPS / 22.795 ms vs new 43.83 / 22.815; paired median **-0.255 FPS /
++0.14 ms** (mean +0.2162), **3/8 positive**, all `counter_ok`/verified; static `anim=0` 3
+pairs outside-HUD diff 0 (m6b median 148.07 vs m6c 151.07 FPS, noisy). Reverted; patch
+`.tmp\m6c-tested-rejected.patch`; logs `.tmp\m6c-*`; screenshots
+`screenshots/m6c-static-p{1,2,3}-{m6b,m6c}.png`.
+
+**M6d rejected (b38 template `51ABEC28...`, reference bundle `bundle-m6d-release-threaded`):**
+`CallableCustomMethodPointer`/C custom `is_valid()` with single ObjectDB lookup, simplified
+`get_object()`, no repeated target check in `call()` (validity guaranteed by
+`Callable::callp()`), and `Object::emit_signalp` skips duplicate pre-check for custom
+callables while silently skipping null-instance errors. 8 pairs vs M6b: old median
+42.72 FPS / 23.41 ms vs new 43.635 / 22.92; paired median **-0.015 FPS / +0.03 ms** (mean
++0.1987), **4/8 positive**, all valid; static `anim=0` 3 pairs outside-HUD diff 0 (m6b
+median 158.05 vs m6d 137.48 FPS, noisy but lower). Not clearly positive; reverted; patch
+`.tmp\m6d-tested-rejected.patch`; logs `.tmp\m6d-*`; screenshots
+`screenshots/m6d-static-p{1,2,3}-{m6b,m6d}.png`.
+
 **Cumulative pure benchmark:** b19 timer loop 29.95 FPS / 33.39 ms -> b21 loop 33.85 / 29.55 ->
 M5a 37.555 / 26.625 -> M5b **36.785 / 27.185** -> M6a **43.385 / 23.05** -> M6b
 **44.835 / 22.305** (~+49.7% median FPS / -33.2% frame vs b19; ~+32.5% FPS vs b21; static
-~161 FPS). Pin remains `2026-12-18_2043676876` (libgodot b26); M5/M6 engine changes are not
-yet in libgodot/pin/2Dog host — re-pin after M6 work. Next levers from the refreshed b34
-profile: AnimationMixer residuals (AnimationData pointer cache, flat track list), signal
-dispatch overhead (BoneAttachment emit/callable machinery), Skeleton3D dirty-subtree cost,
-`_update_dirty_skeletons` atlas copy + bulk bone upload, render list/fill + JS writeBuffer,
-skinned draw collapse/vertex pulling. Logs `.tmp/m5a-*`, `m5b-*`, `m5c-*`, `m5d-*`,
-`m5diag-*`, `m5prof-*`, `m5prof-b34*`, `m6a-*`, `m6b-*`, `loop-rel-prof.log`.
+~161 FPS); M6c/M6d rejected. Pin remains `2026-12-18_2043676876` (libgodot b26); M5/M6 engine
+changes are not yet in libgodot/pin/2Dog host — re-pin after M6 work. Next levers after the
+refreshed b34 profile: `_update_dirty_skeletons`/skeleton upload structure, BoneAttachment
+signal/transform path, Skeleton3D pose compute, render list/fill + JS writeBuffer, skinned
+draw collapse/vertex pulling. Logs `.tmp/m5a-*`, `m5b-*`, `m5c-*`, `m5d-*`, `m5diag-*`,
+`m5prof-*`, `m5prof-b34*`, `m6a-*`, `m6b-*`, `m6c-*`, `m6d-*`, `loop-rel-prof.log`.

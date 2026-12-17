@@ -37,6 +37,13 @@ positive. Changes: `Instance` caches identity/singular transform; translation-on
 in `_update_instance`; hot-first `Skeleton3D::Bone` layout; skip deprecated no-override pose
 copy when none active. Bundle `bundle-m6b-release-threaded`, logs `.tmp\m6b-*`.
 
+- **M6c/M6d tested 2026-12-18 late and REJECTED:** M6c (b37 flat `track_cache_list` + direct
+  atlas-mirror bone writes + inline dirty mark): paired median -0.255 FPS (3/8 positive, mean
+  +0.216), static diff 0; M6d (b38 callable/emit validity dedupe): paired median -0.015 FPS
+  (4/8 positive, mean +0.199), static diff 0. Both reverted; patches preserved at
+  `.tmp\m6c-tested-rejected.patch` and `.tmp\m6d-tested-rejected.patch`; working tree clean at
+  M6b `17ae584490` (`build_number.txt=36`).
+
 The formal pin remains `2026-12-18_2043676876` (libgodot web b26; templates b21-b24; 2Dog
 net10/net11 host verified with band-11 mtdemo); M5/M6 are pure-benchmark template changes
 not yet rebuilt into libgodot or repinned. Re-pin to a new immutable directory after M6 work.

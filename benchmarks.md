@@ -1600,18 +1600,37 @@ outside-HUD pixel diff **0**; m6a 156.36/156.39/163.83 FPS vs m6b 155.70/161.04/
 `.tmp/m6b-b36-web-release-threaded.log`; screenshots
 `screenshots/m6b-static-p{1,2,3}-{m6a,m6b}.png`.
 
+**M6c rejected (b37 template `B4F73D1652C3ECDD89A7616C6FEDFC3A2C3A823A2446C56966DF5C2F63B216AB`,
+reference bundle `bundle-m6c-release-threaded`):** flat `track_cache_list` mirror + direct
+atlas-mirror bone writes in `skeleton_bone_set_transform` (remove `_update_dirty_skeletons`
+memcpy) + force-inline dirty-subtree marking. 8 interleaved pairs vs M6b: old median
+43.865 FPS / 22.795 ms vs new 43.83 / 22.815; paired median **-0.255 FPS / +0.14 ms** (mean
++0.2162), **3/8 positive**, all `counter_ok`/verified. Static `anim=0` 3 pairs outside-HUD
+diff **0** (m6b 156.69/140.95/148.07 median 148.07 vs m6c 158.43/151.07/140.00 median 151.07
+FPS, noisy). Reverted; patch `.tmp\m6c-tested-rejected.patch`; logs `.tmp\m6c-*`; screenshots
+`screenshots/m6c-static-p{1,2,3}-{m6b,m6c}.png`.
+
+**M6d rejected (b38 template `51ABEC28295B17DB2D1B008C16E7A668CEC46739F171C399F046C3F81C169F39`,
+reference bundle `bundle-m6d-release-threaded`):** `CallableCustomMethodPointer`/C
+`is_valid()` override with single ObjectDB lookup, simplified `get_object()`, removed repeated
+target check in `call()`, and `Object::emit_signalp` skipping duplicate validity pre-check for
+custom callables (silently skipping null-instance errors). 8 pairs vs M6b: old median
+42.72 FPS / 23.41 ms vs new 43.635 / 22.92; paired median **-0.015 FPS / +0.03 ms** (mean
++0.1987), **4/8 positive**, all valid. Static `anim=0` 3 pairs outside-HUD diff **0** (m6b
+158.05/145.72/161.45 median 158.05 vs m6d 137.48/154.36/134.00 median 137.48 FPS, noisy but
+lower). Not clearly positive; reverted; patch `.tmp\m6d-tested-rejected.patch`; logs
+`.tmp\m6d-*`; screenshots `screenshots/m6d-static-p{1,2,3}-{m6b,m6d}.png`.
+
 Pin remains `pinned/godot-mt-webgpu/2026-12-18_2043676876/` (libgodot web b26; 2Dog package
 cache/local nupkg b26): M5/M6 are pure-benchmark template changes not yet rebuilt into
 libgodot or repinned. Re-pin to a new immutable directory after M6 work. Logs `.tmp/m5a-*`,
 `.tmp/m5b-*`, `.tmp/m5c-*`, `.tmp/m5d-*`, `.tmp/m5diag-*`, `.tmp/m5prof-*`,
-`.tmp/m5prof-b34*`, `.tmp/m6a-*`, `.tmp/m6b-*`, `.tmp/loop-rel-prof.log`; bundles
-`animation-bench-webgpu/bundle-m5{a,b,c,d}-release-threaded`,
+`.tmp/m5prof-b34*`, `.tmp/m6a-*`, `.tmp/m6b-*`, `.tmp/m6c-*`, `.tmp/m6d-*`,
+`.tmp/loop-rel-prof.log`; bundles `animation-bench-webgpu/bundle-m5{a,b,c,d}-release-threaded`,
 `bundle-m6a-release-threaded`, `bundle-m6b-release-threaded`,
+`bundle-m6c-release-threaded` (rejected), `bundle-m6d-release-threaded` (rejected),
 `bundle-m5diag-release-threaded`, `bundle-m5prof-release-threaded`,
 `bundle-m5prof-b34-release-threaded`; screenshots `screenshots/m5{a,b,c}-static-*`,
-`screenshots/m5d-*`, `screenshots/m6a-static-*`, `screenshots/m6b-static-*`. Next levers
-from the refreshed profile: AnimationMixer residuals (`AnimationData*` cache, flat
-track-cache list for `_blend_init`/`_blend_apply`), signal/callable dispatch overhead
-(BoneAttachment chain), Skeleton3D dirty marking + `_update_dirty_skeletons` atlas copy 1.47
-ms + bulk bone transform upload/render upload, render list/fill + JS `writeBuffer`, skinned
-draw collapse/vertex pulling.
+`screenshots/m5d-*`, `screenshots/m6a-static-*`, `screenshots/m6b-static-*`,
+`screenshots/m6c-static-*`, `screenshots/m6d-static-*`. Next levers: refreshed post-M6b
+profile, then remaining skeleton/upload/render work; M6c/M6d are documented rejections.
