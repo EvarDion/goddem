@@ -32,6 +32,9 @@
 
 #include "rendering_context_driver_webgpu.h"
 #include "drivers/webgpu/rendering_device_driver_webgpu.h"
+#ifdef WEB_ENABLED
+#include "platform/web/godot_js.h"
+#endif
 
 // html5_webgpu.h was removed in Emscripten 5.x when USE_WEBGPU was dropped.
 // Device is now created from C++ using the emdawnwebgpu port's Dawn API.
@@ -114,13 +117,8 @@ void RenderingContextDriverWebGPU::driver_free(RenderingDeviceDriver *p_driver) 
 }
 
 RenderingContextDriver::SurfaceID RenderingContextDriverWebGPU::surface_create(const void *p_platform_data) {
-	// p_platform_data is expected to contain a canvas selector string (e.g., "#canvas").
-	// For the web platform, we use the default canvas "#canvas".
-	const char *canvas_selector = "#canvas";
-	if (p_platform_data != nullptr) {
-		// TODO: Extract canvas selector from platform data if provided.
-		// For now, use default.
-	}
+	// p_platform_data carries the configured canvas selector (embedded hosts can have distinct IDs).
+	const char *canvas_selector = p_platform_data ? static_cast<const char *>(p_platform_data) : "#canvas";
 
 	// Emscripten 5.x / emdawnwebgpu renamed this struct.
 	WGPUEmscriptenSurfaceSourceCanvasHTMLSelector canvas_desc = {};
@@ -142,6 +140,9 @@ RenderingContextDriver::SurfaceID RenderingContextDriverWebGPU::surface_create(c
 
 	SurfaceID id = next_surface_id++;
 	Surface &surface = surfaces[id];
+#ifdef WEB_ENABLED
+	surface.canvas_selector = canvas_selector;
+#endif
 	surface.handle = wgpu_surface;
 	surface.width = 0;
 	surface.height = 0;
@@ -153,6 +154,18 @@ RenderingContextDriver::SurfaceID RenderingContextDriverWebGPU::surface_create(c
 void RenderingContextDriverWebGPU::surface_set_size(SurfaceID p_surface, uint32_t p_width, uint32_t p_height) {
 	ERR_FAIL_COND(!surfaces.has(p_surface));
 	Surface &surface = surfaces[p_surface];
+#ifdef WEB_ENABLED
+	// On web the canvas (or its transferred OffscreenCanvas, resized by the WebGPU
+	// device thread on configure) is the authority. The engine can pass the project
+	// viewport resolution (e.g. 1024x640) while the browser window is larger; clamping
+	// the surface to the live canvas size keeps the swap chain and layout in sync.
+	int canvas_width = 0;
+	int canvas_height = 0;
+	if (godot_js_display_canvas_size_get(surface.canvas_selector.utf8().get_data(), &canvas_width, &canvas_height)) {
+		p_width = MAX(canvas_width, 0);
+		p_height = MAX(canvas_height, 0);
+	}
+#endif
 	if (surface.width != p_width || surface.height != p_height) {
 		surface.width = p_width;
 		surface.height = p_height;
@@ -162,7 +175,10 @@ void RenderingContextDriverWebGPU::surface_set_size(SurfaceID p_surface, uint32_
 
 void RenderingContextDriverWebGPU::surface_set_vsync_mode(SurfaceID p_surface, DisplayServerEnums::VSyncMode p_vsync_mode) {
 	ERR_FAIL_COND(!surfaces.has(p_surface));
-	surfaces[p_surface].vsync_mode = p_vsync_mode;
+	if (surfaces[p_surface].vsync_mode != p_vsync_mode) {
+		surfaces[p_surface].vsync_mode = p_vsync_mode;
+		surfaces[p_surface].needs_resize = true;
+	}
 }
 
 DisplayServerEnums::VSyncMode RenderingContextDriverWebGPU::surface_get_vsync_mode(SurfaceID p_surface) const {

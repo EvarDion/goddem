@@ -72,20 +72,26 @@ DisplayServerWeb *DisplayServerWeb::get_singleton() {
 
 // Window (canvas)
 bool DisplayServerWeb::check_size_force_redraw() {
-	bool size_changed = godot_js_display_size_update() != 0;
-	if (size_changed && rect_changed_callback.is_valid()) {
+	if (godot_js_display_size_update() != 0) {
+		pending_size_sync = true;
+	}
+	if (pending_size_sync && rect_changed_callback.is_valid()) {
+		pending_size_sync = false;
 		Size2i window_size = window_get_size();
 		Variant size = Rect2i(Point2i(), window_size); // TODO use window_get_position if implemented.
 		rect_changed_callback.call(size);
-		emscripten_set_canvas_element_size(canvas_id, window_size.x, window_size.y);
 #ifdef WEBGPU_ENABLED
-		// Also update the rendering context surface so the swap chain resizes correctly.
 		if (rendering_context != nullptr) {
+			// Surface configuration resizes the canvas on the WebGPU device's thread.
 			rendering_context->window_set_size(DisplayServerEnums::MAIN_WINDOW_ID, window_size.x, window_size.y);
-		}
+		} else
 #endif
+		{
+			emscripten_set_canvas_element_size(canvas_id, window_size.x, window_size.y);
+		}
+		return true;
 	}
-	return size_changed;
+	return false;
 }
 
 void DisplayServerWeb::fullscreen_change_callback(int p_fullscreen) {
@@ -1165,7 +1171,7 @@ DisplayServerWeb::DisplayServerWeb(const String &p_rendering_driver, DisplayServ
 			r_error = ERR_CANT_CREATE;
 			ERR_FAIL_MSG("WebGPU: Failed to initialize rendering context. Ensure navigator.gpu is available and the device was pre-initialized in the HTML shell.");
 		}
-		Error err = rendering_context->window_create(DisplayServerEnums::MAIN_WINDOW_ID, nullptr);
+		Error err = rendering_context->window_create(DisplayServerEnums::MAIN_WINDOW_ID, canvas_id);
 		if (err != OK) {
 			memdelete(rendering_context);
 			rendering_context = nullptr;
@@ -1464,6 +1470,7 @@ Size2i DisplayServerWeb::window_get_min_size(DisplayServerEnums::WindowID p_wind
 
 void DisplayServerWeb::window_set_size(const Size2i p_size, DisplayServerEnums::WindowID p_window) {
 	godot_js_display_desired_size_set(p_size.x, p_size.y);
+	pending_size_sync = true;
 }
 
 Size2i DisplayServerWeb::window_get_size(DisplayServerEnums::WindowID p_window) const {

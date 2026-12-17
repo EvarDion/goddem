@@ -84,6 +84,19 @@ private:
 			uint32_t vertex_count = 0;
 			RID vertex_buffer;
 			uint32_t vertex_buffer_size = 0;
+			// M4 batched pool slice size: per-vertex interleaved stride (position + normal(+tangent))
+			// times vertex_count, without the trailing 4-byte padding added to the source vertex
+			// buffer for the uncompressed normal-only layout. The pool and base-vertex math use
+			// this exact slice size so slot*vertex_count base vertices land on slice boundaries.
+			uint32_t batch_slice_bytes = 0;
+			// M4 batched draw attributes: attribute data (color/uv/custom) is static per mesh but
+			// base-vertex indexed draws advance every attribute buffer by base_vertex, so the
+			// attribute buffer is replicated per pool slot when its size is bounded by the vertex
+			// slice size. Larger attribute buffers keep the per-instance offset path.
+			Vector<uint8_t> attribute_data;
+			bool batch_shared_vao_eligible = false;
+			RID batch_attribute_buffer;
+			uint32_t batch_attribute_capacity = 0;
 
 			RID attribute_buffer;
 			uint32_t attribute_buffer_size = 0;
@@ -111,6 +124,19 @@ private:
 			SpinLock version_lock; //needed to access versions
 			Version *versions = nullptr; //allocated on demand
 			uint32_t version_count = 0;
+
+			// M4 batched pool draw versions: interleaved pool layout shared by every
+			// batched instance of this surface (one VAO per input mask; per-instance
+			// slice selected by the draw's base vertex, no per-instance buffer offset).
+			struct BatchVersion {
+				uint64_t input_mask = 0;
+				bool input_motion_vectors = false;
+				bool point_size_emulated = false;
+				RD::VertexFormatID vertex_format = 0;
+				RID vertex_array;
+			};
+			BatchVersion *batch_versions = nullptr;
+			uint32_t batch_version_count = 0;
 
 			RID index_buffer;
 			uint32_t index_buffer_size = 0;
@@ -248,8 +274,10 @@ private:
 				weight_update_list(this), array_update_list(this) {}
 	};
 
-	RD::VertexFormatID _mesh_surface_generate_vertex_format(uint64_t p_surface_format, uint64_t p_input_mask, bool p_instanced_surface, bool p_input_motion_vectors, bool p_point_size_emulated, uint32_t &r_position_stride);
-	void _mesh_surface_generate_version_for_input_mask(Mesh::Surface::Version &v, Mesh::Surface *s, uint64_t p_input_mask, bool p_input_motion_vectors, bool p_point_size_emulated, MeshInstance::Surface *mis = nullptr, uint32_t p_current_buffer = 0, uint32_t p_previous_buffer = 0);
+	RD::VertexFormatID _mesh_surface_generate_vertex_format(uint64_t p_surface_format, uint64_t p_input_mask, bool p_instanced_surface, bool p_input_motion_vectors, bool p_point_size_emulated, uint32_t &r_position_stride, bool p_batched_interleaved = false);
+	void _mesh_surface_generate_version_for_input_mask(Mesh::Surface::Version &v, Mesh::Surface *s, uint64_t p_input_mask, bool p_input_motion_vectors, bool p_point_size_emulated, MeshInstance::Surface *mis = nullptr, uint32_t p_current_buffer = 0, uint32_t p_previous_buffer = 0, bool p_batched_interleaved = false);
+	void _mesh_surface_get_batch_version(Mesh::Surface *s, uint64_t p_input_mask, bool p_input_motion_vectors, bool p_point_size_emulated, RID &r_vertex_array_rd, RD::VertexFormatID &r_vertex_format);
+	void _mesh_surface_release_batch_versions(Mesh::Surface *s);
 	void _mesh_surface_clear(Mesh *p_mesh, int p_surface);
 
 	void _mesh_instance_clear(MeshInstance *mi);
@@ -646,7 +674,7 @@ public:
 		s->version_lock.unlock();
 	}
 
-	_FORCE_INLINE_ void mesh_instance_surface_get_vertex_arrays_and_format(RID p_mesh_instance, uint64_t p_surface_index, uint64_t p_input_mask, bool p_input_motion_vectors, bool p_point_size_emulated, RID &r_vertex_array_rd, RD::VertexFormatID &r_vertex_format) {
+	_FORCE_INLINE_ void mesh_instance_surface_get_vertex_arrays_and_format(RID p_mesh_instance, uint64_t p_surface_index, uint64_t p_input_mask, bool p_input_motion_vectors, bool p_point_size_emulated, RID &r_vertex_array_rd, RD::VertexFormatID &r_vertex_format, uint32_t *r_base_vertex = nullptr) {
 		MeshInstance *mi = mesh_instance_owner.get_or_null(p_mesh_instance);
 		ERR_FAIL_NULL(mi);
 		Mesh *mesh = mi->mesh;
@@ -654,6 +682,23 @@ public:
 
 		MeshInstance::Surface *mis = &mi->surfaces[p_surface_index];
 		Mesh::Surface *s = mesh->surfaces[p_surface_index];
+		if (r_base_vertex != nullptr) {
+			*r_base_vertex = 0;
+		}
+
+		// M4 batched instances draw from a shared interleaved pool: all instances of
+		// a surface share one vertex array and the instance's slice is selected by
+		// the draw's base vertex (slot * vertex_count). Motion-vector viewports fall
+		// back to the per-instance legacy buffers (converted before draw).
+		if (mis->batch_slot != UINT32_MAX && !p_input_motion_vectors && s->batch_shared_vao_eligible &&
+				!(p_input_mask & ((1ULL << RSE::ARRAY_BONES) | (1ULL << RSE::ARRAY_WEIGHTS)))) {
+			_mesh_surface_get_batch_version(s, p_input_mask, p_input_motion_vectors, p_point_size_emulated, r_vertex_array_rd, r_vertex_format);
+			if (r_base_vertex != nullptr) {
+				*r_base_vertex = mis->batch_slot * s->vertex_count;
+			}
+			return;
+		}
+
 		uint32_t current_buffer = mis->current_buffer;
 
 		// Using the previous buffer is only allowed if the surface was updated this frame and motion vectors are required.
@@ -685,7 +730,7 @@ public:
 		mis->version_count++;
 		mis->versions = (Mesh::Surface::Version *)memrealloc(mis->versions, sizeof(Mesh::Surface::Version) * mis->version_count);
 
-		_mesh_surface_generate_version_for_input_mask(mis->versions[version], s, p_input_mask, p_input_motion_vectors, p_point_size_emulated, mis, current_buffer, previous_buffer);
+		_mesh_surface_generate_version_for_input_mask(mis->versions[version], s, p_input_mask, p_input_motion_vectors, p_point_size_emulated, mis, current_buffer, previous_buffer, mis->batch_slot != UINT32_MAX && !p_input_motion_vectors);
 
 		r_vertex_format = mis->versions[version].vertex_format;
 		r_vertex_array_rd = mis->versions[version].vertex_array;

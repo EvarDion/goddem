@@ -897,3 +897,60 @@ Measured (1000 avatars, Walk, shadows off, one Edge/CDP instance at a time):
   24 FPS VSync, no errors).
 - Logs `.tmp/m4-*.log`; screenshots `screenshots/m4-*.png`; bundles
   `bundle-m4-{debug,release}-{nothreads,threaded}`.
+
+### Opt1 draw-path optimization (2026-12-17, fork, uncommitted)
+
+Follow-up to M4 targeting the remaining draw submission cost (static draw floor
+~72 FPS / 13.9 ms at 1,000 avatars; 8,250 per-instance vertex array binds/frame):
+
+- `skeleton.glsl` `MODE_BATCHED`: interleaved pool slice layout per vertex
+  `[position][normal(+tangent)]` with uniform stride (`vertex_stride +
+  normal_tangent_stride` uints; 16 B normal-only / 20 B with tangent).
+- `mesh_storage.{h,cpp}`: `Mesh::Surface::batch_slice_bytes` (per-slot stride without
+  the source buffer's +4 pad; pool has +4 trailing slack); `Mesh::Surface::
+  batch_versions` shared per-surface VAO cache; `batch_attribute_buffer`
+  replicated attribute data (color/uv/custom) per pool slot when attribute data <=
+  one slice (CPU copy kept on `Mesh::Surface` for eligible skinned surfaces);
+  per-instance fallback (interleaved format, pool buffer offset `slot *
+  batch_slice_bytes`, base vertex 0) for larger attribute payloads or BONES/WEIGHTS
+  input masks; batched normal attribute keeps `R16G16B16A16_UNORM`.
+- `rendering_device_graph.{h,cpp}`, `rendering_device.{h,cpp}`: internal
+  `draw_list_draw_base_vertex()` and `base_vertex` in `DrawListDrawIndexedInstruction`
+  (existing drivers already accept `p_vertex_offset`; script binding unchanged).
+- `render_forward_mobile.cpp`, `render_forward_clustered.cpp`,
+  `renderer_canvas_render_rd.{h,cpp}`: capture and pass the base vertex for
+  mesh-instance draws.
+- `rendering_device_driver.h`, WebGPU driver, `rendering_device.{h,cpp}`:
+  `buffer_flush(RID, offset, size)` / `buffer_flush_range()`; WebGPU honors the
+  dynamic-persistent slice base (`frame_idx * per_frame_size`). `_fill_instance_data`
+  flushes only the written range (2.3 MB vs 3.7 MB at 1,000 avatars).
+- WebGPU driver: removed the render uniform-set bind texture-attachment diagnostic
+  scan (no functional effect).
+- RuntimeProfiler appended zones: `rendering_fill_render_list`,
+  `rendering_fill_instance_data`, `rendering_render_list`,
+  `rendering_draw_list_end`, `rendering_graph_execute`.
+
+Measured (clean release, same PCK, Edge/CDP 1280x720 uncapped, 8 interleaved pairs
+old `bundle-m4-release-threaded` vs `bundle-opt1-release-threaded`, all
+`counter_ok=true`): old median 30.53 FPS / 32.76 ms -> opt1 median **36.495 FPS /
+27.41 ms**; paired median **+5.295 FPS / -4.805 ms** (8/8 positive); median FPS
+**+19.54%**, frame **-16.33%**. Static (`anim=0`): 71.97 -> **122.72 FPS**
+(13.89 -> 9.46 ms), outside-HUD pixel diff **0**. Debug transactions: `draw_indexed=
+8,512`, `dispatch=33`, `skeleton_upload_calls=1` (1,056,000 B) unchanged;
+`bind_vertex_buffers=43` (was 8,260), `bind_uniform_sets=57` (was 8,274),
+`bind_index_buffer=55`, `bind_pipeline=10`, `push_constants=400 B`; complete,
+overflow 0. Debug profiled: `rendering_viewport_draw` 4.879 ms incl
+(fill_render_list 0.426, fill_instance_data 1.084/2 calls, render_list 1.379/2 calls,
+draw_list_end 0.024), `rendering_rasterizer_end` 1.245 ms incl (graph_execute 0.046).
+Native `tests=yes` build b14 (3/311 synthetic, 29/271 regression PASS); templates
+debug b16, release b15 threaded only (nothreads templates not rebuilt). Bundles
+`bundle-opt1-{debug,release}-threaded`; logs `.tmp/opt1-*`, `.tmp/opt2-*`.
+Pitfalls fixed: dynamic slice base in flush_range (strobe), attribute/skin buffers
+shifted by base vertex (dark instances; replicate or fallback), 2-component normal
+format (compressed-branch normal corruption), pool slice stride vs +4 source pad.
+Display-cap note: plain web template runs rAF/display-paced in normal browsers
+(24 Hz panel -> 24 FPS HUD); the numbers above require the uncapped Edge/CDP harness.
+Band-11 mtdemo is separately capped at 24 Hz because its net11 `twodog.dll` lacks the
+`WebHost.RunMainLoop` timer-pacing receipt (only net10 was restamped). Owner requirement
+(not implemented): frame-rate cap toggle in the simulation settings UI + URL, uncapped
+by default for both benchmark and MT demo; see `handover.md` "OPEN" section.

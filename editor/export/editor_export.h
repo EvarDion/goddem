@@ -73,6 +73,9 @@ public:
 	static int decode_platform_from_id(int p_id) { return p_id / 10000; }
 	static int decode_device_from_id(int p_id) { return p_id % 10000; }
 
+	// 2dog: set by libgodot_export_pack (or an editor given "++ --2dog-host-pack"); the host supplies the runtime.
+	static bool is_host_pack();
+
 	void add_export_platform(const Ref<EditorExportPlatform> &p_platform);
 	int get_export_platform_count() const;
 	int get_export_platform_index_by_name(const String &p_name);

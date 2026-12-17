@@ -32,6 +32,7 @@
 
 #include "core/io/config_file.h"
 #include "core/object/callable_mp.h"
+#include "core/os/os.h"
 #include "editor/settings/editor_settings.h"
 #include "scene/main/timer.h"
 
@@ -520,6 +521,10 @@ bool EditorExport::poll_export_platforms() {
 	}
 
 	return changed;
+}
+
+bool EditorExport::is_host_pack() {
+	return OS::get_singleton()->get_cmdline_user_args().find("--2dog-host-pack") != nullptr;
 }
 
 void EditorExport::connect_presets_runnable_updated(const Callable &p_target) {

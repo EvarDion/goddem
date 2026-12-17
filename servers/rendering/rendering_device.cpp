@@ -1547,6 +1547,14 @@ void RenderingDevice::buffer_flush(RID p_buffer) {
 	driver->buffer_flush(buffer->driver_id);
 }
 
+void RenderingDevice::buffer_flush(RID p_buffer, uint64_t p_offset, uint64_t p_size) {
+	ERR_RENDER_THREAD_GUARD();
+
+	Buffer *buffer = _get_buffer_from_owner(p_buffer);
+	ERR_FAIL_NULL_MSG(buffer, "Buffer argument is not a valid buffer of any type.");
+	driver->buffer_flush_range(buffer->driver_id, p_offset, p_size);
+}
+
 RID RenderingDevice::storage_buffer_create(uint32_t p_size_bytes, Span<uint8_t> p_data, BitField<StorageBufferUsage> p_usage, BitField<BufferCreationBits> p_creation_bits) {
 	ERR_FAIL_COND_V(p_data.size() && (uint32_t)p_data.size() != p_size_bytes, RID());
 
@@ -5504,6 +5512,14 @@ bool RenderingDevice::render_pipeline_is_valid(RID p_pipeline) {
 	return render_pipeline_owner.owns(p_pipeline);
 }
 
+bool RenderingDevice::has_pending_pipelines() {
+	return driver && driver->has_pending_pipelines();
+}
+
+bool RenderingDevice::is_gpu_queue_full() {
+	return driver && driver->is_gpu_queue_full();
+}
+
 RID RenderingDevice::compute_pipeline_create(RID p_shader, const Vector<PipelineSpecializationConstant> &p_specialization_constants) {
 	Shader *shader;
 
@@ -6478,6 +6494,10 @@ void RenderingDevice::draw_list_set_push_constant(DrawListID p_list, const void 
 }
 
 void RenderingDevice::draw_list_draw(DrawListID p_list, bool p_use_indices, uint32_t p_instances, uint32_t p_procedural_vertices, uint32_t p_first_instance) {
+	draw_list_draw_base_vertex(p_list, p_use_indices, p_instances, p_procedural_vertices, p_first_instance, 0);
+}
+
+void RenderingDevice::draw_list_draw_base_vertex(DrawListID p_list, bool p_use_indices, uint32_t p_instances, uint32_t p_procedural_vertices, uint32_t p_first_instance, int32_t p_base_vertex) {
 	ERR_RENDER_THREAD_GUARD();
 
 	ERR_FAIL_COND(!draw_list.active);
@@ -6612,7 +6632,7 @@ void RenderingDevice::draw_list_draw(DrawListID p_list, bool p_use_indices, uint
 				"Index amount (" + itos(to_draw) + ") must be a multiple of the amount of indices required by the render primitive (" + itos(draw_list.validation.pipeline_primitive_divisor) + ").");
 #endif
 
-		draw_graph.add_draw_list_draw_indexed(to_draw, p_instances, 0, p_first_instance);
+		draw_graph.add_draw_list_draw_indexed(to_draw, p_instances, 0, p_first_instance, p_use_indices ? p_base_vertex : 0);
 	} else {
 		uint32_t to_draw;
 
@@ -6829,6 +6849,7 @@ void RenderingDevice::_draw_list_end(Rect2i *r_last_viewport) {
 }
 
 void RenderingDevice::draw_list_end() {
+	RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_DRAW_LIST_END);
 	ERR_RENDER_THREAD_GUARD();
 
 	ERR_FAIL_COND_MSG(!draw_list.active, "Immediate draw list is already inactive.");
@@ -8852,6 +8873,7 @@ void RenderingDevice::execute_chained_cmds(bool p_present_swap_chain, RenderingD
 }
 
 void RenderingDevice::_execute_frame(bool p_present) {
+	RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_GRAPH_EXECUTE);
 	// Check whether this frame should present the swap chains and in which queue.
 	const bool frame_can_present = p_present && !frames[frame].swap_chains_to_present.is_empty();
 	const bool separate_present_queue = main_queue != present_queue;

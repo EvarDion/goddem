@@ -356,14 +356,26 @@ void main() {
 		}
 	}
 
+#ifdef MODE_BATCHED
+	// Interleaved pool layout per vertex: [position][normal(+tangent)] with a
+	// uniform per-surface stride, so the draw binds the pool once at offset 0
+	// and selects each instance slice with the draw's base vertex.
+	uint dst_stride = params.vertex_stride + params.normal_tangent_stride;
+	uint dst_offset = dst_base_offset + index * dst_stride;
+#else
 	uint dst_offset = dst_base_offset + index * params.vertex_stride;
+#endif
 
 	uvec3 uvertex = floatBitsToUint(vertex);
 	dst_vertices.data[dst_offset + 0] = uvertex.x;
 	dst_vertices.data[dst_offset + 1] = uvertex.y;
 	dst_vertices.data[dst_offset + 2] = uvertex.z;
 
+#ifdef MODE_BATCHED
+	uint dst_normal = dst_offset + params.vertex_stride;
+#else
 	uint dst_normal = dst_base_offset + params.vertex_count * params.vertex_stride + index * params.normal_tangent_stride;
+#endif
 
 	if (params.has_normal != 0u) {
 		dst_vertices.data[dst_normal] = encode_norm_to_uint_oct(normal);

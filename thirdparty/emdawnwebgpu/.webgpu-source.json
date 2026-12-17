@@ -1,0 +1,23 @@
+{
+  "fingerprint": "6a1b8f1b905932bd2e733cfde2dcbe31445e7374fa1e6a6b370d73495fad23af",
+  "files": {
+    "README.md": "468490d2af778a7d33ab95dd0ae9a13622d88b3c061de9941bb14ecbbdc67c3d",
+    "VERSION.txt": "52b1de4c7bb420cf31492d77959d2afba6f064903e56b136e7dbc34ba2ce88bb",
+    "emdawnwebgpu.port.py": "a07c3168aaaf57690dfcb15bc54bb70aad251f422f473b5e89268217542fabfe",
+    "webgpu/include/webgpu/webgpu.h": "40e7ecd9647dc922e69d17d888d7038fbd5eb10277621eb414c8ffc278e353be",
+    "webgpu/include/webgpu/webgpu_glfw.h": "0d34411aa2a02d6c3f5f58c5b4eac831572a6ce05241ebd0756913688696a738",
+    "webgpu/src/LICENSE": "2f79bf3699b0870251255b381670237f73f21a04a38c094f791eba39c5fd1df7",
+    "webgpu/src/library_webgpu.js": "f6f22686ff3679f7b3228d7fbb0aeb5ecc0f082e6cdf804dcf28f46e0765e9b6",
+    "webgpu/src/library_webgpu_enum_tables.js": "fb702444fcb5810bd19865aa0d3186b194ad3b06db000ab4385d8188707b62f6",
+    "webgpu/src/library_webgpu_generated_sig_info.js": "1bf3631557da177765adddba85ef4c2939f2a8f411c5cf17f7015b2db3f859c6",
+    "webgpu/src/library_webgpu_generated_struct_info.js": "3bb5e72fb952ca82a48966e75738f650b625e9466bad68e0974f817facbf9e1c",
+    "webgpu/src/webgpu-externs.js": "1ee1d010e156a070f251e6bd1b5211b82a979c2c5930f292075f0b2224390f0f",
+    "webgpu/src/webgpu.cpp": "375277ceed03be774488d54d201839e07f3d80ab2850c08f02fafee7f3c64124",
+    "webgpu_cpp/LICENSE": "7e1efc85a78732a13d7ddfc8b52912da7c8f8d3c6d334624b20e3f3a96297de0",
+    "webgpu_cpp/include/dawn/webgpu_cpp_print.h": "96450b66e3775390c0008869f8d8b69e2f68adb8995bb7cb4263f59788efaef4",
+    "webgpu_cpp/include/webgpu/webgpu_cpp.h": "f046ca797348f7ef33aa53c54d5a5b2d676a26b43c1f463f575bd635a99d8713",
+    "webgpu_cpp/include/webgpu/webgpu_cpp_chained_struct.h": "582e62d371f29391d78a7356c634c6b76e1d58b6257a6f5be51701d15797fce1",
+    "webgpu_cpp/include/webgpu/webgpu_enum_class_bitmasks.h": "cae961820e1d3b4dde5b2b4938d549f587bd0e513857bb018850036b646fe821",
+    "webgpu/src/library_webgpu_legacy.js": "e0b5bb5a6803316f7f54d871c415ba88a82c642c479f7ffc478b92bd0bf584fe"
+  }
+}

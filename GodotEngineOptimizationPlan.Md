@@ -671,14 +671,27 @@ uncommitted.
 - Working tree remains uncommitted; benchmark build logs/artifacts are in `.tmp/`
   and `animation-bench-webgpu/bundle-p35`, `bundle-p34-release-clean`.
 
-### Remaining future levers (not done)
+### Remaining future levers (status updated 2026-12-17: M1/M4/opt1 landed)
 
-- Structural GPU skinning task-list batching (collapse 8,250 dispatches/instance
-  binds to a few dispatches/chunked shared output buffers) remains the largest
-  (~5-7 ms driver + RD cost) but is a high-risk architecture change.
-- Render draw path still submits 8,512 indexed draws; deeper renderer batching /
-  instancing would be needed for another large jump (opt-in rig merge remains out
-  of scope; no default change).
-- Optional: Shader feature-specialized variants (remove remaining runtime uniform
-  branches), workgroup shared-memory bone cache/local-size tuning, direct atlas
-  mirror writes.
+- ~~Structural GPU skinning task-list batching~~ **DONE as M4** (batched compute
+  skinning on the WebGPU skeleton-atlas path: dispatches 8,250 -> 33,
+  `rendering_skinning` 5.34 -> 0.56 ms, clean release 19.105 -> 31.105 FPS vs M1;
+  see `benchmarks.md` M4 section). Follow-ups: motion-vector viewports and
+  blend-shape skinned surfaces still take the legacy path.
+- Render draw path: **opt1 (2026-12-17)** interleaved the M4 pool, shares one VAO per
+  surface across batched instances (base-vertex draw slices), replicates static
+  attribute data per slot, and flushes only the written instance-buffer range:
+  clean release vs M4 30.53 -> **36.495 FPS** (paired median +5.295 FPS / -4.805 ms,
+  +19.54% median FPS, 8/8 pairs positive); static 71.97 -> **122.72 FPS** with
+  outside-HUD pixel diff 0; driver `bind_vertex_buffers` 8,260 -> 43. 8,512 indexed
+  draws remain (true draw collapse/instancing needs vertex pulling). Opt-in rig merge
+  (app-side) remains available and out of scope as a default change.
+- Remaining: instance-update residual (`rendering_update_instance` excl 9.705 ms +
+  `rendering_dirty_instances` excl 4.962 ms debug-profiled; parallel pure-data batch
+  with ordered main-thread commit is the next CPU module), skeleton upload (~1.9 ms),
+  and optional shader-specialized variants / workgroup tuning / direct atlas mirror
+  writes. Phase 2.1 (compute push-constants -> per-surface buffer) and Phase 2.2
+  profiling zones (appended `rendering_fill_render_list`, `rendering_fill_instance_data`,
+  `rendering_render_list`, `rendering_draw_list_end`, `rendering_graph_execute`) are now
+  done; Phase 2.3 RDG micro-opts were not needed after the draw-path win. Full opt1
+  record: `benchmarks.md` "Opt1 draw-path optimization".

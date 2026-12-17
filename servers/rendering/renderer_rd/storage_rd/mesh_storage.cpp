@@ -519,6 +519,23 @@ void MeshStorage::mesh_add_surface(RID p_mesh, const RenderingServerTypes::Surfa
 	}
 
 	s->vertex_count = new_surface.vertex_count;
+	if (s->vertex_count > 0) {
+		// Interleaved M4 pool slice: vertex_count * per-vertex stride rounded down to the
+		// 4-byte vertex layout units (drops the +4 trailing pad of the source buffer).
+		const uint32_t vertex_stride_bytes = ((s->vertex_buffer_size / s->vertex_count) / 4) * 4;
+		s->batch_slice_bytes = s->vertex_count * vertex_stride_bytes;
+	}
+	if (new_surface.attribute_data.is_empty()) {
+		s->batch_shared_vao_eligible = true;
+	} else if (s->batch_slice_bytes > 0 && new_surface.attribute_data.size() <= s->batch_slice_bytes && (s->format & RSE::ARRAY_FORMAT_BONES)) {
+		// Keep a CPU copy only for skinned surfaces eligible for the shared-VAO
+		// batched draw path, so the per-slot attribute replicates can be rebuilt
+		// when the skinning pool grows.
+		s->attribute_data = new_surface.attribute_data;
+		s->batch_shared_vao_eligible = true;
+	} else {
+		s->batch_shared_vao_eligible = false;
+	}
 
 	if (new_surface.format & RSE::ARRAY_FORMAT_BONES) {
 		mesh->has_bone_weights = true;
@@ -1582,7 +1599,10 @@ void MeshStorage::_skinning_pool_invalidate_instances(Mesh *p_mesh, uint32_t p_s
 }
 
 void MeshStorage::_skinning_pool_resize(Mesh *p_mesh, uint32_t p_surface_index, Mesh::Surface *p_surface, uint32_t p_new_capacity) {
-	RID new_buffer = RD::get_singleton()->vertex_buffer_create(p_surface->vertex_buffer_size * p_new_capacity, Vector<uint8_t>(), RD::BUFFER_CREATION_AS_STORAGE_BIT);
+	// +2 uint32 trailing slack so the last vertex's 4-component normal attribute read
+	// (8 bytes at the final 4-byte normal slot) stays inside the buffer without
+	// shifting any slot boundary (slot offsets are exact batch_slice_bytes).
+	RID new_buffer = RD::get_singleton()->vertex_buffer_create(uint64_t(p_surface->batch_slice_bytes) * p_new_capacity + 4, Vector<uint8_t>(), RD::BUFFER_CREATION_AS_STORAGE_BIT);
 	_skinning_pool_invalidate_instances(p_mesh, p_surface_index, p_surface);
 	// Free the set-0 uniform set explicitly before its dependent pool buffer:
 	// RD::free_rid(buffer) frees dependent uniform sets automatically.
@@ -1593,6 +1613,28 @@ void MeshStorage::_skinning_pool_resize(Mesh *p_mesh, uint32_t p_surface_index, 
 	RID old_buffer = p_surface->batch_pool_buffer;
 	p_surface->batch_pool_buffer = new_buffer;
 	p_surface->batch_pool_capacity = p_new_capacity;
+	// Replicated attribute data per slot for base-vertex draws (color/uv/custom).
+	// Free/replace it and all batch vertex arrays (which reference both buffers)
+	// before freeing the old buffers.
+	if (p_surface->batch_shared_vao_eligible && p_surface->attribute_buffer_size > 0) {
+		const uint32_t attr_size = p_surface->attribute_buffer_size;
+		const uint64_t total_attr_size = uint64_t(attr_size) * p_new_capacity;
+		Vector<uint8_t> replicated;
+		replicated.resize_uninitialized(total_attr_size);
+		for (uint32_t i = 0; i < p_new_capacity; i++) {
+			memcpy(replicated.ptrw() + uint64_t(i) * attr_size, p_surface->attribute_data.ptr(), attr_size);
+		}
+		RID new_attr_buffer = RD::get_singleton()->vertex_buffer_create(total_attr_size, replicated);
+		_mesh_surface_release_batch_versions(p_surface);
+		RID old_attr_buffer = p_surface->batch_attribute_buffer;
+		p_surface->batch_attribute_buffer = new_attr_buffer;
+		p_surface->batch_attribute_capacity = p_new_capacity;
+		if (old_attr_buffer.is_valid()) {
+			RD::get_singleton()->free_rid(old_attr_buffer);
+		}
+	} else {
+		_mesh_surface_release_batch_versions(p_surface);
+	}
 	if (old_buffer.is_valid()) {
 		RD::get_singleton()->free_rid(old_buffer);
 	}
@@ -1653,6 +1695,12 @@ uint32_t MeshStorage::_skinning_pool_alloc_slot(Mesh *p_mesh, uint32_t p_surface
 }
 
 void MeshStorage::_skinning_pool_free_buffers(Mesh::Surface *p_surface) {
+	_mesh_surface_release_batch_versions(p_surface);
+	if (p_surface->batch_attribute_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(p_surface->batch_attribute_buffer);
+		p_surface->batch_attribute_buffer = RID();
+	}
+	p_surface->batch_attribute_capacity = 0;
 	if (p_surface->batch_uniform_set.is_valid()) {
 		RD::get_singleton()->free_rid(p_surface->batch_uniform_set);
 		p_surface->batch_uniform_set = RID();
@@ -1685,7 +1733,7 @@ void MeshStorage::_fill_batch_push_constant(const Mesh::Surface *p_surface, uint
 	r_pc.has_blend_shape = 0u;
 	r_pc.normal_tangent_stride = r_pc.has_normal + r_pc.has_tangent;
 	r_pc.vertex_count = p_surface->vertex_count;
-	r_pc.vertex_stride = ((p_surface->vertex_buffer_size / p_surface->vertex_count) / 4) - r_pc.normal_tangent_stride;
+	r_pc.vertex_stride = ((p_surface->batch_slice_bytes / p_surface->vertex_count) / 4) - r_pc.normal_tangent_stride;
 	r_pc.skin_stride = (p_surface->skin_buffer_size / p_surface->vertex_count) / 4;
 	r_pc.skin_weight_offset = (p_surface->format & RSE::ARRAY_FLAG_USE_8_BONE_WEIGHTS) ? 4u : 2u;
 	r_pc.skeleton_transform_x[0] = 1.0f;
@@ -1891,7 +1939,7 @@ void MeshStorage::update_mesh_instances() {
 						mesh_surface->batch_task_data.clear();
 						skinning_batched_surfaces.push_back(mesh_surface);
 					}
-					mesh_surface->batch_task_data.push_back(mi_surf.batch_slot * (mesh_surface->vertex_buffer_size / sizeof(uint32_t)));
+					mesh_surface->batch_task_data.push_back(mi_surf.batch_slot * (mesh_surface->batch_slice_bytes / sizeof(uint32_t)));
 					mesh_surface->batch_task_data.push_back(sk->atlas_offset);
 					mi_surf.previous_buffer = mi_surf.current_buffer;
 					mi_surf.last_change = frame;
@@ -2079,7 +2127,7 @@ void MeshStorage::update_mesh_instances() {
 	}
 }
 
-RD::VertexFormatID MeshStorage::_mesh_surface_generate_vertex_format(uint64_t p_surface_format, uint64_t p_input_mask, bool p_instanced_surface, bool p_input_motion_vectors, bool p_point_size_emulated, uint32_t &r_position_stride) {
+RD::VertexFormatID MeshStorage::_mesh_surface_generate_vertex_format(uint64_t p_surface_format, uint64_t p_input_mask, bool p_instanced_surface, bool p_input_motion_vectors, bool p_point_size_emulated, uint32_t &r_position_stride, bool p_batched_interleaved) {
 	Vector<RD::VertexAttribute> attributes;
 	uint32_t normal_tangent_stride = 0;
 	uint32_t attribute_stride = 0;
@@ -2130,7 +2178,7 @@ RD::VertexFormatID MeshStorage::_mesh_surface_generate_vertex_format(uint64_t p_
 						vd.format = RD::DATA_FORMAT_R32G32_SFLOAT;
 						r_position_stride = sizeof(float) * 2;
 					} else {
-						if (!p_instanced_surface && (p_surface_format & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES)) {
+						if (!p_instanced_surface && !p_batched_interleaved && (p_surface_format & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES)) {
 							vd.format = RD::DATA_FORMAT_R16G16B16A16_UNORM;
 							r_position_stride = sizeof(uint16_t) * 4;
 						} else {
@@ -2141,20 +2189,33 @@ RD::VertexFormatID MeshStorage::_mesh_surface_generate_vertex_format(uint64_t p_
 
 				} break;
 				case RSE::ARRAY_NORMAL: {
-					vd.offset = 0;
-
-					if (!p_instanced_surface && (p_surface_format & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES)) {
-						vd.format = RD::DATA_FORMAT_R16G16_UNORM;
-						normal_tangent_stride += sizeof(uint16_t) * 2;
-					} else {
+					if (p_batched_interleaved) {
+						// M4 interleaved pool layout: [position][normal(+tangent)] per
+						// vertex so every batched instance of this surface shares one
+						// vertex array and the draw's base vertex selects the slice.
+						// The normal attribute always keeps the 4-component format used
+						// by the MeshInstance path: the scene shader's attribute decoder
+						// treats a 2-component input (zw defaulting to 0,1) as the
+						// compressed tangent-rotation encoding and mangles the normal.
+						vd.offset = r_position_stride;
 						vd.format = RD::DATA_FORMAT_R16G16B16A16_UNORM;
-						// A small trick here: if we are uncompressed and we have normals, but no tangents. We need
-						// the shader to think there are 4 components to "axis_tangent_attrib". So we give a size of 4,
-						// but a stride based on only having 2 elements.
-						if (!(p_surface_format & RSE::ARRAY_FORMAT_TANGENT)) {
+						normal_tangent_stride += (p_surface_format & RSE::ARRAY_FORMAT_TANGENT) ? sizeof(uint16_t) * 4 : sizeof(uint16_t) * 2;
+					} else {
+						vd.offset = 0;
+
+						if (!p_instanced_surface && (p_surface_format & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES)) {
+							vd.format = RD::DATA_FORMAT_R16G16_UNORM;
 							normal_tangent_stride += sizeof(uint16_t) * 2;
 						} else {
-							normal_tangent_stride += sizeof(uint16_t) * 4;
+							vd.format = RD::DATA_FORMAT_R16G16B16A16_UNORM;
+							// A small trick here: if we are uncompressed and we have normals, but no tangents. We need
+							// the shader to think there are 4 components to "axis_tangent_attrib". So we give a size of 4,
+							// but a stride based on only having 2 elements.
+							if (!(p_surface_format & RSE::ARRAY_FORMAT_TANGENT)) {
+								normal_tangent_stride += sizeof(uint16_t) * 2;
+							} else {
+								normal_tangent_stride += sizeof(uint16_t) * 4;
+							}
 						}
 					}
 				} break;
@@ -2250,6 +2311,7 @@ RD::VertexFormatID MeshStorage::_mesh_surface_generate_vertex_format(uint64_t p_
 	}
 
 	// Update final stride.
+	const uint32_t batched_stride = r_position_stride + normal_tangent_stride;
 	for (int i = 0; i < attributes.size(); i++) {
 		if (attributes[i].stride == 0) {
 			// Default location.
@@ -2258,9 +2320,9 @@ RD::VertexFormatID MeshStorage::_mesh_surface_generate_vertex_format(uint64_t p_
 
 		int loc = attributes[i].location;
 		if (loc == RSE::ARRAY_VERTEX || loc == ATTRIBUTE_LOCATION_PREV_VERTEX) {
-			attributes.write[i].stride = r_position_stride;
+			attributes.write[i].stride = p_batched_interleaved ? batched_stride : r_position_stride;
 		} else if ((loc < RSE::ARRAY_COLOR) || ((loc >= ATTRIBUTE_LOCATION_PREV_NORMAL) && (loc <= ATTRIBUTE_LOCATION_PREV_TANGENT))) {
-			attributes.write[i].stride = normal_tangent_stride;
+			attributes.write[i].stride = p_batched_interleaved ? batched_stride : normal_tangent_stride;
 		} else if (loc < RSE::ARRAY_BONES) {
 			attributes.write[i].stride = attribute_stride;
 		} else {
@@ -2271,16 +2333,21 @@ RD::VertexFormatID MeshStorage::_mesh_surface_generate_vertex_format(uint64_t p_
 	return RD::get_singleton()->vertex_format_create(attributes);
 }
 
-void MeshStorage::_mesh_surface_generate_version_for_input_mask(Mesh::Surface::Version &v, Mesh::Surface *s, uint64_t p_input_mask, bool p_input_motion_vectors, bool p_point_size_emulated, MeshInstance::Surface *mis, uint32_t p_current_buffer, uint32_t p_previous_buffer) {
+void MeshStorage::_mesh_surface_generate_version_for_input_mask(Mesh::Surface::Version &v, Mesh::Surface *s, uint64_t p_input_mask, bool p_input_motion_vectors, bool p_point_size_emulated, MeshInstance::Surface *mis, uint32_t p_current_buffer, uint32_t p_previous_buffer, bool p_batched_interleaved) {
 	uint32_t position_stride = 0;
-	v.vertex_format = _mesh_surface_generate_vertex_format(s->format, p_input_mask, mis != nullptr, p_input_motion_vectors, p_point_size_emulated, position_stride);
+	const bool use_interleaved = p_batched_interleaved;
+	// Shared batch version: pool + replicated attribute buffer bound at offset 0,
+	// slices addressed by the draw's base vertex. Per-instance fallback (bones/weights
+	// attributes or oversized attribute data): interleaved pool layout but per-instance
+	// pool buffer offset and no base vertex, so shared attribute/skin buffers stay indexed 0..N-1.
+	const bool shared_batch_layout = p_batched_interleaved && mis == nullptr;
+	const bool pool_instance_offset = p_batched_interleaved && mis != nullptr && mis->batch_slot != UINT32_MAX && !p_input_motion_vectors;
+	v.vertex_format = _mesh_surface_generate_vertex_format(s->format, p_input_mask, mis != nullptr || use_interleaved, p_input_motion_vectors, p_point_size_emulated, position_stride, use_interleaved);
 
 	Vector<RID> buffers;
 	Vector<uint64_t> offsets;
 	RID buffer;
 	uint64_t offset = 0;
-	const bool batched_instance = mis != nullptr && mis->batch_slot != UINT32_MAX;
-	const uint64_t batched_base_offset = batched_instance ? (uint64_t(mis->batch_slot) * uint64_t(s->vertex_buffer_size)) : 0;
 	for (int i = 0; i < RSE::ARRAY_INDEX; i++) {
 		offset = 0;
 
@@ -2292,9 +2359,9 @@ void MeshStorage::_mesh_surface_generate_version_for_input_mask(Mesh::Surface::V
 			switch (i) {
 				case RSE::ARRAY_VERTEX:
 				case RSE::ARRAY_NORMAL:
-					if (batched_instance) {
+					if (use_interleaved) {
 						buffer = s->batch_pool_buffer;
-						offset = batched_base_offset + (i == RSE::ARRAY_NORMAL ? position_stride * s->vertex_count : 0);
+						offset = pool_instance_offset ? uint64_t(mis->batch_slot) * s->batch_slice_bytes : 0;
 					} else {
 						offset = i == RSE::ARRAY_NORMAL ? position_stride * s->vertex_count : 0;
 						buffer = mis != nullptr ? mis->vertex_buffer[p_current_buffer] : s->vertex_buffer;
@@ -2310,7 +2377,7 @@ void MeshStorage::_mesh_surface_generate_version_for_input_mask(Mesh::Surface::V
 				case RSE::ARRAY_CUSTOM1:
 				case RSE::ARRAY_CUSTOM2:
 				case RSE::ARRAY_CUSTOM3:
-					buffer = s->attribute_buffer;
+					buffer = (shared_batch_layout && s->batch_attribute_buffer.is_valid()) ? s->batch_attribute_buffer : s->attribute_buffer;
 					break;
 				case RSE::ARRAY_BONES:
 				case RSE::ARRAY_WEIGHTS:
@@ -2329,7 +2396,7 @@ void MeshStorage::_mesh_surface_generate_version_for_input_mask(Mesh::Surface::V
 		if (p_input_motion_vectors) {
 			// Push the buffer for motion vector inputs.
 			if (i == RSE::ARRAY_VERTEX || i == RSE::ARRAY_NORMAL || i == RSE::ARRAY_TANGENT) {
-				if (mis && !batched_instance && buffer != mesh_default_rd_buffers[i]) {
+				if (mis && !use_interleaved && buffer != mesh_default_rd_buffers[i]) {
 					buffers.push_back(mis->vertex_buffer[p_previous_buffer]);
 				} else {
 					buffers.push_back(buffer);
@@ -2346,6 +2413,48 @@ void MeshStorage::_mesh_surface_generate_version_for_input_mask(Mesh::Surface::V
 	v.input_motion_vectors = p_input_motion_vectors;
 	v.point_size_emulated = p_point_size_emulated;
 	v.vertex_array = RD::get_singleton()->vertex_array_create(p_point_size_emulated ? 0 : s->vertex_count, v.vertex_format, buffers, offsets);
+}
+
+void MeshStorage::_mesh_surface_get_batch_version(Mesh::Surface *s, uint64_t p_input_mask, bool p_input_motion_vectors, bool p_point_size_emulated, RID &r_vertex_array_rd, RD::VertexFormatID &r_vertex_format) {
+	s->version_lock.lock();
+	for (uint32_t i = 0; i < s->batch_version_count; i++) {
+		const Mesh::Surface::BatchVersion &bv = s->batch_versions[i];
+		if (bv.input_mask == p_input_mask && bv.input_motion_vectors == p_input_motion_vectors && bv.point_size_emulated == p_point_size_emulated) {
+			r_vertex_format = bv.vertex_format;
+			r_vertex_array_rd = bv.vertex_array;
+			s->version_lock.unlock();
+			return;
+		}
+	}
+
+	uint32_t version = s->batch_version_count;
+	s->batch_version_count++;
+	s->batch_versions = (Mesh::Surface::BatchVersion *)memrealloc(s->batch_versions, sizeof(Mesh::Surface::BatchVersion) * s->batch_version_count);
+	Mesh::Surface::Version v;
+	_mesh_surface_generate_version_for_input_mask(v, s, p_input_mask, p_input_motion_vectors, p_point_size_emulated, nullptr, 0, 0, true);
+	Mesh::Surface::BatchVersion &bv = s->batch_versions[version];
+	bv.input_mask = p_input_mask;
+	bv.input_motion_vectors = p_input_motion_vectors;
+	bv.point_size_emulated = p_point_size_emulated;
+	bv.vertex_format = v.vertex_format;
+	bv.vertex_array = v.vertex_array;
+	r_vertex_format = bv.vertex_format;
+	r_vertex_array_rd = bv.vertex_array;
+	s->version_lock.unlock();
+}
+
+void MeshStorage::_mesh_surface_release_batch_versions(Mesh::Surface *s) {
+	if (s->batch_versions == nullptr) {
+		return;
+	}
+	for (uint32_t i = 0; i < s->batch_version_count; i++) {
+		if (s->batch_versions[i].vertex_array.is_valid()) {
+			RD::get_singleton()->free_rid(s->batch_versions[i].vertex_array);
+		}
+	}
+	memfree(s->batch_versions);
+	s->batch_versions = nullptr;
+	s->batch_version_count = 0;
 }
 
 ////////////////// MULTIMESH

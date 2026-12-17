@@ -4,13 +4,25 @@
 
 The Hogdot WebGPU backend is usable on Godot 4.8, the W6 artifact/benchmark set
 is complete, and W7 added `RuntimeProfiler` plus exact 100/1000-avatar
-breakdowns. Next: reduce WebGL Compatibility animated skinned-draw submission
-and commit/present cost (100 avatars: 93.8% commit wait; 1000: 83.3% viewport
-draw, mainly depth prepass + opaque pass), then proceed with the deferred
-2Dogs/.NET integration and its worker-threaded animator comparison.
+breakdowns. The WebGPU crowd track is now at M4 + opt1: clean release 1,000-avatar
+engine-only benchmark **36.495 FPS / 27.41 ms** (M4 baseline 30.53 / 32.76, original
+17.58 / 56.88), static **122.72 FPS / 9.46 ms** with pixel diff 0. Next levers:
+instance-update residual parallel path and skinned draw instancing (vertex pulling);
+M3b `process_thread_group=SUB_THREAD` remains an app-side opt-in (+17.1%). The
+2Dogs/.NET integration and its worker-threaded animator comparison (the C#
+`PerformanceAnimator` main-thread apply is the current app-side bottleneck) remain
+separate tracks.
 
-The 2Dogs merge, .NET 10/11 runtime integration, .NET multithreading, RTS demo
-and GPU animation work remain deferred until that integration starts. They are
+**Open (2026-12-17):** band-11 mtdemo links a net11 `twodog.dll` without the
+`WebHost.RunMainLoop` timer-pacing restamp (only net10 was patched in the local
+`2dog.engine` feed), so it is rAF display-paced at 24 Hz in every browser. Owner
+requirement (not implemented): frame-rate cap toggle in the simulation settings UI and via
+URL for easy agentic verification; uncapped by default for both the animation benchmark and
+the MT demo. Fix plan and verification: `handover.md` "OPEN: band-11 frame-rate cap
+regression + uncapped-default requirement". Pinned payloads remain pre-opt1 (b3 native /
+b5 web); opt1 templates/bundles are built and measured (native b14, web b16 debug / b15
+release threaded). The 2Dogs merge, .NET 10/11 runtime integration, .NET multithreading,
+RTS demo and GPU animation work remain deferred until that integration starts. They are
 listed at the end so they are not lost.
 
 ## Repositories

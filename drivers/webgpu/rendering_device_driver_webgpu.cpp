@@ -1370,6 +1370,33 @@ void RenderingDeviceDriverWebGPU::buffer_flush(BufferID p_buffer) {
 	}
 }
 
+void RenderingDeviceDriverWebGPU::buffer_flush_range(BufferID p_buffer, uint64_t p_offset, uint64_t p_size) {
+	WGBuffer *buf = (WGBuffer *)(p_buffer.id);
+	if (!buf || !buf->shadow_map || p_size == 0) {
+		return;
+	}
+	// p_offset is relative to the CPU pointer returned by buffer_persistent_map_advance():
+	// for dynamic persistent buffers that pointer already points into the current
+	// frame's slice (frame_idx * per_frame_size), which the GPU reads via dynamic offset.
+	const bool dynamic_slice = buf->is_dynamic() && buf->per_frame_size > 0 && frame_count > 1;
+	const uint64_t slice_base = dynamic_slice ? uint64_t(buf->frame_idx) * buf->per_frame_size : 0;
+	const uint64_t slice_size = dynamic_slice ? buf->per_frame_size : buf->size;
+	if (p_offset >= slice_size) {
+		return;
+	}
+	uint64_t aligned_size = (p_size + 3) & ~3ULL;
+	if (p_offset + aligned_size > slice_size) {
+		aligned_size = slice_size - p_offset;
+	}
+	const uint64_t absolute_offset = slice_base + p_offset;
+	if (absolute_offset + aligned_size > buf->size) {
+		return;
+	}
+	wgpuQueueWriteBuffer(queue, buf->handle, absolute_offset, buf->shadow_map + absolute_offset, aligned_size);
+	buf->dirty_offset = 0;
+	buf->dirty_end = 0;
+}
+
 void RenderingDeviceDriverWebGPU::buffer_write_direct(BufferID p_buffer, uint64_t p_offset, uint64_t p_size, const void *p_data) {
 	WGBuffer *buf = (WGBuffer *)(p_buffer.id);
 	ERR_FAIL_NULL(buf);
@@ -7491,40 +7518,10 @@ void RenderingDeviceDriverWebGPU::command_bind_render_uniform_sets(CommandBuffer
 
 	WGShader *pipeline_shader = cmd->render_state.current_pipeline ? cmd->render_state.current_pipeline->shader : nullptr;
 
-	// Diagnostic: log texture bindings and push constant info on swap chain pass.
 	// Invalidate bind group tracking if the pipeline shader changed.
 	if (pipeline_shader != cmd->bound_shader) {
 		cmd->invalidate_bind_groups();
 		cmd->bound_shader = pipeline_shader;
-	}
-
-	// Diagnostic: detect the sync-scope conflict that's causing the
-	// "includes writable usage and another usage in the same synchronization
-	// scope" validation error. This fires whenever a bound texture's parent
-	// matches a framebuffer attachment's parent. Limited to a few prints so
-	// we don't spam the console after a match.
-	static int _sync_conflict_log_count = 0;
-	WGFramebuffer *_cur_fb = cmd->render_state.framebuffer;
-	if (_cur_fb && _sync_conflict_log_count < 20) {
-		for (uint32_t i = 0; i < p_set_count; i++) {
-			WGUniformSet *us = (WGUniformSet *)(p_uniform_sets[i].id);
-			if (!us) continue;
-			for (const KeyValue<uint32_t, WGTexture *> &kv : us->bound_textures) {
-				WGTexture *btex = kv.value;
-				if (!btex || !btex->view_source) continue;
-				for (uint32_t a = 0; a < _cur_fb->attachments.size(); a++) {
-					WGTexture *atex = _cur_fb->attachments[a];
-					if (!atex) continue;
-					WGPUTexture a_src = atex->gpu_handle();
-					if (a_src == btex->view_source) {
-						_sync_conflict_log_count++;
-						if (_sync_conflict_log_count >= 20) break;
-					}
-				}
-				if (_sync_conflict_log_count >= 20) break;
-			}
-			if (_sync_conflict_log_count >= 20) break;
-		}
 	}
 
 	// Task 7.5: Unpack 4-bit frame indices from p_dynamic_offsets as we walk the sets.

@@ -31,6 +31,7 @@
 #include "render_forward_mobile.h"
 
 #include "core/config/project_settings.h"
+#include "main/runtime_profiler.h"
 #include "servers/rendering/renderer_rd/framebuffer_cache_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/light_storage.h"
 #include "servers/rendering/renderer_rd/storage_rd/mesh_storage.h"
@@ -2192,6 +2193,7 @@ void RenderForwardMobile::SceneState::grow_instance_buffer(RenderListType p_rend
 }
 
 void RenderForwardMobile::_fill_instance_data(RenderListType p_render_list, uint32_t p_offset, int32_t p_max_elements, bool p_update_buffer) {
+	RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_FILL_INSTANCE_DATA);
 	RenderList *rl = &render_list[p_render_list];
 	uint32_t element_total = p_max_elements >= 0 ? uint32_t(p_max_elements) : rl->elements.size();
 
@@ -2277,7 +2279,10 @@ void RenderForwardMobile::_fill_instance_data(RenderListType p_render_list, uint
 	}
 
 	if (p_update_buffer && element_total > 0u) {
-		RenderingDevice::get_singleton()->buffer_flush(scene_state.instance_buffer[p_render_list]._get(0u));
+		// The dynamic buffer capacity is rounded up to a power of two and can be
+		// much larger than the elements written this frame; flush only the range
+		// we actually filled (2.3 MB vs 3.7 MB at 1,000 avatars).
+		RenderingDevice::get_singleton()->buffer_flush(scene_state.instance_buffer[p_render_list]._get(0u), 0, uint64_t(p_offset + element_total) * sizeof(SceneState::InstanceData));
 	}
 }
 
@@ -2288,6 +2293,7 @@ _FORCE_INLINE_ static uint32_t _indices_to_primitives(RSE::PrimitiveType p_primi
 }
 
 void RenderForwardMobile::_fill_render_list(RenderListType p_render_list, const RenderDataRD *p_render_data, PassMode p_pass_mode, bool p_append) {
+	RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_FILL_RENDER_LIST);
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 
 	if (p_render_list == RENDER_LIST_OPAQUE) {
@@ -2503,6 +2509,7 @@ void RenderForwardMobile::_setup_environment(const RenderDataRD *p_render_data, 
 /// RENDERING ///
 
 void RenderForwardMobile::_render_list(RenderingDevice::DrawListID p_draw_list, RenderingDevice::FramebufferFormatID p_framebuffer_Format, RenderListParameters *p_params, uint32_t p_from_element, uint32_t p_to_element) {
+	RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_RENDER_LIST);
 	//use template for faster performance (pass mode comparisons are inlined)
 
 	switch (p_params->pass_mode) {
@@ -2696,13 +2703,15 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 		RID pipeline_rd;
 		RID vertex_array_rd;
 		RID index_array_rd;
+		uint32_t base_vertex = 0;
 		uint32_t ubershader_iterations = (disable_ubershaders ? 1 : 2);
 		bool pipeline_valid = false;
 		while (pipeline_key.ubershader < ubershader_iterations) {
 			// Skeleton and blend shape.
 			uint64_t input_mask = shader->get_vertex_input_mask(pipeline_key.version, pipeline_key.ubershader);
+			base_vertex = 0;
 			if (surf->owner->mesh_instance.is_valid()) {
-				mesh_storage->mesh_instance_surface_get_vertex_arrays_and_format(surf->owner->mesh_instance, surf->surface_index, input_mask, p_pass_mode == PASS_MODE_MOTION_VECTORS, emulate_point_size, vertex_array_rd, vertex_format);
+				mesh_storage->mesh_instance_surface_get_vertex_arrays_and_format(surf->owner->mesh_instance, surf->surface_index, input_mask, p_pass_mode == PASS_MODE_MOTION_VECTORS, emulate_point_size, vertex_array_rd, vertex_format, &base_vertex);
 			} else {
 				mesh_storage->mesh_surface_get_vertex_arrays_and_format(mesh_surface, input_mask, p_pass_mode == PASS_MODE_MOTION_VECTORS, emulate_point_size, vertex_array_rd, vertex_format);
 			}
@@ -2930,7 +2939,7 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 					pc_set_for_current_pipeline = true;
 				}
 
-				RD::get_singleton()->draw_list_draw(draw_list, index_array_rd.is_valid(), 1, 0, actual_base_index);
+				RD::get_singleton()->draw_list_draw_base_vertex(draw_list, index_array_rd.is_valid(), 1, 0, actual_base_index, (int32_t)base_vertex);
 			} else {
 				// Normal path: full push constant with actual base_index.
 				have_prev_fi_push_constant = false;
@@ -2955,7 +2964,7 @@ void RenderForwardMobile::_render_list_template(RenderingDevice::DrawListID p_dr
 					if (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_PARTICLE_TRAILS) {
 						instance_count /= surf->owner->trail_steps;
 					}
-					RD::get_singleton()->draw_list_draw(draw_list, index_array_rd.is_valid(), instance_count);
+					RD::get_singleton()->draw_list_draw_base_vertex(draw_list, index_array_rd.is_valid(), instance_count, 0, 0, (int32_t)base_vertex);
 				}
 			}
 		}

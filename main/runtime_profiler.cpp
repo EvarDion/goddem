@@ -58,6 +58,11 @@ static const char *subsystem_names[RuntimeProfiler::SUB_MAX] = {
 	"rendering_update_instance",
 	"rendering_update_instance_bvh",
 	"rendering_update_instance_pair",
+	"rendering_fill_render_list",
+	"rendering_fill_instance_data",
+	"rendering_render_list",
+	"rendering_draw_list_end",
+	"rendering_graph_execute",
 };
 
 // Static display hierarchy. Runtime exclusive accounting always uses the
@@ -105,6 +110,11 @@ static const int32_t subsystem_parents[RuntimeProfiler::SUB_MAX] = {
 	RuntimeProfiler::SUB_RENDERING_DIRTY_INSTANCES, // rendering_update_instance
 	RuntimeProfiler::SUB_RENDERING_UPDATE_INSTANCE, // rendering_update_instance_bvh
 	RuntimeProfiler::SUB_RENDERING_UPDATE_INSTANCE, // rendering_update_instance_pair
+	RuntimeProfiler::SUB_RENDERING_VIEWPORT_DRAW, // rendering_fill_render_list
+	RuntimeProfiler::SUB_RENDERING_FILL_RENDER_LIST, // rendering_fill_instance_data
+	RuntimeProfiler::SUB_RENDERING_VIEWPORT_DRAW, // rendering_render_list
+	RuntimeProfiler::SUB_RENDERING_VIEWPORT_DRAW, // rendering_draw_list_end
+	RuntimeProfiler::SUB_RENDERING_RASTERIZER_END, // rendering_graph_execute
 };
 
 void RuntimeProfiler::_bind_methods() {

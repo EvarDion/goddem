@@ -1,6 +1,6 @@
 # Godot 4.8 WebGPU Fork - Parallel Execution Optimization Plan
 
-Status: **M1 COMPLETE (+2.14%); M2 DIAGNOSED (LOW CEILING); M3b SUB_THREAD PROCESS GROUPS NOW WIN +17.1% POST-M4; M4 BATCHED COMPUTE SKINNING (MAJOR WIN: +62.8% MEDIAN FPS / -38.6% MEDIAN FRAME)**
+Status: **M1 COMPLETE (+2.14%); M2 DIAGNOSED (LOW CEILING); M3b SUB_THREAD PROCESS GROUPS WIN +17.1% POST-M4 (APP OPT-IN); M4 BATCHED COMPUTE SKINNING (MAJOR WIN: +62.8% MEDIAN FPS / -38.6% MEDIAN FRAME); OPT1 M4 SHARED BATCH VERTEX ARRAYS + BASE-VERTEX DRAWS + INSTANCE-BUFFER RANGE FLUSH (DRAW-PATH WIN: +19.54% MEDIAN FPS / -16.33% FRAME vs M4, STATIC 72 -> 122.7 FPS, STATIC DIFF 0)**
 - M1 (parallel dirty-instance AABB batch) is complete under the strict gate and
   re-measured after staging optimization: clean release 8 interleaved pairs
   nothreads median 18.485 FPS / 54.10 ms vs threaded median 18.88 FPS / 52.97 ms;
@@ -640,13 +640,16 @@ bundles `bundle-m4-{debug,release}-{nothreads,threaded}`.
    - Re-validate after each change: native tests, four templates, 8+ interleaved
      release pairs, static diff 0, debug profile (dispatches/workgroups/buffer
      counts), 100-avatar + shadows sanity, native Vulkan sanity.
-2. **M3b - pure pose/FK worker batch with ordered main-thread side effects**
-   (alternative big CPU lever; `scene_tree_process` incl 15.5-18.6 ms debug,
-   `animation_mixer` 5.6-7.0 ms, Skeleton3D FK/writeback). Do not rely on
-   `process_thread_group` (step 1 negative). Workers evaluate pure numeric pose/FK
-   into per-avatar buffers; main applies RenderingServer bone transforms/uploads and
-   side effects deterministically; preserve modifiers/signals/method tracks. Large
-   AnimationMixer refactor; assess carefully before starting.
+2. **M3b - deeper parallel animation/skeleton variant (unstarted; step 1 now
+   measured as a win, app opt-in)**. Post-M4 re-evaluation of the existing
+   `process_thread_group = SUB_THREAD` on avatar roots gave +5.405 FPS / -4.68 ms
+   (+17.1% median FPS, 8/8 pairs positive) with no engine change needed - it must be
+   opted into per subtree by the app. Still on the main thread after that win: the
+   22k deferred `skeleton_bone_set_transform` writes flushed through `CommandQueueMT`,
+   `animation_mixer` and skeleton upload. Deep variant (pure pose/FK worker batch
+   with ordered main-thread side effects, or a bulk RenderingServer bone-write API)
+   is NOT attempted - the bulk RS API was pocketed by the owner pending GodotSharp
+   glue regeneration; assess/re-profile before starting.
 3. **M2**: deferred; standalone parallel descriptor prep ceiling <0.7 ms debug.
 4. **Survivor simulator demo stress test** stays gated until the 1000-avatar track
    is judged sufficient (per plan, separate gate later). The M4 win changes the
@@ -739,3 +742,72 @@ Remaining levers, both large (not yet attempted):
   numeric pose/FK into per-avatar buffers; main applies RenderingServer bone
   transforms/uploads and side effects deterministically. `process_thread_group`
   alone was neutral (CommandQueueMT from workers).
+
+### Opt1: M4 shared batch vertex arrays + base-vertex draws + instance-buffer range flush (2026-12-17, implemented + measured, uncommitted)
+
+Follow-up to M4 addressing the draw submission floor (static ~72 FPS / 13.9 ms;
+8,250 per-instance VAO binds per frame; driver `bind_vertex_buffers=8,260`).
+
+- **Interleaved M4 pool (`skeleton.glsl` `MODE_BATCHED`)**: per-vertex
+  `[position][normal(+tangent)]` with uniform stride (16 B normal-only / 20 B
+  normal+tangent). `Mesh::Surface::batch_slice_bytes` is the exact slice stride
+  (without the source buffer's +4 trailing pad); pool allocates an extra +4 B slack.
+- **Shared per-surface VAO + base vertex**: `Mesh::Surface::batch_versions` caches
+  one vertex array per surface/input mask; each instance slice is selected by the
+  draw's base vertex (`batch_slot * vertex_count`). New internal
+  `RenderingDevice::draw_list_draw_base_vertex()` records `base_vertex` in RDG
+  `DrawListDrawIndexedInstruction`; drivers' existing `p_vertex_offset` carries it.
+  Mobile, clustered and canvas mesh-instance draws pass it (script binding unchanged).
+- **Attribute replication / fallback**: base-vertex indexing shifts every attribute
+  binding. For eligible skinned surfaces (`attribute_data.size() <= batch_slice_bytes`)
+  `Mesh::Surface` keeps a CPU copy and `_skinning_pool_resize` builds a per-slot
+  replicated `batch_attribute_buffer` bound at offset 0. Larger attribute payloads and
+  BONES/WEIGHTS input masks take the per-instance fallback (interleaved format, pool
+  buffer offset `slot * batch_slice_bytes`, base vertex 0, original attribute/skin
+  buffers).
+- **Instance buffer range flush**: `RenderingDevice::buffer_flush(RID, offset, size)`
+  + driver `buffer_flush_range()` (WebGPU adds dynamic-persistent slice base
+  `frame_idx * per_frame_size`); `_fill_instance_data` flushes written bytes only
+  (2.3 MB vs 3.7 MB). Flushing absolute 0 was a strobe bug; fixed before measurement.
+- **Diagnostics**: removed the render uniform-set bind texture x attachment diagnostic
+  scan in the WebGPU driver.
+- **Profiling (Phase 2.2 groundwork)**: appended RuntimeProfiler zones
+  `rendering_fill_render_list`, `rendering_fill_instance_data`,
+  `rendering_render_list`, `rendering_draw_list_end`, `rendering_graph_execute`.
+
+Validation / measurement:
+- Native `tests=yes` build b14 PASS; synthetic 3/311, regression 29/271 PASS.
+- Templates rebuilt: debug threaded b16, release threaded b15 (nothreads templates not
+  rebuilt; still previous M4 artifacts). Bundles `bundle-opt1-{debug,release}-threaded`
+  with unchanged clean PCK `1C0D6849...`.
+- Clean release 8 interleaved pairs (`bundle-m4-release-threaded` old vs
+  `bundle-opt1-release-threaded` new), all `counter_ok=true`,
+  `measurement_verified=true`: old median **30.53 FPS / 32.76 ms** -> new median
+  **36.495 FPS / 27.41 ms**; paired median **+5.295 FPS / -4.805 ms** (mean
+  +5.699 / -5.064); **8/8 pairs positive**; median FPS **+19.54%**, frame **-16.33%**.
+- Static (`anim=0`): 71.97 -> **122.72 FPS** (13.89 -> 9.46 ms); static screenshot
+  outside-HUD pixel diff **0** (max 0). Animated screenshot visually matches.
+- Debug profiled (opt1): `frame_time_us=42,030`; `rendering_viewport_draw` 4.879 ms
+  incl (fill_render_list 0.426, fill_instance_data 1.084/2, render_list 1.379/2,
+  draw_list_end 0.024, rest 1.281); `rendering_rasterizer_end` 1.245 ms incl
+  (graph_execute 0.046); `rendering_dirty_instances` 19.624 incl / 4.962 excl;
+  `rendering_update_instance` 11.977 incl / 9.705 excl (bvh 1.687, pair 0.585);
+  `rendering_instance_aabb` 0.760; `rendering_skinning` 0.560;
+  `rendering_skeleton_upload` 1.925; `scene_tree_process` 16.13 incl / 8.77 excl;
+  `animation_mixer` 5.597; worker_tasks 0.415; worker_wait 0.725.
+- GPU transactions (debug): `draw=1`, `draw_indexed=8,512`, `dispatch=33`,
+  `buffer_update=38`, `buffer_update_direct=1` (1,056,000 B), `submit=2`,
+  `sync_wait=1`, `skeleton_upload_calls=1`; driver counts `bind_vertex_buffers=43`
+  (was 8,260), `bind_uniform_sets=57` (was 8,274), `bind_index_buffer=55`,
+  `bind_pipeline=10`, `push_constants=400 B`; `complete=true`, overflow 0.
+- Pitfalls recorded: dynamic slice base in range flush; attribute/skin buffers shifted
+  by base vertex (replicate or fallback); 2-component normal format triggers the
+  shader's compressed-attribute branch and mangles normals (keep
+  `R16G16B16A16_UNORM`); slice stride must be `batch_slice_bytes` (not
+  `vertex_buffer_size` with the +4 source pad).
+- Remaining levers after opt1: instance-update residual parallelization ("M5"):
+  `rendering_update_instance` excl 9.705 ms (debug profiled) + `rendering_dirty_instances`
+  excl 4.962 ms over 10,250 dirty instances; `rendering_skeleton_upload` 1.925 ms;
+  `scene_tree_process` + `animation_mixer` (app opt-in M3b helps); skinned draw
+  instancing still needs vertex pulling (skinned draws remain 8,512). Logs
+  `.tmp/opt1-*`, `.tmp/opt2-*`; screenshots `screenshots/opt1-*`, `opt2-*`.

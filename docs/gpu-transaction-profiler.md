@@ -352,3 +352,28 @@ GPU transaction profile at 1,000 avatars changes signature (threaded debug):
 - `complete=true`, `overflow_total=0`; `rendering_skinning` zone **5.34 -> 0.56 ms**
   and `rendering_rasterizer_end` ~11.4 -> ~4.3-5.0 ms (driver no longer translates
   8,250 compute binds/dispatches).
+
+### Opt1 shared batch vertex arrays transaction signature (2026-12-17)
+
+With M4 shared batch vertex arrays + base-vertex draws + instance-buffer range flush
+(threaded debug, 1,000 avatars animated, `gpu_txn=1&gpu_txn_detail=0&gpu_txn_resources=1`):
+- `draw=1`, `draw_indexed=8,512`, `dispatch=33`, `skeleton_upload_calls=1`
+  (1,056,000 B) unchanged; `buffer_update=38`, `buffer_update_direct=1`, `submit=2`,
+  `sync_wait=1`; `complete=true`, `overflow_total=0`.
+- `bind_vertex_buffers` **8,260 -> 43** (shared per-surface VAO + base vertex),
+  `bind_uniform_sets` 8,274 -> 57, `bind_index_buffer` 8,260 -> 55,
+  `bind_pipeline=10`, `push_constants=400 B`.
+- Profiled debug (opt1) subsystems (ms inclusive/exclusive, invocations):
+  `rendering_viewport_draw` 4.879/1.281 (1), `rendering_fill_render_list`
+  0.426/0.426 (1), `rendering_fill_instance_data` 1.084/1.084 (2),
+  `rendering_render_list` 1.379/1.379 (2), `rendering_draw_list_end` 0.024/0.024 (4),
+  `rendering_rasterizer_end` 1.245/1.189 (1), `rendering_graph_execute` 0.046/0.005 (1);
+  unchanged hot modules: `rendering_update_instance` 11.977/9.705 (10,250),
+  `rendering_dirty_instances` 19.624/4.962 (1), `rendering_instance_aabb` 0.760/0.160 (1),
+  `rendering_skinning` 0.560/0.560 (1), `rendering_skeleton_upload` 1.925/1.925 (2),
+  `scene_tree_process` 16.13/8.77 (1), `animation_mixer` 5.597/5.597 (1,000),
+  `worker_tasks` 0.415, `worker_wait` 0.725; `frame_time_us=42,030`.
+- Clean release 8 interleaved pairs vs `bundle-m4-release-threaded`: old median
+  30.53 FPS / 32.76 ms -> **36.495 FPS / 27.41 ms** (+19.54% median FPS, paired median
+  +5.295 FPS / -4.805 ms, 8/8 positive); static 71.97 -> 122.72 FPS with outside-HUD
+  pixel diff 0. Logs `.tmp/opt1-*`, `.tmp/opt2-*`.

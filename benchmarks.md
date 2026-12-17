@@ -627,7 +627,8 @@ zone overhead. Disabled zones cost one atomic load (unprofiled FPS unchanged).
   engine (the OS reports the RTX 3060). Hogdot's adapter-reporting fix
   (`a258085aa8`) has not been imported yet.
 - Only the non-threaded templates are measured. There is no worker pool or
-  separate Godot render thread.
+  separate Godot render thread. *(Superseded: W5 added threaded templates with a
+  4-worker pool; M1/M3b/M4/opt1 measurements are on threaded templates.)*
 - This is a tiny scene. No skeletal skinning, compute, storage-buffer stress,
   instancing stress, texture streaming, RTS AI/pathfinding or native Vulkan
   baseline is included.
@@ -1137,3 +1138,103 @@ Clean release 1,000 avatars, 8 interleaved pairs (alternating arm order):
   parallelized. No engine source change kept; a usage/measurement finding.
 - Logs `.tmp/m3b-*.log`; screenshots `screenshots/m3b-*.png`; bundles
   `bundle-m3b-{debug,release}-threaded`; experimental PCK `.tmp/animb-m3b.pck`.
+
+## Opt1 draw-path optimization: shared M4 batch vertex arrays + base-vertex draws (2026-12-17)
+
+Follow-up to M4 on the same fork/working tree (uncommitted). Removes the per-draw
+vertex-buffer rebind/instruction churn of the 8,250 batched skinned instances and shrinks
+the static draw floor (post-M4 static was ~72 FPS / 13.9 ms at 1,000 avatars).
+
+Changes:
+- M4 interleaved pool layout (`skeleton.glsl` `MODE_BATCHED`): each pool slice stores
+  `[position][normal(+tangent)]` per vertex with a uniform stride (16 bytes normal-only /
+  20 bytes normal+tangent; `batch_slice_bytes` excludes the source buffer's +4 trailing pad;
+  the pool adds +4 trailing slack for the last 4-component normal read). The normal
+  attribute keeps the 4-component `R16G16B16A16_UNORM` format used by the MeshInstance
+  path - a 2-component input makes the scene shader's attribute decoder take the
+  compressed-axis-angle branch and corrupts the normal.
+- One shared vertex array per mesh surface for all batched instances (`Mesh::Surface::
+  batch_versions`); each instance slice is selected by the draw's base vertex
+  (`batch_slot * vertex_count`, new internal `RD::draw_list_draw_base_vertex` -> RDG
+  `DrawListDrawIndexedInstruction.base_vertex` -> drivers' existing `p_vertex_offset`;
+  script-bound `draw_list_draw` unchanged). Mobile, clustered and canvas mesh-instance draws
+  pass the base vertex.
+- Attribute data (color/uv/custom) is static per mesh, but base-vertex indexing advances
+  every attribute binding too. For skinned surfaces whose attribute data is <= one pool
+  slice, `Mesh::Surface` keeps a CPU copy and `_skinning_pool_resize` builds a per-slot
+  replicated `batch_attribute_buffer` bound at offset 0 (so `base_vertex + index` lands on
+  the replicated slot). Larger attribute payloads and shaders requesting BONES/WEIGHTS
+  attributes fall back to per-instance vertex arrays (interleaved layout, pool buffer offset
+  `slot * batch_slice_bytes`, base vertex 0), keeping original attribute/skin buffers.
+- Instance-buffer partial flush: `RenderingDevice::buffer_flush(rid, offset, size)` +
+  driver `buffer_flush_range`; `_fill_instance_data` flushes the written range
+  (`(p_offset + element_total) * sizeof(InstanceData)`, 2.3 MB vs the 3.7 MB power-of-two
+  buffer at 1,000 avatars). For dynamic persistent buffers the driver adds the current
+  `frame_idx * per_frame_size` slice base (flushing absolute 0 caused strobe/flicker).
+- Removed the render uniform-set bind diagnostic loop (texture x attachment scan) in the
+  WebGPU driver.
+- RuntimeProfiler: appended `rendering_fill_render_list`, `rendering_fill_instance_data`,
+  `rendering_render_list`, `rendering_draw_list_end`, `rendering_graph_execute` (existing
+  IDs unchanged).
+
+Clean release 1,000 avatars, Walk, shadows off, same clean PCK (`1C0D6849...`), Edge/CDP
+1280x720 uncapped, one browser at a time, 8 interleaved pairs alternating arm order
+(`bundle-m4-release-threaded` vs `bundle-opt1-release-threaded`, all `counter_ok=true`,
+`measurement_verified=true`):
+
+| Pair | old (M4) FPS / ms | opt1 FPS / ms | dFPS | dms |
+|---|---:|---:|---:|---:|
+| 1 old->new | 31.74 / 31.51 | 35.88 / 27.87 | +4.14 | -3.64 |
+| 2 new->old | 30.26 / 33.04 | 35.49 / 28.17 | +5.23 | -4.87 |
+| 3 old->new | 31.81 / 31.44 | 37.17 / 26.90 | +5.36 | -4.54 |
+| 4 new->old | 30.48 / 32.81 | 35.63 / 28.07 | +5.15 | -4.74 |
+| 5 old->new | 30.58 / 32.71 | 38.09 / 26.26 | +7.51 | -6.45 |
+| 6 new->old | 30.00 / 33.33 | 37.35 / 26.77 | +7.35 | -6.56 |
+| 7 old->new | 30.34 / 32.96 | 35.33 / 28.30 | +4.99 | -4.66 |
+| 8 new->old | 31.25 / 32.00 | 37.11 / 26.95 | +5.86 | -5.05 |
+- old median **30.53 FPS / 32.76 ms**; opt1 median **36.495 FPS / 27.41 ms**; paired
+  median **+5.295 FPS / -4.805 ms** (mean +5.699 / -5.064), **8/8 pairs positive**;
+  median FPS **+19.54%**, frame **-16.33%**.
+- Static (`anim=0`, same 1,000 avatars): old 71.97 FPS / 13.89 ms -> opt1
+  **122.72 FPS / 9.46 ms**; static screenshot outside-HUD pixel diff **0** (max 0; only HUD
+  rows < 320 differ: 4,787 pixels). Animated screenshots visually match (colors/pose
+  intact).
+- Debug profiled (`profile=1&profile_nodes=20&gpu_txn=1&gpu_txn_detail=0&gpu_txn_resources=1`,
+  1,000 avatars animated; attribution only): `frame_time_us=42,030`;
+  `rendering_viewport_draw` 4.879 ms incl (`rendering_fill_render_list` 0.426,
+  `rendering_fill_instance_data` 1.084 over 2 calls, `rendering_render_list` 1.379 over
+  2 calls, `rendering_draw_list_end` 0.024, remainder 1.281); `rendering_rasterizer_end`
+  1.245 ms incl (`rendering_graph_execute` 0.046); `rendering_dirty_instances` 19.624
+  incl / 4.962 excl; `rendering_update_instance` 11.977 incl / 9.705 excl (bvh 1.687,
+  pair 0.585); `rendering_instance_aabb` 0.760; `rendering_skinning` 0.560;
+  `rendering_skeleton_upload` 1.925; `scene_tree_process` 16.13 incl / 8.77 excl;
+  `animation_mixer` 5.597; worker_tasks 0.415; worker_wait 0.725.
+- GPU transactions (debug, `complete=true`, `overflow_total=0`): `draw=1`,
+  `draw_indexed=8,512` (unchanged), `dispatch=33` (unchanged), `buffer_update=38`,
+  `buffer_update_direct=1` (1,056,000 B), `submit=2`, `sync_wait=1`,
+  `skeleton_upload_calls=1`; driver counters `bind_vertex_buffers=43` (was 8,260 in M4),
+  `bind_uniform_sets=57` (was 8,274), `bind_index_buffer=55`, `bind_pipeline=10`,
+  `push_constants=400 B`.
+- Artifacts: templates built from source (debug b16, release b15; native editor b14);
+  bundles `bundle-opt1-debug-threaded`, `bundle-opt1-release-threaded`; logs
+  `.tmp/opt1-*`, `.tmp/opt2-*`; screenshots `screenshots/opt1-*`, `opt2-*`. Nothreads
+  templates were not rebuilt in this round (still previous M4 artifacts).
+- Pitfalls found and fixed during validation (do not regress): (1) `buffer_flush_range`
+  must add the dynamic-persistent `frame_idx * per_frame_size` slice base; flushing
+  offset 0 caused strobe/flicker. (2) Base-vertex indexing also shifts shared attribute
+  buffers (color/uv/custom) and skin buffers, which darkened/unlit every instance
+  (color read out of bounds -> zero); replicate attribute data per slot or use the
+  per-instance fallback. (3) A 2-component normal vertex format triggers the shader's
+  compressed-path branch and mangles normals; keep `R16G16B16A16_UNORM`. (4) The pool
+  slice stride is `batch_slice_bytes` (without the source buffer's +4 pad); using
+  `vertex_buffer_size` as the slice stride would shift `slot * vertex_count` base
+  vertices by 4 bytes per slot when the pad is present.
+- Display-cap note (2026-12-17): a plain web template in a normal browser is rAF
+  display-paced (24 Hz panel -> 24 FPS HUD), so these numbers require the uncapped
+  Edge/CDP harness (`--disable-gpu-vsync --disable-frame-rate-limit`); built-in browser
+  tabs are for visual checks only. The band-11 mtdemo build separately lacks the net11
+  `twodog.dll` host-loop timer-pacing restamp (`[WebHost] main loop timing` receipt
+  only in net10), so it is 24 Hz capped in every browser. Owner requirement (not yet
+  implemented): frame-rate cap toggle in the simulation settings UI + URL for agentic
+  verification, uncapped by default for both the benchmark and MT demo - see
+  `handover.md` "OPEN: band-11 frame-rate cap regression + uncapped-default requirement".

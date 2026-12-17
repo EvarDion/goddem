@@ -45,6 +45,9 @@ class RenderingContextDriverWebGPU : public RenderingContextDriver {
 	Device device_info; // Single device description.
 
 	struct Surface {
+#ifdef WEB_ENABLED
+		String canvas_selector;
+#endif
 		WGPUSurface handle = nullptr;
 		uint32_t width = 0;
 		uint32_t height = 0;

@@ -13,6 +13,9 @@
     <Optimize>true</Optimize>
 
     <AnalysisMode>Recommended</AnalysisMode>
+
+    <!-- 2dog: reflection boundaries are trim-annotated; trimmed publishes also root this assembly. -->
+    <IsTrimmable>true</IsTrimmable>
   </PropertyGroup>
 
   <PropertyGroup>
@@ -55,6 +58,9 @@
 
   <!-- Sources -->
   <ItemGroup>
+    <!-- Patched engine RuntimeProfiler singleton wrapper (2dog fork; see RuntimeProfilerCompat.cs). -->
+    <Compile Include="RuntimeProfilerCompat.cs" />
+    <Compile Include="Trail3DCompat.cs" />
     <Compile Include="Core\Aabb.cs" />
     <Compile Include="Core\Attributes\ExportToolButtonAttribute.cs" />
     <Compile Include="Core\Bridge\Collectors.cs" />
@@ -152,6 +158,11 @@
   <!-- Compat Sources -->
   <ItemGroup Condition=" '$(GodotNoDeprecated)' == '' ">
     <Compile Include="Compat.cs" />
+  </ItemGroup>
+
+  <!-- 2dog: disable runtime marshalling for this assembly. -->
+  <ItemGroup>
+    <Compile Include="DisableRuntimeMarshalling.cs" />
   </ItemGroup>
 
   <!--
