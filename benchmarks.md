@@ -1271,10 +1271,24 @@ Clean release 1000-avatar baselines (Edge/CDP 1280x720, `--disable-gpu-vsync
 | Pure Godot 4.8 WebGPU non-C# (`bundle-uncap-release-threaded`, timer loop) | **30.33** | **32.97** | 29.79, 30.33, 30.63, 28.33, 30.40 |
 | 2Dog C# mtdemo `?svbench=1` (PerformanceAnimator raw/render) | **24.95** | **40.08** | 25.33, 26.55, 24.95, 24.07, 24.31 |
 | 2Dog C# mtdemo `?svbench=1&backend=godot` (AnimationPlayer reference) | **28.35** | **35.28** | 30.10, 27.67, 29.22, 28.35, 24.42 |
+| 2Dog C# mtdemo `?svbench=1&merge=1` (PA raw/render + Mesh merging) | **33.31** | **30.02** | 32.32, 32.07, 33.34, 33.31, 33.62 |
+| 2Dog C# mtdemo `?svbench=1&merge=1&backend=godot` (AnimationPlayer + Mesh merging) | **35.69** | **28.02** | 33.99, 35.69, 34.75, 35.71, 36.06 |
 - mtdemo PA backend medians: `backend_last_apply_ms=10.810` (bones 5.910 + attach 4.095),
   `backend_worker_cpu_ms_per_frame=29.760`, `backend_tasks_per_frame=63.98`,
   `backend_group_avg_ms=0.465`, `time_process_avg_ms=51.39`; draws 10,252 / primitives
   ~3,529,600 (pure draws 10,252).
+- Mesh merging (`merge=1`, both backends): draws 10,252 -> **3,002**, primitives 3.53M -> 5.72M,
+  skinned_meshes 8,250 -> 9,250, meshes 10,250 -> 11,250. Gains: PA 24.95 -> **33.31 FPS**
+  (+33.5% / -10.06 ms); AnimationPlayer 28.35 -> **35.69 FPS** (+25.9% / -7.26 ms). PA merged
+  remains ~2.38 FPS / ~6.7% slower than stock AnimationPlayer merged (frames 30.02 vs 28.02 ms);
+  PA backend apply/worker fields are essentially unchanged by merging (apply 10.390 ms = bones
+  5.585 + attach 4.107; worker CPU 29.48 ms/frame). So in the 1000-avatar benchmark stock
+  AnimationPlayer beats PA both unmerged (-3.4 FPS / -12%) and merged (-2.38 FPS / -6.7%); PA is
+  not giving an FPS advantage here despite its own worker CPU, so it is a retirement/replacement
+  candidate unless a feature outside this benchmark justifies it. Merged mtdemo arms also beat
+  the unmerged pure non-C# benchmark (30.33 FPS) by +9.8% (PA) / +17.7% (AnimationPlayer), showing
+  Mesh merging is a larger lever than the animator backend choice on this engine build. Logs
+  `.tmp\cap-base-mtdemo-{pa,godot}-merge-run*.log`.
 - Old opt1 bundle (`bundle-opt1-release-threaded`, rAF template + Edge flags) remeasured 3 runs:
   36.06, 35.88, 36.59 FPS (median **36.06 FPS / 27.7 ms**). The timer-paced loop costs ~5.3 ms
   per frame (-16% FPS) vs rAF under forced uncap due to the browser's ~4 ms setTimeout nesting

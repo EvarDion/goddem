@@ -267,10 +267,15 @@ godot-web-threads-net11\libgodot` + `shell`; package cache `.packages\2dog.engin
   | Pure Godot 4.8 WebGPU non-C# (`bundle-uncap-release-threaded`, timer loop) | **30.33** | **32.97** | 29.79, 30.33, 30.63, 28.33, 30.40 |
   | 2Dog C# mtdemo `?svbench=1` (PerformanceAnimator raw/render) | **24.95** | **40.08** | 25.33, 26.55, 24.95, 24.07, 24.31 |
   | 2Dog C# mtdemo `?svbench=1&backend=godot` (AnimationPlayer reference) | **28.35** | **35.28** | 30.10, 27.67, 29.22, 28.35, 24.42 |
-  - mtdemo PA backend fields (median): `backend_last_apply_ms=10.810` (bones 5.910 +
-    attach 4.095), `backend_worker_cpu_ms_per_frame=29.760`, `backend_tasks_per_frame=63.98`,
-    `backend_group_avg_ms=0.465`, `time_process_avg_ms=51.39`; draws 10,252 / primitives
-    ~3,529,600 (pure draws 10,252).
+  | 2Dog C# mtdemo `?svbench=1&merge=1` (PA raw/render + Mesh merging) | **33.31** | **30.02** | 32.32, 32.07, 33.34, 33.31, 33.62 |
+  | 2Dog C# mtdemo `?svbench=1&merge=1&backend=godot` (AnimationPlayer + Mesh merging) | **35.69** | **28.02** | 33.99, 35.69, 34.75, 35.71, 36.06 |
+  - Mesh merging: draws 10,252 -> 3,002, primitives 3.53M -> 5.72M, skinned_meshes 8,250 ->
+    9,250, meshes 10,250 -> 11,250; gains PA +8.36 FPS (+33.5%) and AnimationPlayer +7.34 FPS
+    (+25.9%). Merged PA is still ~2.38 FPS (~6.7%) slower than merged AnimationPlayer (apply
+    10.39 ms, worker CPU 29.48 ms/frame unchanged), so PA is not giving an FPS advantage in this
+    benchmark (a retirement/replacement candidate unless a feature outside the benchmark needs
+    it); merged mtdemo arms beat unmerged pure non-C# (30.33 FPS) by +9.8%/+17.7%. Logs
+    `.tmp\cap-base-mtdemo-{pa,godot}-merge-run*.log`.
   - Old opt1 bundle (`bundle-opt1-release-threaded`, old PCK 1C0D6849, rAF template under the same
     Edge flags) remeasured 3 runs: 36.06, 35.88, 36.59 FPS (median **36.06 FPS / 27.7 ms**).
     **Important:** the timer-paced loop costs ~5.3 ms/frame (~-16% FPS) vs rAF under forced
