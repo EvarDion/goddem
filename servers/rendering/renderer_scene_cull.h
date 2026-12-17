@@ -424,6 +424,8 @@ public:
 		bool update_aabb;
 		bool update_dependencies;
 		bool update_transform = false;
+		bool transform_basis_identity = true;
+		bool transform_singular = false;
 
 		uint32_t layer_mask;
 		// Fit in 32 bits.

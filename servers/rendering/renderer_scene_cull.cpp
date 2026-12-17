@@ -1644,6 +1644,13 @@ void RendererSceneCull::_update_instance(Instance *p_instance) const {
 
 	// When not using interpolation the transform is used straight.
 	const Transform3D *instance_xform = &p_instance->transform;
+	if (p_instance->update_transform) {
+		const Basis &basis = instance_xform->basis;
+		// Cache per-transform properties used by the AABB update path; most skinned
+		// instances run this path every frame with update_transform == false.
+		p_instance->transform_basis_identity = (basis == Basis());
+		p_instance->transform_singular = (basis.determinant() == 0);
+	}
 
 	// Can possibly use the most up to date current transform here when using physics interpolation ...
 	// uncomment the next line for this..
@@ -1753,7 +1760,14 @@ void RendererSceneCull::_update_instance(Instance *p_instance) const {
 	}
 
 	AABB new_aabb;
-	new_aabb = instance_xform->xform(p_instance->aabb);
+	if (p_instance->transform_basis_identity) {
+		// Translation-only transform: match Transform3D::xform(AABB) arithmetic exactly
+		// without the 3x3 basis multiply/min-max loop.
+		new_aabb.position = p_instance->aabb.position + instance_xform->origin;
+		new_aabb.size = (p_instance->aabb.position + p_instance->aabb.size + instance_xform->origin) - new_aabb.position;
+	} else {
+		new_aabb = instance_xform->xform(p_instance->aabb);
+	}
 	p_instance->transformed_aabb = new_aabb;
 
 	if ((1 << p_instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) {
@@ -1794,7 +1808,7 @@ void RendererSceneCull::_update_instance(Instance *p_instance) const {
 	}
 
 	// note: we had to remove is equal approx check here, it meant that det == 0.000004 won't work, which is the case for some of our scenes.
-	if (p_instance->scenario == nullptr || !p_instance->visible || instance_xform->basis.determinant() == 0) {
+	if (p_instance->scenario == nullptr || !p_instance->visible || p_instance->transform_singular) {
 		p_instance->prev_transformed_aabb = p_instance->transformed_aabb;
 		return;
 	}

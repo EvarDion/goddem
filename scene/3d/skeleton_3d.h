@@ -102,14 +102,11 @@ private:
 	double update_delta = 0.0;
 
 	struct Bone {
-		String name;
-
+		// Hot per-frame fields first (pose/FK update path): keep the skeleton loop's
+		// working set compact across many animated rigs.
 		int parent = -1;
-		Vector<int> child_bones;
-
-		Transform3D rest;
-		Transform3D global_rest;
-
+		int nested_set_offset = 0; // Offset in nested set of bone hierarchy.
+		int nested_set_span = 0; // Subtree span in nested set of bone hierarchy.
 		bool enabled = true;
 		bool pose_cache_dirty = true;
 		Transform3D pose_cache;
@@ -117,17 +114,10 @@ private:
 		Quaternion pose_rotation;
 		Vector3 pose_scale = Vector3(1, 1, 1);
 		Transform3D global_pose;
-		Vector3 skin_scale = Vector3(1, 1, 1);
-		bool is_skin_scaled = false;
-		int nested_set_offset = 0; // Offset in nested set of bone hierarchy.
-		int nested_set_span = 0; // Subtree span in nested set of bone hierarchy.
-
-		bool modifier_applied = false;
-		Transform3D modifier_pose_cache;
-		void make_bone_modified() {
-			modifier_applied = true;
-			modifier_pose_cache = pose_cache;
-		}
+#ifndef DISABLE_DEPRECATED
+		real_t global_pose_override_amount = 0.0;
+		bool global_pose_override_reset = false;
+#endif // _DISABLE_DEPRECATED
 
 		void update_pose_cache() {
 			if (pose_cache_dirty) {
@@ -137,12 +127,22 @@ private:
 			}
 		}
 
+		// Cold structure/rest/skin/modifier data.
+		String name;
+		Vector<int> child_bones;
+		Transform3D rest;
+		Transform3D global_rest;
+		Vector3 skin_scale = Vector3(1, 1, 1);
+		bool is_skin_scaled = false;
+		bool modifier_applied = false;
+		Transform3D modifier_pose_cache;
+		void make_bone_modified() {
+			modifier_applied = true;
+			modifier_pose_cache = pose_cache;
+		}
 		HashMap<StringName, Variant> metadata;
-
 #ifndef DISABLE_DEPRECATED
 		Transform3D pose_global_no_override;
-		real_t global_pose_override_amount = 0.0;
-		bool global_pose_override_reset = false;
 		Transform3D global_pose_override;
 #endif // _DISABLE_DEPRECATED
 	};
@@ -186,6 +186,7 @@ private:
 	void _make_dirty();
 	mutable bool dirty = false;
 	mutable bool rest_dirty = false;
+	mutable bool pose_global_no_override_valid = false;
 
 	bool show_rest_only = false;
 	float motion_scale = 1.0;

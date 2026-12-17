@@ -1212,6 +1212,7 @@ void Skeleton3D::_force_update_bone_children_transforms(int p_bone_idx) const {
 			break;
 		}
 	}
+	pose_global_no_override_valid = has_pose_overrides;
 #endif // _DISABLE_DEPRECATED
 
 	// Loop through nested set.
@@ -1223,6 +1224,12 @@ void Skeleton3D::_force_update_bone_children_transforms(int p_bone_idx) const {
 		}
 
 		if (!bone_global_pose_dirty[offset]) {
+#ifndef DISABLE_DEPRECATED
+			if (has_pose_overrides) {
+				Bone &b = bonesptr[nested_set_offset_to_bone_index[offset]];
+				b.pose_global_no_override = b.global_pose;
+			}
+#endif // _DISABLE_DEPRECATED
 			continue;
 		}
 
@@ -1270,7 +1277,6 @@ void Skeleton3D::_force_update_bone_children_transforms(int p_bone_idx) const {
 				b.global_pose_override_amount = 0.0;
 			}
 		} else {
-			b.pose_global_no_override = b.global_pose;
 			if (b.global_pose_override_reset) {
 				b.global_pose_override_amount = 0.0;
 			}
@@ -1495,7 +1501,14 @@ Transform3D Skeleton3D::get_bone_global_pose_no_override(int p_bone) const {
 	const int bone_size = bones.size();
 	ERR_FAIL_INDEX_V(p_bone, bone_size, Transform3D());
 	_force_update_all_dirty_bones();
+#ifndef DISABLE_DEPRECATED
+	if (!pose_global_no_override_valid) {
+		return bones[p_bone].global_pose;
+	}
 	return bones[p_bone].pose_global_no_override;
+#else
+	return bones[p_bone].global_pose;
+#endif // _DISABLE_DEPRECATED
 }
 
 #ifndef PHYSICS_3D_DISABLED
