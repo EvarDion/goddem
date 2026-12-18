@@ -1938,3 +1938,20 @@ parallel AABB 0.75 ms exclusive.
 - Geometry apply is the largest single item but writes renderer state, so it
   stays serial under the current worker invariant.
 - Decision: R5 Phase 2 rejected; the Phase 1 zones stay.
+
+### R9 Phase 1 - scene-tree process attribution
+
+5K Forward+ profile, 260.76 ms frame:
+
+| Zone | inclusive ms | exclusive ms | calls |
+|---|---:|---:|---:|
+| `scene_tree_process` | 77.97 | 0.39 | 1 |
+| `scene_tree_process_groups` | 68.76 | 3.98 | 1 |
+| `scene_tree_skeleton_update` | 33.17 | 33.17 | 5,000 |
+| `animation_mixer` | 29.46 | 29.46 | 5,000 |
+
+- Transform flush was not measurable in this frame.
+- The earlier 41.5 ms "exclusive" figure was mostly uninstrumented children.
+- Conclusion: parallel transform propagation is not justified; skeleton update
+  and animation evaluation are the real scene-tree targets, so R7 is the right
+  track.

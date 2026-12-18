@@ -234,6 +234,7 @@ Full text: `C:\Users\Alphi\.opencode\plan\forward-plus-round2-plan.md`.
 | R7 | Deep animation evaluation | 25.57 | pure pose/FK on workers, ordered side effects | `animation.parallel_evaluate` | `[x]` v2 bulk upload; v1 pending |
 | R3 | Parallel render-list fill | 2.84 | ordered merge after per-chunk prep | `rendering.fill_render_list` | `[ ]` |
 | R8 | Parallel draw recording | 25.57 | native secondary command buffers (upstream PR #124997 ported) | `rendering.draw_recording` | `[x]` |
+| R9 | Scene-tree process attribution | 41.5 | split node process, transform flush, skeleton update | none (measure first) | `[x]` Phase 1 |
 | R6 | Existing MT into the registry | shader compile, pipeline compile, occlusion, process groups | `DRAIN` / simple gates | `rendering.shader_compile`, `rendering.pipeline_compile`, `rendering.occlusion_cull`, `scene.process_groups` | `[ ]` |
 
 R1 results (5K, Forward+, profiler on, frame 150.79 ms):
@@ -312,6 +313,16 @@ transform = **6.4 ms**; even a 5x parallel speedup saves ~5 ms, which is below t
 renderer state, so it stays serial under the current invariant. **R5 Phase 2 is
 rejected**; Phase 1 zones stay.
 
+R9 Phase 1 result (5K profile, 260.76 ms frame): `scene_tree_process` is 77.97 ms
+inclusive. Inside it, process groups are 68.76 inclusive / 3.98 exclusive,
+`Skeleton3D` update is **33.17 ms** (5,000 calls) and `AnimationMixer` is
+**29.46 ms** (5,000 calls). Transform flush did not register a measurable
+exclusive time in this frame. The earlier 41.5 ms "exclusive" figure was mostly
+uninstrumented children, not transform propagation. Conclusion: parallel
+transform propagation (the earlier R9 idea) is not justified by this data;
+skeleton update and animation evaluation are the real targets, which is what R7
+addresses.
+
 Thread model observation (not a code change): the Separate render thread was much
 faster than the default Safe model in the same benchmark (about 40.5 vs 28.2 FPS at
 1K, 5.6 vs 4.6 FPS at 5K across the runs above). This needs a dedicated paired test
@@ -377,6 +388,11 @@ Web results (1000 avatars, 4 interleaved pairs, all `counter_ok=true`,
   cost is geometry apply 12.33 ms, BVH 5.20, quantize 4.26, AABB 1.53,
   transform 0.64, pair 0.20, self 8.58; dirty-list remove 2.67, flags 2.01.
   Pure share ~6.4 ms -> Phase 2 rejected as below the 5K noise floor.
+- 2026-12-18: R9 Phase 1 scene-tree attribution added. At 5K,
+  `scene_tree_process` 77.97 ms incl: process groups 68.76 incl (3.98 excl),
+  `Skeleton3D` update 33.17 ms, `AnimationMixer` 29.46 ms, transform flush
+  negligible. The earlier "41.5 ms exclusive" was uninstrumented children;
+  parallel transform propagation is not justified. R7 is the real target.
 
 ---
 
