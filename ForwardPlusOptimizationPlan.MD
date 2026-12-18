@@ -432,6 +432,9 @@ Web results (1000 avatars, 4 interleaved pairs, all `counter_ok=true`,
   cost is geometry apply 12.33 ms, BVH 5.20, quantize 4.26, AABB 1.53,
   transform 0.64, pair 0.20, self 8.58; dirty-list remove 2.67, flags 2.01.
   Pure share ~6.4 ms -> Phase 2 rejected as below the 5K noise floor.
+- 2026-12-18: existing MT modules under the Separate render thread: R2
+  `fill_instance_data` +11.81% 1K / +3.23% 5K, M1 `dirty_aabb` +3.85% 1K /
+  +1.27% 5K (parallel on). Both kept.
 - 2026-12-18: R9 Phase 1 scene-tree attribution added. At 5K,
   `scene_tree_process` 77.97 ms incl: process groups 68.76 incl (3.98 excl),
   `Skeleton3D` update 33.17 ms, `AnimationMixer` 29.46 ms, transform flush

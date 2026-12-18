@@ -2008,3 +2008,7 @@ it overstates the parallel-fill cost.
 Under the Separate render thread (6 pairs each): disabling the parallel fill
 costs **-11.81% at 1K** (0/6) and **-3.23% at 5K** (1/6). The existing MT modules
 matter more when the render thread is separate.
+
+`threading/rendering/dirty_aabb` under Separate (6 pairs): disabling the parallel
+path costs **-3.85% at 1K** (0/6) and **-1.27% at 5K** (2/6). Same pattern:
+small but consistent wins that are larger with the render thread.
