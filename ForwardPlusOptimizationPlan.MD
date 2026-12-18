@@ -265,6 +265,8 @@ main thread; serial path remains one pass. Threshold 4096 elements.
   7/10 pairs. Small but confirms the 5K path is not a loss. The 66 ms
   `rendering_fill_instance_data` zone also contains the serial repeats pass, so it
   is not all parallel-fill time.
+- Separate render thread, 6 pairs: parallel fill wins **+11.81% at 1K (6/6)** and
+  **+3.23% at 5K (5/6)**. Kept.
 - Static 5K, HUD hidden: pixel diff **0** (max delta 0) between fill on/off.
 
 R4 result (parallel skeleton mirror, **rejected and reverted**): 1K -2.09% when

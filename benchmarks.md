@@ -2004,3 +2004,7 @@ positive), i.e. the parallel fill wins on 7/10 pairs. This replaces the earlier
 inconclusive 4-pair 5K result; R2 stays enabled with threshold 4096. The ~66 ms
 `rendering_fill_instance_data` profile zone includes the serial repeats pass, so
 it overstates the parallel-fill cost.
+
+Under the Separate render thread (6 pairs each): disabling the parallel fill
+costs **-11.81% at 1K** (0/6) and **-3.23% at 5K** (1/6). The existing MT modules
+matter more when the render thread is separate.
