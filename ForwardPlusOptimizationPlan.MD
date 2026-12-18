@@ -383,6 +383,17 @@ At 100 avatars MT is a **-24.9% regression** because worker wakeup/module overhe
 dominates the tiny workload. Per-module thresholds need to be raised before MT is
 a universal default.
 
+**Worker-pool default recommendation (2026-12-19): cap at 4 workers.** 1K
+native Forward+ worker sweep (4 Latin-square rounds): ST 43.43, w2 45.04, w3
+44.83, w4 45.56, 24-worker default 45.20 median FPS — scaling saturates at
+2-4 workers, and 4 is within noise of 24. The same sweep on WebGPU 1K shows
+ST 43.97, w2 44.32, w3 45.43, w4 45.46, default(4) 45.42: on web 2 workers is
+2.5% behind default (0/4 pairs), while 3 and 4 saturate. Chosen default = **4**
+(max useful on both native and WebGPU; avoids allocating one worker per logical
+CPU for no measured gain). `threading/worker_pool/max_threads` default changed
+from `-1` to `4` in `core/register_core_types.cpp`; users can still override
+(including `-1` for auto). Details in `benchmarks.md`.
+
 WebGPU ST vs MT (threaded WebGPU release template rebuilt from fixed HEAD;
 Edge/CDP, 1280x720, vsync off; ST = 1 worker + all MT modules off, MT = defaults):
 

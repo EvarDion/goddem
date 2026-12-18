@@ -364,7 +364,10 @@ void register_core_settings() {
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "network/limits/packet_peer_stream/max_buffer_po2", PROPERTY_HINT_RANGE, "8,64,1,or_greater"), (16));
 	GLOBAL_DEF(PropertyInfo(Variant::STRING, "network/tls/certificate_bundle_override", PROPERTY_HINT_FILE, "*.crt"), "");
 
-	GLOBAL_DEF("threading/worker_pool/max_threads", -1);
+	// Fork default: rendering worker scaling saturates at 3-4 workers (native 1K
+	// matches the 24-worker pool at 2-4; WebGPU 1K needs 3-4), so cap the default
+	// pool instead of allocating one worker per logical CPU.
+	GLOBAL_DEF("threading/worker_pool/max_threads", 4);
 	GLOBAL_DEF("threading/worker_pool/low_priority_thread_ratio", 0.3);
 }
 

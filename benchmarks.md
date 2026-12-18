@@ -2189,3 +2189,29 @@ logs/CSV `.tmp\worker-scaling-1k\`.
 - One w3 round was an outlier (42.71 FPS); the other three were 44.76-45.12.
 - Conclusion: worker-pool scaling saturates at ~2 workers for the 1K native
   workload; extra default workers are idle and neither help nor measurably hurt.
+
+### WebGPU 1K worker-pool scaling and default-worker decision (2026-12-19)
+
+Same 1,000-avatar protocol on the threaded WebGPU release template (Mobile
+renderer, `godotPoolSize=4` default). Four Latin-square rounds after one
+discarded warmup; all runs `counter_ok=true`, `method=mobile`, `driver=webgpu`,
+and worker/model/module values verified in `ANIM_BENCH_READY` logs. Script
+`.tmp\bench-worker-scaling-web.ps1`, logs/CSV `.tmp\web-worker-scaling-1k\`.
+
+| Config | Reported workers | Median FPS | Mean FPS | Min-Max FPS | Median frame ms | Paired delta vs ST | Paired delta vs default |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| ST | 1 | 43.97 | 43.79 | 42.85-44.38 | 22.74 | 0.00% | -2.74% (0/4) |
+| w2 | 2 | 44.32 | 44.34 | 43.90-44.81 | 22.56 | +0.33% (3/4) | **-2.52% (0/4)** |
+| w3 | 3 | 45.43 | 45.45 | 45.39-45.56 | 22.02 | +3.49% (4/4) | +0.01% (2/4) |
+| w4 | 4 | 45.46 | 45.19 | 44.29-45.57 | 22.00 | +3.14% (4/4) | -0.60% (2/4) |
+| default (4) | 4 | 45.42 | 45.46 | 44.99-46.01 | 22.02 | +2.82% (4/4) | 0.00% |
+
+- **WebGPU differs from native at 2 workers:** w2 is neutral vs ST (+0.33%) and
+  consistently 2.4-2.9% behind the 4-worker default (0/4 pairs).
+- **3 workers saturates WebGPU:** w3 is within 0.01% paired median of default
+  (2/4); w4/default are flat (-0.60%, 2/4) — 4 is the maximum useful pool.
+- **Decision: default `threading/worker_pool/max_threads` = 4** (edge-
+  compatible for both: native 4 matches 24 within noise, WebGPU 3-4 is required
+  for full throughput). 2 workers would leave WebGPU ~2.5% behind. Changed in
+  `core/register_core_types.cpp`; Web export already defaults `godotPoolSize` to 4.
+  Users can still override `max_threads` (including `-1` auto) per project.
