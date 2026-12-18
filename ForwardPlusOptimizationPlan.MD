@@ -327,6 +327,32 @@ transform propagation (the earlier R9 idea) is not justified by this data;
 skeleton update and animation evaluation are the real targets, which is what R7
 addresses.
 
+R7 Phase 0 result (5K profile, 249.11 ms frame, `9d8bd5ca`):
+
+| AnimationMixer phase | ms |
+|---|---:|
+| `_blend_process` (pure for transform tracks) | 10.62 |
+| `_blend_apply` (ordered side effects) | 5.68 |
+| `_blend_init` | 3.16 |
+| `_blend_pre_process` | 3.02 |
+| `_blend_calc_total_weight` | 2.19 |
+| capture + post-process | 0.30 |
+| mixer self | 1.77 |
+
+| Skeleton update phase | ms |
+|---|---:|
+| Global pose computation | 11.63 |
+| `skeleton_updated` signal emission | 10.81 |
+| Skin binding writes | 7.48 |
+| self | 0.77 |
+
+The pure parallelizable shares are ~10.6 ms (mixer blend process) and ~11.6 ms
+(global pose), so R7.2/R7.3 clear the 8 ms gate. The 10.8 ms signal emission is
+not parallel work: it is 5,000 no-listener `skeleton_updated` emissions. Skipping
+the emission when nothing is connected was implemented and **rolled back**: the
+8-pair 5K A/B showed +2.33% for always emitting (5/8 pairs), i.e. no win. The
+profile cost did not translate into frame time.
+
 Thread model observation (not a code change): the Separate render thread was much
 faster than the default Safe model in the same benchmark (about 40.5 vs 28.2 FPS at
 1K, 5.6 vs 4.6 FPS at 5K across the runs above). This needs a dedicated paired test

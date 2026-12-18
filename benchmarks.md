@@ -1956,6 +1956,32 @@ parallel AABB 0.75 ms exclusive.
   and animation evaluation are the real scene-tree targets, so R7 is the right
   track.
 
+### R7 Phase 0 - animation/skeleton phase split (`9d8bd5ca`)
+
+5K Forward+ profile, 249.11 ms frame:
+
+| AnimationMixer phase | ms |
+|---|---:|
+| `_blend_process` | 10.62 |
+| `_blend_apply` | 5.68 |
+| `_blend_init` | 3.16 |
+| `_blend_pre_process` | 3.02 |
+| `_blend_calc_total_weight` | 2.19 |
+| capture + post-process | 0.30 |
+| mixer self | 1.77 |
+
+| Skeleton update phase | ms |
+|---|---:|
+| Global pose computation | 11.63 |
+| `skeleton_updated` signal emission | 10.81 |
+| Skin binding writes | 7.48 |
+| self | 0.77 |
+
+- Pure parallelizable share: ~10.6 ms in the mixer and ~11.6 ms in global pose.
+- The signal emission is 5,000 no-listener emissions. Skipping it when
+  unconnected was tried and rolled back: 8 pairs at 5K gave +2.33% for always
+  emitting (5/8), i.e. no win outside noise.
+
 ### R2 5K re-check (10 pairs)
 
 Disabling `threading/rendering/fill_instance_data`: **-0.69%** median (3/10 pairs
