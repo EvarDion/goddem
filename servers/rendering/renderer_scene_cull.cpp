@@ -4321,6 +4321,7 @@ void RendererSceneCull::_update_dirty_instance(Instance *p_instance, int p_preco
 	}
 
 	if (p_instance->update_dependencies) {
+		RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_DIRTY_DEPENDENCIES);
 		p_instance->dependency_tracker.update_begin();
 
 		if (p_instance->base.is_valid()) {

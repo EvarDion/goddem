@@ -43,11 +43,12 @@ static const ModuleInfo module_info[MODULE_MAX] = {
 	{ "rendering.dirty_aabb", "threading/rendering/dirty_aabb" },
 	{ "rendering.scene_cull", "threading/rendering/scene_cull" },
 	{ "rendering.visibility_cull", "threading/rendering/visibility_cull" },
+	{ "rendering.fill_instance_data", "threading/rendering/fill_instance_data" },
 };
 
 // Performance first: every module is on by default and only a project/script
 // override turns it off. The flags are read from the main thread only.
-static bool module_enabled[MODULE_MAX] = { true, true, true };
+static bool module_enabled[MODULE_MAX] = { true, true, true, true };
 
 int get_worker_thread_count() {
 #ifdef THREADS_ENABLED

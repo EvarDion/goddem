@@ -63,6 +63,10 @@ static const char *subsystem_names[RuntimeProfiler::SUB_MAX] = {
 	"rendering_render_list",
 	"rendering_draw_list_end",
 	"rendering_graph_execute",
+	"rendering_dirty_dependencies",
+	"rendering_skeleton_mirror",
+	"rendering_skeleton_gpu_upload",
+	"rendering_skeleton_uniform_set",
 };
 
 // Static display hierarchy. Runtime exclusive accounting always uses the
@@ -115,6 +119,10 @@ static const int32_t subsystem_parents[RuntimeProfiler::SUB_MAX] = {
 	RuntimeProfiler::SUB_RENDERING_VIEWPORT_DRAW, // rendering_render_list
 	RuntimeProfiler::SUB_RENDERING_VIEWPORT_DRAW, // rendering_draw_list_end
 	RuntimeProfiler::SUB_RENDERING_RASTERIZER_END, // rendering_graph_execute
+	RuntimeProfiler::SUB_RENDERING_DIRTY_INSTANCES, // rendering_dirty_dependencies
+	RuntimeProfiler::SUB_RENDERING_SKELETON_UPLOAD, // rendering_skeleton_mirror
+	RuntimeProfiler::SUB_RENDERING_SKELETON_UPLOAD, // rendering_skeleton_gpu_upload
+	RuntimeProfiler::SUB_RENDERING_SKELETON_UPLOAD, // rendering_skeleton_uniform_set
 };
 
 void RuntimeProfiler::_bind_methods() {

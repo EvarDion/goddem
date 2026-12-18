@@ -3510,24 +3510,27 @@ void MeshStorage::_update_dirty_skeletons() {
 		uint32_t atlas_dirty_min = UINT32_MAX;
 		uint32_t atlas_dirty_max = 0;
 
-		Skeleton *sk = skeleton_dirty_list;
-		while (sk) {
-			if (sk->size) {
-				uint32_t float_offset = sk->atlas_offset * 4; // atlas_offset is in vec4 units
-				uint32_t float_count = sk->data.size();
-				memcpy(skeleton_atlas_data.ptr() + float_offset, sk->data.ptr(), float_count * sizeof(float));
+		{
+			RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_SKELETON_MIRROR);
+			Skeleton *sk = skeleton_dirty_list;
+			while (sk) {
+				if (sk->size) {
+					uint32_t float_offset = sk->atlas_offset * 4; // atlas_offset is in vec4 units
+					uint32_t float_count = sk->data.size();
+					memcpy(skeleton_atlas_data.ptr() + float_offset, sk->data.ptr(), float_count * sizeof(float));
 
-				atlas_dirty_min = MIN(atlas_dirty_min, float_offset);
-				atlas_dirty_max = MAX(atlas_dirty_max, float_offset + float_count);
+					atlas_dirty_min = MIN(atlas_dirty_min, float_offset);
+					atlas_dirty_max = MAX(atlas_dirty_max, float_offset + float_count);
+				}
+
+				sk->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_SKELETON_BONES);
+				sk->version++;
+				sk->dirty = false;
+
+				Skeleton *next = sk->dirty_list;
+				sk->dirty_list = nullptr;
+				sk = next;
 			}
-
-			sk->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_SKELETON_BONES);
-			sk->version++;
-			sk->dirty = false;
-
-			Skeleton *next = sk->dirty_list;
-			sk->dirty_list = nullptr;
-			sk = next;
 		}
 
 		skeleton_dirty_list = nullptr;
@@ -3536,9 +3539,15 @@ void MeshStorage::_update_dirty_skeletons() {
 		if (atlas_dirty_min < atlas_dirty_max) {
 			uint32_t byte_offset = atlas_dirty_min * sizeof(float);
 			uint32_t byte_size = (atlas_dirty_max - atlas_dirty_min) * sizeof(float);
-			_skeleton_atlas_upload(byte_offset, byte_size, skeleton_atlas_data.ptr() + atlas_dirty_min);
+			{
+				RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_SKELETON_GPU_UPLOAD);
+				_skeleton_atlas_upload(byte_offset, byte_size, skeleton_atlas_data.ptr() + atlas_dirty_min);
+			}
 			GPU_TXN_SKELETON_UPLOAD(byte_size, 0);
-			_skeleton_atlas_rebuild_uniform_set();
+			{
+				RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_SKELETON_UNIFORM_SET);
+				_skeleton_atlas_rebuild_uniform_set();
+			}
 		}
 	} else {
 		// Legacy per-skeleton path.

@@ -494,6 +494,18 @@ private:
 	void _fill_instance_data(RenderListType p_render_list, int *p_render_info = nullptr, uint32_t p_offset = 0, int32_t p_max_elements = -1, bool p_update_buffer = true);
 	void _fill_render_list(RenderListType p_render_list, const RenderDataRD *p_render_data, PassMode p_pass_mode, bool p_using_sdfgi = false, bool p_using_opaque_gi = false, bool p_using_motion_pass = false, bool p_append = false);
 
+	// Parallel instance-data fill. Workers resolve one element each into a disjoint
+	// destination slot; ordered bookkeeping (repeats, element info, feedback indices)
+	// stays on the main thread.
+	struct InstanceDataFillData {
+		GeometryInstanceSurfaceDataCache **elements = nullptr;
+		SceneState::InstanceData *dest = nullptr;
+		uint32_t element_count = 0;
+		uint32_t chunk_size = 0;
+	};
+	static void _prepare_instance_data(GeometryInstanceSurfaceDataCache *p_surface, SceneState::InstanceData &r_instance_data);
+	static void _fill_instance_data_chunk(void *p_userdata, uint32_t p_chunk_index);
+
 	HashMap<Size2i, RID> sdfgi_framebuffer_size_cache;
 
 	struct GeometryInstanceData;
