@@ -1138,6 +1138,13 @@ or launch GPU work when another agent holds the GPU. New logs for this stage:
   - 5K: ST 6.55 / MT 6.80 FPS, **+6.08%** (4/4).
   - 10K: ST 3.03 / MT 3.16 FPS, **+4.29%** (2/3).
   - The earlier ST/MT table from the regression build is void.
+- WebGPU ST-vs-MT sweep on the fixed template (rebuilt from `09daab81`):
+  100: neutral (-0.04%, 2/4); 1K: ST 43.99 vs MT 45.12 (**-2.43%**, 4/4 MT);
+  5K: 7.39 vs 7.76 (**-4.51%**, 3/3); 10K: 3.635 vs 3.745 (**-2.94%**, 2/2).
+  10K initially crashed with `operation does not support unaligned accesses`
+  after `Parameter "mem" is null` (WASM OOM): threaded web builds were capped at
+  `-sMAXIMUM_MEMORY=2048MB`. Raised to 4096MB (`abd713bc`) and 10K runs.
+  WebGPU driver signature fix for PR #124997 port committed as `4012977e`.
 - Benchmark compatibility: `main.gd` now uses dynamic `RenderingServer.call()` for
   threading introspection (so old binaries parse), explicitly sets
   `RuntimeProfiler.set_enabled(profile!=0)`, and logs `profiler=on|off` in HUD

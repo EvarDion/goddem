@@ -383,6 +383,23 @@ At 100 avatars MT is a **-24.9% regression** because worker wakeup/module overhe
 dominates the tiny workload. Per-module thresholds need to be raised before MT is
 a universal default.
 
+WebGPU ST vs MT (threaded WebGPU release template rebuilt from fixed HEAD;
+Edge/CDP, 1280x720, vsync off; ST = 1 worker + all MT modules off, MT = defaults):
+
+| Avatars | ST median FPS | MT median FPS | ST vs MT paired delta | Pairs favoring MT |
+|---:|---:|---:|---:|---:|
+| 100 | 406.76 | 406.64 | -0.04% | 2/4 (neutral) |
+| 1,000 | 43.99 | 45.12 | **-2.43%** | 4/4 |
+| 5,000 | 7.39 | 7.76 | **-4.51%** | 3/3 |
+| 10,000 | 3.635 | 3.745 | **-2.94%** | 2/2 |
+
+WebGPU MT is neutral at 100 and consistently ahead from 1K to 10K. 10K initially
+crashed with an OOM (`Parameter "mem" is null`) surfacing as `operation does not
+support unaligned accesses`: threaded web templates were capped at 2 GB
+(`-sMAXIMUM_MEMORY=2048MB`); raising it to 4096 MB (`abd713bc`) lets 10K run.
+WebGPU build also needed the `command_buffer_begin_secondary` signature fix in
+the fork's WebGPU driver (`4012977e`).
+
 Thread model result (controlled paired A/B): the Separate render thread measured
 **+38.34% at 1K (8/8 pairs)** and **+30.88% at 5K (6/6 pairs)** when it completed.
 It is **rejected and removed from the optimization plan**: Separate startup

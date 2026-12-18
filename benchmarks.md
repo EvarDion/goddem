@@ -2100,3 +2100,29 @@ threading registry, and guards the remaining unguarded `RuntimeProfiler` calls.
 | 5K after fix (`profile=0`) | **6.78 FPS / 147.5 ms** (6.74/6.78), p95 166.2 ms |
 | 5K before fix | ~4.3 FPS / 230 ms |
 | 1K `--profile=1` after fix | 36.38 FPS (collection cost; switch works) |
+
+### WebGPU ST vs MT - threaded WebGPU release template rebuilt from fixed HEAD
+
+Template: `artifacts/webgpu/release/godot.web.template_release.wasm32.zip` rebuilt from
+`4012977e` (and `09daab81` fill fix) with the threaded WebGPU driver signature fix.
+ST = `threading/worker_pool/max_threads=1` and all rendering MT modules off; MT =
+template defaults (pool 4 workers, modules on). Edge/CDP 1280x720, vsync disabled,
+interleaved pairs (`-Mode web`), all runs `counter_ok=true` / verified.
+
+| Avatars | ST median FPS | MT median FPS | ST vs MT paired delta | Pairs favoring MT |
+|---:|---:|---:|---:|---:|
+| 100 | 406.76 | 406.64 | -0.04% | 2/4 (neutral) |
+| 1,000 | 43.99 | 45.12 | **-2.43%** | 4/4 |
+| 5,000 | 7.39 | 7.76 | **-4.51%** | 3/3 |
+| 10,000 | 3.635 | 3.745 | **-2.94%** | 2/2 |
+
+- WebGPU MT is neutral at 100 and consistently ahead from 1K to 10K (+2.4% to
+  +4.5% better than ST), unlike the native 100-avatar regression (native ST at
+  100 reaches ~787 FPS while MT is 585 FPS).
+- **10K WebGPU initially crashed** with `RuntimeError: operation does not support
+  unaligned accesses`, preceded by `ERROR: Parameter "mem" is null` in
+  `Memory::alloc_static`. Root cause: the threaded web template was linked with
+  `-sMAXIMUM_MEMORY=2048MB` (`platform/web/detect.py`), and 10K avatars exceed
+  2 GB during scene setup. Raising the cap to **4096 MB** (`abd713bc`) lets 10K
+  run cleanly (3.745 FPS MT). `capture.mjs` also gained CDP command timeouts so a
+  crashed page logs its exception instead of stalling the harness forever.
