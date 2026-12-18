@@ -299,7 +299,9 @@ def configure(env: "SConsEnvironment"):
         env.Append(LINKFLAGS=["-pthread"])
         env.Append(LINKFLAGS=[f"-sDEFAULT_PTHREAD_STACK_SIZE={env['default_pthread_stack_size']}KB"])
         env.Append(LINKFLAGS=["-sPTHREAD_POOL_SIZE=\"Module['emscriptenPoolSize']||8\""])
-        env.Append(LINKFLAGS=["-sMAXIMUM_MEMORY=2048MB"])
+        # 10K-avatar scenes exceed the default 2GB cap during setup (malloc returns
+        # NULL and the resulting trap looks like "unaligned access"). Keep 4GB.
+        env.Append(LINKFLAGS=["-sMAXIMUM_MEMORY=4096MB"])
 
     elif env["proxy_to_pthread"]:
         print_warning('"threads=no" support requires "proxy_to_pthread=no", disabling proxy to pthread.')
