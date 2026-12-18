@@ -2161,3 +2161,31 @@ driver=opengl3`.
   modules, which do not move the dominant Compatibility rendering cost.
 - Valid runs required 5 frames at 1K-10K; sample windows were 5.4 s (1K), 25.7 s
   (5K) and 50.8 s (10K) per run.
+
+### Native Forward+ 1K worker-pool scaling (2026-12-19)
+
+Question: is the default 24-worker native pool spreading 1K-avatar work too
+thin? Native Forward+ 1,000 avatars, `Walk`, `models=4`, `shadows=0`, Vulkan,
+one run per config per round, Latin-square rotation, 4 rounds after one discarded
+warmup. ST = `thread_model=1`, `max_threads=1`, all rendering MT modules off;
+w2/w3/w4 = Safe + max_threads 2/3/4 + modules on; full = default (24 workers).
+All runs `counter_ok=true`, `method=forward_plus`; worker/model/module values read
+back from `ANIM_BENCH_READY` logs. Script `.tmp\bench-worker-scaling-native.ps1`,
+logs/CSV `.tmp\worker-scaling-1k\`.
+
+| Config | Reported workers | Median FPS | Mean FPS | Min-Max FPS | Median frame ms | Median paired delta vs ST | Paired delta vs full |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| ST | 1 | 43.43 | 43.46 | 43.37-43.60 | 23.02 | 0.00% | -3.78% (0/4) |
+| w2 | 2 | 45.04 | 45.06 | 44.91-45.26 | 22.20 | +3.68% (4/4) | -0.24% (2/4) |
+| w3 | 3 | 44.83 | 44.37 | 42.71-45.12 | 22.30 | +3.22% (3/4) | -0.82% (1/4) |
+| w4 | 4 | 45.56 | 45.58 | 45.24-45.97 | 21.95 | +4.77% (4/4) | +0.81% (3/4) |
+| full | 24 | 45.20 | 45.11 | 44.54-45.50 | 22.12 | +3.93% (4/4) | 0.00% |
+
+- **2 workers is already at full-pool performance** (-0.24% paired median vs
+  24, 2/4 pairs, mean 45.06 vs 45.11 FPS). 3 workers adds nothing; 4 workers is
+  only +0.81% paired median vs full (3/4 pairs, ranges overlap), i.e. within
+  single-run noise. There is no evidence that 24 workers hurts by spreading 1K
+  work too thin (full is +3.93% vs ST, 4/4).
+- One w3 round was an outlier (42.71 FPS); the other three were 44.76-45.12.
+- Conclusion: worker-pool scaling saturates at ~2 workers for the 1K native
+  workload; extra default workers are idle and neither help nor measurably hurt.
