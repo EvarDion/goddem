@@ -30,6 +30,7 @@
 
 #include "rasterizer_scene_gles3.h"
 #include "main/gpu_transaction_profiler.h"
+#include "main/runtime_profiler.h"
 
 #ifdef GLES3_ENABLED
 
@@ -3354,6 +3355,7 @@ void RasterizerSceneGLES3::_render_list_template(RenderListParameters *p_params,
 		if (inst->instance_count == 0) {
 			continue;
 		}
+		RuntimeProfileZone(RuntimeProfiler::SUB_GLES3_DRAW_ITERATION);
 
 		GLES3::SceneShaderData *shader;
 		GLES3::SceneMaterialData *material_data;
@@ -3570,48 +3572,52 @@ void RasterizerSceneGLES3::_render_list_template(RenderListParameters *p_params,
 			static const GLenum prim[5] = { GL_POINTS, GL_LINES, GL_LINE_STRIP, GL_TRIANGLES, GL_TRIANGLE_STRIP };
 			GLenum primitive_gl = prim[int(primitive)];
 
-			GLuint vertex_array_gl = 0;
-			GLuint index_array_gl = 0;
-			uint64_t vertex_input_mask = shader->vertex_input_mask;
-			if (((p_pass_mode == PASS_MODE_COLOR || p_pass_mode == PASS_MODE_COLOR_TRANSPARENT) && inst->uses_lightmap) || p_pass_mode == PASS_MODE_MATERIAL) {
-				vertex_input_mask |= 1 << RSE::ARRAY_TEX_UV2;
-			}
-
-			// Skeleton and blend shapes.
-			if (surf->owner->mesh_instance.is_valid()) {
-				mesh_storage->mesh_instance_surface_get_vertex_arrays_and_format(surf->owner->mesh_instance, surf->surface_index, vertex_input_mask, p_pass_mode == PASS_MODE_MOTION_VECTORS, vertex_array_gl);
-			} else {
-				mesh_storage->mesh_surface_get_vertex_arrays_and_format(mesh_surface, vertex_input_mask, p_pass_mode == PASS_MODE_MOTION_VECTORS, vertex_array_gl);
-			}
-
-			index_array_gl = mesh_storage->mesh_surface_get_index_buffer(mesh_surface, surf->lod_index);
-
-			if (prev_vertex_array_gl != vertex_array_gl) {
-				if (vertex_array_gl != 0) {
-					glBindVertexArray(vertex_array_gl);
-				}
-				prev_vertex_array_gl = vertex_array_gl;
-
-				// Invalidate the previous index array
-				prev_index_array_gl = 0;
-			}
-
 			bool use_wireframe = false;
-			if (p_params->force_wireframe || shader->wireframe) {
-				GLuint wireframe_index_array_gl = mesh_storage->mesh_surface_get_index_buffer_wireframe(mesh_surface);
-				if (wireframe_index_array_gl) {
-					index_array_gl = wireframe_index_array_gl;
-					use_wireframe = true;
+			bool use_index_buffer = false;
+			{
+				RuntimeProfileZone(RuntimeProfiler::SUB_GLES3_DRAW_VERTEX_SETUP);
+				GLuint vertex_array_gl = 0;
+				GLuint index_array_gl = 0;
+				uint64_t vertex_input_mask = shader->vertex_input_mask;
+				if (((p_pass_mode == PASS_MODE_COLOR || p_pass_mode == PASS_MODE_COLOR_TRANSPARENT) && inst->uses_lightmap) || p_pass_mode == PASS_MODE_MATERIAL) {
+					vertex_input_mask |= 1 << RSE::ARRAY_TEX_UV2;
 				}
-			}
 
-			bool use_index_buffer = index_array_gl != 0;
-			if (prev_index_array_gl != index_array_gl) {
-				if (index_array_gl != 0) {
-					// Bind index each time so we can use LODs
-					glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, index_array_gl);
+				// Skeleton and blend shapes.
+				if (surf->owner->mesh_instance.is_valid()) {
+					mesh_storage->mesh_instance_surface_get_vertex_arrays_and_format(surf->owner->mesh_instance, surf->surface_index, vertex_input_mask, p_pass_mode == PASS_MODE_MOTION_VECTORS, vertex_array_gl);
+				} else {
+					mesh_storage->mesh_surface_get_vertex_arrays_and_format(mesh_surface, vertex_input_mask, p_pass_mode == PASS_MODE_MOTION_VECTORS, vertex_array_gl);
 				}
-				prev_index_array_gl = index_array_gl;
+
+				index_array_gl = mesh_storage->mesh_surface_get_index_buffer(mesh_surface, surf->lod_index);
+
+				if (prev_vertex_array_gl != vertex_array_gl) {
+					if (vertex_array_gl != 0) {
+						glBindVertexArray(vertex_array_gl);
+					}
+					prev_vertex_array_gl = vertex_array_gl;
+
+					// Invalidate the previous index array
+					prev_index_array_gl = 0;
+				}
+
+				if (p_params->force_wireframe || shader->wireframe) {
+					GLuint wireframe_index_array_gl = mesh_storage->mesh_surface_get_index_buffer_wireframe(mesh_surface);
+					if (wireframe_index_array_gl) {
+						index_array_gl = wireframe_index_array_gl;
+						use_wireframe = true;
+					}
+				}
+
+				use_index_buffer = index_array_gl != 0;
+				if (prev_index_array_gl != index_array_gl) {
+					if (index_array_gl != 0) {
+						// Bind index each time so we can use LODs
+						glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, index_array_gl);
+					}
+					prev_index_array_gl = index_array_gl;
+				}
 			}
 
 			Transform3D world_transform;
@@ -3620,6 +3626,7 @@ void RasterizerSceneGLES3::_render_list_template(RenderListParameters *p_params,
 			}
 
 			if (prev_material_data != material_data) {
+				RuntimeProfileZone(RuntimeProfiler::SUB_GLES3_DRAW_MATERIAL_BIND);
 				material_data->bind_uniforms();
 				prev_material_data = material_data;
 			}
@@ -3791,6 +3798,7 @@ void RasterizerSceneGLES3::_render_list_template(RenderListParameters *p_params,
 			}
 
 			if (prev_shader != shader || prev_variant != instance_variant || spec_constants != prev_spec_constants) {
+				RuntimeProfileZone(RuntimeProfiler::SUB_GLES3_DRAW_SHADER_BIND);
 				bool success = material_storage->shaders.scene_shader.version_bind_shader(shader->version, instance_variant, spec_constants);
 				if (!success) {
 					break;
@@ -3806,8 +3814,10 @@ void RasterizerSceneGLES3::_render_list_template(RenderListParameters *p_params,
 				material_storage->shaders.scene_shader.version_set_uniform(SceneShaderGLES3::OPAQUE_PREPASS_THRESHOLD, opaque_prepass_threshold, shader->version, instance_variant, spec_constants);
 			}
 
-			// Pass in lighting uniforms.
-			if constexpr (p_pass_mode == PASS_MODE_COLOR || p_pass_mode == PASS_MODE_COLOR_TRANSPARENT) {
+			{
+				RuntimeProfileZone(RuntimeProfiler::SUB_GLES3_DRAW_UNIFORMS);
+				// Pass in lighting uniforms.
+				if constexpr (p_pass_mode == PASS_MODE_COLOR || p_pass_mode == PASS_MODE_COLOR_TRANSPARENT) {
 				// Pass light and shadow index and bind shadow texture.
 				if (uses_additive_lighting) {
 					if (pass < int32_t(inst->light_passes.size())) {
@@ -3871,6 +3881,7 @@ void RasterizerSceneGLES3::_render_list_template(RenderListParameters *p_params,
 
 				// Pass light count and array of light indices for base pass.
 				if ((prev_inst != inst || prev_shader != shader || prev_variant != instance_variant || prev_spec_constants != spec_constants) && pass == 0) {
+					RuntimeProfileZone(RuntimeProfiler::SUB_GLES3_UNIFORM_LIGHT_DATA);
 					// Rebind the light indices.
 					material_storage->shaders.scene_shader.version_set_uniform(SceneShaderGLES3::OMNI_LIGHT_COUNT, inst->omni_light_gl_cache.size(), shader->version, instance_variant, spec_constants);
 					material_storage->shaders.scene_shader.version_set_uniform(SceneShaderGLES3::SPOT_LIGHT_COUNT, inst->spot_light_gl_cache.size(), shader->version, instance_variant, spec_constants);
@@ -4035,8 +4046,12 @@ void RasterizerSceneGLES3::_render_list_template(RenderListParameters *p_params,
 				inst->prev_transform = world_transform;
 			}
 
-			material_storage->shaders.scene_shader.version_set_uniform(SceneShaderGLES3::WORLD_TRANSFORM, world_transform, shader->version, instance_variant, spec_constants);
 			{
+				RuntimeProfileZone(RuntimeProfiler::SUB_GLES3_UNIFORM_WORLD_TRANSFORM);
+				material_storage->shaders.scene_shader.version_set_uniform(SceneShaderGLES3::WORLD_TRANSFORM, world_transform, shader->version, instance_variant, spec_constants);
+			}
+			{
+				RuntimeProfileZone(RuntimeProfiler::SUB_GLES3_UNIFORM_COMPRESSED_AABB);
 				GLES3::Mesh::Surface *s = reinterpret_cast<GLES3::Mesh::Surface *>(surf->surface);
 				if (s->format & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES) {
 					material_storage->shaders.scene_shader.version_set_uniform(SceneShaderGLES3::COMPRESSED_AABB_POSITION, s->aabb.position, shader->version, instance_variant, spec_constants);
@@ -4049,13 +4064,17 @@ void RasterizerSceneGLES3::_render_list_template(RenderListParameters *p_params,
 				}
 			}
 
-			material_storage->shaders.scene_shader.version_set_uniform(SceneShaderGLES3::MODEL_FLAGS, inst->flags_cache, shader->version, instance_variant, spec_constants);
-			material_storage->shaders.scene_shader.version_set_uniform(SceneShaderGLES3::INSTANCE_OFFSET, uint32_t(inst->shader_uniforms_offset), shader->version, instance_variant, spec_constants);
+			{
+				RuntimeProfileZone(RuntimeProfiler::SUB_GLES3_UNIFORM_INSTANCE_DATA);
+				material_storage->shaders.scene_shader.version_set_uniform(SceneShaderGLES3::MODEL_FLAGS, inst->flags_cache, shader->version, instance_variant, spec_constants);
+				material_storage->shaders.scene_shader.version_set_uniform(SceneShaderGLES3::INSTANCE_OFFSET, uint32_t(inst->shader_uniforms_offset), shader->version, instance_variant, spec_constants);
 
-			if (p_pass_mode == PASS_MODE_MATERIAL) {
-				material_storage->shaders.scene_shader.version_set_uniform(SceneShaderGLES3::UV_OFFSET, p_params->uv_offset, shader->version, instance_variant, spec_constants);
-			} else if (p_pass_mode == PASS_MODE_COLOR || p_pass_mode == PASS_MODE_COLOR_TRANSPARENT) {
-				material_storage->shaders.scene_shader.version_set_uniform(SceneShaderGLES3::LAYER_MASK, inst->layer_mask, shader->version, instance_variant, spec_constants);
+				if (p_pass_mode == PASS_MODE_MATERIAL) {
+					material_storage->shaders.scene_shader.version_set_uniform(SceneShaderGLES3::UV_OFFSET, p_params->uv_offset, shader->version, instance_variant, spec_constants);
+				} else if (p_pass_mode == PASS_MODE_COLOR || p_pass_mode == PASS_MODE_COLOR_TRANSPARENT) {
+					material_storage->shaders.scene_shader.version_set_uniform(SceneShaderGLES3::LAYER_MASK, inst->layer_mask, shader->version, instance_variant, spec_constants);
+				}
+			}
 			}
 
 			// Can be index count or vertex count
@@ -4078,11 +4097,13 @@ void RasterizerSceneGLES3::_render_list_template(RenderListParameters *p_params,
 				}
 			}
 
-			if (inst->instance_count > 0) {
-				// Using MultiMesh or Particles.
-				// Bind instance buffers.
+			{
+				RuntimeProfileZone(RuntimeProfiler::SUB_GLES3_DRAW_SUBMIT);
+				if (inst->instance_count > 0) {
+					// Using MultiMesh or Particles.
+					// Bind instance buffers.
 
-				GLuint instance_buffer = 0;
+					GLuint instance_buffer = 0;
 				uint32_t stride = 0;
 				if (inst->flags_cache & INSTANCE_DATA_FLAG_PARTICLES) {
 					instance_buffer = particles_storage->particles_get_gl_buffer(inst->data->base);
@@ -4157,11 +4178,12 @@ void RasterizerSceneGLES3::_render_list_template(RenderListParameters *p_params,
 				}
 			}
 
-			if (inst->instance_count > 0) {
-				glDisableVertexAttribArray(12);
-				glDisableVertexAttribArray(13);
-				glDisableVertexAttribArray(14);
-				glDisableVertexAttribArray(15);
+				if (inst->instance_count > 0) {
+					glDisableVertexAttribArray(12);
+					glDisableVertexAttribArray(13);
+					glDisableVertexAttribArray(14);
+					glDisableVertexAttribArray(15);
+				}
 			}
 		}
 		if constexpr (p_pass_mode == PASS_MODE_COLOR) {

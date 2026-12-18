@@ -88,6 +88,16 @@ static const char *subsystem_names[RuntimeProfiler::SUB_MAX] = {
 	"skeleton_modifiers",
 	"skeleton_skin_write",
 	"skeleton_emit_updated",
+	"gles3_draw_iteration",
+	"gles3_draw_vertex_setup",
+	"gles3_draw_material_bind",
+	"gles3_draw_shader_bind",
+	"gles3_draw_uniforms",
+	"gles3_draw_submit",
+	"gles3_uniform_light_data",
+	"gles3_uniform_world_transform",
+	"gles3_uniform_compressed_aabb",
+	"gles3_uniform_instance_data",
 };
 
 // Static display hierarchy. Runtime exclusive accounting always uses the
@@ -165,6 +175,16 @@ static const int32_t subsystem_parents[RuntimeProfiler::SUB_MAX] = {
 	RuntimeProfiler::SUB_SCENE_TREE_SKELETON_UPDATE, // skeleton_modifiers
 	RuntimeProfiler::SUB_SCENE_TREE_SKELETON_UPDATE, // skeleton_skin_write
 	RuntimeProfiler::SUB_SCENE_TREE_SKELETON_UPDATE, // skeleton_emit_updated
+	RuntimeProfiler::SUB_RENDERING_VIEWPORT_DRAW, // gles3_draw_iteration
+	RuntimeProfiler::SUB_GLES3_DRAW_ITERATION, // gles3_draw_vertex_setup
+	RuntimeProfiler::SUB_GLES3_DRAW_ITERATION, // gles3_draw_material_bind
+	RuntimeProfiler::SUB_GLES3_DRAW_ITERATION, // gles3_draw_shader_bind
+	RuntimeProfiler::SUB_GLES3_DRAW_ITERATION, // gles3_draw_uniforms
+	RuntimeProfiler::SUB_GLES3_DRAW_ITERATION, // gles3_draw_submit
+	RuntimeProfiler::SUB_GLES3_DRAW_UNIFORMS, // gles3_uniform_light_data
+	RuntimeProfiler::SUB_GLES3_DRAW_UNIFORMS, // gles3_uniform_world_transform
+	RuntimeProfiler::SUB_GLES3_DRAW_UNIFORMS, // gles3_uniform_compressed_aabb
+	RuntimeProfiler::SUB_GLES3_DRAW_UNIFORMS, // gles3_uniform_instance_data
 };
 
 void RuntimeProfiler::_bind_methods() {

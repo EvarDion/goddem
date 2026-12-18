@@ -1,25 +1,113 @@
 # GLES3 (Compatibility / WebGL 2) optimization plan
 
-Status: proposed, 1,000-avatar WebGL profile captured 2026-12-19 and used to
-lock the priority order. Scope is intentionally narrow: **only the three items
-identified from the fork work that can plausibly reach the GLES3 renderer**,
-ordered by measured CPU cost on the 1,000-avatar WebGL benchmark.
+Status: revised, 1,000-avatar WebGL profile captured 2026-12-19. Two tracks:
+
+- **Track A - draw submission** (`rendering_viewport_draw`, 846.0 ms / ~80% of
+  frame): three levers added after profile review; this is the primary WebGL
+  bottleneck and is now in scope.
+- **Track B - the original three narrow candidates** (`animation_mixer`,
+  AABB, skeleton upload, ~17.7 ms combined): kept pending.
 
 ## Objective
 
-Determine whether the three candidate optimizations move the WebGL 2
-(Compatibility / GLES3) avatar benchmark, implement them one at a time behind
-runtime switches with serial fallbacks, and keep only changes that win in paired
-measurements.
+Improve the WebGL 2 (Compatibility / GLES3) avatar benchmark one change at a
+time behind runtime switches with serial fallbacks, and keep only changes that
+win in paired measurements.
 
 The measured WebGL workload (`1,000` avatars, `Walk`, `models=4`, `shadows=0`)
-is ~1,065 ms/frame (+~37 ms with the profiler on) and is dominated by
-Compatibility draw submission. The three in-scope items together account for
-only ~17.7 ms/frame (~1.7% of the frame) even if eliminated entirely. The plan
-therefore targets that non-render CPU work and explicitly does not claim an
-end-to-end speedup beyond it.
+is ~1,065 ms/frame (+~37 ms with the profiler on). Compatibility draw submission
+is ~846 ms exclusive, so Track A has substantially more headroom than Track B's
+~17.7 ms combined. No end-to-end speedup is claimed without paired measurement.
 
-## Scope: exactly three candidates, in measured order
+## Track A - draw submission levers (primary)
+
+Measured 1,000-avatar WebGL frame: `rendering_viewport_draw` 846.0 ms excl /
+979.7 ms incl (`Depth Prepass` 481.5 ms, `Render Opaque Pass` 475.2 ms,
+`rendering_skinning` 105.8 ms / render profile `Skinning` 116.3 ms) for 10,252
+draw calls. On WebGL every GL call crosses WASM -> JS -> browser GL validation,
+so per-draw state/uniform/texture call count is the main lever.
+
+| Lever | What | Primary code | Expected effect |
+|---|---|---|---|
+| L1 - Draw call / state reduction | Sort or group draws by program, material, textures and geometry; merge/instance repeated draws; avoid redundant binds between consecutive draws | `drivers/gles3/rasterizer_scene_gles3.cpp` (`_render_list_template`, `_fill_render_list`, `RenderList::sort_by_key`) | Fewer state changes per draw (~10k surfaces x 2 passes) |
+| L2 - Per-draw uniform/texture churn | Eliminate redundant constant `glUniform*` calls, cache uniform locations/values per bound program, avoid repeated texture/filter/UBO binds | `drivers/gles3/rasterizer_scene_gles3.cpp`, `drivers/gles3/storage/material_storage.cpp`, generated shader uniform path | Cheaper per-draw CPU submission |
+| L3 - Instrumentation / measurement | Add sub-zones inside `_render_list_template` splitting shader bind, program state, VAO/index setup, material texture/UBO bind, scene uniforms, draw call; count GL calls per frame | `drivers/gles3/rasterizer_scene_gles3.cpp` | Attribution to choose L1/L2 targets; no expected win by itself |
+
+Priority and first experiment:
+
+1. **D1 (L2, tried first - most obvious win):** remove redundant per-draw
+   uniform uploads in `_render_list_template`. On the benchmark GLB surfaces are
+   not compressed, yet every draw calls `version_set_uniform` for
+   `COMPRESSED_AABB_POSITION`, `COMPRESSED_AABB_SIZE`, `UV_SCALE` with the same
+   defaults; every instance also uploads OMNI/SPOT/AREA light counts, model
+   flags, instance offset and layer mask even when unchanged. Gate behind a
+   runtime switch (project setting `rendering/gl_compatibility/scene_uniform_cache`,
+   default on; false takes the existing path verbatim), reset cache on
+   program/spec change, and verify pixel diff 0.
+   **Result 2026-12-19: no measurable WebGL win.** WebGL 1,000-avatar paired
+   (4 pairs, cache on vs off): on 0.91 vs off 0.92 median FPS, off +1.65%,
+   2/4 pairs; per-run frame ms means were equal within noise (1104.7 vs
+   1103.6 ms). Native static pixel diff 0. Native 1,000-avatar GLES3 4 runs:
+   3/4 favored cache on (~4.2-4.5 FPS on vs ~3.9-4.2 off) but not conclusive.
+   Patch saved at `W:\Work\Godot\.tmp\gles3-d1-scene-uniform-cache.patch`,
+   reverted from the tree. Conclusion: uniform call count is not the dominant
+   per-draw cost on WebGL; do not re-apply without profiling evidence for it.
+2. **D2 (L3, completed 2026-12-19):** add render-list sub-zones and GL call
+   counters so the remaining cost split between uniform, material/texture bind,
+   VAO, program bind and draw submission is known. Keep behind profiler enabled
+   (no release overhead when disabled).
+   Implemented sub-zones: `gles3_draw_iteration` (whole per-draw body),
+   `gles3_draw_vertex_setup`, `gles3_draw_material_bind`,
+   `gles3_draw_shader_bind`, `gles3_draw_uniforms`, `gles3_draw_submit`, plus
+   nested `gles3_uniform_light_data`, `gles3_uniform_world_transform`,
+   `gles3_uniform_compressed_aabb`, `gles3_uniform_instance_data`.
+   **Profile results (1,000 avatars, profiled frame 1,102.5 ms; subzone run
+   1,117.5 ms, 20,502 scene draws):**
+
+   | Zone | Calls | Exclusive ms | Share of frame |
+   |---|---:|---:|---:|
+   | `gles3_draw_uniforms` (all nested included) | 20,502 | 36.4 excl / 720.2 incl | ~65% |
+   | `gles3_uniform_world_transform` | 20,502 | 323.0 | 29% |
+   | `gles3_uniform_compressed_aabb` | 20,502 | 289.6 | 26% |
+   | `gles3_uniform_instance_data` | 20,502 | 66.5 | 6% |
+   | `gles3_uniform_light_data` | 10,251 | 4.6 | 0.4% |
+   | `gles3_draw_submit` | 20,502 | 93.8 | 8% |
+   | `gles3_draw_vertex_setup` | 20,502 | 47.3 | 4% |
+   | `gles3_draw_material_bind` | 24 | 0.18 | 0.02% |
+   | `gles3_draw_shader_bind` | 8 | 0.03 | ~0% |
+   | `gles3_draw_iteration` exclusive (loop/setup prep) | 20,502 | 35.9 | 3% |
+   | `rendering_skinning` | 1 | 113.0 | 10% |
+
+   Material/shader binding is already effectively batched (24 material binds,
+   8 shader binds for 20,502 draws), so D3/L1 state-change sorting is already
+   done for this workload.
+
+   **Critical finding - CPU GL-call cost is hidden by GPU/command backpressure:**
+   re-running the same profile with D1 cache on vs off shows the skipped uniform
+   work (compressed AABB 258.7 -> 49.4 ms, instance data 86.4 -> 8.3 ms) is
+   immediately replaced by stalls elsewhere (`world_transform` 366.4 -> 606.1
+   ms, opaque pass 464.9 -> 665.4 ms), leaving total frame time unchanged
+   (1,113.2 vs 1,110.7 ms). Disabling the depth prepass
+   (`rendering/driver/depth_prepass/enable=false`) is also neutral: 4 paired
+   WebGL runs 1,000 avatars base 0.97 vs off 0.96 FPS (-1.03%, 0/4); its profile
+   removes `Depth Prepass` but all saved time reappears in `Commit Frame`
+   (703.8 ms in the single pass, total frame 1,100.5 ms). The bottleneck is
+   browser/GPU rendering work (vertex/fragment processing and transform-feedback
+   skinning), not WASM-side GL call overhead.
+
+3. **D3 (L1, re-scoped from D2 data):** do **not** spend time on CPU uniform
+   skipping or opaque state sorting. Remaining draw-track work would target GPU
+   work directly (fragment/vertex shader cost for Compatibility, transform-
+   feedback skinning draw overhead, or draw geometry reduction), which is a
+   separate larger investigation. The three original Track B candidates remain
+   pending and their ~17.7 ms ceiling is below the measured CPU-hidden noise.
+
+Track A validation: WebGL 100 and 1,000 avatars paired on/off, `counter_ok=true`,
+screenshot diff 0, mid-game switch; native Forward+ regression check for shared
+files. Revert any D sub-phase that does not show a repeated paired win. D1 was
+reverted; D2 instrumentation is kept (profiler-gated).
+
+## Track B - original three narrow candidates, in measured order
 
 | Priority | Candidate | Measured 1K slice (exclusive) | Primary code | Runtime switch |
 |---|---|---|---|---|
@@ -29,11 +117,6 @@ end-to-end speedup beyond it.
 
 Explicitly **out of scope**:
 
-- Compatibility draw-call/state-change cost (`rendering_viewport_draw` 846.0 ms
-  excl / 979.7 ms incl; `Depth Prepass` 481.5 ms; `Render Opaque Pass` 475.2 ms;
-  `rendering_skinning` 105.8 ms / render profile `Skinning` 116.3 ms). This is
-  the real WebGL bottleneck (~80-90% of the frame) but not one of the three
-  items this plan is limited to.
 - RenderingDevice-only work: skeleton atlas/M4 compute skinning, R2 instance-data
   fill, R5 Forward+ zones, R8 secondary command buffers, separate render thread.
 - New content/gameplay optimizations or benchmark changes.
@@ -254,9 +337,11 @@ negative result in `benchmarks.md`.
 
 ## Overall ceiling
 
-The three in-scope slices sum to ~17.7 ms/frame of a 1,064.6 ms profiled
-1,000-avatar WebGL 2 frame (~1.7%). Rendering submission (~846 ms exclusive in
-`rendering_viewport_draw`, including 481 ms depth prepass, 475 ms opaque pass and
-~106-116 ms skinning draw submission) is the dominant cost and is explicitly
-outside this plan. If a substantial WebGL speedup is needed later, that draw
-submission path is the next target, not more worker-thread tuning.
+Track B's three slices sum to ~17.7 ms/frame of a 1,064.6 ms profiled 1,000-avatar
+WebGL 2 frame (~1.7%). Track A targeted the dominant ~846 ms
+`rendering_viewport_draw` (including 481 ms depth prepass, 475 ms opaque pass and
+~106-116 ms skinning draw submission). D2 instrumentation showed the apparent
+~720 ms uniform zone is mostly browser/GPU backpressure: eliminating redundant
+uniform uploads (D1) and skipping the depth prepass both left total frame time
+unchanged (~1,110 ms). Further WebGL gains require reducing actual GPU shader /
+transform-feedback / fragment workload, not CPU-side GL call count or draw order.
