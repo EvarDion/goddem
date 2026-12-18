@@ -291,6 +291,8 @@ required): Vulkan reports the capability; WebGPU does not.
 - 1K, 8 pairs: disabling costs **-2.52%** median (2/8 positive) -> secondaries win.
 - 5K, 6 pairs: +0.21% when disabled (3/6), inconclusive; 5K 10-pair repeat:
   **-3.48%** when disabled (3/10) -> secondaries win on 7/10 pairs.
+- Separate render thread: 1K **+3.40%** (7/8 pairs favor on), 5K **+1.30%**
+  (5/6; one -13.65% pair is an outlier). R8 helps in both thread models.
 - Static 1K, HUD hidden: pixel diff **0**.
 - The measured win is small and consistent, not the 8-15 ms / 2-3x projected. p95
   frame time was mixed. The 25.57 ms draw-recording bucket is mostly instruction

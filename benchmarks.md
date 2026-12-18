@@ -1907,6 +1907,8 @@ switch subpasses stay on the primary command buffer.
   move the replay. R1's recording vs graph-execute split is still needed to
   explain why the win is much smaller than the PR's author-reported desktop
   numbers.
+- Under the Separate render thread: 1K **+3.40%** (7/8 pairs favor on), 5K
+  **+1.30%** (5/6; one -13.65% outlier pair). R8 helps in both thread models.
 
 ### Thread-model observation (not a code change)
 
