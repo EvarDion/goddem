@@ -1026,14 +1026,37 @@ bool AnimationMixer::_update_caches() {
 
 void AnimationMixer::_process_animation(double p_delta, bool p_update_only) {
 	RuntimeProfileZone(RuntimeProfiler::SUB_ANIMATION_MIXER);
-	_blend_init();
-	if (cache_valid && _blend_pre_process(p_delta, track_count, track_map)) {
-		_blend_capture(p_delta);
-		_blend_calc_total_weight();
-		_blend_process(p_delta, p_update_only);
+	{
+		RuntimeProfileZone(RuntimeProfiler::SUB_ANIMATION_BLEND_INIT);
+		_blend_init();
+	}
+	bool pre_process_ok = false;
+	if (cache_valid) {
+		RuntimeProfileZone(RuntimeProfiler::SUB_ANIMATION_BLEND_PRE_PROCESS);
+		pre_process_ok = _blend_pre_process(p_delta, track_count, track_map);
+	}
+	if (pre_process_ok) {
+		{
+			RuntimeProfileZone(RuntimeProfiler::SUB_ANIMATION_BLEND_CAPTURE);
+			_blend_capture(p_delta);
+		}
+		{
+			RuntimeProfileZone(RuntimeProfiler::SUB_ANIMATION_BLEND_TOTAL_WEIGHT);
+			_blend_calc_total_weight();
+		}
+		{
+			RuntimeProfileZone(RuntimeProfiler::SUB_ANIMATION_BLEND_PROCESS);
+			_blend_process(p_delta, p_update_only);
+		}
 		clear_animation_instances();
-		_blend_apply();
-		_blend_post_process();
+		{
+			RuntimeProfileZone(RuntimeProfiler::SUB_ANIMATION_BLEND_APPLY);
+			_blend_apply();
+		}
+		{
+			RuntimeProfileZone(RuntimeProfiler::SUB_ANIMATION_BLEND_POST_PROCESS);
+			_blend_post_process();
+		}
 		emit_signal(SNAME("mixer_applied"));
 	} else {
 		clear_animation_instances();

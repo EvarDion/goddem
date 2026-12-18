@@ -354,7 +354,10 @@ void Skeleton3D::_notification(int p_what) {
 		case NOTIFICATION_UPDATE_SKELETON: {
 			RuntimeProfileZone(RuntimeProfiler::SUB_SCENE_TREE_SKELETON_UPDATE);
 			// Update bone transforms to apply unprocessed poses.
-			force_update_all_dirty_bones();
+			{
+				RuntimeProfileZone(RuntimeProfiler::SUB_SKELETON_GLOBAL_POSE);
+				force_update_all_dirty_bones();
+			}
 
 			updating = true;
 
@@ -368,6 +371,7 @@ void Skeleton3D::_notification(int p_what) {
 			LocalVector<BonePoseBackup> bones_backup;
 			_find_modifiers();
 			if (!modifiers.is_empty()) {
+				RuntimeProfileZone(RuntimeProfiler::SUB_SKELETON_MODIFIERS);
 				bones_backup.resize(bones.size());
 				// Store unmodified bone poses.
 				for (uint32_t i = 0; i < bones.size(); i++) {
@@ -388,7 +392,10 @@ void Skeleton3D::_notification(int p_what) {
 				return;
 			}
 
-			emit_signal(SceneStringName(skeleton_updated));
+			{
+				RuntimeProfileZone(RuntimeProfiler::SUB_SKELETON_EMIT_UPDATED);
+				emit_signal(SceneStringName(skeleton_updated));
+			}
 
 			// Update skins.
 			RenderingServer *rs = RenderingServer::get_singleton();
@@ -400,6 +407,7 @@ void Skeleton3D::_notification(int p_what) {
 			// a binding whose skin or skeleton differs always writes.
 			RID last_written_skeleton;
 			const Skin *last_written_skin = nullptr;
+			RuntimeProfileZone(RuntimeProfiler::SUB_SKELETON_SKIN_WRITE);
 			for (SkinReference *E : skin_bindings) {
 				const Skin *skin = E->skin.operator->();
 				RID skeleton = E->skeleton;

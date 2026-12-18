@@ -77,6 +77,17 @@ static const char *subsystem_names[RuntimeProfiler::SUB_MAX] = {
 	"scene_tree_process_groups",
 	"scene_tree_flush_transforms",
 	"scene_tree_skeleton_update",
+	"animation_blend_init",
+	"animation_blend_pre_process",
+	"animation_blend_capture",
+	"animation_blend_total_weight",
+	"animation_blend_process",
+	"animation_blend_apply",
+	"animation_blend_post_process",
+	"skeleton_global_pose",
+	"skeleton_modifiers",
+	"skeleton_skin_write",
+	"skeleton_emit_updated",
 };
 
 // Static display hierarchy. Runtime exclusive accounting always uses the
@@ -143,6 +154,17 @@ static const int32_t subsystem_parents[RuntimeProfiler::SUB_MAX] = {
 	RuntimeProfiler::SUB_SCENE_TREE_PROCESS, // scene_tree_process_groups
 	RuntimeProfiler::SUB_SCENE_TREE_PROCESS, // scene_tree_flush_transforms
 	RuntimeProfiler::SUB_SCENE_TREE_PROCESS, // scene_tree_skeleton_update
+	RuntimeProfiler::SUB_ANIMATION_MIXER, // animation_blend_init
+	RuntimeProfiler::SUB_ANIMATION_MIXER, // animation_blend_pre_process
+	RuntimeProfiler::SUB_ANIMATION_MIXER, // animation_blend_capture
+	RuntimeProfiler::SUB_ANIMATION_MIXER, // animation_blend_total_weight
+	RuntimeProfiler::SUB_ANIMATION_MIXER, // animation_blend_process
+	RuntimeProfiler::SUB_ANIMATION_MIXER, // animation_blend_apply
+	RuntimeProfiler::SUB_ANIMATION_MIXER, // animation_blend_post_process
+	RuntimeProfiler::SUB_SCENE_TREE_SKELETON_UPDATE, // skeleton_global_pose
+	RuntimeProfiler::SUB_SCENE_TREE_SKELETON_UPDATE, // skeleton_modifiers
+	RuntimeProfiler::SUB_SCENE_TREE_SKELETON_UPDATE, // skeleton_skin_write
+	RuntimeProfiler::SUB_SCENE_TREE_SKELETON_UPDATE, // skeleton_emit_updated
 };
 
 void RuntimeProfiler::_bind_methods() {
