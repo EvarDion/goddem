@@ -1096,3 +1096,28 @@ or launch GPU work when another agent holds the GPU. New logs for this stage:
   scheduler is not the bottleneck; data layout/ownership/staging is.
 - `ParallelExecutionOptimizationPlan.MD` §10 has the full artifact/status list;
   `docs/gpu-transaction-profiler.md` has the M1 profiling note.
+
+## 2026-12-18 round-2 continuation (latest)
+
+Latest commits: `50fef5b1` docs through `987e610c` R7 v2, `36a5e8e8` R8 port,
+`d23e50bb` R8 gate, `4d45b4cf` subpass guard, `9d8bd5ca` R7 Phase 0
+instrumentation.
+
+- **Thread model is the largest lever**: controlled A/B of
+  `rendering/driver/threads/thread_model=2` (Separate) vs default Safe gave
+  **+38.34% at 1K (8/8)** and **+30.88% at 5K (6/6)**. It has a one-frame lag and
+  an experimental warning. Separate 5K profile: 188.37 ms frame, main thread
+  waits 116.38 ms at `rendering_sync`.
+- **R8** (upstream PR #124997, switch `threading/rendering/draw_recording`):
+  +2.52% 1K, +3.48% 5K in Safe; +3.40% 1K, +1.30% 5K under Separate. Pixel diff 0.
+  Subpass-switching lists stay on the primary.
+- **R7 v2** (`rendering/skinning/bone_batch_upload`, default on): neutral in
+  Safe, +2.99% 1K / +1.61% 5K under Separate. Pixel diff 0.
+- **R2** remains on: 5K 10-pair re-check -0.69% when disabled; under Separate
+  disabling costs -11.81% 1K and -3.23% 5K.
+- **R5 Phase 2 rejected** (geometry apply 12.33 ms is not pure; pure share
+  6.4 ms). **R7.2/R7.3 deferred** because under Separate the main thread waits on
+  the render thread; revisit if render-thread work drops.
+- The benchmark project now opens its window top-left
+  (`display/window/size/initial_position_type=0`,
+  `initial_position=Vector2i(0, 0)`).
