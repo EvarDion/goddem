@@ -362,6 +362,21 @@ Separate render thread, which is now rejected. Under the default Safe model the
 main thread is the critical path, and the pure shares (10.6 ms mixer blend
 process, 11.6 ms global pose) clear the 8 ms gate.
 
+ST vs MT scaling (native Forward+, default Safe render model; ST = 1 worker and
+all rendering MT modules off, MT = default workers and all modules on):
+
+| Avatars | ST FPS | MT FPS | Paired delta | Pairs favoring MT |
+|---:|---:|---:|---:|---:|
+| 100 | 382.45 | 328.92 | **-13.24%** | 0/8 |
+| 1,000 | 25.92 | 28.57 | **+10.22%** | 5/6 |
+| 5,000 | 4.36 | 4.46 | **+5.73%** | 3/4 |
+| 10,000 | 2.20 | 2.26 | **+2.73%** | 3/3 |
+
+MT is a solid win from 1K upward and a regression at 100, where worker wakeup
+dominates the tiny workload. The gain shrinks with scale (10.2% -> 5.7% -> 2.7%)
+as other costs dominate. Per-module thresholds should be raised for small counts
+before MT is called a universal default.
+
 Thread model result (controlled paired A/B): the Separate render thread measured
 **+38.34% at 1K (8/8 pairs)** and **+30.88% at 5K (6/6 pairs)** when it completed.
 It is **rejected and removed from the optimization plan**: Separate startup

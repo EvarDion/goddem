@@ -1912,6 +1912,25 @@ switch subpasses stay on the primary command buffer.
 
 ### Thread-model observation (not a code change)
 
+### ST vs MT scaling - native Forward+, Safe render model
+
+ST = `worker_pool/max_threads=1` and all rendering MT modules off. MT = default
+worker pool and all modules on. Interleaved pairs, same binary.
+
+| Avatars | ST median FPS | MT median FPS | Paired delta | Pairs favoring MT |
+|---:|---:|---:|---:|---:|
+| 100 | 382.45 | 328.92 | **-13.24%** | 0/8 |
+| 1,000 | 25.92 | 28.57 | **+10.22%** | 5/6 |
+| 5,000 | 4.36 | 4.46 | **+5.73%** | 3/4 |
+| 10,000 | 2.20 | 2.26 | **+2.73%** | 3/3 |
+
+- MT wins from 1K up but is a 13% regression at 100: worker wakeup costs more
+  than the tiny workload saves.
+- The MT gain shrinks with scale (10.2% -> 5.7% -> 2.7%); other costs dominate at
+  5K/10K.
+- p95 was mixed at every size, including 1K where one MT pair was 57.1 ms vs
+  40.5 ms ST. The median win is not a clean tail-latency win.
+
 ### Separate render thread - measured, then REJECTED
 
 Controlled paired A/B of the Separate render thread vs the default Safe model
