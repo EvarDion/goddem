@@ -80,9 +80,15 @@ b2 44.08; working tree clean after build/docs commit.**
     Compatibility (OpenGL) is a separate renderer with neither path. Native b42 also used
     `target=editor` debug features (`DEBUG_ENABLED`, `/O2 speed_trace`) vs web `template_release`.
   - **TODO (Vulkan parity, next session):**
-    1. Implement Vulkan equivalent for `API_TRAIT_SKELETON_BUFFER_DIRECT_WRITE` (mapped/staging
-       direct upload) and validate skeleton atlas + `MODE_BATCHED` compute skinning on Vulkan;
-       check unit tests, static pixel diff 0, 1000-avatar A/B.
+    1. ~~Implement Vulkan equivalent for `API_TRAIT_SKELETON_BUFFER_DIRECT_WRITE`
+       (mapped/staging direct upload) and validate skeleton atlas + `MODE_BATCHED` compute
+       skinning on Vulkan; check unit tests, static pixel diff 0, 1000-avatar A/B.~~
+       **DONE 2026-12-18:** atlas enablement decoupled from the trait via
+       `rendering/skinning/skeleton_atlas_mode` (`Auto`/`Disabled`/`Enabled`) with a
+       staging upload path on Vulkan. Forward+ 1K, 8 interleaved pairs: 19.79 -> **44.19
+       FPS** (paired **+24.6 FPS / +124.31%**, 8/8); skinning dispatches **8250 -> 33**;
+       static pixel diff **0** (shadows off and on). Details:
+       `ForwardPlusOptimizationPlan.MD`, `benchmarks.md`.
     2. Implement Vulkan `API_TRAIT_BATCH_INSTANCE_DRAWS` / `API_TRAIT_FIRST_INSTANCE_INDEX`
        where supported and validate Forward Mobile opt1 batch-instance draw path; otherwise
        keep gates false and document why.

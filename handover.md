@@ -672,6 +672,21 @@ godot-web-threads-net11\libgodot` + `shell`; package cache `.packages\2dog.engin
   `node capture.mjs bundle-* ...`; mtdemo worker-console harness `.tmp\capture-mtdemo.mjs`.
   No browser/GPU job is running now.
 
+## Forward+ native optimization (2026-12-18)
+
+- Active plan: `ForwardPlusOptimizationPlan.MD` (F1 range flush ported to Forward+; F2 skeleton
+  atlas decoupled from the WebGPU direct-write trait via `rendering/skinning/skeleton_atlas_mode`;
+  F3 shared-module verification; F4 native A/B; F5 docs).
+- Measured on native editor b45 (Vulkan Forward+, RTX 3060, 1000 avatars, 8 interleaved pairs,
+  `--disable-vsync --max-fps 0`, all `counter_ok=true`): atlas `Enabled` **19.79 -> 44.19 FPS**
+  (paired **+24.6 FPS / +124.31%**, 8/8), skinning dispatches **8250 -> 33**, skeleton uploads
+  1000 -> 1; control `Disabled` -0.04 FPS. Static `anim=0`: pixel diff **0** (shadows off and on).
+- Isolation harness: `animation-bench-webgpu\isolate-arms.ps1` (`override.cfg` arms, interleaved
+  pairs, paired medians) + `compare-png.ps1`. The benchmark gained opt-in `shot=`/`hud=` args;
+  default behavior and the clean PCK are unchanged.
+- Default remains `Auto` (direct-write drivers only); native projects opt in with
+  `rendering/skinning/skeleton_atlas_mode=2`.
+
 ## Workspace / repo map
 
 | Item | Path |

@@ -1765,3 +1765,27 @@ available (`config=editor-debug`).
   skinning and batch-instance draw traits, validate tests/static diff 0, and benchmark native
   `template_release`; plus SurvivorDemo GUI follow-ups (Mesh merge checkbox; 2Dog mtdemo
   bottom-left details footer with Copy info).
+
+## 2026-12-18 - Forward+ native isolation matrix (Vulkan, RTX 3060)
+
+- Harness: `W:\Work\Godot\animation-bench-webgpu\isolate-arms.ps1` runs one project-setting
+  override per arm via `override.cfg`, alternates baseline/variant order, and reports paired
+  deltas. Arm logs: `W:\Work\Godot\.tmp\bench-isolation-20261218-105138\`.
+- Binary: native editor b45 (debug build, `--rendering-method forward_plus`,
+  `--disable-vsync --max-fps 0`), 1000 avatars, Walk, shadows off, 8 interleaved pairs,
+  all `counter_ok=true`.
+- Skeleton atlas / M4 batched skinning (`rendering/skinning/skeleton_atlas_mode=Enabled`,
+  Vulkan staging upload instead of the WebGPU direct write):
+  baseline median **19.79 FPS** -> **44.19 FPS**; paired median
+  **+24.6 FPS (+124.31%)**, **8/8 positive**. Dispatch verification: skinning dispatches
+  **8250 -> 33**, skeleton upload calls 1000 -> 1. Control arm `Disabled`: -0.04 FPS (4/8).
+- Culling threads (`threaded_cull_minimum_instances=65536` vs 1000): +0.215 FPS / +1.08%
+  median, 6/8 positive - neutral-to-slightly-positive at this scene size.
+- Static correctness (`anim=0`, HUD hidden, 1280x720, 1000 avatars): pixel diff **0**
+  (max delta 0) between atlas off/on, shadows off and on; draws/primitives identical.
+  Static FPS: shadows off 70.97 -> 244.04; shadows on 47.96 -> 152.30.
+- PNG compare tool: `W:\Work\Godot\animation-bench-webgpu\compare-png.ps1`. The benchmark
+  gained opt-in `shot=<path>` and `hud=0` user args; default behavior is unchanged and the
+  clean PCK was not re-exported.
+- Default remains `Auto` (direct-write drivers only); native projects opt in with
+  `rendering/skinning/skeleton_atlas_mode=2` (`Enabled`).
