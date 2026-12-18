@@ -2119,6 +2119,11 @@ interleaved pairs (`-Mode web`), all runs `counter_ok=true` / verified.
 - WebGPU MT is neutral at 100 and consistently ahead from 1K to 10K (+2.4% to
   +4.5% better than ST), unlike the native 100-avatar regression (native ST at
   100 reaches ~787 FPS while MT is 585 FPS).
+- Flags verified in the capture logs: MT runs report
+  `threads=true thread_model=Safe workers=4 modules=rendering.dirty_aabb,rendering.scene_cull,rendering.visibility_cull,rendering.draw_recording`;
+  ST runs report `workers=1 modules=none`. Both use the threaded WebGPU template
+  (`method=mobile driver=webgpu`). The small MT delta reflects the web pool size
+  (4 workers) and main-thread rendering, not disabled switches.
 - **10K WebGPU initially crashed** with `RuntimeError: operation does not support
   unaligned accesses`, preceded by `ERROR: Parameter "mem" is null` in
   `Memory::alloc_static`. Root cause: the threaded web template was linked with
@@ -2126,3 +2131,33 @@ interleaved pairs (`-Mode web`), all runs `counter_ok=true` / verified.
   2 GB during scene setup. Raising the cap to **4096 MB** (`abd713bc`) lets 10K
   run cleanly (3.745 FPS MT). `capture.mjs` also gained CDP command timeouts so a
   crashed page logs its exception instead of stalling the harness forever.
+
+### WebGL 2 ST vs MT - threaded Compatibility template
+
+Template: `artifacts/webgl/release/godot.web.template_release.wasm32.zip`
+rebuilt from fixed HEAD (8.92 MB). Project `animation-bench-webgl` uses the same
+`main.gd`/HUD as WebGPU with `method=gl_compatibility`, `driver=opengl3`.
+Harness fix: `isolate-arms.ps1` now selects `renderingDriver: "opengl3"` for
+WebGL templates (it previously hardcoded `webgpu`, causing the "WebGPU is not
+included in this runtime" page error). Flags verified in logs: MT runs
+`workers=4 modules=rendering.dirty_aabb,rendering.scene_cull,rendering.visibility_cull,rendering.draw_recording`;
+ST runs `workers=1 modules=none`; both `threads=true method=gl_compatibility
+driver=opengl3`.
+
+| Avatars | ST median FPS | MT median FPS | ST vs MT paired delta | Pairs favoring MT |
+|---:|---:|---:|---:|---:|
+| 100 | 8.885 | 8.88 | -0.34% | 3/4 |
+| 1,000 | 0.97 | 0.93 | +1.61% | 2/4 |
+| 5,000 | 0.19 | 0.19 | 0.00% | 2/3 |
+| 10,000 | 0.095 | 0.10 | -5.00% | 2/2 |
+
+- **WebGL 2 Compatibility is drastically slower than WebGPU/Mobile** on this
+  skinned-avatar workload: 8.9 FPS at 100 vs 406.6 WebGPU (native 584-787);
+  0.93 vs 45.1 at 1K (native 44.7); 0.19 vs 7.76 at 5K (native 6.8); 0.10 vs
+  3.745 at 10K (native 3.16). It is rendering-bound, not worker-pool-bound.
+- **ST vs MT is within noise at every size.** At 100 the delta is -0.34%
+  (3/4 MT); 1K +1.61% ST (2/4); 5K flat; 10K 0.095 vs 0.10 is single-sample
+  quantization (frame times 10.56 s vs 10.16 s). MT only touches rendering
+  modules, which do not move the dominant Compatibility rendering cost.
+- Valid runs required 5 frames at 1K-10K; sample windows were 5.4 s (1K), 25.7 s
+  (5K) and 50.8 s (10K) per run.

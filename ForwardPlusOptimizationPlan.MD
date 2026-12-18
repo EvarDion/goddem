@@ -400,6 +400,22 @@ support unaligned accesses`: threaded web templates were capped at 2 GB
 WebGPU build also needed the `command_buffer_begin_secondary` signature fix in
 the fork's WebGPU driver (`4012977e`).
 
+WebGL 2 ST vs MT (threaded Compatibility template rebuilt from fixed HEAD;
+`animation-bench-webgl`, `method=gl_compatibility`, `driver=opengl3`):
+
+| Avatars | ST FPS | MT FPS | ST vs MT paired delta | Pairs favoring MT |
+|---:|---:|---:|---:|---:|
+| 100 | 8.885 | 8.88 | -0.34% | 3/4 |
+| 1,000 | 0.97 | 0.93 | +1.61% | 2/4 |
+| 5,000 | 0.19 | 0.19 | 0.00% | 2/3 |
+| 10,000 | 0.095 | 0.10 | -5.00% | 2/2 |
+
+WebGL 2 Compatibility is rendering-bound and 4-45x slower than WebGPU on the
+same workload (8.9 vs 406 FPS at 100; 0.19 vs 7.76 at 5K). ST vs MT is within
+noise at every size: the 4-worker pool and rendering modules do not affect the
+dominant Compatibility rendering cost. Harness note: `isolate-arms.ps1` now
+selects `renderingDriver=opengl3` for WebGL template bundles.
+
 Thread model result (controlled paired A/B): the Separate render thread measured
 **+38.34% at 1K (8/8 pairs)** and **+30.88% at 5K (6/6 pairs)** when it completed.
 It is **rejected and removed from the optimization plan**: Separate startup

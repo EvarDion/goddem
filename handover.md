@@ -1145,6 +1145,14 @@ or launch GPU work when another agent holds the GPU. New logs for this stage:
   after `Parameter "mem" is null` (WASM OOM): threaded web builds were capped at
   `-sMAXIMUM_MEMORY=2048MB`. Raised to 4096MB (`abd713bc`) and 10K runs.
   WebGPU driver signature fix for PR #124997 port committed as `4012977e`.
+- WebGL 2 ST-vs-MT sweep (threaded Compatibility template rebuilt from fixed
+  HEAD; `method=gl_compatibility`, `driver=opengl3`): 100: ST 8.885 / MT 8.88
+  (-0.34%, 3/4 MT); 1K: 0.97 / 0.93 (+1.61% ST, 2/4 MT); 5K: 0.19 / 0.19 flat;
+  10K: 0.095 / 0.10 (2/2 MT, single-sample quantization). WebGL is rendering-bound
+  and 4-45x slower than WebGPU (8.9 vs 406 FPS at 100; 0.19 vs 7.76 at 5K);
+  ST vs MT is within noise. `isolate-arms.ps1` now picks `renderingDriver=opengl3`
+  for WebGL templates (it hardcoded webgpu and hit "WebGPU is not included in
+  this runtime").
 - Benchmark compatibility: `main.gd` now uses dynamic `RenderingServer.call()` for
   threading introspection (so old binaries parse), explicitly sets
   `RuntimeProfiler.set_enabled(profile!=0)`, and logs `profiler=on|off` in HUD
