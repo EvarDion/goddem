@@ -67,6 +67,13 @@ static const char *subsystem_names[RuntimeProfiler::SUB_MAX] = {
 	"rendering_skeleton_mirror",
 	"rendering_skeleton_gpu_upload",
 	"rendering_skeleton_uniform_set",
+	"rendering_update_instance_transform",
+	"rendering_update_instance_aabb",
+	"rendering_update_instance_geometry",
+	"rendering_update_instance_quantize",
+	"rendering_update_instance_data",
+	"rendering_dirty_instance_remove",
+	"rendering_dirty_instance_flags",
 };
 
 // Static display hierarchy. Runtime exclusive accounting always uses the
@@ -123,6 +130,13 @@ static const int32_t subsystem_parents[RuntimeProfiler::SUB_MAX] = {
 	RuntimeProfiler::SUB_RENDERING_SKELETON_UPLOAD, // rendering_skeleton_mirror
 	RuntimeProfiler::SUB_RENDERING_SKELETON_UPLOAD, // rendering_skeleton_gpu_upload
 	RuntimeProfiler::SUB_RENDERING_SKELETON_UPLOAD, // rendering_skeleton_uniform_set
+	RuntimeProfiler::SUB_RENDERING_UPDATE_INSTANCE, // rendering_update_instance_transform
+	RuntimeProfiler::SUB_RENDERING_UPDATE_INSTANCE, // rendering_update_instance_aabb
+	RuntimeProfiler::SUB_RENDERING_UPDATE_INSTANCE, // rendering_update_instance_geometry
+	RuntimeProfiler::SUB_RENDERING_UPDATE_INSTANCE, // rendering_update_instance_quantize
+	RuntimeProfiler::SUB_RENDERING_UPDATE_INSTANCE, // rendering_update_instance_data
+	RuntimeProfiler::SUB_RENDERING_DIRTY_INSTANCES, // rendering_dirty_instance_remove
+	RuntimeProfiler::SUB_RENDERING_DIRTY_INSTANCES, // rendering_dirty_instance_flags
 };
 
 void RuntimeProfiler::_bind_methods() {

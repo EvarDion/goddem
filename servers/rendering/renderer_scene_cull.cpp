@@ -1645,6 +1645,7 @@ void RendererSceneCull::_update_instance(Instance *p_instance) const {
 	// When not using interpolation the transform is used straight.
 	const Transform3D *instance_xform = &p_instance->transform;
 	if (p_instance->update_transform) {
+		RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_UPDATE_INSTANCE_TRANSFORM);
 		const Basis &basis = instance_xform->basis;
 		// Cache per-transform properties used by the AABB update path; most skinned
 		// instances run this path every frame with update_transform == false.
@@ -1760,17 +1761,21 @@ void RendererSceneCull::_update_instance(Instance *p_instance) const {
 	}
 
 	AABB new_aabb;
-	if (p_instance->transform_basis_identity) {
-		// Translation-only transform: match Transform3D::xform(AABB) arithmetic exactly
-		// without the 3x3 basis multiply/min-max loop.
-		new_aabb.position = p_instance->aabb.position + instance_xform->origin;
-		new_aabb.size = (p_instance->aabb.position + p_instance->aabb.size + instance_xform->origin) - new_aabb.position;
-	} else {
-		new_aabb = instance_xform->xform(p_instance->aabb);
+	{
+		RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_UPDATE_INSTANCE_AABB);
+		if (p_instance->transform_basis_identity) {
+			// Translation-only transform: match Transform3D::xform(AABB) arithmetic exactly
+			// without the 3x3 basis multiply/min-max loop.
+			new_aabb.position = p_instance->aabb.position + instance_xform->origin;
+			new_aabb.size = (p_instance->aabb.position + p_instance->aabb.size + instance_xform->origin) - new_aabb.position;
+		} else {
+			new_aabb = instance_xform->xform(p_instance->aabb);
+		}
 	}
 	p_instance->transformed_aabb = new_aabb;
 
 	if ((1 << p_instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) {
+		RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_UPDATE_INSTANCE_GEOMETRY);
 		InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(p_instance->base_data);
 		//make sure lights are updated if it casts shadow
 
@@ -1819,6 +1824,7 @@ void RendererSceneCull::_update_instance(Instance *p_instance) const {
 	bool keep_existing_leaf = false;
 
 	if (p_instance->indexer_id.is_valid()) {
+		RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_UPDATE_INSTANCE_QUANTIZE);
 		if (keep_leaf_allowed && p_instance->prev_bvh_aabb.encloses(bvh_aabb)) {
 			// Conservative fat-bounds fast path: the existing quantized leaf already covers the
 			// new bounds, so motion resolution and quantization can be skipped entirely; the
@@ -1856,6 +1862,7 @@ void RendererSceneCull::_update_instance(Instance *p_instance) const {
 		p_instance->has_prev_bvh_aabb = true;
 
 		p_instance->array_index = p_instance->scenario->instance_data.size();
+		RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_UPDATE_INSTANCE_DATA);
 		InstanceData idata;
 		idata.instance = p_instance;
 		idata.layer_mask = p_instance->layer_mask;
@@ -4511,17 +4518,23 @@ void RendererSceneCull::_update_dirty_instance(Instance *p_instance, int p_preco
 		}
 	}
 
-	_instance_update_list.remove(&p_instance->update_item);
+	{
+		RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_DIRTY_INSTANCE_REMOVE);
+		_instance_update_list.remove(&p_instance->update_item);
+	}
 
 	{
 		RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_UPDATE_INSTANCE);
 		_update_instance(p_instance);
 	}
 
-	p_instance->teleported = false;
-	p_instance->update_aabb = false;
-	p_instance->update_dependencies = false;
-	p_instance->update_transform = false;
+	{
+		RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_DIRTY_INSTANCE_FLAGS);
+		p_instance->teleported = false;
+		p_instance->update_aabb = false;
+		p_instance->update_dependencies = false;
+		p_instance->update_transform = false;
+	}
 }
 
 void RendererSceneCull::update_dirty_instances() const {
