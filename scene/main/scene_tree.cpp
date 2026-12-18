@@ -201,6 +201,7 @@ void SceneTree::remove_from_group(const StringName &p_group, Node *p_node) {
 
 void SceneTree::flush_transform_notifications() {
 	_THREAD_SAFE_METHOD_
+	RuntimeProfileZone(RuntimeProfiler::SUB_SCENE_TREE_FLUSH_TRANSFORMS);
 
 	SelfList<Node> *n = xform_change_list.first();
 	while (n) {
@@ -726,7 +727,10 @@ bool SceneTree::process(double p_time) {
 
 	flush_transform_notifications();
 
-	_process(false);
+	{
+		RuntimeProfileZone(RuntimeProfiler::SUB_SCENE_TREE_PROCESS_GROUPS);
+		_process(false);
+	}
 
 	_flush_ugc();
 	MessageQueue::get_singleton()->flush(); //small little hack

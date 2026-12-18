@@ -74,6 +74,9 @@ static const char *subsystem_names[RuntimeProfiler::SUB_MAX] = {
 	"rendering_update_instance_data",
 	"rendering_dirty_instance_remove",
 	"rendering_dirty_instance_flags",
+	"scene_tree_process_groups",
+	"scene_tree_flush_transforms",
+	"scene_tree_skeleton_update",
 };
 
 // Static display hierarchy. Runtime exclusive accounting always uses the
@@ -137,6 +140,9 @@ static const int32_t subsystem_parents[RuntimeProfiler::SUB_MAX] = {
 	RuntimeProfiler::SUB_RENDERING_UPDATE_INSTANCE, // rendering_update_instance_data
 	RuntimeProfiler::SUB_RENDERING_DIRTY_INSTANCES, // rendering_dirty_instance_remove
 	RuntimeProfiler::SUB_RENDERING_DIRTY_INSTANCES, // rendering_dirty_instance_flags
+	RuntimeProfiler::SUB_SCENE_TREE_PROCESS, // scene_tree_process_groups
+	RuntimeProfiler::SUB_SCENE_TREE_PROCESS, // scene_tree_flush_transforms
+	RuntimeProfiler::SUB_SCENE_TREE_PROCESS, // scene_tree_skeleton_update
 };
 
 void RuntimeProfiler::_bind_methods() {
