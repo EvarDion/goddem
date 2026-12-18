@@ -30,6 +30,7 @@
 
 #include "rendering_device_graph.h"
 #include "main/gpu_transaction_profiler.h"
+#include "parallel_execution.h"
 
 #define PRINT_RENDER_GRAPH 0
 #define FORCE_FULL_ACCESS_BITS 0
@@ -2417,7 +2418,7 @@ void RenderingDeviceGraph::add_draw_list_end() {
 	FramebufferCache *framebuffer_cache = draw_instruction_list.framebuffer_cache;
 	// Arbitrary size threshold to evaluate if it'd be best to record the draw list on the background as a secondary buffer.
 	const uint32_t instruction_data_threshold_for_secondary = 16384;
-	const bool allowed_to_use_secondaries = driver_uses_secondary_command_buffers && (driver_scissor_and_viewport_in_secondary_command_buffers || !draw_instruction_list.changes_scissor_or_viewport);
+	const bool allowed_to_use_secondaries = ParallelExecution::is_enabled(ParallelExecution::MODULE_DRAW_RECORDING) && driver_uses_secondary_command_buffers && (driver_scissor_and_viewport_in_secondary_command_buffers || !draw_instruction_list.changes_scissor_or_viewport);
 	const bool big_enough_for_secondaries = draw_instruction_list.data.size() > instruction_data_threshold_for_secondary;
 	if (allowed_to_use_secondaries && big_enough_for_secondaries) {
 		Frame &f = frames[frame];

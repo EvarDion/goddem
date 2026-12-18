@@ -30,6 +30,8 @@
 
 #include "parallel_execution.h"
 
+#include <atomic>
+
 #include "core/config/project_settings.h"
 
 namespace ParallelExecution {
@@ -44,11 +46,13 @@ static const ModuleInfo module_info[MODULE_MAX] = {
 	{ "rendering.scene_cull", "threading/rendering/scene_cull" },
 	{ "rendering.visibility_cull", "threading/rendering/visibility_cull" },
 	{ "rendering.fill_instance_data", "threading/rendering/fill_instance_data" },
+	{ "rendering.draw_recording", "threading/rendering/draw_recording" },
 };
 
 // Performance first: every module is on by default and only a project/script
-// override turns it off. The flags are read from the main thread only.
-static bool module_enabled[MODULE_MAX] = { true, true, true, true };
+// override turns it off. Atomic so the render thread can read a module flag
+// while the main thread toggles it at runtime.
+static std::atomic<bool> module_enabled[MODULE_MAX] = { true, true, true, true, true };
 
 int get_worker_thread_count() {
 #ifdef THREADS_ENABLED
@@ -71,18 +75,18 @@ bool is_threading_available() {
 void initialize() {
 	for (int i = 0; i < MODULE_MAX; i++) {
 		GLOBAL_DEF(module_info[i].setting, true);
-		module_enabled[i] = GLOBAL_GET(module_info[i].setting);
+		module_enabled[i].store(GLOBAL_GET(module_info[i].setting), std::memory_order_relaxed);
 	}
 }
 
 bool is_enabled(Module p_module) {
 	ERR_FAIL_INDEX_V(p_module, MODULE_MAX, false);
-	return is_threading_available() && module_enabled[p_module];
+	return is_threading_available() && module_enabled[p_module].load(std::memory_order_relaxed);
 }
 
 void set_enabled(Module p_module, bool p_enabled) {
 	ERR_FAIL_INDEX(p_module, MODULE_MAX);
-	module_enabled[p_module] = p_enabled;
+	module_enabled[p_module].store(p_enabled, std::memory_order_relaxed);
 }
 
 StringName get_module_id(Module p_module) {
