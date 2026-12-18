@@ -3409,6 +3409,38 @@ void MeshStorage::skeleton_bone_set_transform(RID p_skeleton, int p_bone, const 
 	_skeleton_make_dirty(skeleton);
 }
 
+void MeshStorage::skeleton_bone_set_transforms(RID p_skeleton, const Vector<Transform3D> &p_transforms) {
+	Skeleton *skeleton = skeleton_owner.get_or_null(p_skeleton);
+	ERR_FAIL_NULL(skeleton);
+	ERR_FAIL_COND(skeleton->use_2d);
+
+	const int count = MIN(p_transforms.size(), skeleton->size);
+	ERR_FAIL_COND_MSG(p_transforms.size() > skeleton->size, "Skeleton bone transform count exceeds the allocated skeleton size.");
+
+	const Transform3D *src = p_transforms.ptr();
+	float *dataptr = skeleton->data.ptr();
+	for (int i = 0; i < count; i++) {
+		const Transform3D &p_transform = src[i];
+		float *bone_data = dataptr + i * 12;
+		bone_data[0] = p_transform.basis.rows[0][0];
+		bone_data[1] = p_transform.basis.rows[0][1];
+		bone_data[2] = p_transform.basis.rows[0][2];
+		bone_data[3] = p_transform.origin.x;
+		bone_data[4] = p_transform.basis.rows[1][0];
+		bone_data[5] = p_transform.basis.rows[1][1];
+		bone_data[6] = p_transform.basis.rows[1][2];
+		bone_data[7] = p_transform.origin.y;
+		bone_data[8] = p_transform.basis.rows[2][0];
+		bone_data[9] = p_transform.basis.rows[2][1];
+		bone_data[10] = p_transform.basis.rows[2][2];
+		bone_data[11] = p_transform.origin.z;
+	}
+
+	if (count > 0) {
+		_skeleton_make_dirty(skeleton);
+	}
+}
+
 Transform3D MeshStorage::skeleton_bone_get_transform(RID p_skeleton, int p_bone) const {
 	Skeleton *skeleton = skeleton_owner.get_or_null(p_skeleton);
 

@@ -31,6 +31,7 @@
 #include "skeleton_3d.h"
 #include "skeleton_3d.compat.inc"
 
+#include "core/config/project_settings.h"
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
 #include "scene/3d/skeleton_modifier_3d.h"
@@ -449,14 +450,45 @@ void Skeleton3D::_notification(int p_what) {
 					continue;
 				}
 
-				for (uint32_t i = 0; i < bind_count; i++) {
-					uint32_t bone_index = E->skin_bone_indices_ptrs[i];
-					ERR_CONTINUE(bone_index >= (uint32_t)len);
-					Transform3D bind_pose_transform = skin->get_bind_pose(i);
-					if (bonesptr[bone_index].is_skin_scaled) {
-						bind_pose_transform = bind_pose_transform.scaled(bonesptr[bone_index].skin_scale);
+				if (bone_batch_upload) {
+					skin_write_transforms.resize(bind_count);
+					Transform3D *dst = skin_write_transforms.ptrw();
+					bool all_valid = true;
+					for (uint32_t i = 0; i < bind_count; i++) {
+						uint32_t bone_index = E->skin_bone_indices_ptrs[i];
+						if (bone_index >= (uint32_t)len) {
+							all_valid = false;
+							break;
+						}
+						Transform3D bind_pose_transform = skin->get_bind_pose(i);
+						if (bonesptr[bone_index].is_skin_scaled) {
+							bind_pose_transform = bind_pose_transform.scaled(bonesptr[bone_index].skin_scale);
+						}
+						dst[i] = bonesptr[bone_index].global_pose * bind_pose_transform;
 					}
-					rs->skeleton_bone_set_transform(skeleton, i, bonesptr[bone_index].global_pose * bind_pose_transform);
+					if (all_valid) {
+						rs->skeleton_bone_set_transforms(skeleton, skin_write_transforms);
+					} else {
+						for (uint32_t i = 0; i < bind_count; i++) {
+							uint32_t bone_index = E->skin_bone_indices_ptrs[i];
+							ERR_CONTINUE(bone_index >= (uint32_t)len);
+							Transform3D bind_pose_transform = skin->get_bind_pose(i);
+							if (bonesptr[bone_index].is_skin_scaled) {
+								bind_pose_transform = bind_pose_transform.scaled(bonesptr[bone_index].skin_scale);
+							}
+							rs->skeleton_bone_set_transform(skeleton, i, bonesptr[bone_index].global_pose * bind_pose_transform);
+						}
+					}
+				} else {
+					for (uint32_t i = 0; i < bind_count; i++) {
+						uint32_t bone_index = E->skin_bone_indices_ptrs[i];
+						ERR_CONTINUE(bone_index >= (uint32_t)len);
+						Transform3D bind_pose_transform = skin->get_bind_pose(i);
+						if (bonesptr[bone_index].is_skin_scaled) {
+							bind_pose_transform = bind_pose_transform.scaled(bonesptr[bone_index].skin_scale);
+						}
+						rs->skeleton_bone_set_transform(skeleton, i, bonesptr[bone_index].global_pose * bind_pose_transform);
+					}
 				}
 				last_written_skeleton = skeleton;
 				last_written_skin = skin;
@@ -1566,6 +1598,7 @@ void Skeleton3D::physical_bones_remove_collision_exception(RID p_exception) {
 #endif // _DISABLE_DEPRECATED
 
 Skeleton3D::Skeleton3D() {
+	bone_batch_upload = GLOBAL_GET("rendering/skinning/bone_batch_upload");
 }
 
 Skeleton3D::~Skeleton3D() {

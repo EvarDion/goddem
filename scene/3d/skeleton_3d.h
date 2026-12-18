@@ -173,6 +173,8 @@ private:
 
 	HashSet<SkinReference *> skin_bindings;
 	void _skin_changed();
+	Vector<Transform3D> skin_write_transforms;
+	bool bone_batch_upload = true;
 
 	mutable LocalVector<Bone> bones;
 	mutable bool process_order_dirty = false;
