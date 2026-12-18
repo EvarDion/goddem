@@ -353,10 +353,14 @@ the emission when nothing is connected was implemented and **rolled back**: the
 8-pair 5K A/B showed +2.33% for always emitting (5/8 pairs), i.e. no win. The
 profile cost did not translate into frame time.
 
-Thread model observation (not a code change): the Separate render thread was much
-faster than the default Safe model in the same benchmark (about 40.5 vs 28.2 FPS at
-1K, 5.6 vs 4.6 FPS at 5K across the runs above). This needs a dedicated paired test
-before being treated as a number, but it is larger than any round-2 module win.
+Thread model result (controlled paired A/B, not a code change): the Separate
+render thread beats the default Safe model by **+38.34% at 1K (8/8 pairs)** and
+**+30.88% at 5K (6/6 pairs)**. This is much larger than any round-2 module win.
+Caveat for R7: in the Separate 5K profile (188.37 ms frame) the main thread waits
+116.38 ms in `rendering_sync`, while the scene-tree work is 71.95 ms. Animation and
+skeleton costs on the main thread are unchanged, so reducing them under Separate
+may only grow that wait unless render-thread work is reduced too. R7's payoff is
+therefore thread-model dependent; R8 under Separate is the relevant code test.
 
 ## WebGPU cross-check (2026-12-18)
 

@@ -1910,11 +1910,20 @@ switch subpasses stay on the primary command buffer.
 
 ### Thread-model observation (not a code change)
 
-In same-session runs the Separate render thread was much faster than the
-default Safe model: about 40.5 FPS vs 28.2 FPS at 1K, and 5.6 FPS vs 4.6 FPS at
-5K. This was not a controlled paired test - it needs one - but the gap is larger
-than any round-2 module win. It comes with a one-frame lag and an experimental
-warning.
+Controlled paired A/B of the Separate render thread vs the default Safe model
+(8 pairs at 1K, 6 at 5K, alternating order):
+
+| Size | Safe median | Separate median | Paired delta | Pairs favoring Separate |
+|---|---:|---:|---:|---:|
+| 1K | 26.58 FPS | 36.77 FPS | **+38.34%** | 8/8 |
+| 5K | 4.34 FPS | 5.66 FPS | **+30.88%** | 6/6 |
+
+- This is much larger than any round-2 module win. It comes with a one-frame lag
+  and an experimental warning.
+- Separate 5K profile (188.37 ms frame): main thread `rendering_sync` wait
+  116.38 ms, scene tree 71.95 ms. Animation and skeleton main-thread costs are
+  unchanged, so under Separate they are partly hidden behind render-thread work.
+  R7's payoff is thread-model dependent.
 
 ### R5 Phase 1 - dirty-instance attribution (`fa71f880`)
 
