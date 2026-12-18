@@ -318,6 +318,407 @@ Web results (1000 avatars, 4 interleaved pairs, all `counter_ok=true`,
   -9.2% when disabled (0/8; no-op control -0.53%), 5K inconclusive within the
   +3.77% no-op noise, static 5K pixel diff 0. Threshold 4096 elements.
 
+---
+
+# Proposal for review: R8, R7, R5
+
+Status: **PROPOSAL ONLY - not approved, not implemented.** Three independent design
+reviews were requested by the owner. Baseline evidence: native Forward+ 5K profile
+(`benchmarks.md` commit `db52dfac`; plan commits `9afa6653`). Editor debug build,
+RTX 3060, Vulkan Forward+. Absolute ms are debug-build numbers; use them for
+attribution and relative size only.
+
+Shared invariants for every design below:
+
+1. The serial path stays bit-identical and is used when the module switch is off.
+2. The switch goes through the `RenderingServer` threading registry
+   (`threading/rendering/<id>`), script-visible in GDScript and C#.
+3. Workers never touch `Object`, `ObjectDB`, RID owners, signals, material caches,
+   the `DynamicBVH` or other global engine state.
+4. Deterministic output: per-index writes, no completion-order dependence.
+5. One coarse wait per phase on the main thread.
+6. Validation: `isolate-arms.ps1`, 8 interleaved pairs, `counter_ok=true`, static
+   HUD-hidden pixel diff 0 (`compare-png.ps1`), 1K and 5K.
+
+---
+
+## R8 - Parallel draw recording (25.57 ms at 5K)
+
+### How the code works today
+
+The renderer records a draw list through the `RenderingDevice` API. A typical
+element in `RenderForwardClustered::_render_list_template`
+(`servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.cpp`)
+looks like this:
+
+```cpp
+RD::get_singleton()->draw_list_bind_render_pipeline(draw_list, pipeline_rd);
+RD::get_singleton()->draw_list_bind_uniform_set(draw_list, uniform_set, 0);
+RD::get_singleton()->draw_list_bind_vertex_array(draw_list, vertex_array_rd);
+RD::get_singleton()->draw_list_bind_index_array(draw_list, index_array_rd);
+RD::get_singleton()->draw_list_set_push_constant(draw_list, &push_constant, push_constant_size);
+RD::get_singleton()->draw_list_draw_base_vertex(draw_list, use_indices, instance_count, 0, 0, base_vertex);
+```
+
+None of those calls reach the GPU driver. `RenderingDevice::DrawList` keeps the
+current state (`rendering_device.h:1488-1543`):
+
+```cpp
+struct DrawList {
+    struct SetState { uint32_t pipeline_expected_format; RID uniform_set; bool bound; ... };
+    struct State {
+        SetState sets[MAX_UNIFORM_SETS];
+        RID pipeline;
+        RID pipeline_shader;
+        RID vertex_array;
+        RID index_array;
+        uint32_t draw_count;
+    } state;
+};
+```
+
+Each call validates against that state and appends a POD instruction to the graph
+(e.g. `add_draw_list_draw_indexed`, `add_draw_list_set_push_constant`). On
+`draw_list_end`, `RenderingDeviceGraph::add_draw_list_end()`
+(`rendering_device_graph.cpp:2411-2478`) packages the whole instruction stream
+into one `RecordedDrawListCommand`:
+
+```cpp
+command->type = RecordedCommand::TYPE_DRAW_LIST;
+command->self_stages = draw_instruction_list.stages;
+command->instruction_data_size = instruction_data_size;
+memcpy(command->instruction_data(), draw_instruction_list.data.ptr(), instruction_data_size);
+_add_command_to_graph(..., command_index, command);
+```
+
+`_add_command_to_graph()` (`:387+`) resolves resource trackers, inserts texture
+barriers and decides command ordering. At submit time `_run_render_commands()`
+(`:1132+`) walks the ordered commands on the primary command buffer and, for a draw
+list, begins the render pass and calls `_run_draw_list_command()` (`:965-1087`),
+which replays every instruction serially:
+
+```cpp
+case DrawListInstruction::TYPE_DRAW_INDEXED: {
+    driver->command_render_draw_indexed(p_command_buffer, index_count, instance_count,
+            first_index, base_vertex, first_instance);
+} break;
+```
+
+The parallel machinery already exists but is dead code:
+
+- `SecondaryCommandBuffer` (`rendering_device_graph.h:810-817`) holds an
+  instruction stream, a command buffer/pool, render pass/framebuffer and a
+  `WorkerThreadPool::TaskID`.
+- `_run_secondary_command_buffer_task()` (`:1116-1120`) begins a secondary, replays
+  the stream and ends it.
+- `_wait_for_secondary_command_buffer_tasks()` (`:1122-1130`) joins them.
+- `add_draw_list_execute_commands()` (`:2334`) can emit `TYPE_EXECUTE_COMMANDS`,
+  which `_run_draw_list_command` turns into `command_buffer_execute_secondary`.
+- But `SECONDARY_COMMAND_BUFFERS_PER_FRAME` is hardcoded to `0`
+  (`rendering_device.cpp:161`), nothing calls `add_draw_list_execute_commands`, and
+  nothing increments `secondary_command_buffers_used`.
+
+### Measurement
+
+| Zone | 1K | 5K |
+|---|---:|---:|
+| `rendering_render_list` | 1.83 ms (3 calls) | **25.57 ms (3 calls)** |
+| whole frame | 21.30 ms | 150.79 ms |
+| GPU execution (sum of render-profile deltas) | ~8.6 ms | ~43 ms |
+
+At 5K the draw recording is the largest single CPU zone and the GPU is far from
+saturated, so this is CPU submission cost.
+
+### Proposal
+
+Three granularities:
+
+- **A. Whole draw list per task** (3-6 lists): almost no code, but the opaque list
+  dominates, so parallelism is unbalanced. Reject.
+- **B. Automatic intra-list segmentation** in `RenderingDeviceGraph`: when the
+  instruction stream grows past a threshold, close a segment, snapshot the state
+  and continue. Transparent to renderers, but the snapshot must be complete.
+- **C. Renderer-driven segmentation** (recommended v1): the renderer calls a new
+  `RD::draw_list_split()` at element-chunk boundaries (e.g. every 1,024 surfaces
+  inside `_render_list_template`). RD snapshots the state at that point; at
+  `draw_list_end` each segment becomes a secondary command buffer.
+
+Mechanics for C:
+
+1. Extend `DrawList` with segment state:
+   ```cpp
+   struct SegmentState {
+       State state;                         // pipeline, sets, VAO, index array
+       LocalVector<PushConstantSnapshot> push_constants; // per shader
+       Rect2i viewport; Rect2i scissor;
+       Color blend_constants; float line_width; uint32_t stencil_ref;
+       uint32_t subpass;
+   };
+   ```
+2. `draw_list_split()` pushes the current snapshot and starts a new instruction
+   segment.
+3. `add_draw_list_end()`: if a list has N > 1 segments, allocate N secondaries
+   from `frames[frame].secondary_command_buffers` (the array already exists),
+   write "state replay + segment instructions" into each, and schedule
+   `_run_secondary_command_buffer_task` on `WorkerThreadPool`.
+4. Emit `TYPE_EXECUTE_COMMANDS` for each secondary inside the draw-list command,
+   after `_wait_for_secondary_command_buffer_tasks()`.
+5. The graph still tracks the draw list as one command, so barriers and
+   load/store-op decisions are unchanged.
+6. Gate: `rendering.draw_recording_parallel`, default on only when the driver
+   implements secondary command buffers (Vulkan yes; WebGPU stubs return false;
+   D3D12/Metal need a capability check).
+
+Why this should help: the recorded instruction stream is self-contained per
+segment once state is replayed, and each secondary is recorded independently on a
+worker. With 4-8 segments across 24 workers, a 2-3x reduction of the 25.6 ms is
+plausible (8-12 ms). Must be measured; secondary command buffer recording has
+driver overhead.
+
+### Risks / review questions
+
+- Render-pass compatibility rules for secondary command buffers (same render
+  pass, subpass, framebuffer, sample count).
+- Completeness of state replay. A missed push constant or dynamic state is a
+  silent visual bug; a debug assertion comparing replayed state vs primary state
+  is recommended.
+- Driver support: Vulkan is the target; what should D3D12/Metal do? Keep the
+  capability false until validated.
+- Does the extra secondary recording overhead pay off at 1K (few draws) or only
+  at 5K? The threshold/split size needs tuning.
+- Interaction with `split_cmd_buffer`, timestamps/labels and debug breadcrumbs.
+- Should the split be renderer-driven (C) or automatic (B)? v1 recommends C for
+  auditability.
+
+---
+
+## R7 - Parallel animation evaluation (25.57 ms at 5K)
+
+### How the code works today
+
+`AnimationMixer::_process_animation()` (`scene/animation/animation_mixer.cpp:1027-1041`)
+is the per-player pipeline:
+
+```cpp
+_blend_init();                          // reset track caches
+if (cache_valid && _blend_pre_process(...)) {
+    _blend_capture(p_delta);
+    _blend_calc_total_weight();
+    _blend_process(p_delta, p_update_only);  // interpolate into TrackCache
+    clear_animation_instances();
+    _blend_apply();                         // write results to objects
+    _blend_post_process();
+    emit_signal(SNAME("mixer_applied"));
+}
+```
+
+- `_blend_init()` (`:1073+`) resets each `TrackCache` (transform loc/rot/scale,
+  blend-shape value, value variant, audio streams).
+- `_blend_process()` (`:1236+`) loops `animation_instances` -> tracks and
+  interpolates into the caches:
+  ```cpp
+  for (const AnimationInstance &ai : animation_instances) {
+      ...
+      for (int i = 0; i < count; i++) {
+          TrackCache *track = track_num_to_track_cache[i];
+          ...
+          case Animation::TYPE_POSITION_3D: {
+              TrackCacheTransform *t = static_cast<TrackCacheTransform *>(track);
+              ... interpolate into t->loc / t->rot / t->scale ...
+          }
+      }
+  }
+  ```
+- `_blend_apply()` (`:1939+`) writes the caches to the scene:
+  ```cpp
+  cached_skeleton->set_bone_pose_components(t->bone_idx, t->loc, t->rot, t->scale, ...);
+  // or
+  t_node_3d->set_transform(Transform3D(Basis(t->rot).scaled_local(t->scale), t->loc));
+  ```
+  `Skeleton3D::set_bone_pose_components` marks bones dirty; the skeleton then
+  pushes bone transforms to `RenderingServer::skeleton_bone_set_transform`,
+  which on a threaded render server goes through `CommandQueueMT`.
+- Method tracks, audio tracks, value tracks and signals are executed from
+  `_blend_apply()` on the main thread, in track order.
+- The engine already has a coarse MT alternative: `Node.process_thread_group =
+  SUB_THREAD` moves a whole subtree's `_process` to a worker. The earlier M3b
+  experiment measured +17.1% median FPS on web after M4, but it is app opt-in,
+  and worker-side RenderingServer calls still queue to the main thread.
+
+### Measurement
+
+`animation_mixer` = 25.57 ms at 5K (5,000 calls, ~5.1 us each) versus 4.25 ms at
+1K. `scene_tree_process` exclusive (outside the mixer) is another 38.8 ms and
+contains node processing/transform propagation/skeleton notifications.
+
+### Proposal
+
+Two independent pieces; do them in order.
+
+**v1 - split transform evaluation from application (the actual MT design):**
+
+- Phase A (workers): for each AnimationPlayer in a chunk, evaluate **only**
+  transform tracks (`POSITION_3D`, `ROTATION_3D`, `SCALE_3D`) into a per-player
+  output buffer:
+  ```
+  struct BonePoseOutput { ObjectID skeleton; int32_t bone; Vector3 loc; Quaternion rot; Vector3 scale; uint8_t used; };
+  ```
+  No `ObjectDB` lookups, no `RenderingServer` calls, no signals, no method tracks.
+  Each task owns one mixer, so its `TrackCache` and blend state are not shared.
+- Phase B (main thread, ordered): apply the outputs to `Skeleton3D` /
+  `Node3D`, then execute the deferred non-transform tracks and signals in their
+  original order.
+- v1 falls back to the serial path for any player with method/value/audio/
+  animation tracks, root motion, blend shapes, or active modifiers. This keeps
+  the risky features out of the first MT path.
+- Switch: `animation.parallel_evaluate`; default off during development, on after
+  8/8 pairs + pixel diff 0.
+
+**v2 - bulk skeleton bone apply (a serial-side win that also helps MT):**
+
+- Add a RenderingServer API that uploads a whole skeleton's bone array in one call
+  instead of one `skeleton_bone_set_transform` per bone. This cuts
+  `CommandQueueMT` traffic and Skeleton3D dirty-marking overhead regardless of
+  which thread evaluates.
+
+Expected: uncertain. If transform evaluation is ~60% of the 25.6 ms and 8 workers
+give 5x on that part, ~8-10 ms. The v2 bulk apply may be the safer part of the win.
+
+### Risks / review questions
+
+- `AnimationMixer` mutates many caches (`track_cache`, `animation_instances`,
+  `cache_valid`, blend totals, root motion). Per-player isolation must be proven;
+  shared `AnimationData` must be read-only during evaluation.
+- `post_process_key_value()` can call a GDVIRTUAL callback and reads
+  `Skeleton3D` motion scale through `ObjectDB` - must stay on the main thread.
+- Root motion accumulation and ordering of method/audio/value tracks.
+- Interaction with `process_thread_group` (double parallelism) and with skeleton
+  modifiers.
+- Determinism: same frame must produce identical poses with the switch on/off.
+- Is a per-player task or a chunked group task better? Per-player has 5,000 tiny
+  tasks; a group over chunks amortizes wakeup.
+- Could v2 (bulk bone apply) alone recover most of the win with much less risk?
+
+---
+
+## R5 - Dirty-instance commit split (12.44 ms excl + 4.19 ms BVH at 5K)
+
+### How the code works today
+
+`RendererSceneCull::update_dirty_instances()`
+(`servers/rendering/renderer_scene_cull.cpp:4526-4553`) first precomputes AABBs in
+parallel (M1), then walks the update list serially:
+
+```cpp
+_prepare_parallel_dirty_aabbs();          // M1: workers compute mesh AABBs
+while (Instance *instance = _instance_update_list.first()->self()) {
+    int precomputed = ...;               // ordered cursor
+    _update_dirty_instance(instance, precomputed);
+}
+```
+
+`_update_dirty_instance()` applies the AABB, updates dependencies/materials, then
+calls `_update_instance()`. `_update_instance()`
+(`renderer_scene_cull.cpp:1642+`) does:
+
+- transform cache update (`transform_basis_identity`, `transform_singular`);
+- per-type updates (lights, probes, decals, particles, ...);
+- transformed AABB:
+  ```cpp
+  if (p_instance->transform_basis_identity) { ... translation-only ... }
+  else { new_aabb = instance_xform->xform(p_instance->aabb); }
+  ```
+- geometry instance update:
+  ```cpp
+  geom->geometry_instance->set_transform(*instance_xform, p_instance->aabb, p_instance->transformed_aabb);
+  // or, for skinning-only bounds changes:
+  geom->geometry_instance->set_aabb(p_instance->aabb, p_instance->transformed_aabb);
+  ```
+- keep-leaf / quantize decision, then serial `DynamicBVH` update:
+  ```cpp
+  if (keep_existing_leaf || (keep_leaf_allowed && prev_bvh_aabb == bvh_aabb)) {
+      bvh_changed = false;
+  } else {
+      scenario->indexers[INDEXER_GEOMETRY].update(p_instance->indexer_id, bvh_aabb);
+  }
+  ```
+- pair update (`pair.pair()`) against lights/probes/lightmaps;
+- `instance_data` / visibility arrays maintenance.
+
+### Measurement
+
+| Zone | 5K |
+|---|---:|
+| `rendering_dirty_instances` incl | 38.93 ms |
+| `rendering_update_instance` excl | 12.44 ms |
+| `rendering_update_instance_bvh` | 4.19 ms (3,055 calls) |
+| `rendering_update_instance_pair` | 0.16 ms |
+| `rendering_instance_aabb` (M1) | 1.61 ms incl / 0.90 excl |
+| dirty serial remainder | 10.06 ms |
+| `rendering_dirty_dependencies` | ~0 ms in the sampled frame |
+
+### Proposal
+
+- **Phase 1 (mandatory, measurement only):** add sub-zones inside
+  `_update_instance` (transform cache, geometry instance apply, quantize,
+  instance_data/visibility maintenance) and inside the dirty loop. Right now
+  12.44 + 10.06 ms is unattributed, so any parallel design would be guesswork.
+- **Phase 2 (if Phase 1 shows a pure share):** workers compute per-instance POD
+  results into an index-aligned array:
+  ```
+  struct DirtyInstanceResult {
+      AABB transformed_aabb; AABB bvh_aabb; bool keep_leaf; bool bvh_changed;
+      uint32_t flags; bool shadow_dirty; ...
+  };
+  ```
+  The main thread then applies in order: geometry-instance calls, DynamicBVH
+  update, pair update, `instance_data` writes and dependency notifications.
+- The BVH and pair passes **cannot** move to workers (shared indexer tree and
+  pair allocator), which bounds the win.
+- Switch `rendering.dirty_commit_parallel`, default on only if Phase 1 shows a
+  worthwhile pure share and the paired test wins.
+
+Expected: modest. This area may end up neutral like R4; define a kill criterion
+(no paired win at 1K or 5K -> revert and document).
+
+### Risks / review questions
+
+- Ordering: shadow-dirty notifications, lightmap captures, visibility
+  dependencies and `instance_data` indices must be applied in the original order.
+- `DependencyTracker` and material updates may touch shared state; they likely
+  stay on the main thread.
+- Exact float equality of the quantize/motion-AABB math between paths.
+- Is a parallel pure phase even large enough to beat the group-task overhead at
+  5K, given the 4.19 ms BVH and 12.44 ms excl already on the main thread?
+
+---
+
+## Cross-cutting validation plan
+
+- Native Forward+ only for this round (`--rendering-method forward_plus`,
+  `--disable-vsync --max-fps 0`), 1K and 5K, 8 interleaved pairs per arm.
+- Same binary per A/B via `isolate-arms.ps1` and the new switches.
+- Reject any run with `counter_ok=false`; static `anim=0` HUD-hidden pixel diff
+  must be 0.
+- Record draw/dispatch/skeleton-upload counters and the GPU transaction summary.
+- GPU owner approval before each session; one instance at a time.
+
+## Questions for the reviewers
+
+1. R8: is renderer-driven segmentation (C) preferable to automatic graph
+   segmentation (B) for auditability, given the state-replay risk?
+2. R8: should secondary command buffers be a driver capability trait rather than
+   assuming Vulkan?
+3. R7: is the conservative transform-only v1 worth it, or should we start with
+   the v2 bulk bone apply and defer the MT split?
+4. R7: per-player tasks or chunked group tasks?
+5. R5: is it acceptable that the BVH/pair commit stays serial, and what paired win
+   threshold justifies keeping the module?
+6. All: should these three switches reuse the existing `RenderingServer`
+   threading registry, or get a dedicated benchmark-only override to keep the
+   public API smaller?
+
+
 - 2026-12-18: Plan created from the Forward+ enablement matrix. F1 started.
 - 2026-12-18: F1 ported and F2 implemented; native editor build b45 succeeded
   (`.tmp\fpp-native-build2.log`, EXIT=0). F3 evidence collected headless
