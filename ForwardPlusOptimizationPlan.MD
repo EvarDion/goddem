@@ -230,7 +230,7 @@ Full text: `C:\Users\Alphi\.opencode\plan\forward-plus-round2-plan.md`.
 | R1 | Forward+ hot-path instrumentation | splits 42.2 / 10.1 | none (measure first) | none | `[x]` |
 | R2 | Parallel instance-data fill | 6.30 | chunked pure fill, deterministic per index | `rendering.fill_instance_data` | `[x]` |
 | R4 | Parallel skeleton upload | 10.55 (mirror 9.75) | parallel atlas-mirror copy | `rendering.skeleton_upload_parallel` | `[x]` rejected |
-| R5 | Dirty-instance commit split | 12.44 excl + 4.19 BVH | pure compute on workers, ordered commit | `rendering.dirty_commit_parallel` | `[ ]` |
+| R5 | Dirty-instance commit split | 12.44 excl + 4.19 BVH | pure compute on workers, ordered commit | `rendering.dirty_commit_parallel` | `[x]` Phase 1; Phase 2 rejected |
 | R7 | Deep animation evaluation | 25.57 | pure pose/FK on workers, ordered side effects | `animation.parallel_evaluate` | `[x]` v2 bulk upload; v1 pending |
 | R3 | Parallel render-list fill | 2.84 | ordered merge after per-chunk prep | `rendering.fill_render_list` | `[ ]` |
 | R8 | Parallel draw recording | 25.57 | native secondary command buffers (upstream PR #124997 ported) | `rendering.draw_recording` | `[x]` |
@@ -291,6 +291,26 @@ required): Vulkan reports the capability; WebGPU does not.
   frame time was mixed. The 25.57 ms draw-recording bucket is mostly instruction
   recording, while secondaries move the replay, so R1's recording vs
   graph-execute split is still needed for attribution.
+
+R5 Phase 1 result (5K profile, 248.79 ms frame, `fa71f880`; sub-zones inside
+`_update_instance`):
+
+| Sub-zone | ms |
+|---|---:|
+| Geometry apply (`set_transform` / `set_aabb`) | 12.33 |
+| DynamicBVH update | 5.20 |
+| Quantize / keep-leaf motion math | 4.26 |
+| Transformed AABB | 1.53 |
+| Transform cache | 0.64 |
+| Pair pass | 0.20 |
+| `_update_instance` self | 8.58 |
+
+Outside `_update_instance`: dirty-list remove 2.67, flag clears 2.01, parallel
+AABB 0.75 exclusive. The pure-computable share is roughly quantize + AABB +
+transform = **6.4 ms**; even a 5x parallel speedup saves ~5 ms, which is below the
+±4% 5K noise floor. The 12.33 ms geometry apply is the real cost but writes
+renderer state, so it stays serial under the current invariant. **R5 Phase 2 is
+rejected**; Phase 1 zones stay.
 
 Thread model observation (not a code change): the Separate render thread was much
 faster than the default Safe model in the same benchmark (about 40.5 vs 28.2 FPS at
@@ -353,6 +373,10 @@ Web results (1000 avatars, 4 interleaved pairs, all `counter_ok=true`,
   `rendering.draw_recording` (`d23e50bb`) and given the subpass-primary guard
   (`4d45b4cf`). Measured +2.52% at 1K (6/8 pairs favor on) and +3.48% at 5K
   (7/10 pairs favor on), pixel diff 0; smaller than projected.
+- 2026-12-18: R5 Phase 1 sub-zones added (`fa71f880`). At 5K the `_update_instance`
+  cost is geometry apply 12.33 ms, BVH 5.20, quantize 4.26, AABB 1.53,
+  transform 0.64, pair 0.20, self 8.58; dirty-list remove 2.67, flags 2.01.
+  Pure share ~6.4 ms -> Phase 2 rejected as below the 5K noise floor.
 
 ---
 

@@ -1915,3 +1915,26 @@ default Safe model: about 40.5 FPS vs 28.2 FPS at 1K, and 5.6 FPS vs 4.6 FPS at
 5K. This was not a controlled paired test - it needs one - but the gap is larger
 than any round-2 module win. It comes with a one-frame lag and an experimental
 warning.
+
+### R5 Phase 1 - dirty-instance attribution (`fa71f880`)
+
+5K Forward+ profile, 248.79 ms frame, sub-zones inside `_update_instance`:
+
+| Sub-zone | ms |
+|---|---:|
+| Geometry apply (`set_transform` / `set_aabb`) | 12.33 |
+| DynamicBVH update | 5.20 |
+| Quantize / keep-leaf motion math | 4.26 |
+| Transformed AABB | 1.53 |
+| Transform cache | 0.64 |
+| Pair pass | 0.20 |
+| `_update_instance` self | 8.58 |
+
+Outside `_update_instance`: dirty-list remove 2.67 ms, flag clears 2.01 ms,
+parallel AABB 0.75 ms exclusive.
+
+- The pure-computable share is ~6.4 ms (quantize + AABB + transform). Even a 5x
+  parallel speedup saves ~5 ms, below the ±4% 5K noise floor.
+- Geometry apply is the largest single item but writes renderer state, so it
+  stays serial under the current worker invariant.
+- Decision: R5 Phase 2 rejected; the Phase 1 zones stay.
