@@ -3432,7 +3432,7 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 				continue;
 			}
 
-			if (visibility_cull_data.cull_count > thread_cull_threshold) {
+			if (visibility_cull_data.cull_count > thread_cull_threshold && ParallelExecution::is_enabled(ParallelExecution::MODULE_VISIBILITY_CULL)) {
 				WorkerThreadPool::GroupID group_task = WorkerThreadPool::get_singleton()->add_template_group_task(this, &RendererSceneCull::_visibility_cull_threaded, &visibility_cull_data, WorkerThreadPool::get_singleton()->get_thread_count(), -1, true, SNAME("VisibilityCullInstances"));
 				WorkerThreadPool::get_singleton()->wait_for_group_task_completion(group_task);
 			} else {
@@ -3533,7 +3533,7 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 		uint64_t time_from = OS::get_singleton()->get_ticks_usec();
 #endif
 
-		if (cull_to > thread_cull_threshold) {
+		if (cull_to > thread_cull_threshold && ParallelExecution::is_enabled(ParallelExecution::MODULE_SCENE_CULL)) {
 			//multiple threads
 			for (InstanceCullResult &thread : scene_cull_result_threads) {
 				thread.clear();
@@ -4252,7 +4252,7 @@ void RendererSceneCull::_prepare_parallel_dirty_aabbs() const {
 	parallel_aabb_precompute.clear();
 	parallel_aabb_requests.clear();
 	parallel_aabb_results.clear();
-	if (!ParallelExecution::is_enabled() || !RSG::mesh_storage->mesh_get_aabb_batch_parallel_supported()) {
+	if (!ParallelExecution::is_enabled(ParallelExecution::MODULE_DIRTY_AABB) || !RSG::mesh_storage->mesh_get_aabb_batch_parallel_supported()) {
 		return;
 	}
 
@@ -4525,7 +4525,7 @@ void RendererSceneCull::_update_dirty_instance(Instance *p_instance, int p_preco
 
 void RendererSceneCull::update_dirty_instances() const {
 #ifdef THREADS_ENABLED
-	if (ParallelExecution::is_enabled()) {
+	if (ParallelExecution::is_enabled(ParallelExecution::MODULE_DIRTY_AABB)) {
 		_prepare_parallel_dirty_aabbs();
 		uint32_t precomputed_index = 0;
 		const uint32_t precomputed_count = parallel_aabb_precompute.size();

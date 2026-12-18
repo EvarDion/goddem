@@ -37,6 +37,7 @@
 #include "core/os/os.h"
 #include "core/variant/typed_array.h"
 #include "servers/rendering/rendering_device.h"
+#include "servers/rendering/parallel_execution.h"
 #include "servers/rendering/rendering_server_types.h"
 #include "servers/rendering/shader_language.h"
 #include "servers/rendering/shader_warnings.h"
@@ -2263,6 +2264,14 @@ void RenderingServer::_bind_methods() {
 	BIND_CONSTANT(RSE::MAX_2D_DIRECTIONAL_LIGHTS);
 	BIND_CONSTANT(RSE::MAX_MESH_SURFACES);
 
+	/* THREADING */
+
+	ClassDB::bind_method(D_METHOD("is_threading_available"), &RenderingServer::is_threading_available);
+	ClassDB::bind_method(D_METHOD("get_worker_thread_count"), &RenderingServer::get_worker_thread_count);
+	ClassDB::bind_method(D_METHOD("get_threading_modules"), &RenderingServer::get_threading_modules);
+	ClassDB::bind_method(D_METHOD("is_threading_module_enabled", "module"), &RenderingServer::is_threading_module_enabled);
+	ClassDB::bind_method(D_METHOD("set_threading_module_enabled", "module", "enabled"), &RenderingServer::set_threading_module_enabled);
+
 	/* TEXTURE */
 
 	ClassDB::bind_method(D_METHOD("texture_2d_create", "image"), &RenderingServer::texture_2d_create);
@@ -3668,7 +3677,35 @@ TypedArray<StringName> RenderingServer::_global_shader_parameter_get_list() cons
 	return gsp;
 }
 
+bool RenderingServer::is_threading_available() const {
+	return ParallelExecution::is_threading_available();
+}
+
+int RenderingServer::get_worker_thread_count() const {
+	return ParallelExecution::get_worker_thread_count();
+}
+
+PackedStringArray RenderingServer::get_threading_modules() const {
+	return ParallelExecution::get_module_ids();
+}
+
+bool RenderingServer::is_threading_module_enabled(const StringName &p_module) const {
+	ParallelExecution::Module module;
+	ERR_FAIL_COND_V_MSG(!ParallelExecution::get_module_index(p_module, module), false, vformat("Unknown threading module: %s.", p_module));
+	return ParallelExecution::is_enabled(module);
+}
+
+void RenderingServer::set_threading_module_enabled(const StringName &p_module, bool p_enabled) {
+	ParallelExecution::Module module;
+	if (!ParallelExecution::get_module_index(p_module, module)) {
+		ERR_FAIL_MSG(vformat("Unknown threading module: %s.", p_module));
+	}
+	ParallelExecution::set_enabled(module, p_enabled);
+}
+
 void RenderingServer::init() {
+	ParallelExecution::initialize();
+
 	// These are overrides, even if they are false Godot will still
 	// import the texture formats that the host platform needs.
 	// See `const bool can_s3tc_bptc` in the resource importer.
@@ -3824,7 +3861,7 @@ void RenderingServer::init() {
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/limits/spatial_indexer/update_iterations_per_frame", PROPERTY_HINT_RANGE, "0,1024,1"), 10);
 	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/limits/spatial_indexer/threaded_cull_minimum_instances", PROPERTY_HINT_RANGE, "32,65536,1"), 1000);
 
-	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/skinning/skeleton_atlas_mode", PROPERTY_HINT_ENUM, "Auto (direct-write drivers only),Disabled,Enabled (all drivers)"), 0);
+	GLOBAL_DEF_RST(PropertyInfo(Variant::INT, "rendering/skinning/skeleton_atlas_mode", PROPERTY_HINT_ENUM, "Auto (direct-write drivers only),Disabled,Enabled (all drivers)"), 2);
 
 	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "rendering/limits/cluster_builder/max_clustered_elements", PROPERTY_HINT_RANGE, "32,8192,1"), 512);
 

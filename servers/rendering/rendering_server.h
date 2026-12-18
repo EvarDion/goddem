@@ -996,6 +996,14 @@ public:
 	virtual Vector<RenderingServerTypes::FrameProfileArea> get_frame_profile() = 0;
 	virtual uint64_t get_frame_profile_frame() = 0;
 
+	/* THREADING */
+
+	bool is_threading_available() const;
+	int get_worker_thread_count() const;
+	PackedStringArray get_threading_modules() const;
+	bool is_threading_module_enabled(const StringName &p_module) const;
+	void set_threading_module_enabled(const StringName &p_module, bool p_enabled);
+
 	virtual double get_frame_setup_time_cpu() const = 0;
 
 	virtual void gi_set_use_half_resolution(bool p_enable) = 0;

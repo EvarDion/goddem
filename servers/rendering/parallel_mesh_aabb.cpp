@@ -302,7 +302,7 @@ void compute_batch(const Batch &p_batch, AABB *r_results, bool p_parallel) {
 	}
 
 #ifdef THREADS_ENABLED
-	if (p_parallel && ParallelExecution::is_enabled() && count >= ParallelExecution::MIN_BATCH_ITEMS) {
+	if (p_parallel && ParallelExecution::is_enabled(ParallelExecution::MODULE_DIRTY_AABB) && count >= ParallelExecution::MIN_BATCH_ITEMS) {
 		WorkerThreadPool *pool = WorkerThreadPool::get_singleton();
 		const uint32_t workers = uint32_t(pool->get_thread_count());
 		const uint32_t chunk_count = MIN(count, MAX(workers * 2u, 1u));

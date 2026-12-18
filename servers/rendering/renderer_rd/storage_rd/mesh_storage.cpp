@@ -1163,7 +1163,7 @@ void MeshStorage::mesh_get_aabb_batch(const RendererMeshStorage::MeshAABBBatchRe
 	}
 
 #ifdef THREADS_ENABLED
-	if (ParallelExecution::is_enabled() && p_count >= (int)ParallelExecution::MIN_BATCH_ITEMS) {
+	if (ParallelExecution::is_enabled(ParallelExecution::MODULE_DIRTY_AABB) && p_count >= (int)ParallelExecution::MIN_BATCH_ITEMS) {
 		ParallelMeshAABB::Batch &batch = mesh_aabb_batch_scratch;
 		batch.clear();
 		batch.items.resize(p_count);
