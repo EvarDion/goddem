@@ -386,7 +386,7 @@ public:
 	/// Begin recording commands into a command buffer.
 	virtual bool command_buffer_begin(CommandBufferID p_cmd_buffer) override final;
 	/// Begin a secondary command buffer. Stub — WebGPU has no secondary command buffers.
-	virtual bool command_buffer_begin_secondary(CommandBufferID p_cmd_buffer, RenderPassID p_render_pass, uint32_t p_subpass, FramebufferID p_framebuffer) override final;
+	virtual bool command_buffer_begin_secondary(CommandBufferID p_cmd_buffer, RenderPassID p_render_pass, uint32_t p_subpass) override final;
 	/// End recording and finish the command encoder.
 	virtual void command_buffer_end(CommandBufferID p_cmd_buffer) override final;
 	/// Execute secondary command buffers. No-op — WebGPU has no secondary command buffers.
