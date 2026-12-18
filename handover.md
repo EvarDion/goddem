@@ -1103,11 +1103,12 @@ Latest commits: `50fef5b1` docs through `987e610c` R7 v2, `36a5e8e8` R8 port,
 `d23e50bb` R8 gate, `4d45b4cf` subpass guard, `9d8bd5ca` R7 Phase 0
 instrumentation.
 
-- **Thread model is the largest lever**: controlled A/B of
-  `rendering/driver/threads/thread_model=2` (Separate) vs default Safe gave
-  **+38.34% at 1K (8/8)** and **+30.88% at 5K (6/6)**. It has a one-frame lag and
-  an experimental warning. Separate 5K profile: 188.37 ms frame, main thread
-  waits 116.38 ms at `rendering_sync`.
+- **Separate render thread: REJECTED.** It measured **+38.34% at 1K (8/8)** and
+  **+30.88% at 5K (6/6)** when it completed, but startup intermittently deadlocks
+  (grey window, all threads waiting, no CPU progress, no `ANIM_BENCH_READY`).
+  Same config also completes, so it is a race. Hung GUI children from force-killed
+  attempts used to accumulate; the watchdog now uses `taskkill /T`. Root cause
+  unknown; do not enable `thread_model=2`.
 - **R8** (upstream PR #124997, switch `threading/rendering/draw_recording`):
   +2.52% 1K, +3.48% 5K in Safe; +3.40% 1K, +1.30% 5K under Separate. Pixel diff 0.
   Subpass-switching lists stay on the primary.
@@ -1116,8 +1117,8 @@ instrumentation.
 - **R2** remains on: 5K 10-pair re-check -0.69% when disabled; under Separate
   disabling costs -11.81% 1K and -3.23% 5K.
 - **R5 Phase 2 rejected** (geometry apply 12.33 ms is not pure; pure share
-  6.4 ms). **R7.2/R7.3 deferred** because under Separate the main thread waits on
-  the render thread; revisit if render-thread work drops.
+  6.4 ms). **R7.2/R7.3 are in scope under Safe**: the Separate-thread rationale
+  for deferring them is void now that Separate is rejected.
 - The benchmark project now opens its window top-left
   (`display/window/size/initial_position_type=0`,
   `initial_position=Vector2i(0, 0)`).

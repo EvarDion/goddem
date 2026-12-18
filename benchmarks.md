@@ -1912,20 +1912,35 @@ switch subpasses stay on the primary command buffer.
 
 ### Thread-model observation (not a code change)
 
+### Separate render thread - measured, then REJECTED
+
 Controlled paired A/B of the Separate render thread vs the default Safe model
-(8 pairs at 1K, 6 at 5K, alternating order):
+(8 pairs at 1K, 6 at 5K, alternating order). The numbers are real when the run
+completes, but the configuration is unstable and is no longer recommended:
 
 | Size | Safe median | Separate median | Paired delta | Pairs favoring Separate |
 |---|---:|---:|---:|---:|
 | 1K | 26.58 FPS | 36.77 FPS | **+38.34%** | 8/8 |
 | 5K | 4.34 FPS | 5.66 FPS | **+30.88%** | 6/6 |
 
-- This is much larger than any round-2 module win. It comes with a one-frame lag
-  and an experimental warning.
-- Separate 5K profile (188.37 ms frame): main thread `rendering_sync` wait
-  116.38 ms, scene tree 71.95 ms. Animation and skeleton main-thread costs are
-  unchanged, so under Separate they are partly hidden behind render-thread work.
-  R7's payoff is thread-model dependent.
+- **Rejected:** Separate startup intermittently deadlocks before the main scene
+  is ready. Symptom: grey window, every thread in `Wait`, no CPU progress, no
+  `ANIM_BENCH_READY`. The same configuration also completes, so it is a race,
+  not a deterministic failure.
+- A bisection under contaminated conditions (hung GUI children from earlier
+  attempts still alive) hung on every module configuration including all-off.
+  After killing all leftover processes, a clean Separate run completed at
+  390.55 FPS / 100 avatars. The module bisection is therefore inconclusive about
+  the initial cause, but it is not a specific rendering module.
+- The runner watchdog originally used `Process.Kill(true)`, which Windows
+  PowerShell 5.1 does not support; hung GUI children accumulated. It now uses
+  `taskkill /PID <pid> /T /F`.
+- A dump (`W:\Work\Godot\.tmp\godot-hang.dmp`) was captured, but the available
+  dump tooling could not walk the native stacks. Root cause is not yet known.
+- Separate 5K profile (188.37 ms frame, when it ran): main thread
+  `rendering_sync` wait 116.38 ms, scene tree 71.95 ms.
+- Do not enable `rendering/driver/threads/thread_model=2` until the startup race
+  is fixed upstream.
 
 ### R5 Phase 1 - dirty-instance attribution (`fa71f880`)
 

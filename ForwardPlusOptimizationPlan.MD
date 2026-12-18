@@ -231,7 +231,7 @@ Full text: `C:\Users\Alphi\.opencode\plan\forward-plus-round2-plan.md`.
 | R2 | Parallel instance-data fill | 6.30 | chunked pure fill, deterministic per index | `rendering.fill_instance_data` | `[x]` |
 | R4 | Parallel skeleton upload | 10.55 (mirror 9.75) | parallel atlas-mirror copy | `rendering.skeleton_upload_parallel` | `[x]` rejected |
 | R5 | Dirty-instance commit split | 12.44 excl + 4.19 BVH | pure compute on workers, ordered commit | `rendering.dirty_commit_parallel` | `[x]` Phase 1; Phase 2 rejected |
-| R7 | Deep animation evaluation | 25.57 | pure pose/FK on workers, ordered side effects | `animation.parallel_evaluate` | `[x]` v2 bulk upload; v1 deferred |
+| R7 | Deep animation evaluation | 25.57 | pure pose/FK on workers, ordered side effects | `animation.parallel_evaluate` | `[x]` v2 bulk upload; v1 pending |
 | R3 | Parallel render-list fill | 2.84 | ordered merge after per-chunk prep | `rendering.fill_render_list` | `[ ]` |
 | R8 | Parallel draw recording | 25.57 | native secondary command buffers (upstream PR #124997 ported) | `rendering.draw_recording` | `[x]` |
 | R9 | Scene-tree process attribution | 41.5 | split node process, transform flush, skeleton update | none (measure first) | `[x]` Phase 1 |
@@ -357,20 +357,21 @@ the emission when nothing is connected was implemented and **rolled back**: the
 8-pair 5K A/B showed +2.33% for always emitting (5/8 pairs), i.e. no win. The
 profile cost did not translate into frame time.
 
-R7.2/R7.3 are **deferred**: under the Separate render thread the main thread
-waits 116.38 ms in `rendering_sync` at 5K while animation + skeleton are ~58 ms,
-so reducing main-thread animation work may only grow that wait. Revisit if
-render-thread work (R8 and other render-side paths) drops enough to make the main
-thread the bottleneck again. R7's remaining payoff is largest in the Safe model.
+R7.2/R7.3 are **in scope under Safe**: the earlier deferral was based on the
+Separate render thread, which is now rejected. Under the default Safe model the
+main thread is the critical path, and the pure shares (10.6 ms mixer blend
+process, 11.6 ms global pose) clear the 8 ms gate.
 
-Thread model result (controlled paired A/B, not a code change): the Separate
-render thread beats the default Safe model by **+38.34% at 1K (8/8 pairs)** and
-**+30.88% at 5K (6/6 pairs)**. This is much larger than any round-2 module win.
-Caveat for R7: in the Separate 5K profile (188.37 ms frame) the main thread waits
-116.38 ms in `rendering_sync`, while the scene-tree work is 71.95 ms. Animation and
-skeleton costs on the main thread are unchanged, so reducing them under Separate
-may only grow that wait unless render-thread work is reduced too. R7's payoff is
-therefore thread-model dependent; R8 under Separate is the relevant code test.
+Thread model result (controlled paired A/B): the Separate render thread measured
+**+38.34% at 1K (8/8 pairs)** and **+30.88% at 5K (6/6 pairs)** when it completed.
+It is **rejected and removed from the optimization plan**: Separate startup
+intermittently deadlocks before the main scene is ready (grey window, all threads
+waiting, no CPU progress; reproduced repeatedly in Forward+ Vulkan on Windows).
+The same configuration also completes, so it is a race, not a deterministic
+failure. Force-killed attempts used to leave hung GUI children behind, which
+compounded later launches; the runner now kills the process tree. Until that race
+is fixed upstream, do not enable Separate. R7.2/R7.3 remain in scope under the
+default Safe model, where main-thread work is on the critical path.
 
 ## WebGPU cross-check (2026-12-18)
 
