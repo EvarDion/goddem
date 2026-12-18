@@ -231,9 +231,9 @@ Full text: `C:\Users\Alphi\.opencode\plan\forward-plus-round2-plan.md`.
 | R2 | Parallel instance-data fill | 6.30 | chunked pure fill, deterministic per index | `rendering.fill_instance_data` | `[x]` |
 | R4 | Parallel skeleton upload | 10.55 (mirror 9.75) | parallel atlas-mirror copy | `rendering.skeleton_upload_parallel` | `[x]` rejected |
 | R5 | Dirty-instance commit split | 12.44 excl + 4.19 BVH | pure compute on workers, ordered commit | `rendering.dirty_commit_parallel` | `[ ]` |
-| R7 | Deep animation evaluation | 25.57 | pure pose/FK on workers, ordered side effects | `animation.parallel_evaluate` | `[ ]` |
+| R7 | Deep animation evaluation | 25.57 | pure pose/FK on workers, ordered side effects | `animation.parallel_evaluate` | `[x]` v2 bulk upload; v1 pending |
 | R3 | Parallel render-list fill | 2.84 | ordered merge after per-chunk prep | `rendering.fill_render_list` | `[ ]` |
-| R8 | Parallel draw recording | 25.57 | native secondary command buffers (dead code today: no caller of `add_draw_list_execute_commands`) | `rendering.draw_recording_parallel` | `[ ]` |
+| R8 | Parallel draw recording | 25.57 | native secondary command buffers (upstream PR #124997 ported) | `rendering.draw_recording` | `[x]` |
 | R6 | Existing MT into the registry | shader compile, pipeline compile, occlusion, process groups | `DRAIN` / simple gates | `rendering.shader_compile`, `rendering.pipeline_compile`, `rendering.occlusion_cull`, `scene.process_groups` | `[ ]` |
 
 R1 results (5K, Forward+, profiler on, frame 150.79 ms):
@@ -267,6 +267,35 @@ disabled (2/8) but 5K +1.62% when disabled (6/8). The mirror is 9.75 ms at 5K wh
 the actual memcpy is ~5 MB (~0.25 ms at memory bandwidth) - the cost is the serial
 traversal and dependency bookkeeping, not the copy, so distributing the copy cannot
 win. The registry entry was removed; R1 zones stay.
+
+R7 v2 result (bulk skeleton bone upload, **kept**; setting
+`rendering/skinning/bone_batch_upload`, default on): the per-bone
+RenderingServer write loop in `Skeleton3D::_notification` becomes one buffered call
+per skin binding; RD storage writes the contiguous bone array and dirties the
+skeleton once. The per-bone API and serial path remain.
+- Default thread model (Safe): neutral. 1K +0.02% when disabled (4/8), 5K +0.87%
+  (4/6) - inside noise.
+- Separate render thread (`rendering/driver/threads/thread_model=2`): bulk on wins,
+  1K **+2.99%** (6/6 pairs), 5K **+1.61%** (6/6).
+- Static 1K, HUD hidden: pixel diff **0**.
+- Kept as an enabler for the render-thread model, not as a Safe-mode win.
+
+R8 result (secondary command buffers, ported from upstream PR #124997, **kept**;
+switch `threading/rendering/draw_recording`, default on, driver capability
+required): Vulkan reports the capability; WebGPU does not.
+- 1K, 8 pairs: disabling costs **-2.52%** median (2/8 positive) -> secondaries win.
+- 5K, 6 pairs: +0.21% when disabled (3/6), inconclusive; 5K 10-pair repeat:
+  **-3.48%** when disabled (3/10) -> secondaries win on 7/10 pairs.
+- Static 1K, HUD hidden: pixel diff **0**.
+- The measured win is small and consistent, not the 8-15 ms / 2-3x projected. p95
+  frame time was mixed. The 25.57 ms draw-recording bucket is mostly instruction
+  recording, while secondaries move the replay, so R1's recording vs
+  graph-execute split is still needed for attribution.
+
+Thread model observation (not a code change): the Separate render thread was much
+faster than the default Safe model in the same benchmark (about 40.5 vs 28.2 FPS at
+1K, 5.6 vs 4.6 FPS at 5K across the runs above). This needs a dedicated paired test
+before being treated as a number, but it is larger than any round-2 module win.
 
 ## WebGPU cross-check (2026-12-18)
 
@@ -317,13 +346,21 @@ Web results (1000 avatars, 4 interleaved pairs, all `counter_ok=true`,
 - 2026-12-18: R2 (parallel instance-data fill) measured and kept: 1K 8 pairs
   -9.2% when disabled (0/8; no-op control -0.53%), 5K inconclusive within the
   +3.77% no-op noise, static 5K pixel diff 0. Threshold 4096 elements.
+- 2026-12-18: R7 v2 (bulk skeleton bone upload) implemented and kept (`987e610c`):
+  neutral in Safe mode, +2.99% at 1K and +1.61% at 5K with the Separate render
+  thread, 6/6 pairs each, pixel diff 0.
+- 2026-12-18: R8 ported from upstream PR #124997 (`36a5e8e8`), gated as
+  `rendering.draw_recording` (`d23e50bb`) and given the subpass-primary guard
+  (`4d45b4cf`). Measured +2.52% at 1K (6/8 pairs favor on) and +3.48% at 5K
+  (7/10 pairs favor on), pixel diff 0; smaller than projected.
 
 ---
 
 # Proposal for review: R8, R7, R5
 
-Status: **PROPOSAL ONLY - not approved, not implemented.** Three independent design
-reviews were requested by the owner. Baseline evidence: native Forward+ 5K profile
+Status: **PARTIALLY IMPLEMENTED.** R8 was ported from upstream PR #124997 and gated;
+R7 v2 (bulk skeleton bone upload) is implemented. R7 v1 and R5 remain proposals.
+Three independent design reviews were requested by the owner. Baseline evidence: native Forward+ 5K profile
 (`benchmarks.md` commit `db52dfac`; plan commits `9afa6653`). Editor debug build,
 RTX 3060, Vulkan Forward+. Absolute ms are debug-build numbers; use them for
 attribution and relative size only.
@@ -343,6 +380,11 @@ Shared invariants for every design below:
 ---
 
 ## R8 - Parallel draw recording (25.57 ms at 5K)
+
+> Update 2026-12-18: implemented by porting upstream PR #124997 (`36a5e8e8`),
+> gated by `rendering.draw_recording` (`d23e50bb`) and guarded against subpass
+> switching in secondaries (`4d45b4cf`). Measured +2.52% at 1K and +3.48% at 5K
+> when enabled. The "dead code" description below is the pre-port state.
 
 ### How the code works today
 
@@ -493,6 +535,10 @@ driver overhead.
 ---
 
 ## R7 - Parallel animation evaluation (25.57 ms at 5K)
+
+> Update 2026-12-18: v2 (bulk skeleton bone upload) is implemented and kept
+> (`987e610c`, setting `rendering/skinning/bone_batch_upload`). v1 (parallel
+> transform evaluation) remains the proposal below.
 
 ### How the code works today
 

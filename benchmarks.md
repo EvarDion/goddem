@@ -1860,3 +1860,58 @@ available (`config=editor-debug`).
   for 5x instances, and viewport draw scales 8.5x - both make 5K worse than
   linear. Likely levers: draw collapse/vertex-stage skinning, BVH update
   amortization, animation track-cache residuals, skeleton bulk upload.
+
+## Round 2 continuation - R7 v2 bulk upload and R8 secondaries (2026-12-18)
+
+Build `b44` at commits `987e610c` (R7 v2), `36a5e8e8` (R8 port),
+`d23e50bb` (R8 gate), `4d45b4cf` (subpass guard). Native Forward+ Vulkan,
+RTX 3060, editor debug, 12 cores / 24 threads, `--disable-vsync --max-fps 0`,
+1K and 5K avatars, `models=4`, `shadows=0`, `clip=Walk`.
+
+Sign convention: "delta when disabled" is the arm with the feature off relative
+to the feature on. A negative value means the feature helps.
+
+### R7 v2 - bulk skeleton bone upload
+
+Setting `rendering/skinning/bone_batch_upload` (default on). The per-bone
+`Skeleton3D` -> `RenderingServer` loop becomes one buffered call per skin
+binding; RD storage writes the contiguous bone array and dirties once.
+
+| Thread model | Size | Pairs | Delta when disabled | Positive | Verdict |
+|---|---|---:|---:|---:|---|
+| Safe (default) | 1K | 8 | +0.02% | 4/8 | neutral |
+| Safe (default) | 5K | 6 | +0.87% | 4/6 | neutral |
+| Separate render thread | 1K | 6 | **+2.99%** | 6/6 | bulk wins |
+| Separate render thread | 5K | 6 | **+1.61%** | 6/6 | bulk wins |
+
+- Static 1K, HUD hidden, `anim=0`: pixel diff **0** (max delta 0).
+- Kept: neutral in Safe mode, a small consistent win with the Separate render
+  thread, and an enabler for the R7 v1 apply phase.
+
+### R8 - secondary command buffers (upstream PR #124997)
+
+Switch `threading/rendering/draw_recording` (default on) plus the driver
+capability. Vulkan reports the capability; WebGPU does not. Draw lists that
+switch subpasses stay on the primary command buffer.
+
+| Size | Pairs | Delta when disabled | Positive | Verdict |
+|---|---:|---:|---:|---|
+| 1K | 8 | **-2.52%** | 2/8 | secondaries win |
+| 5K | 6 | +0.21% | 3/6 | inconclusive |
+| 5K | 10 | **-3.48%** | 3/10 | secondaries win |
+
+- Static 1K, HUD hidden, `anim=0`: pixel diff **0** (max delta 0).
+- p95 frame time was mixed; the win is in the median/throughput aggregate, not
+  a clean tail-latency improvement in this workload.
+- The 25.57 ms draw-recording zone is mostly instruction recording; secondaries
+  move the replay. R1's recording vs graph-execute split is still needed to
+  explain why the win is much smaller than the PR's author-reported desktop
+  numbers.
+
+### Thread-model observation (not a code change)
+
+In same-session runs the Separate render thread was much faster than the
+default Safe model: about 40.5 FPS vs 28.2 FPS at 1K, and 5.6 FPS vs 4.6 FPS at
+5K. This was not a controlled paired test - it needs one - but the gap is larger
+than any round-2 module win. It comes with a one-frame lag and an experimental
+warning.
