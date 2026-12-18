@@ -45,14 +45,13 @@ static const ModuleInfo module_info[MODULE_MAX] = {
 	{ "rendering.dirty_aabb", "threading/rendering/dirty_aabb" },
 	{ "rendering.scene_cull", "threading/rendering/scene_cull" },
 	{ "rendering.visibility_cull", "threading/rendering/visibility_cull" },
-	{ "rendering.fill_instance_data", "threading/rendering/fill_instance_data" },
 	{ "rendering.draw_recording", "threading/rendering/draw_recording" },
 };
 
 // Performance first: every module is on by default and only a project/script
 // override turns it off. Atomic so the render thread can read a module flag
 // while the main thread toggles it at runtime.
-static std::atomic<bool> module_enabled[MODULE_MAX] = { true, true, true, true, true };
+static std::atomic<bool> module_enabled[MODULE_MAX] = { true, true, true, true };
 
 int get_worker_thread_count() {
 #ifdef THREADS_ENABLED

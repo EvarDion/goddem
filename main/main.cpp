@@ -5256,7 +5256,7 @@ static void _flush_agile_input(bool p_poll) {
 // to be set explicitly here (defaults to EXIT_SUCCESS).
 bool Main::iteration(double p_delta_seconds) {
 	RuntimeProfileScope _runtime_frame_scope(RuntimeProfiler::SUB_FRAME);
-	if (runtime_profiler != nullptr) {
+	if (runtime_profiler != nullptr && runtime_profiler->is_enabled()) {
 		runtime_profiler->begin_frame();
 	}
 	RuntimeProfileGroupedScope _runtime_profile_zone;
@@ -5322,7 +5322,7 @@ bool Main::iteration(double p_delta_seconds) {
 			// before beginning the next physics step.
 			_runtime_profile_zone.switch_to(RuntimeProfiler::SUB_PHYSICS_LOOP);
 		}
-		if (runtime_profiler != nullptr) {
+		if (runtime_profiler != nullptr && runtime_profiler->is_enabled()) {
 			runtime_profiler->begin_physics_step();
 		}
 		GodotProfileZone("Physics Step");
@@ -5429,7 +5429,7 @@ bool Main::iteration(double p_delta_seconds) {
 		physics_total_ticks += physics_step_elapsed;
 		physics_steps_done++;
 
-		if (runtime_profiler != nullptr) {
+		if (runtime_profiler != nullptr && runtime_profiler->is_enabled()) {
 			runtime_profiler->publish_physics_step();
 		}
 
@@ -5553,7 +5553,7 @@ bool Main::iteration(double p_delta_seconds) {
 	}
 
 	_runtime_profile_zone.switch_to(RuntimeProfiler::SUB_PREPARE);
-	if (runtime_profiler != nullptr) {
+	if (runtime_profiler != nullptr && runtime_profiler->is_enabled()) {
 		uint64_t navigation_elapsed = 0;
 #if !defined(NAVIGATION_2D_DISABLED) || !defined(NAVIGATION_3D_DISABLED)
 		navigation_elapsed = navigation_process_ticks;

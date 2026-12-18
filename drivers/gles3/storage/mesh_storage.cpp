@@ -1574,7 +1574,7 @@ void MeshStorage::update_mesh_instances() {
 	glBindBuffer(GL_ARRAY_BUFFER, 0);
 	glBindBufferBase(GL_TRANSFORM_FEEDBACK_BUFFER, 0, 0);
 	RuntimeProfiler *runtime_profiler = RuntimeProfiler::get_singleton();
-	if (runtime_profiler != nullptr) {
+	if (runtime_profiler != nullptr && runtime_profiler->is_enabled()) {
 		runtime_profiler->record_frame_counter(RuntimeProfiler::COUNTER_SKINNED_MESH_INSTANCES, skinned_instances);
 	}
 	RENDER_TIMESTAMP("< Skinning");
@@ -2571,7 +2571,7 @@ void MeshStorage::_update_dirty_skeletons() {
 
 	skeleton_dirty_list = nullptr;
 	RuntimeProfiler *runtime_profiler = RuntimeProfiler::get_singleton();
-	if (runtime_profiler != nullptr) {
+	if (runtime_profiler != nullptr && runtime_profiler->is_enabled()) {
 		runtime_profiler->record_frame_counter(RuntimeProfiler::COUNTER_SKELETON_UPLOADS, skeleton_uploads);
 	}
 	RENDER_TIMESTAMP("< Skeleton Upload");

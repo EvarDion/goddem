@@ -2147,7 +2147,7 @@ void MeshStorage::update_mesh_instances() {
 	RD::get_singleton()->compute_list_end();
 
 	RuntimeProfiler *runtime_profiler = RuntimeProfiler::get_singleton();
-	if (runtime_profiler != nullptr) {
+	if (runtime_profiler != nullptr && runtime_profiler->is_enabled()) {
 		runtime_profiler->record_frame_counter(RuntimeProfiler::COUNTER_SKINNING_DISPATCHES, skinning_dispatches);
 	}
 }

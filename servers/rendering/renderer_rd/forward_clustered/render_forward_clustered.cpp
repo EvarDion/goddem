@@ -32,7 +32,6 @@
 
 #include "core/config/project_settings.h"
 #include "main/runtime_profiler.h"
-#include "servers/rendering/parallel_execution.h"
 #include "servers/rendering/renderer_rd/environment/fog.h"
 #include "servers/rendering/renderer_rd/framebuffer_cache_rd.h"
 #include "servers/rendering/renderer_rd/storage_rd/light_storage.h"
@@ -819,62 +818,6 @@ void RenderForwardClustered::SceneState::grow_instance_buffer(RenderListType p_r
 	}
 }
 
-void RenderForwardClustered::_prepare_instance_data(GeometryInstanceSurfaceDataCache *p_surface, SceneState::InstanceData &r_instance_data) {
-	GeometryInstanceForwardClustered *inst = p_surface->owner;
-
-	if (likely(inst->store_transform_cache)) {
-		RendererRD::MaterialStorage::store_transform_transposed_3x4(inst->transform, r_instance_data.transform);
-		RendererRD::MaterialStorage::store_transform_transposed_3x4(inst->prev_transform, r_instance_data.prev_transform);
-
-#ifdef REAL_T_IS_DOUBLE
-		// Split the origin into two components, the float approximation and the missing precision.
-		// In the shader we will combine these back together to restore the lost precision.
-		RendererRD::MaterialStorage::split_double(inst->transform.origin.x, &r_instance_data.transform[3], &r_instance_data.model_precision[0]);
-		RendererRD::MaterialStorage::split_double(inst->transform.origin.y, &r_instance_data.transform[7], &r_instance_data.model_precision[1]);
-		RendererRD::MaterialStorage::split_double(inst->transform.origin.z, &r_instance_data.transform[11], &r_instance_data.model_precision[2]);
-		RendererRD::MaterialStorage::split_double(inst->prev_transform.origin.x, &r_instance_data.prev_transform[3], &r_instance_data.prev_model_precision[0]);
-		RendererRD::MaterialStorage::split_double(inst->prev_transform.origin.y, &r_instance_data.prev_transform[7], &r_instance_data.prev_model_precision[1]);
-		RendererRD::MaterialStorage::split_double(inst->prev_transform.origin.z, &r_instance_data.prev_transform[11], &r_instance_data.prev_model_precision[2]);
-#endif
-	} else {
-		RendererRD::MaterialStorage::store_transform_transposed_3x4(Transform3D(), r_instance_data.transform);
-		RendererRD::MaterialStorage::store_transform_transposed_3x4(Transform3D(), r_instance_data.prev_transform);
-#ifdef REAL_T_IS_DOUBLE
-		memset(r_instance_data.model_precision, 0, sizeof(r_instance_data.model_precision));
-		memset(r_instance_data.prev_model_precision, 0, sizeof(r_instance_data.prev_model_precision));
-#endif
-	}
-
-	r_instance_data.flags = inst->flags_cache;
-	r_instance_data.gi_offset = inst->gi_offset_cache;
-	r_instance_data.layer_mask = inst->layer_mask;
-	r_instance_data.instance_uniforms_ofs = uint32_t(inst->shader_uniforms_offset);
-	r_instance_data.set_lightmap_uv_scale(inst->lightmap_uv_scale);
-
-	AABB surface_aabb = AABB(Vector3(0.0, 0.0, 0.0), Vector3(1.0, 1.0, 1.0));
-	uint64_t format = RendererRD::MeshStorage::get_singleton()->mesh_surface_get_format(p_surface->surface);
-	Vector4 uv_scale = Vector4(0.0, 0.0, 0.0, 0.0);
-
-	if (format & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES) {
-		surface_aabb = RendererRD::MeshStorage::get_singleton()->mesh_surface_get_aabb(p_surface->surface);
-		uv_scale = RendererRD::MeshStorage::get_singleton()->mesh_surface_get_uv_scale(p_surface->surface);
-	}
-
-	// Filled by the main thread after the parallel pass (the lookup mutates shared state).
-	r_instance_data.material_feedback_index = UINT32_MAX;
-	r_instance_data.set_compressed_aabb(surface_aabb);
-	r_instance_data.set_uv_scale(uv_scale);
-}
-
-void RenderForwardClustered::_fill_instance_data_chunk(void *p_userdata, uint32_t p_chunk_index) {
-	InstanceDataFillData *data = static_cast<InstanceDataFillData *>(p_userdata);
-	const uint32_t from = p_chunk_index * data->chunk_size;
-	const uint32_t to = MIN(from + data->chunk_size, data->element_count);
-	for (uint32_t i = from; i < to; i++) {
-		_prepare_instance_data(data->elements[i], data->dest[i]);
-	}
-}
-
 void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, int *p_render_info, uint32_t p_offset, int32_t p_max_elements, bool p_update_buffer) {
 	RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_FILL_INSTANCE_DATA);
 	RenderList *rl = &render_list[p_render_list];
@@ -896,41 +839,64 @@ void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, i
 		p_render_info[RSE::VIEWPORT_RENDER_INFO_OBJECTS_IN_FRAME] += element_total;
 	}
 
-	// Below this many elements the worker wakeup costs more than the fill (measured:
-	// parallel loses ~3% at 1K avatars, wins ~3.3% at 5K).
-	constexpr uint32_t FILL_INSTANCE_MIN_ITEMS = 4096;
-	const bool parallel_fill = ParallelExecution::is_enabled(ParallelExecution::MODULE_FILL_INSTANCE_DATA) && element_total >= FILL_INSTANCE_MIN_ITEMS;
-	if (parallel_fill) {
-		const uint32_t workers = MAX(1, ParallelExecution::get_worker_thread_count());
-		const uint32_t chunk_count = MIN(element_total, workers * 2);
-
-		InstanceDataFillData data;
-		data.elements = rl->elements.ptr() + p_offset;
-		data.dest = scene_state.curr_gpu_ptr[p_render_list] + p_offset;
-		data.element_count = element_total;
-		data.chunk_size = (element_total + chunk_count - 1) / chunk_count;
-
-		WorkerThreadPool::GroupID group = WorkerThreadPool::get_singleton()->add_native_group_task(&RenderForwardClustered::_fill_instance_data_chunk, &data, int(chunk_count), int(MIN(chunk_count, workers)), true, "FillInstanceData");
-		WorkerThreadPool::get_singleton()->wait_for_group_task_completion(group);
-	}
-
 	uint32_t repeats = 0;
 	GeometryInstanceSurfaceDataCache *prev_surface = nullptr;
-	auto process_element = [&](uint32_t i, bool p_fill) {
+	for (uint32_t i = 0; i < element_total; i++) {
 		GeometryInstanceSurfaceDataCache *surface = rl->elements[i + p_offset];
 		GeometryInstanceForwardClustered *inst = surface->owner;
 
-		if (p_fill) {
-			_prepare_instance_data(surface, scene_state.curr_gpu_ptr[p_render_list][i + p_offset]);
-		}
-		SceneState::InstanceData &instance_data = scene_state.curr_gpu_ptr[p_render_list][i + p_offset];
+		SceneState::InstanceData instance_data;
 
+		if (likely(inst->store_transform_cache)) {
+			RendererRD::MaterialStorage::store_transform_transposed_3x4(inst->transform, instance_data.transform);
+			RendererRD::MaterialStorage::store_transform_transposed_3x4(inst->prev_transform, instance_data.prev_transform);
+
+#ifdef REAL_T_IS_DOUBLE
+			// Split the origin into two components, the float approximation and the missing precision.
+			// In the shader we will combine these back together to restore the lost precision.
+			RendererRD::MaterialStorage::split_double(inst->transform.origin.x, &instance_data.transform[3], &instance_data.model_precision[0]);
+			RendererRD::MaterialStorage::split_double(inst->transform.origin.y, &instance_data.transform[7], &instance_data.model_precision[1]);
+			RendererRD::MaterialStorage::split_double(inst->transform.origin.z, &instance_data.transform[11], &instance_data.model_precision[2]);
+			RendererRD::MaterialStorage::split_double(inst->prev_transform.origin.x, &instance_data.prev_transform[3], &instance_data.prev_model_precision[0]);
+			RendererRD::MaterialStorage::split_double(inst->prev_transform.origin.y, &instance_data.prev_transform[7], &instance_data.prev_model_precision[1]);
+			RendererRD::MaterialStorage::split_double(inst->prev_transform.origin.z, &instance_data.prev_transform[11], &instance_data.prev_model_precision[2]);
+#endif
+		} else {
+			RendererRD::MaterialStorage::store_transform_transposed_3x4(Transform3D(), instance_data.transform);
+			RendererRD::MaterialStorage::store_transform_transposed_3x4(Transform3D(), instance_data.prev_transform);
+#ifdef REAL_T_IS_DOUBLE
+			memset(instance_data.model_precision, 0, sizeof(instance_data.model_precision));
+			memset(instance_data.prev_model_precision, 0, sizeof(instance_data.prev_model_precision));
+#endif
+		}
+
+		instance_data.flags = inst->flags_cache;
+		instance_data.gi_offset = inst->gi_offset_cache;
+		instance_data.layer_mask = inst->layer_mask;
+		instance_data.instance_uniforms_ofs = uint32_t(inst->shader_uniforms_offset);
+		instance_data.set_lightmap_uv_scale(inst->lightmap_uv_scale);
+
+		AABB surface_aabb = AABB(Vector3(0.0, 0.0, 0.0), Vector3(1.0, 1.0, 1.0));
+		uint64_t format = RendererRD::MeshStorage::get_singleton()->mesh_surface_get_format(surface->surface);
+		Vector4 uv_scale = Vector4(0.0, 0.0, 0.0, 0.0);
+
+		if (format & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES) {
+			surface_aabb = RendererRD::MeshStorage::get_singleton()->mesh_surface_get_aabb(surface->surface);
+			uv_scale = RendererRD::MeshStorage::get_singleton()->mesh_surface_get_uv_scale(surface->surface);
+		}
+
+		uint32_t material_feedback_index = UINT32_MAX;
 #ifdef MODULE_TEXTURE_STREAMING_ENABLED
-		// Kept on the main thread: this lookup mutates the feedback buffer.
 		if (surface->material->material_feedback_rid.is_valid()) {
-			instance_data.material_feedback_index = TextureStreaming::get_singleton()->feedback_buffer_material_index(surface->material->material_feedback_rid);
+			material_feedback_index = TextureStreaming::get_singleton()->feedback_buffer_material_index(surface->material->material_feedback_rid);
 		}
 #endif
+
+		instance_data.set_compressed_aabb(surface_aabb);
+		instance_data.material_feedback_index = material_feedback_index;
+		instance_data.set_uv_scale(uv_scale);
+
+		scene_state.curr_gpu_ptr[p_render_list][i + p_offset] = instance_data;
 
 		const bool cant_repeat = instance_data.flags & INSTANCE_DATA_FLAG_MULTIMESH || inst->mesh_instance.is_valid();
 
@@ -959,9 +925,6 @@ void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, i
 		} else {
 			prev_surface = surface;
 		}
-	};
-	for (uint32_t i = 0; i < element_total; i++) {
-		process_element(i, !parallel_fill);
 	}
 
 	if (repeats > 0) {
