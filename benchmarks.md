@@ -1823,3 +1823,40 @@ available (`config=editor-debug`).
   state. 100-avatar Forward+ default run: `dispatch=33`,
   `skeleton_upload_calls=1`, 573.80 FPS / 1.74 ms, `counter_ok=true` - the atlas is
   active without any override.
+
+## 2026-12-18 - Native 5K-avatar profile breakdown (Forward+, RTX 3060)
+
+- Native editor debug build, Vulkan Forward+, `--disable-vsync --max-fps 0`,
+  1000 vs 5000 avatars, Walk, shadows off, `profile=1&profile_nodes=64&gpu_txn=1`.
+  Logs `W:\Work\Godot\.tmp\fpp-native-{1k,5k}-profile.log`; parser
+  `.tmp\parse-profile.py`.
+- Frame: **25.79 ms (1K) -> 157.25 ms (5K)**, i.e. 6.10x for 5x the units
+  (~73% scaling efficiency). Result lines for these profiled runs: 42.59 FPS (1K)
+  and 6.25 FPS (5K); the unprofiled 1K tally is 43.05 FPS.
+- 5K main-thread exclusive costs (% of 157.25 ms frame, scale vs 1K):
+
+| Where | ms | % | scale |
+|---|---:|---:|---:|
+| Render viewport draw (excl) | 42.21 | 26.8% | 8.46x |
+| Scene tree process (excl) | 40.76 | 25.9% | 5.75x |
+| AnimationMixer | 25.13 | 16.0% | 5.37x |
+| Dirty-instance update (excl) | 12.96 | 8.2% | 5.44x |
+| Skeleton upload (one bulk atlas write) | 10.55 | 6.7% | 5.25x |
+| Dirty-instance serial remainder | 10.09 | 6.4% | 6.82x |
+| DynamicBVH update | 4.27 | 2.7% | **19.97x** |
+| Rasterizer end (submit/present) | 4.25 | 2.7% | 4.09x |
+| Skinning (33 dispatches) | 2.42 | 1.5% | 4.01x |
+| Parallel AABB (M1, 1 batch) | 0.90 | 0.6% | 4.37x |
+| Main-thread worker wait | 1.15 | 0.7% | 3.52x |
+
+- Clusters: animation + node processing 65.9 ms (41.9%); renderer CPU
+  (viewport draw + dirty bucket + skeleton upload + rasterizer end + skinning)
+  ~87.7 ms (55.8%); GPU execution ~43 ms (27%) - **CPU-bound**, not GPU-bound.
+- Worker pool is not the bottleneck: ~18.3 ms aggregate worker CPU across 24
+  thread slots, main-thread wait 1.15 ms.
+- Counters at 5K: `dispatch=33`, `draw_indexed=82,524`, `skeleton_upload_calls=1`,
+  `skeleton_upload_bytes=5,280,000`, `workgroups=1,187,500`, complete, overflow 0.
+- Anomaly to investigate: DynamicBVH updates scale 20x (138 -> 3,083 calls)
+  for 5x instances, and viewport draw scales 8.5x - both make 5K worse than
+  linear. Likely levers: draw collapse/vertex-stage skinning, BVH update
+  amortization, animation track-cache residuals, skeleton bulk upload.
