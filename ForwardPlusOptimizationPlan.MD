@@ -231,7 +231,7 @@ Full text: `C:\Users\Alphi\.opencode\plan\forward-plus-round2-plan.md`.
 | R2 | Parallel instance-data fill | 6.30 | chunked pure fill, deterministic per index | `rendering.fill_instance_data` | `[x]` |
 | R4 | Parallel skeleton upload | 10.55 (mirror 9.75) | parallel atlas-mirror copy | `rendering.skeleton_upload_parallel` | `[x]` rejected |
 | R5 | Dirty-instance commit split | 12.44 excl + 4.19 BVH | pure compute on workers, ordered commit | `rendering.dirty_commit_parallel` | `[x]` Phase 1; Phase 2 rejected |
-| R7 | Deep animation evaluation | 25.57 | pure pose/FK on workers, ordered side effects | `animation.parallel_evaluate` | `[x]` v2 bulk upload; v1 pending |
+| R7 | Deep animation evaluation | 25.57 | pure pose/FK on workers, ordered side effects | `animation.parallel_evaluate` | `[x]` v2 bulk upload; v1 deferred |
 | R3 | Parallel render-list fill | 2.84 | ordered merge after per-chunk prep | `rendering.fill_render_list` | `[ ]` |
 | R8 | Parallel draw recording | 25.57 | native secondary command buffers (upstream PR #124997 ported) | `rendering.draw_recording` | `[x]` |
 | R9 | Scene-tree process attribution | 41.5 | split node process, transform flush, skeleton update | none (measure first) | `[x]` Phase 1 |
@@ -354,6 +354,12 @@ not parallel work: it is 5,000 no-listener `skeleton_updated` emissions. Skippin
 the emission when nothing is connected was implemented and **rolled back**: the
 8-pair 5K A/B showed +2.33% for always emitting (5/8 pairs), i.e. no win. The
 profile cost did not translate into frame time.
+
+R7.2/R7.3 are **deferred**: under the Separate render thread the main thread
+waits 116.38 ms in `rendering_sync` at 5K while animation + skeleton are ~58 ms,
+so reducing main-thread animation work may only grow that wait. Revisit if
+render-thread work (R8 and other render-side paths) drops enough to make the main
+thread the bottleneck again. R7's remaining payoff is largest in the Safe model.
 
 Thread model result (controlled paired A/B, not a code change): the Separate
 render thread beats the default Safe model by **+38.34% at 1K (8/8 pairs)** and

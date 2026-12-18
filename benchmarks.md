@@ -1992,6 +1992,10 @@ parallel AABB 0.75 ms exclusive.
 - The signal emission is 5,000 no-listener emissions. Skipping it when
   unconnected was tried and rolled back: 8 pairs at 5K gave +2.33% for always
   emitting (5/8), i.e. no win outside noise.
+- Under the Separate render thread (188.37 ms frame), the main thread waits
+  116.38 ms at `rendering_sync` while animation + skeleton remain ~58 ms. R7.2
+  and R7.3 are deferred until render-thread work drops enough for the main thread
+  to be the bottleneck again.
 
 ### R2 5K re-check (10 pairs)
 
