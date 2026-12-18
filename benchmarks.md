@@ -1789,3 +1789,18 @@ available (`config=editor-debug`).
   clean PCK was not re-exported.
 - Default remains `Auto` (direct-write drivers only); native projects opt in with
   `rendering/skinning/skeleton_atlas_mode=2` (`Enabled`).
+
+## 2026-12-18 - WebGPU arm isolation (web cross-check)
+
+- Template rebuilt from HEAD: `artifacts\webgpu\release\godot.web.template_release.wasm32.zip`
+  SHA256 `DDA32D2D6237300537081A6A9231E2C3FF67775D9D27D5D84911209E3F367CF0` (threaded WebGPU release).
+- Harness: `isolate-arms.ps1 -Mode web` exports one PCK per arm (project.godot patched
+  before export; `override.cfg` is not loaded on web), assembles a bundle, and captures
+  with `capture.mjs` (Edge/CDP, 1280x720, vsync off). 1000 avatars, 4 interleaved pairs,
+  all `counter_ok=true` / `measurement_verified=true`:
+  - `atlas_on` no-op control: 43.15 -> 43.185 FPS, paired +0.12 FPS (+0.28%), 3/4.
+  - `atlas_off`: 42.94 -> 15.0 FPS, paired **-27.81 FPS (-64.76%)**, 0/4.
+  - `cull_off`: 42.625 -> 42.92 FPS, paired +0.23 FPS (+0.54%), 2/4.
+- GPU transaction counters are unavailable in this web release build, so dispatch counts
+  were verified natively only (`8250 -> 33`). Per-arm PCKs differ from the clean PCK
+  `FD6524A9...`; all arms in the session share the same content except the arm setting.

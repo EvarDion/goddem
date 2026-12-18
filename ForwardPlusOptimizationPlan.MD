@@ -155,6 +155,30 @@ is the living status file.
 
 ---
 
+## WebGPU cross-check (2026-12-18)
+
+Same isolation harness, `-Mode web`: per-arm PCK export (project.godot patched
+before export; `override.cfg` is not loaded on web) + bundle assembly + Edge/CDP
+capture (`capture.mjs`). Threaded WebGPU release template rebuilt from HEAD:
+`artifacts\webgpu\release\godot.web.template_release.wasm32.zip`
+SHA256 `DDA32D2D6237300537081A6A9231E2C3FF67775D9D27D5D84911209E3F367CF0`.
+
+Web results (1000 avatars, 4 interleaved pairs, all `counter_ok=true`,
+`measurement_verified=true`):
+
+| Arm | Baseline median | Arm median | Paired delta (median) | Delta % | Positive |
+|---|---:|---:|---:|---:|---:|
+| `atlas_on` (no-op control) | 43.15 FPS | 43.185 FPS | +0.12 FPS | +0.28% | 3/4 |
+| `atlas_off` | 42.94 FPS | 15.0 FPS | **-27.81 FPS** | **-64.76%** | 0/4 |
+| `cull_off` | 42.625 FPS | 42.92 FPS | +0.23 FPS | +0.54% | 2/4 |
+
+- The no-op control (+0.28%) sets the noise floor; atlas off is a 225x larger effect.
+- GPU transaction counters are unavailable in this release web build
+  (`gpu_profiler=yes` not compiled in), so dispatch counts could not be verified on web;
+  the native verification (`8250 -> 33`) covers the mechanism.
+- Web PCKs are re-exported per arm, so they differ from the recorded clean PCK
+  `FD6524A9...`; all arms within a session share the same content except the arm setting.
+
 ## Out of scope
 
 - `API_TRAIT_BATCH_INSTANCE_DRAWS` / `API_TRAIT_FIRST_INSTANCE_INDEX` for Vulkan
@@ -180,3 +204,9 @@ is the living status file.
   control -0.04 FPS. Static pixel diff 0 with shadows off and on. F4 remaining:
   100-avatar sanity, Forward Mobile arm, full unit-test build (deferred to the web
   phase). F5 docs updated.
+- 2026-12-18: Web cross-check. Threaded WebGPU release template rebuilt from HEAD
+  (`DDA32D2D...`). `isolate-arms.ps1 -Mode web` added: per-arm PCK export (project.godot
+  patched before export; `override.cfg` is not loaded on web) + bundle assembly +
+  Edge/CDP capture. 4-pair web matrix: `atlas_on` control +0.28%, `atlas_off`
+  **-64.76%** (0/4), `cull_off` +0.54% (2/4). Web release lacks GPU transaction
+  counters, so dispatch verification stays native-only.

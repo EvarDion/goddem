@@ -681,9 +681,14 @@ godot-web-threads-net11\libgodot` + `shell`; package cache `.packages\2dog.engin
   `--disable-vsync --max-fps 0`, all `counter_ok=true`): atlas `Enabled` **19.79 -> 44.19 FPS**
   (paired **+24.6 FPS / +124.31%**, 8/8), skinning dispatches **8250 -> 33**, skeleton uploads
   1000 -> 1; control `Disabled` -0.04 FPS. Static `anim=0`: pixel diff **0** (shadows off and on).
-- Isolation harness: `animation-bench-webgpu\isolate-arms.ps1` (`override.cfg` arms, interleaved
-  pairs, paired medians) + `compare-png.ps1`. The benchmark gained opt-in `shot=`/`hud=` args;
-  default behavior and the clean PCK are unchanged.
+- Isolation harness: `animation-bench-webgpu\isolate-arms.ps1` (`override.cfg` arms for native,
+  per-arm PCK export for `-Mode web`, interleaved pairs, paired medians) + `compare-png.ps1`.
+  The benchmark gained opt-in `shot=`/`hud=` args; default behavior and the clean PCK are
+  unchanged.
+- Web cross-check (threaded WebGPU release template rebuilt from HEAD, `DDA32D2D...`):
+  4 interleaved pairs, `atlas_on` control +0.28%, `atlas_off` **-64.76%** (0/4),
+  `cull_off` +0.54% (2/4). The web arm PCKs are re-exported per arm (project.godot patched
+  before export); GPU transaction counters are unavailable in the web release build.
 - Default remains `Auto` (direct-write drivers only); native projects opt in with
   `rendering/skinning/skeleton_atlas_mode=2`.
 
