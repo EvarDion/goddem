@@ -1,4 +1,4 @@
-# Handover: Godot 4.8 WebGPU fork — current state (updated 2026-12-18 late: new pin `2026-12-18_17ae584490` built from M6b — native b42 / web libgodot b40 + mtdemo republished; fresh post-M6b named CPU profile and cross-platform web/native profiles captured; pure benchmark median 44.835 FPS / 22.305 ms; 2Dog mtdemo b40 48.18 FPS vs b26 39.56; SurvivorDemo native b42 merged 48.25 FPS vs b2 44.08; working tree clean)
+# Handover: Godot 4.8 WebGPU fork — current state (updated 2026-12-19 early: new pin `2026-12-19_35ab0ef19b` built from `35ab0ef1` — native b45 / web libgodot b43 + mtdemo band 11 republished; 4GB threaded WASM cap, R7 v2/R8/skeleton atlas/R2 revert, GLES3 draw sub-zones, default WorkerThreadPool capped at 4; working tree clean after re-pin commit)
 
 This is the current-state handover for the **parallel execution + draw-path** workstream on
 the non-C# 1000-avatar WebGPU benchmark (pinned engine source for the 2Dog demos). It replaces the previous handover
@@ -9,8 +9,24 @@ the non-C# 1000-avatar WebGPU benchmark (pinned engine source for the 2Dog demos
 - `benchmarks.md` (benchmark records), `docs/webgpu-port.md` (fork ledger/port notes),
   `docs/gpu-transaction-profiler.md` (profiler + worker-thread profiling notes).
 
-Working tree (2026-12-18 late — read this first):
-- **NEW PIN `2026-12-18_17ae584490` built/repinned from M6b (`build_number.txt=42`):**
+Working tree (2026-12-19 early — read this first):
+- **NEW PIN `2026-12-19_35ab0ef19b` built/repinned from `35ab0ef1` (`build_number.txt=45`):**
+  `pinned\godot-mt-webgpu\2026-12-19_35ab0ef19b\`; sibling `current` junction now points
+  here (old `2026-12-18_17ae584490` remains immutable). Web `libgodot.a` build **b43**
+  (`CA0BD259...`, 182,750,136 B, contains `2dog.b43` + `35ab0ef19`, config
+  `MAXIMUM_MEMORY=4096MB`), shell unchanged (`f73239E2...`). Native mono editor build
+  **b45** (`DD0B299B...`, console `5FF4A32E...`; `--version`
+  `4.8.stable.mono.2dog.b45.35ab0ef19`), clean rebuild required after an incremental
+  build reused a stale `main` object (b50 banner); GodotSharp/Tools rebuilt and copied.
+  2Dog package-cache overlay updated and mtdemo band-11 republished: `godot.wasm`
+  81,092,567 B `0058807A...` (contains `2dog.b43`). `PIN.txt` has full hashes/recipes.
+  Added since previous pin: skeleton-atlas VLK default/R7 v2/R8/R2 revert, 4GB threaded
+  WASM cap for 10K, default WorkerThreadPool cap 4 (native 1K saturates at 2-4, WebGPU
+  needs 3-4), GLES3 draw-loop profiler sub-zones & WebGL draw-path plan, WebGL ST-vs-MT
+  and native/WebGPU 1K worker-scaling benchmarks. Logs `.tmp\pin-*`, `.tmp\web-worker-scaling-1k\`,
+  `.tmp\worker-scaling-1k\`.
+- **Previous pin `2026-12-18_17ae584490` built from M6b (`build_number.txt=42`; now
+  superseded, immutable):**
   `pinned\godot-mt-webgpu\2026-12-18_17ae584490\`; sibling `current` junction now points
   here (old `2026-12-18_2043676876` remains immutable). Web `libgodot.a` build **b40**
   (`F1F0C14E5D6F565C9B995B107394463D0B39B4A53099AC2B72522EF16A323F3D`, 182,681,800 B;
