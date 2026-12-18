@@ -280,6 +280,7 @@ private:
 		BitField<RDD::PipelineStageBits> stages = {};
 		int32_t index = 0;
 		bool changes_scissor_or_viewport = false;
+		bool switches_subpass = false;
 
 		void clear() {
 			data.clear();
@@ -287,6 +288,7 @@ private:
 			command_tracker_usages.clear();
 			stages.clear();
 			changes_scissor_or_viewport = false;
+			switches_subpass = false;
 		}
 	};
 

@@ -2348,6 +2348,9 @@ void RenderingDeviceGraph::add_draw_list_next_subpass(RDD::CommandBufferType p_c
 	DrawListNextSubpassInstruction *instruction = reinterpret_cast<DrawListNextSubpassInstruction *>(_allocate_draw_list_instruction(sizeof(DrawListNextSubpassInstruction)));
 	instruction->type = DrawListInstruction::TYPE_NEXT_SUBPASS;
 	instruction->command_buffer_type = p_command_buffer_type;
+	// A secondary command buffer is recorded for subpass 0 and cannot contain
+	// vkCmdNextSubpass, so a list that switches subpasses must stay on the primary.
+	draw_instruction_list.switches_subpass = true;
 }
 
 void RenderingDeviceGraph::add_draw_list_set_blend_constants(const Color &p_color) {
@@ -2418,7 +2421,7 @@ void RenderingDeviceGraph::add_draw_list_end() {
 	FramebufferCache *framebuffer_cache = draw_instruction_list.framebuffer_cache;
 	// Arbitrary size threshold to evaluate if it'd be best to record the draw list on the background as a secondary buffer.
 	const uint32_t instruction_data_threshold_for_secondary = 16384;
-	const bool allowed_to_use_secondaries = ParallelExecution::is_enabled(ParallelExecution::MODULE_DRAW_RECORDING) && driver_uses_secondary_command_buffers && (driver_scissor_and_viewport_in_secondary_command_buffers || !draw_instruction_list.changes_scissor_or_viewport);
+	const bool allowed_to_use_secondaries = ParallelExecution::is_enabled(ParallelExecution::MODULE_DRAW_RECORDING) && driver_uses_secondary_command_buffers && !draw_instruction_list.switches_subpass && (driver_scissor_and_viewport_in_secondary_command_buffers || !draw_instruction_list.changes_scissor_or_viewport);
 	const bool big_enough_for_secondaries = draw_instruction_list.data.size() > instruction_data_threshold_for_secondary;
 	if (allowed_to_use_secondaries && big_enough_for_secondaries) {
 		Frame &f = frames[frame];
