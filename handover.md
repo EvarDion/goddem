@@ -1097,12 +1097,28 @@ or launch GPU work when another agent holds the GPU. New logs for this stage:
 - `ParallelExecutionOptimizationPlan.MD` §10 has the full artifact/status list;
   `docs/gpu-transaction-profiler.md` has the M1 profiling note.
 
-## 2026-12-18 round-2 continuation (latest)
+## 2026-12-19 - 43 FPS regression root cause and fix (latest)
 
-Latest commits: `50fef5b1` docs through `987e610c` R7 v2, `36a5e8e8` R8 port,
-`d23e50bb` R8 gate, `4d45b4cf` subpass guard, `9d8bd5ca` R7 Phase 0
-instrumentation.
-
+- Baseline reproduced in isolation: pinned `b42.a2656bd0b` gives 20.19 FPS at 1K
+  (pre-F2, matches old 19.79). The exact `b42.83e07cf4b` binary from the 43 FPS
+  log was overwritten; rebuilding commit `b914c3b1` (F2) with
+  `skeleton_atlas_mode=2` gives **43.03 FPS** at 1K (43.03/43.17/42.46), matching
+  the record.
+- Bisect: `0b5cb871` = 43.29 FPS, `cca9f7c7` = **28.32 FPS**. Root cause is the
+  R2 `_fill_instance_data` rewrite: direct field writes/reads through the mapped
+  GPU instance buffer (`curr_gpu_ptr`) plus lambda/`_prepare_instance_data`
+  instead of the original stack `InstanceData` + single store. Disabling the
+  parallel module did not help (26.19 FPS; serial path is the same slow rewrite).
+- The profiler was ruled out: `runtime_profiler=no` HEAD = 28.52 FPS, same as
+  profiler on/off. Runtime switch check at 1K: `profile=0` 44.98 FPS vs
+  `profile=1` 36.38 FPS (collection cost only; switch works).
+- Fix (`09daab81`): restored original Forward+ `_fill_instance_data` /
+  `_render_forward_clustered` code, reverted `rendering.fill_instance_data`
+  module entry, kept Forward+ sub-zones, and guarded remaining unguarded
+  `RuntimeProfiler` calls (main.cpp begin/publish, mesh_storage counters).
+  After fix (1K, Safe, all defaults): **44.98 FPS** (44.98/46.38/44.90);
+  5K: **6.78 FPS / 147 ms** (was ~4.3 FPS / 230 ms). R2 and all its A/B
+  measurements are retracted.
 - **Separate render thread: REJECTED.** It measured **+38.34% at 1K (8/8)** and
   **+30.88% at 5K (6/6)** when it completed, but startup intermittently deadlocks
   (grey window, all threads waiting, no CPU progress, no `ANIM_BENCH_READY`).
@@ -1110,15 +1126,22 @@ instrumentation.
   attempts used to accumulate; the watchdog now uses `taskkill /T`. Root cause
   unknown; do not enable `thread_model=2`.
 - **R8** (upstream PR #124997, switch `threading/rendering/draw_recording`):
-  +2.52% 1K, +3.48% 5K in Safe; +3.40% 1K, +1.30% 5K under Separate. Pixel diff 0.
-  Subpass-switching lists stay on the primary.
-- **R7 v2** (`rendering/skinning/bone_batch_upload`, default on): neutral in
-  Safe, +2.99% 1K / +1.61% 5K under Separate. Pixel diff 0.
-- **R2** remains on: 5K 10-pair re-check -0.69% when disabled; under Separate
-  disabling costs -11.81% 1K and -3.23% 5K.
-- **R5 Phase 2 rejected** (geometry apply 12.33 ms is not pure; pure share
-  6.4 ms). **R7.2/R7.3 are in scope under Safe**: the Separate-thread rationale
-  for deferring them is void now that Separate is rejected.
-- The benchmark project now opens its window top-left
+  measured before the fix on the regressed build; needs re-validation on the
+  fixed base.
+- **R7 v2** (`rendering/skinning/bone_batch_upload`, default on): measured
+  neutral in Safe; needs re-validation on the fixed base.
+- **R5 Phase 2 rejected**, **R7.2/R7.3 in scope under Safe** (the Separate-thread
+  rationale for deferring them is void).
+- Native ST-vs-MT re-measured on the fixed build (100 / 1K / 5K / 10K):
+  - 100: ST 787.11 / MT 584.51 FPS, **-24.89%** (0/8) - MT regression at 100.
+  - 1K: ST 43.78 / MT 44.71 FPS, **+2.40%** (6/6).
+  - 5K: ST 6.55 / MT 6.80 FPS, **+6.08%** (4/4).
+  - 10K: ST 3.03 / MT 3.16 FPS, **+4.29%** (2/3).
+  - The earlier ST/MT table from the regression build is void.
+- Benchmark compatibility: `main.gd` now uses dynamic `RenderingServer.call()` for
+  threading introspection (so old binaries parse), explicitly sets
+  `RuntimeProfiler.set_enabled(profile!=0)`, and logs `profiler=on|off` in HUD
+  and `ANIM_BENCH_READY/RESULT`.
+- The benchmark project opens its window top-left
   (`display/window/size/initial_position_type=0`,
   `initial_position=Vector2i(0, 0)`).

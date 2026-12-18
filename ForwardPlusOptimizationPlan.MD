@@ -228,7 +228,7 @@ Full text: `C:\Users\Alphi\.opencode\plan\forward-plus-round2-plan.md`.
 | ID | Area | 5K cost | MT alternative | Switch id | Status |
 |---|---|---:|---|---|---|
 | R1 | Forward+ hot-path instrumentation | splits 42.2 / 10.1 | none (measure first) | none | `[x]` |
-| R2 | Parallel instance-data fill | 6.30 | chunked pure fill, deterministic per index | `rendering.fill_instance_data` | `[x]` |
+| R2 | Parallel instance-data fill | 6.30 | chunked pure fill, deterministic per index | removed | `[x]` rejected (regression, reverted) |
 | R4 | Parallel skeleton upload | 10.55 (mirror 9.75) | parallel atlas-mirror copy | `rendering.skeleton_upload_parallel` | `[x]` rejected |
 | R5 | Dirty-instance commit split | 12.44 excl + 4.19 BVH | pure compute on workers, ordered commit | `rendering.dirty_commit_parallel` | `[x]` Phase 1; Phase 2 rejected |
 | R7 | Deep animation evaluation | 25.57 | pure pose/FK on workers, ordered side effects | `animation.parallel_evaluate` | `[x]` v2 bulk upload; v1 pending |
@@ -254,20 +254,18 @@ R1 results (5K, Forward+, profiler on, frame 150.79 ms):
 
 `rendering_dirty_dependencies` and `rendering_skeleton_uniform_set` are ~0 in this frame. Order changed: R4 and R2 first, draw recording (R8) recorded as a large architectural track.
 
-R2 result (parallel instance-data fill, kept): workers fill disjoint `InstanceData`
-slots; repeats/element-info and the texture-streaming feedback lookup stay on the
-main thread; serial path remains one pass. Threshold 4096 elements.
-- 1K, 8 pairs: disabling it costs **-2.575 FPS median (-9.2%)**, 0/8 positive ->
-  parallel wins. Same-session no-op control: -0.53% (1/4).
-- 5K, 4 pairs: +4.25% when disabled (4/4), but the 5K no-op control is +3.77% (3/4),
-  so the 5K effect is **inside the noise floor** - inconclusive, not a loss.
-- 5K, 10 pairs repeat: **-0.69%** when disabled (3/10), so the parallel path wins on
-  7/10 pairs. Small but confirms the 5K path is not a loss. The 66 ms
-  `rendering_fill_instance_data` zone also contains the serial repeats pass, so it
-  is not all parallel-fill time.
-- Separate render thread, 6 pairs: parallel fill wins **+11.81% at 1K (6/6)** and
-  **+3.23% at 5K (5/6)**. Kept.
-- Static 5K, HUD hidden: pixel diff **0** (max delta 0) between fill on/off.
+R2 result (**rejected and reverted 2026-12-19**): the parallel instance-data fill
+was reported as a win in earlier A/B tests because both arms used the rewritten
+`_fill_instance_data` implementation. That rewrite replaced the original stack
+`SceneState::InstanceData` build + single store with direct field writes/reads
+through the mapped GPU instance buffer (`curr_gpu_ptr`) via a lambda and
+`_prepare_instance_data`; in the editor debug build it regressed 1K from **43.29
+to 28.32 FPS** and 5K from **~6.8 FPS (147 ms)** to **~4.3 FPS (230 ms)**.
+Disabling the parallel module only chose the slower serial path (26.19 FPS at
+1K), proving the rewrite itself, not the parallel branch, was the regression.
+The original `_fill_instance_data` is restored and `rendering.fill_instance_data`
+is removed from the threading registry. Earlier numbers in this section are
+retracted. See 2026-12-19 log in `benchmarks.md`.
 
 R4 result (parallel skeleton mirror, **rejected and reverted**): 1K -2.09% when
 disabled (2/8) but 5K +1.62% when disabled (6/8). The mirror is 9.75 ms at 5K while
@@ -350,6 +348,11 @@ R7 Phase 0 result (5K profile, 249.11 ms frame, `9d8bd5ca`):
 | Skin binding writes | 7.48 |
 | self | 0.77 |
 
+Note: the R5/R9/R7 Phase 1 profiles above were captured on the `cca9f7c7` build
+whose `_fill_instance_data` rewrite regressed the whole frame (1K 43 -> 28 FPS,
+5K 147 -> 230 ms). Absolute ms are inflated relative to the restored build; use
+the per-phase splits for relative attribution only.
+
 The pure parallelizable shares are ~10.6 ms (mixer blend process) and ~11.6 ms
 (global pose), so R7.2/R7.3 clear the 8 ms gate. The 10.8 ms signal emission is
 not parallel work: it is 5,000 no-listener `skeleton_updated` emissions. Skipping
@@ -363,19 +366,22 @@ main thread is the critical path, and the pure shares (10.6 ms mixer blend
 process, 11.6 ms global pose) clear the 8 ms gate.
 
 ST vs MT scaling (native Forward+, default Safe render model; ST = 1 worker and
-all rendering MT modules off, MT = default workers and all modules on):
+all rendering MT modules off, MT = default workers and all modules on).
+Re-measured 2026-12-19 on the fixed build (`09daab81`); the earlier table was
+taken on the `cca9f7c7` regression build and is void.
 
 | Avatars | ST FPS | MT FPS | Paired delta | Pairs favoring MT |
 |---:|---:|---:|---:|---:|
-| 100 | 382.45 | 328.92 | **-13.24%** | 0/8 |
-| 1,000 | 25.92 | 28.57 | **+10.22%** | 5/6 |
-| 5,000 | 4.36 | 4.46 | **+5.73%** | 3/4 |
-| 10,000 | 2.20 | 2.26 | **+2.73%** | 3/3 |
+| 100 | 787.11 | 584.51 | **-24.89%** | 0/8 |
+| 1,000 | 43.78 | 44.71 | **+2.40%** | 6/6 |
+| 5,000 | 6.55 | 6.80 | **+6.08%** | 4/4 |
+| 10,000 | 3.03 | 3.16 | **+4.29%** | 2/3 |
 
-MT is a solid win from 1K upward and a regression at 100, where worker wakeup
-dominates the tiny workload. The gain shrinks with scale (10.2% -> 5.7% -> 2.7%)
-as other costs dominate. Per-module thresholds should be raised for small counts
-before MT is called a universal default.
+MT wins consistently at 1K-10K but the gains are modest (+2.4% at 1K, +6.1% at
+5K, +4.3% at 10K) and p95 is mixed (at 5K ST 163.9-255 ms vs MT 161.5-187.9 ms).
+At 100 avatars MT is a **-24.9% regression** because worker wakeup/module overhead
+dominates the tiny workload. Per-module thresholds need to be raised before MT is
+a universal default.
 
 Thread model result (controlled paired A/B): the Separate render thread measured
 **+38.34% at 1K (8/8 pairs)** and **+30.88% at 5K (6/6 pairs)** when it completed.
@@ -437,6 +443,9 @@ Web results (1000 avatars, 4 interleaved pairs, all `counter_ok=true`,
 - 2026-12-18: R2 (parallel instance-data fill) measured and kept: 1K 8 pairs
   -9.2% when disabled (0/8; no-op control -0.53%), 5K inconclusive within the
   +3.77% no-op noise, static 5K pixel diff 0. Threshold 4096 elements.
+  **RETRACTED 2026-12-19:** the R2 rewrite caused the 43->28 FPS (1K) and
+  ~147->230 ms (5K) regression; all R2 measurements above were taken against the
+  broken base. R2 and its module were reverted (`09daab81`).
 - 2026-12-18: R7 v2 (bulk skeleton bone upload) implemented and kept (`987e610c`):
   neutral in Safe mode, +2.99% at 1K and +1.61% at 5K with the Separate render
   thread, 6/6 pairs each, pixel diff 0.
@@ -449,8 +458,9 @@ Web results (1000 avatars, 4 interleaved pairs, all `counter_ok=true`,
   transform 0.64, pair 0.20, self 8.58; dirty-list remove 2.67, flags 2.01.
   Pure share ~6.4 ms -> Phase 2 rejected as below the 5K noise floor.
 - 2026-12-18: existing MT modules under the Separate render thread: R2
-  `fill_instance_data` +11.81% 1K / +3.23% 5K, M1 `dirty_aabb` +3.85% 1K /
-  +1.27% 5K (parallel on). Both kept.
+  `fill_instance_data` +11.81% 1K / +3.23% 5K (retracted 2026-12-19 with R2;
+  measured on the broken rewrite), M1 `dirty_aabb` +3.85% 1K / +1.27% 5K
+  (parallel on). M1 kept.
 - 2026-12-18: R9 Phase 1 scene-tree attribution added. At 5K,
   `scene_tree_process` 77.97 ms incl: process groups 68.76 incl (3.98 excl),
   `Skeleton3D` update 33.17 ms, `AnimationMixer` 29.46 ms, transform flush

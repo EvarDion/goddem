@@ -1912,24 +1912,28 @@ switch subpasses stay on the primary command buffer.
 
 ### Thread-model observation (not a code change)
 
-### ST vs MT scaling - native Forward+, Safe render model
+### ST vs MT scaling - native Forward+, Safe render model (re-measured 2026-12-19)
 
 ST = `worker_pool/max_threads=1` and all rendering MT modules off. MT = default
-worker pool and all modules on. Interleaved pairs, same binary.
+worker pool and all modules on. Interleaved pairs, same binary, fixed build
+(`09daab81`). The earlier table (382.45 / 25.92 / 4.36 / 2.20 FPS) was measured
+on the `cca9f7c7` regression build and is void.
 
-| Avatars | ST median FPS | MT median FPS | Paired delta | Pairs favoring MT |
-|---:|---:|---:|---:|---:|
-| 100 | 382.45 | 328.92 | **-13.24%** | 0/8 |
-| 1,000 | 25.92 | 28.57 | **+10.22%** | 5/6 |
-| 5,000 | 4.36 | 4.46 | **+5.73%** | 3/4 |
-| 10,000 | 2.20 | 2.26 | **+2.73%** | 3/3 |
+| Avatars | ST median FPS | MT median FPS | Paired delta | Pairs favoring MT | p95 ST / MT |
+|---:|---:|---:|---:|---:|---:|
+| 100 | 787.11 | 584.51 | **-24.89%** | 0/8 | 1.4 / 2.1 ms |
+| 1,000 | 43.78 | 44.71 | **+2.40%** | 6/6 | 26.4 / 26.1 ms |
+| 5,000 | 6.55 | 6.80 | **+6.08%** | 4/4 | 163.9 / 167.8 ms (mixed) |
+| 10,000 | 3.03 | 3.16 | **+4.29%** | 2/3 | 339.6 / 328.7 ms |
 
-- MT wins from 1K up but is a 13% regression at 100: worker wakeup costs more
-  than the tiny workload saves.
-- The MT gain shrinks with scale (10.2% -> 5.7% -> 2.7%); other costs dominate at
-  5K/10K.
-- p95 was mixed at every size, including 1K where one MT pair was 57.1 ms vs
-  40.5 ms ST. The median win is not a clean tail-latency win.
+- MT is a solid win from 1K up, but modest: +2.4% (1K), +6.1% (5K), +4.3% (10K).
+- At 100 avatars MT is a **-24.9% regression**: worker wakeup and module overhead
+  dominate the tiny workload. Thresholds need to be raised for small counts.
+- p95 is mixed at every size; the median throughput gain is not a clean
+  tail-latency win.
+- On this fixed base, 1K ST is 43.78 FPS versus the rebuilt-baseline 43.03 FPS
+  (F2 only) and current MT 44.71 FPS; 5K MT is 6.80 FPS (~147 ms) versus ~4.3 FPS
+  before the #09daab81 fix.
 
 ### Separate render thread - measured, then REJECTED
 
@@ -2031,18 +2035,68 @@ parallel AABB 0.75 ms exclusive.
   and R7.3 are deferred until render-thread work drops enough for the main thread
   to be the bottleneck again.
 
-### R2 5K re-check (10 pairs)
+### R2 5K re-check (10 pairs) - RETRACTED 2026-12-19
 
 Disabling `threading/rendering/fill_instance_data`: **-0.69%** median (3/10 pairs
-positive), i.e. the parallel fill wins on 7/10 pairs. This replaces the earlier
-inconclusive 4-pair 5K result; R2 stays enabled with threshold 4096. The ~66 ms
-`rendering_fill_instance_data` profile zone includes the serial repeats pass, so
-it overstates the parallel-fill cost.
+positive), i.e. the parallel fill wins on 7/10 pairs. This and the earlier 1K/5K
+R2 numbers were measured against the rewritten `_fill_instance_data`; both arms
+were slow. See "2026-12-19 - 43 FPS regression root cause" below. R2 is reverted
+and `rendering.fill_instance_data` is removed.
 
 Under the Separate render thread (6 pairs each): disabling the parallel fill
-costs **-11.81% at 1K** (0/6) and **-3.23% at 5K** (1/6). The existing MT modules
-matter more when the render thread is separate.
+costs **-11.81% at 1K** (0/6) and **-3.23% at 5K** (1/6). Also measured on the
+broken rewrite; retracted with R2.
 
 `threading/rendering/dirty_aabb` under Separate (6 pairs): disabling the parallel
 path costs **-3.85% at 1K** (0/6) and **-1.27% at 5K** (2/6). Same pattern:
 small but consistent wins that are larger with the render thread.
+
+## 2026-12-19 - 43 FPS regression root cause and fix
+
+Native Forward+ Vulkan, RTX 3060, editor debug, 1K avatars, Walk, shadows off.
+
+### Baseline reproduction
+
+- Pinned `b42.a2656bd0b` (pre-F2) at 1K: 20.19 FPS (old baseline 19.79). The
+  environment is consistent.
+- Exact `b42.83e07cf4b` binary from the 43 FPS arm log was overwritten by later
+  builds; rebuilt source `b914c3b1` (F2) with `skeleton_atlas_mode=2`:
+  **43.03 FPS** (43.03/43.17/42.46, p95 26.6 ms), matching the recorded 43.37.
+
+### Bisect
+
+| Commit | 1K median FPS | Note |
+|---|---:|---|
+| `b914c3b1` (isolated F2) | 43.03 | before round-2 modules |
+| `0b5cb871` | 43.29 | threading defaults/registry only |
+| `cca9f7c7` | **28.32** | R2 `_fill_instance_data` rewrite + Forward+ zones |
+| HEAD before fix, default | 28.92 | |
+| HEAD before fix, `--profile=0` | 28.92 | switch off |
+| HEAD before fix, `--profile=1` | 25.20 | collection costs ~4 ms |
+| HEAD before fix, `fill_instance_data=0` at `cca9f7c7` | 26.19 | serial path of rewrite is slower still |
+| HEAD before fix, all modules off + `bone_batch_upload=0` | 26.19 | modules are not the cause |
+| HEAD before fix, `runtime_profiler=no` build | 28.52 | profiler guards are not the cause |
+
+Root cause: `cca9f7c7` replaced the original `_fill_instance_data` loop (stack
+`SceneState::InstanceData` + one store per element) with a lambda +
+`_prepare_instance_data` that writes/re-reads `SceneState::InstanceData`
+directly through the mapped GPU buffer (`curr_gpu_ptr`). Both its parallel and
+serial paths are much slower in the editor debug build. R2's earlier A/B numbers
+compared the two paths inside this broken rewrite; and the profiling-on/off test
+does not explain it because the profiler guards are also present with profiling
+off.
+
+### Fix and post-fix numbers
+
+`09daab81` restores the original Forward+ `_fill_instance_data` (keeping the
+three coarse Forward+ sub-zones), removes `rendering.fill_instance_data` from the
+threading registry, and guards the remaining unguarded `RuntimeProfiler` calls.
+`main.gd` now logs `profiler=on|off` in the HUD and result lines.
+
+| Check | Result |
+|---|---|
+| 1K after fix (`profile=0`) | **44.98 FPS** (44.98/46.38/44.90), p95 25.3 ms |
+| 1K before fix | 28.92 FPS |
+| 5K after fix (`profile=0`) | **6.78 FPS / 147.5 ms** (6.74/6.78), p95 166.2 ms |
+| 5K before fix | ~4.3 FPS / 230 ms |
+| 1K `--profile=1` after fix | 36.38 FPS (collection cost; switch works) |
