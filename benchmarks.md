@@ -1955,3 +1955,11 @@ parallel AABB 0.75 ms exclusive.
 - Conclusion: parallel transform propagation is not justified; skeleton update
   and animation evaluation are the real scene-tree targets, so R7 is the right
   track.
+
+### R2 5K re-check (10 pairs)
+
+Disabling `threading/rendering/fill_instance_data`: **-0.69%** median (3/10 pairs
+positive), i.e. the parallel fill wins on 7/10 pairs. This replaces the earlier
+inconclusive 4-pair 5K result; R2 stays enabled with threshold 4096. The ~66 ms
+`rendering_fill_instance_data` profile zone includes the serial repeats pass, so
+it overstates the parallel-fill cost.

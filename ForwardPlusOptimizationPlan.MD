@@ -261,6 +261,10 @@ main thread; serial path remains one pass. Threshold 4096 elements.
   parallel wins. Same-session no-op control: -0.53% (1/4).
 - 5K, 4 pairs: +4.25% when disabled (4/4), but the 5K no-op control is +3.77% (3/4),
   so the 5K effect is **inside the noise floor** - inconclusive, not a loss.
+- 5K, 10 pairs repeat: **-0.69%** when disabled (3/10), so the parallel path wins on
+  7/10 pairs. Small but confirms the 5K path is not a loss. The 66 ms
+  `rendering_fill_instance_data` zone also contains the serial repeats pass, so it
+  is not all parallel-fill time.
 - Static 5K, HUD hidden: pixel diff **0** (max delta 0) between fill on/off.
 
 R4 result (parallel skeleton mirror, **rejected and reverted**): 1K -2.09% when
