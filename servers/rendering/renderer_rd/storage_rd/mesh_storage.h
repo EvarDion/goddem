@@ -459,7 +459,7 @@ private:
 
 	Skeleton *skeleton_dirty_list = nullptr;
 
-	// Skeleton atlas: single GPU buffer holding all bone data (WebGPU optimization)
+	// Skeleton atlas: single GPU buffer holding all bone data (bulk-upload optimization)
 	bool use_skeleton_atlas = false;
 	RID skeleton_atlas_buffer;
 	RID skeleton_atlas_uniform_set; // For compute skinning shader.
@@ -474,6 +474,7 @@ private:
 	uint32_t _skeleton_atlas_alloc(uint32_t p_float_count);
 	void _skeleton_atlas_release(Skeleton *p_skeleton);
 	void _skeleton_atlas_ensure_capacity(uint32_t p_floats_needed);
+	void _skeleton_atlas_upload(uint32_t p_offset_bytes, uint32_t p_size_bytes, const float *p_data);
 	void _skeleton_atlas_rebuild_uniform_set();
 
 	enum AttributeLocation {

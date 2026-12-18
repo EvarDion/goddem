@@ -30,6 +30,7 @@
 
 #include "mesh_storage.h"
 
+#include "core/config/project_settings.h"
 #include "main/runtime_profiler.h"
 #include "main/gpu_transaction_profiler.h"
 #include "servers/rendering/parallel_mesh_aabb.h"
@@ -38,6 +39,12 @@
 #include "servers/rendering/rendering_server_types.h"
 
 using namespace RendererRD;
+
+enum SkeletonAtlasMode {
+	SKELETON_ATLAS_MODE_AUTO,
+	SKELETON_ATLAS_MODE_DISABLED,
+	SKELETON_ATLAS_MODE_ENABLED,
+};
 
 MeshStorage *MeshStorage::singleton = nullptr;
 
@@ -190,8 +197,14 @@ MeshStorage::MeshStorage() {
 		}
 	}
 
-	// Enable skeleton atlas on drivers that benefit from batched uploads (WebGPU).
-	use_skeleton_atlas = RD::get_singleton()->supports_buffer_direct_write();
+	// The skeleton atlas collapses per-skeleton uploads into one bulk upload and
+	// enables M4 batched compute skinning. WebGPU writes it directly; other RD
+	// drivers use the staging path, so they are opt-in through the project setting.
+	{
+		const int skeleton_atlas_mode = GLOBAL_GET("rendering/skinning/skeleton_atlas_mode");
+		use_skeleton_atlas = skeleton_atlas_mode == SKELETON_ATLAS_MODE_ENABLED ||
+				(skeleton_atlas_mode == SKELETON_ATLAS_MODE_AUTO && RD::get_singleton()->supports_buffer_direct_write());
+	}
 }
 
 MeshStorage::~MeshStorage() {
@@ -239,8 +252,8 @@ uint32_t MeshStorage::_skeleton_atlas_alloc(uint32_t p_float_count) {
 // Since the atlas grows by doubling and reallocates the GPU buffer each time, a scene
 // that spawns and despawns skeletons -- a pooled-enemy or streaming setup, which is
 // exactly what CommonGrounds is -- grew GPU memory without bound until allocation
-// failed. It bites only where API_TRAIT_SKELETON_BUFFER_DIRECT_WRITE is set, i.e.
-// WebGPU, where memory is tightest. See ledger RL-011.
+// failed. It bites wherever the skeleton atlas is enabled, and most on WebGPU,
+// where memory is tightest. See ledger RL-011.
 void MeshStorage::_skeleton_atlas_release(Skeleton *p_skeleton) {
 	if (!use_skeleton_atlas || p_skeleton->atlas_alloc_size == 0) {
 		return;
@@ -255,6 +268,18 @@ void MeshStorage::_skeleton_atlas_release(Skeleton *p_skeleton) {
 	}
 	p_skeleton->atlas_offset = 0;
 	p_skeleton->atlas_alloc_size = 0;
+}
+
+void MeshStorage::_skeleton_atlas_upload(uint32_t p_offset_bytes, uint32_t p_size_bytes, const float *p_data) {
+	if (p_size_bytes == 0) {
+		return;
+	}
+	if (RD::get_singleton()->supports_buffer_direct_write()) {
+		RD::get_singleton()->buffer_update_direct(skeleton_atlas_buffer, p_offset_bytes, p_size_bytes, p_data);
+	} else {
+		// Drivers without a direct queue write (Vulkan) use the regular staging path.
+		RD::get_singleton()->buffer_update(skeleton_atlas_buffer, p_offset_bytes, p_size_bytes, p_data);
+	}
 }
 
 void MeshStorage::_skeleton_atlas_ensure_capacity(uint32_t p_floats_needed) {
@@ -288,7 +313,7 @@ void MeshStorage::_skeleton_atlas_ensure_capacity(uint32_t p_floats_needed) {
 	// triggers a grow. The CPU mirror survives the resize (LocalVector preserves
 	// contents), so it is the authority here. See ledger RL-012.
 	if (live_floats > 0) {
-		RD::get_singleton()->buffer_update_direct(skeleton_atlas_buffer, 0, live_floats * sizeof(float), skeleton_atlas_data.ptr());
+		_skeleton_atlas_upload(0, live_floats * sizeof(float), skeleton_atlas_data.ptr());
 	}
 }
 
@@ -1513,7 +1538,7 @@ void MeshStorage::_mesh_instance_add_surface_buffer(MeshInstance *mi, Mesh *mesh
 	s->uniform_set[p_buffer_index] = RD::get_singleton()->uniform_set_create(uniforms, skeleton_shader.version_shader[0], SkeletonShader::UNIFORM_SET_INSTANCE);
 }
 
-/* M4 batched compute skinning pool helpers (WebGPU skeleton-atlas fast path) */
+/* M4 batched compute skinning pool helpers (skeleton-atlas fast path) */
 
 bool MeshStorage::_skinning_pool_surface_eligible(const Mesh *p_mesh, const Mesh::Surface *p_surface) const {
 	if (!use_skeleton_atlas || p_mesh->blend_shape_count > 0) {
@@ -3478,8 +3503,9 @@ void MeshStorage::_update_dirty_skeletons() {
 
 	if (use_skeleton_atlas) {
 		// Atlas path: copy all dirty skeleton data into the atlas CPU mirror,
-		// then upload the entire atlas in ONE buffer_update_direct call.
-		// This reduces WASM→GPU bridge crossings from N (one per skeleton) to 1.
+		// then upload the dirty range in ONE bulk call (direct queue write on
+		// WebGPU, staging elsewhere). This reduces bridge crossings from N
+		// (one per skeleton) to 1.
 
 		uint32_t atlas_dirty_min = UINT32_MAX;
 		uint32_t atlas_dirty_max = 0;
@@ -3510,7 +3536,7 @@ void MeshStorage::_update_dirty_skeletons() {
 		if (atlas_dirty_min < atlas_dirty_max) {
 			uint32_t byte_offset = atlas_dirty_min * sizeof(float);
 			uint32_t byte_size = (atlas_dirty_max - atlas_dirty_min) * sizeof(float);
-			RD::get_singleton()->buffer_update_direct(skeleton_atlas_buffer, byte_offset, byte_size, skeleton_atlas_data.ptr() + atlas_dirty_min);
+			_skeleton_atlas_upload(byte_offset, byte_size, skeleton_atlas_data.ptr() + atlas_dirty_min);
 			GPU_TXN_SKELETON_UPLOAD(byte_size, 0);
 			_skeleton_atlas_rebuild_uniform_set();
 		}

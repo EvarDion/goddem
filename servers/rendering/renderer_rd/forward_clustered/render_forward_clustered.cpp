@@ -931,7 +931,10 @@ void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, i
 	}
 
 	if (p_update_buffer && element_total > 0u) {
-		RenderingDevice::get_singleton()->buffer_flush(scene_state.instance_buffer[p_render_list]._get(0u));
+		// The dynamic buffer capacity is rounded up to a power of two and can be much
+		// larger than the elements written this frame; flush only the range we filled,
+		// as Forward Mobile does (see render_forward_mobile.cpp).
+		RenderingDevice::get_singleton()->buffer_flush(scene_state.instance_buffer[p_render_list]._get(0u), 0, uint64_t(p_offset + element_total) * sizeof(SceneState::InstanceData));
 	}
 }
 
