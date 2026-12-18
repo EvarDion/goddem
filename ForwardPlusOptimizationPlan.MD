@@ -212,6 +212,62 @@ Native rows are editor debug builds, web is a release template; only paired delt
 used for claims. The latest threaded WebGPU template artifact is
 `B359FA1A9657405EFA3A807E8FCAFD87755C312D687CAE18AA6F0DAB83928AA9` (includes F6).
 
+## Round 2 - MT/ST modules for the remaining hot paths (2026-12-18)
+
+Owner scope: **Forward+ native only** for now; WebGPU follows later. Deferred:
+the DynamicBVH 20x and viewport-draw 8.5x scaling anomalies. Targets come from the
+5K profile in `benchmarks.md` (commit `db52dfac`): viewport draw 42.2 ms, scene-tree
+process 40.8 ms, AnimationMixer 25.1 ms, dirty-instance upkeep 28.2 ms, skeleton
+upload 10.6 ms.
+
+Rule: each objective adds a worker-pool path next to the serial one and a runtime
+switch in the `RenderingServer` threading registry (`threading/rendering/<id>`,
+default on when threading is available). Serial output stays bit-identical.
+Full text: `C:\Users\Alphi\.opencode\plan\forward-plus-round2-plan.md`.
+
+| ID | Area | 5K cost | MT alternative | Switch id | Status |
+|---|---|---:|---|---|---|
+| R1 | Forward+ hot-path instrumentation | splits 42.2 / 10.1 | none (measure first) | none | `[x]` |
+| R2 | Parallel instance-data fill | 6.30 | chunked pure fill, deterministic per index | `rendering.fill_instance_data` | `[x]` |
+| R4 | Parallel skeleton upload | 10.55 (mirror 9.75) | parallel atlas-mirror copy | `rendering.skeleton_upload_parallel` | `[x]` rejected |
+| R5 | Dirty-instance commit split | 12.44 excl + 4.19 BVH | pure compute on workers, ordered commit | `rendering.dirty_commit_parallel` | `[ ]` |
+| R7 | Deep animation evaluation | 25.57 | pure pose/FK on workers, ordered side effects | `animation.parallel_evaluate` | `[ ]` |
+| R3 | Parallel render-list fill | 2.84 | ordered merge after per-chunk prep | `rendering.fill_render_list` | `[ ]` |
+| R8 | Parallel draw recording | 25.57 | native secondary command buffers (dead code today: no caller of `add_draw_list_execute_commands`) | `rendering.draw_recording_parallel` | `[ ]` |
+| R6 | Existing MT into the registry | shader compile, pipeline compile, occlusion, process groups | `DRAIN` / simple gates | `rendering.shader_compile`, `rendering.pipeline_compile`, `rendering.occlusion_cull`, `scene.process_groups` | `[ ]` |
+
+R1 results (5K, Forward+, profiler on, frame 150.79 ms):
+
+| Zone | ms | calls |
+|---|---:|---:|
+| `rendering_render_list` (draw recording) | 25.57 | 3 |
+| AnimationMixer | 25.57 | 5000 |
+| `rendering_update_instance` (excl) | 12.44 | 51,250 |
+| `rendering_dirty_instances` (excl) | 10.06 | 1 |
+| `rendering_skeleton_mirror` | 9.75 | 1 |
+| `rendering_fill_instance_data` | 6.30 | 3 |
+| `rendering_update_instance_bvh` | 4.19 | 3055 |
+| `rendering_fill_render_list` | 2.84 | 1 |
+| `rendering_skinning` | 2.52 | 1 |
+| `rendering_skeleton_gpu_upload` | 0.73 | 1 |
+
+`rendering_dirty_dependencies` and `rendering_skeleton_uniform_set` are ~0 in this frame. Order changed: R4 and R2 first, draw recording (R8) recorded as a large architectural track.
+
+R2 result (parallel instance-data fill, kept): workers fill disjoint `InstanceData`
+slots; repeats/element-info and the texture-streaming feedback lookup stay on the
+main thread; serial path remains one pass. Threshold 4096 elements.
+- 1K, 8 pairs: disabling it costs **-2.575 FPS median (-9.2%)**, 0/8 positive ->
+  parallel wins. Same-session no-op control: -0.53% (1/4).
+- 5K, 4 pairs: +4.25% when disabled (4/4), but the 5K no-op control is +3.77% (3/4),
+  so the 5K effect is **inside the noise floor** - inconclusive, not a loss.
+- Static 5K, HUD hidden: pixel diff **0** (max delta 0) between fill on/off.
+
+R4 result (parallel skeleton mirror, **rejected and reverted**): 1K -2.09% when
+disabled (2/8) but 5K +1.62% when disabled (6/8). The mirror is 9.75 ms at 5K while
+the actual memcpy is ~5 MB (~0.25 ms at memory bandwidth) - the cost is the serial
+traversal and dependency bookkeeping, not the copy, so distributing the copy cannot
+win. The registry entry was removed; R1 zones stay.
+
 ## WebGPU cross-check (2026-12-18)
 
 Same isolation harness, `-Mode web`: per-arm PCK export (project.godot patched
@@ -249,6 +305,18 @@ Web results (1000 avatars, 4 interleaved pairs, all `counter_ok=true`,
 ---
 
 ## Progress log
+
+- 2026-12-18: Round 2 merged. R1 instrumentation added for Forward+ (`_fill_render_list`,
+  `_fill_instance_data`, `_render_list`), skeleton upload phases and the dirty-instance
+  dependency block. 5K split: draw recording 25.57 ms, animation mixer 25.57,
+  update-instance 12.44 excl (BVH 4.19), dirty excl 10.06, skeleton mirror 9.75,
+  instance-data fill 6.30, render-list fill 2.84, skinning 2.52.
+- 2026-12-18: R4 (parallel skeleton mirror) measured and rejected: 1K -2.09% when
+  disabled, 5K +1.62% when disabled - the mirror cost is traversal/bookkeeping, not
+  the memcpy. Reverted.
+- 2026-12-18: R2 (parallel instance-data fill) measured and kept: 1K 8 pairs
+  -9.2% when disabled (0/8; no-op control -0.53%), 5K inconclusive within the
+  +3.77% no-op noise, static 5K pixel diff 0. Threshold 4096 elements.
 
 - 2026-12-18: Plan created from the Forward+ enablement matrix. F1 started.
 - 2026-12-18: F1 ported and F2 implemented; native editor build b45 succeeded
