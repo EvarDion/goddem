@@ -1804,3 +1804,22 @@ available (`config=editor-debug`).
 - GPU transaction counters are unavailable in this web release build, so dispatch counts
   were verified natively only (`8250 -> 33`). Per-arm PCKs differ from the clean PCK
   `FD6524A9...`; all arms in the session share the same content except the arm setting.
+
+## 2026-12-18 - Performance-first threading defaults and per-module opt-out
+
+- `rendering/skinning/skeleton_atlas_mode` default promoted from `Auto`
+  (direct-write drivers only) to `Enabled` (all drivers). The skeleton atlas / M4
+  batched skinning is now on by default on Vulkan and WebGPU; `Disabled` is the
+  per-feature escape hatch.
+- New `RenderingServer` API (GDScript and C# through ClassDB):
+  `is_threading_available()`, `get_worker_thread_count()`, `get_threading_modules()`,
+  `is_threading_module_enabled(module)`, `set_threading_module_enabled(module, enabled)`.
+- Module registry (`servers/rendering/parallel_execution.{h,cpp}`) with project
+  settings `threading/rendering/dirty_aabb`, `threading/rendering/scene_cull` and
+  `threading/rendering/visibility_cull`, all default `true` when threading is
+  available. Wired into the M1 dirty-AABB batch, scene culling and visibility culling.
+- Verified headless on the native editor: 24 worker threads, all three modules on,
+  and `set_threading_module_enabled("rendering.dirty_aabb", false/true)` flips the
+  state. 100-avatar Forward+ default run: `dispatch=33`,
+  `skeleton_upload_calls=1`, 573.80 FPS / 1.74 ms, `counter_ok=true` - the atlas is
+  active without any override.

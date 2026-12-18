@@ -1717,6 +1717,12 @@
 				[/codeblock]
 			</description>
 		</method>
+		<method name="get_threading_modules" qualifiers="const">
+			<return type="PackedStringArray" />
+			<description>
+				Returns the identifiers of the rendering modules that can switch between their serial and worker-pool paths, e.g. [code]rendering.dirty_aabb[/code]. Use [method is_threading_module_enabled] and [method set_threading_module_enabled] to query or override them at runtime.
+			</description>
+		</method>
 		<method name="get_video_adapter_api_version" qualifiers="const">
 			<return type="String" />
 			<description>
@@ -1744,6 +1750,12 @@
 			<description>
 				Returns the vendor of the video adapter (e.g. "NVIDIA Corporation").
 				[b]Note:[/b] When running a headless or server binary, this function returns an empty string.
+			</description>
+		</method>
+		<method name="get_worker_thread_count" qualifiers="const">
+			<return type="int" />
+			<description>
+				Returns the number of worker threads in the [WorkerThreadPool], or [code]0[/code] when the build or configuration has no worker threads.
 			</description>
 		</method>
 		<method name="get_white_texture">
@@ -2120,6 +2132,19 @@
 			<return type="bool" />
 			<description>
 				Returns [code]true[/code] if our code is currently executing on the rendering thread.
+			</description>
+		</method>
+		<method name="is_threading_available" qualifiers="const">
+			<return type="bool" />
+			<description>
+				Returns [code]true[/code] when this build and configuration can run rendering work on worker threads (a threads-enabled build with more than one worker).
+			</description>
+		</method>
+		<method name="is_threading_module_enabled" qualifiers="const">
+			<return type="bool" />
+			<param index="0" name="module" type="StringName" />
+			<description>
+				Returns whether the given rendering module currently uses its worker-pool path. Modules are listed by [method get_threading_modules] and are enabled by default when threading is available. See also [method set_threading_module_enabled].
 			</description>
 		</method>
 		<method name="light_area_set_normalize_energy">
@@ -3667,6 +3692,14 @@
 			<param index="0" name="color" type="Color" />
 			<description>
 				Sets the default clear color which is used when a specific clear color has not been selected. See also [method get_default_clear_color].
+			</description>
+		</method>
+		<method name="set_threading_module_enabled">
+			<return type="void" />
+			<param index="0" name="module" type="StringName" />
+			<param index="1" name="enabled" type="bool" />
+			<description>
+				Enables or disables the worker-pool path of a rendering module at runtime. Disabling one module keeps the others on, which is intended for isolating a feature that misbehaves. Has no effect when [method is_threading_available] is [code]false[/code]. See also [method get_threading_modules].
 			</description>
 		</method>
 		<method name="shader_create">

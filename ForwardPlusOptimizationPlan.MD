@@ -87,9 +87,9 @@ interleaved pairs, `--disable-vsync --max-fps 0`, all `counter_ok=true`):
 - Deviation: no `tests=yes` binary exists in this workspace, so the unit-test suite
   was not rebuilt. The change lives in `MeshStorage`/RD and is not covered by the
   existing unit tests; correctness evidence is the exact pixel diff above.
-- Default stays `Auto` (= direct-write drivers only) so nothing changes silently on
-  other platforms. Native projects opt in with `Enabled`; promoting `Auto` to
-  desktop Vulkan is a product decision after the results above.
+- Default is now `Enabled` (performance first), promoted after the native A/B above;
+  `Disabled` is the per-feature escape hatch and `Auto` remains as the old
+  direct-write-only behavior for projects that want it.
 
 ### F3 - Forward+ shared-module verification `[x]`
 
@@ -137,9 +137,12 @@ Results (2026-12-18, owner confirmed the GPU free):
   (6/8 positive) - neutral-to-slightly-positive at this scene size; not enough to
   change the default.
 - Range flush: no runtime toggle, not separately isolatable (recorded in F1).
-- Remaining: 100-avatar sanity, Forward Mobile arm, and the full unit-test build.
-  These are intentionally deferred to the web/WebGPU phase; the Forward+ atlas
-  objective itself is validated.
+- Remaining: Forward Mobile arm and the full unit-test build. These are
+  intentionally deferred to the web/WebGPU phase; the Forward+ atlas objective
+  itself is validated.
+- 100-avatar Forward+ sanity (default settings, no override, `gpu_txn=1`):
+  `dispatch=33`, `skeleton_upload_calls=1`, **573.80 FPS / 1.74 ms**, draws 838,
+  `counter_ok=true`. Confirms the atlas is active by default at small counts too.
 
 ### F5 - Docs and handover `[x]`
 
@@ -154,6 +157,60 @@ item 1 is marked done; `handover.md` has a Forward+ section. `ForwardPlusOptimiz
 is the living status file.
 
 ---
+
+### F6 - Performance-first defaults and per-module opt-out `[x]`
+
+Goal: when threading is available, every MT rendering module is on by default and
+a single feature can be turned off without losing the others, from C# or GDScript.
+
+Implemented (2026-12-18):
+
+- `rendering/skinning/skeleton_atlas_mode` default is now `Enabled (all drivers)`
+  (was `Auto` = direct-write drivers only). The atlas/M4 path is therefore on by
+  default on Vulkan and WebGPU; `Disabled` is the per-feature escape hatch.
+- New `RenderingServer` API, automatically available in GDScript and C#:
+  - `is_threading_available() -> bool`
+  - `get_worker_thread_count() -> int`
+  - `get_threading_modules() -> PackedStringArray`
+  - `is_threading_module_enabled(module: StringName) -> bool`
+  - `set_threading_module_enabled(module: StringName, enabled: bool)`
+- Module registry in `servers/rendering/parallel_execution.{h,cpp}` backed by
+  project settings `threading/rendering/dirty_aabb`, `threading/rendering/scene_cull`
+  and `threading/rendering/visibility_cull` (all default `true`).
+- Gates wired at the existing decision points: M1 dirty-AABB batch
+  (`parallel_mesh_aabb.cpp`, RD `mesh_storage.cpp`, `renderer_scene_cull.cpp`),
+  scene culling and visibility culling.
+- Unit test: `tests/servers/rendering/test_parallel_execution.cpp`. No `tests=yes`
+  binary exists in this workspace, so the test was not executed here; the API was
+  verified with the headless GDScript check below.
+
+Verified natively (headless, no GPU):
+
+```
+THREADING available=true workers=24 modules=["rendering.dirty_aabb", "rendering.scene_cull", "rendering.visibility_cull"]
+THREADING module rendering.dirty_aabb=true
+THREADING module rendering.scene_cull=true
+THREADING module rendering.visibility_cull=true
+THREADING dirty_aabb_after_off=false
+THREADING dirty_aabb_after_on=true
+```
+
+The toggles are runtime-safe: each is read once per frame at the decision point, so
+a script can disable a misbehaving feature mid-game and re-enable it later.
+
+Final tally with all defaults on (2026-12-18, RTX 3060):
+
+| Platform / renderer | Scene | FPS | Frame ms | Draws | Note |
+|---|---|---:|---:|---:|---|
+| Web / WebGPU (threaded release) | 1000 avatars, Walk | 43.15 (isolation baseline median) | ~23.2 | 10,252 | clean-PCK M6b record is 44.835; isolation template `DDA32D2D...` |
+| Native / Forward+ (editor debug) | 1000 avatars, Walk | **43.05** | 23.23 | 8,263 | atlas on by default |
+| Native / Mobile (editor debug) | 1000 avatars, Walk | **44.33** | 22.56 | 10,252 | was 21.95 FPS median before the atlas port |
+| Native / Forward+ (editor debug) | 1000 avatars, static | 244.04 | 4.10 | 8,262 | `anim=0`, HUD hidden |
+| Native / Forward+ (editor debug) | 100 avatars | 573.80 | 1.74 | 838 | `dispatch=33`, skeleton uploads 1 |
+
+Native rows are editor debug builds, web is a release template; only paired deltas are
+used for claims. The latest threaded WebGPU template artifact is
+`B359FA1A9657405EFA3A807E8FCAFD87755C312D687CAE18AA6F0DAB83928AA9` (includes F6).
 
 ## WebGPU cross-check (2026-12-18)
 
@@ -183,8 +240,9 @@ Web results (1000 avatars, 4 interleaved pairs, all `counter_ok=true`,
 
 - `API_TRAIT_BATCH_INSTANCE_DRAWS` / `API_TRAIT_FIRST_INSTANCE_INDEX` for Vulkan
   (Forward Mobile draw batching; tracked in the existing TODO, not Forward+).
-- The unified `Threading` script interface (separate plan:
-  `C:\Users\Alphi\.opencode\plan\godot-mt-unified-threading-plan.md`).
+- The broader unified `Threading` script interface (separate plan:
+  `C:\Users\Alphi\.opencode\plan\godot-mt-unified-threading-plan.md`). The rendering-only
+  `RenderingServer` module API is implemented in F6.
 - Physics/navigation/IO threading, web-only driver fast paths, and the message-pump
   scheduler.
 
@@ -210,3 +268,11 @@ Web results (1000 avatars, 4 interleaved pairs, all `counter_ok=true`,
   Edge/CDP capture. 4-pair web matrix: `atlas_on` control +0.28%, `atlas_off`
   **-64.76%** (0/4), `cull_off` +0.54% (2/4). Web release lacks GPU transaction
   counters, so dispatch verification stays native-only.
+- 2026-12-18: F6 defaults-on + per-module opt-out. `skeleton_atlas_mode` default is
+  now `Enabled`; `RenderingServer` gained `is_threading_available`,
+  `get_worker_thread_count`, `get_threading_modules`,
+  `is_threading_module_enabled`, `set_threading_module_enabled` backed by the
+  `threading/rendering/*` module registry (all default true). Verified headless
+  (24 workers, 3 modules on, toggle round-trip). Final tally: native Forward+
+  43.05 FPS, Mobile 44.33 FPS (was 21.95 before the atlas), web baseline 43.15 FPS.
+  Threaded WebGPU template rebuilt after the change (`B359FA1A...`).

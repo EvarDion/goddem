@@ -692,6 +692,14 @@ godot-web-threads-net11\libgodot` + `shell`; package cache `.packages\2dog.engin
 - Default remains `Auto` (direct-write drivers only); native projects opt in with
   `rendering/skinning/skeleton_atlas_mode=2`.
 
+Update (performance-first defaults): `skeleton_atlas_mode` now defaults to
+`Enabled`, and `RenderingServer` exposes per-module threading toggles
+(`is_threading_available`, `get_worker_thread_count`, `get_threading_modules`,
+`is_threading_module_enabled`, `set_threading_module_enabled`) backed by
+`threading/rendering/*` settings, all on by default. Final tally (RTX 3060):
+native Forward+ 43.05 FPS, native Mobile 44.33 FPS (was 21.95 before the atlas),
+web/WebGPU baseline 43.15 FPS in the isolation session (clean-PCK M6b 44.835).
+
 ## Workspace / repo map
 
 | Item | Path |
