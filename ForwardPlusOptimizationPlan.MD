@@ -948,3 +948,45 @@ Expected: modest. This area may end up neutral like R4; define a kill criterion
   (24 workers, 3 modules on, toggle round-trip). Final tally: native Forward+
   43.05 FPS, Mobile 44.33 FPS (was 21.95 before the atlas), web baseline 43.15 FPS.
   Threaded WebGPU template rebuilt after the change (`B359FA1A...`).
+
+---
+
+## TODO (explore): SoA skeleton pose storage + GPI batch FK / skin write (2026-12-22)
+
+Status: **TODO / explore**. Owner-approved as the next major refactor after the
+GPI POC. Full details and handover state: `handover.md` (top section) and
+`docs/gpi.md`.
+
+Why: at 10K the profile attributes ~56.5 ms to `animation_mixer`, ~22.1 ms to
+`skeleton_global_pose`, ~13.7 ms to `skeleton_skin_write`, ~22.5 ms to
+`skeleton_emit_updated` and ~20 ms to skeleton mirror upload. Wrapping the
+existing AoS `Bone` data in SIMD failed/neutral:
+- `ParallelMeshAABB` single/bulk gather: -1.30% / -1.02%, reverted.
+- `compose_affines` skin write with SoA temp chunks: +0.51% (2/4 pairs, same as
+  the neutral culling-only delta), SIMD verified (414,536 AVX2 calls), reverted.
+
+A side-by-side SoA mirror next to `Bone` is not sufficient: it duplicates writes
+and still gathers by arbitrary bind indices. The refactor must make SoA arrays
+the working pose storage, with AoS `Bone.global_pose` exported only as a
+compatibility view.
+
+Planned steps:
+1. Make SoA pose storage authoritative for local/global pose components + depth
+   order in `Skeleton3D`; keep an AoS export view for API/modifiers/deprecated
+   paths.
+2. Level-order bone FK composition with GPI `compose_affines`.
+3. Indexed SoA skin-write composition (global pose by bind bone index + bind
+   pose), exporting the final `Vector<Transform3D>` for `RenderingServer`.
+4. Feed the same SoA transforms to `ParallelMeshAABB` active-bone AABB
+   transforms (removing the gather path that failed).
+5. Keep the single runtime switch `goddem/gpi/simd` / `Engine.gpi_simd_enabled`
+   and scalar fallback at every site.
+6. Measure with stable-warmup 10K A/B plus CPU profiling tools (execution time
+   and CPU load, not only frame time), per owner direction 2026-12-22.
+
+Acceptance: equal or better 10K performance and/or measured CPU load reduction;
+do not roll back a SIMD path merely for a flat frame-time delta unless it
+regresses. At this stage no SoA skeleton code has been landed.
+
+Log: 2026-12-22 GPI / SIMD workstream tracked on branch `feature/gpi` (see
+`handover.md`).

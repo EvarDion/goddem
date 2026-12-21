@@ -1,3 +1,85 @@
+# Handover: Godot 4.8 WebGPU fork
+
+## 2026-12-22 — GPI / SIMD workstream (branch `feature/gpi`)
+
+Read this first for the current SIMD workstream. This section is appended on top
+of the older 2026-12-19 handover below.
+
+**Branch / workspace state**
+- Work is on `feature/gpi` in `W:\Work\Godot\godot-mt-webgpu`, based on the
+  rolled-back stable baseline `fb2a17e3c5b6ff` (`integration/webgpu` remains at
+  that baseline). Experimental prototype worktree `godot-mt-experimental`
+  (`experimental/prototype-renderer`) is separate and untouched by GPI.
+- GPI = **Goddem Platform Intrinsics**. Project Goddem = *Godot Optimised Dynamic
+  Data Execution Model* (colloquial: Godot Extreme Multithreading).
+- No new pin was created; `pinned\godot-mt-webgpu` is untouched. Native b47
+  editor builds were used for measurements. Restore/avoid committing
+  `build_number.txt` build noise.
+
+**Accomplished**
+- Recorded **Pre SIMD Optimization Baseline** in `benchmarks.md` (1K native b45:
+  45.20 FPS median, +0.49% vs recorded 44.98).
+- Added GPI foundation under `core/goddem/gpi/`:
+  - portable strided batch API, scalar reference, SSE2, runtime-dispatched AVX2
+    (separate TU `/arch:AVX2`), NEON and WASM SIMD128 backends (last two compile
+    checked only; WASM Emscripten 6.0.3).
+  - build options in `SConstruct` (`gpi_enable_simd`, runtime dispatch, avx2,
+    fma, neon, wasm SIMD128, debug validation).
+  - single runtime switch `GPI::is_simd_enabled/set_simd_enabled`, project
+    setting `goddem/gpi/simd`, script `Engine.gpi_simd_enabled`.
+- Batched scene-cull frustum classification:
+  - main camera + all directional shadow cascades in
+    `RendererSceneCull::_scene_cull`; scalar fallback when switch off/planes>6.
+  - 1K shadows off ~+0.47%..+0.80%; shadows on neutral (-0.07%); static shadow
+    pixels identical; retains exact fallback.
+- GPI dispatch verification counters (`simd_calls`, `scalar_calls`,
+  `simd_elements`, `scalar_elements`) exposed through
+  `Engine.get_gpi_dispatch_stats()`/`get_gpi_active_backend()/reset...` and
+  printed in `ANIM_BENCH_RESULT`. Verified 10K AVX2 execution (~54k calls,
+  ~3.49M elements); SIMD-off arm skips GPI and runs original scalar path.
+- Data-oriented Forward+ cache: `_fill_instance_data` stores compressed surface
+  attributes once in `GeometryInstanceSurfaceDataCache` (removes ~102.5k
+  Format/AABB/UV lookups per frame). 10K off median 3.05 vs 3.01 reference
+  (~+1.3%, between-build directional); kept.
+- Updated benchmark harness `W:\Work\Godot\animation-bench-webgpu\main.gd`
+  (outside git repo): stable warmup (>=20 frames, >=2 s, 5 consecutive frames
+  within +/-35% of 8-frame median), reports `warmup_frames`/`warmup_s`, and
+  `gpi_*` dispatch receipts; `--simd=0|1` toggle.
+- Added **10K CPU-saturation baseline** and profile attribution in
+  `benchmarks.md`; profile: render_list 78ms, fill_instance_data 20ms, dirty
+  instances 116ms incl, animation_mixer 56ms incl, skeleton_global_pose 22ms,
+  skin_write 13.7ms, cull CPU 8.3ms.
+
+**Rejected / negative experiments (documented in `benchmarks.md`)**
+- `ParallelMeshAABB` compact active-bone SIMD: single-AABB kernel -1.30%, bulk
+  gather -1.02%; reverted.
+- Bulk affine composition (`compose_affines`) in skin write: SIMD verified
+  (414,536 AVX2 calls) but +0.51% median, 2/4 = noise; reverted.
+- Conclusion: wrappers around AoS data lose to gather/scatter/inlining; real
+  wins need SoA data-oriented refactor.
+
+**TODO (explore) — next major refactor**
+Full plan also in `ForwardPlusOptimizationPlan.MD`:
+**SoA skeleton pose storage + GPI batch FK / skin write**.
+1. Make SoA local/global pose arrays authoritative in `Skeleton3D`; keep AoS
+   `Bone.global_pose` only as compatibility/export view for API/modifiers and
+   deprecated paths.
+2. Level-order FK batches via GPI `compose_affines`.
+3. Indexed SoA skin-write composition, export final `Vector<Transform3D>` to
+   RenderingServer.
+4. Feed same SoA transforms to `ParallelMeshAABB` active-bone AABB path.
+5. Runtime switch + scalar fallback everywhere.
+6. Measure with stable 10K A/B **and** richer CPU execution-time profiling;
+   owner direction 2026-12-22: keep SIMD that is equal/better even if frame time
+   flat (CPU-load reduction counts), roll back only confirmed regressions.
+Do not attempt a side-by-side mirror + AoS dual writes; earlier analysis showed
+it duplicates gather/scatter and cannot validate the SoA benefit.
+
+**Next-step tooling**: bring enhanced profiling to measure per-function execution
+time / CPU load with SIMD switch on/off, not just whole-frame FPS.
+
+---
+
 # Handover: Godot 4.8 WebGPU fork — current state (updated 2026-12-19 early: new pin `2026-12-19_35ab0ef19b` built from `35ab0ef1` — native b45 / web libgodot b43 + mtdemo band 11 republished; 4GB threaded WASM cap, R7 v2/R8/skeleton atlas/R2 revert, GLES3 draw sub-zones, default WorkerThreadPool capped at 4; working tree clean after re-pin commit)
 
 This is the current-state handover for the **parallel execution + draw-path** workstream on

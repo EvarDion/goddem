@@ -2,6 +2,8 @@
 
 ## Current priority
 
+**2026-12-22 GPI / SIMD workstream:** active on branch `feature/gpi` (see `handover.md` top section). Next TODO/explore: full SoA skeleton pose storage + GPI batch FK/skin write, detailed in `ForwardPlusOptimizationPlan.MD` (“TODO (explore): SoA skeleton pose storage…”).
+
 **State: 2026-12-18 late — new pin `2026-12-18_17ae584490` (web b40 + native b42) built from M6b; fresh named CPU profile + web/native demo profiles captured; working tree clean.**
 
 Re-pin / profiling baseline (2026-12-18 late):
