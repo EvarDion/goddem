@@ -36,6 +36,7 @@
 #include "core/math/geometry_3d.h"
 #include "core/object/callable_mp.h"
 #include "core/object/worker_thread_pool.h"
+#include "core/profiling/profiling.h"
 #include "main/runtime_profiler.h"
 #include "servers/rendering/rendering_light_culler.h"
 #include "servers/rendering/parallel_execution.h"
@@ -1641,6 +1642,7 @@ void RendererSceneCull::instance_geometry_get_shader_parameter_list(RID p_instan
 }
 
 void RendererSceneCull::_update_instance(Instance *p_instance) const {
+	GodotProfileZone("RendererSceneCull::_update_instance");
 	p_instance->version++;
 
 	// When not using interpolation the transform is used straight.
@@ -2995,6 +2997,7 @@ void RendererSceneCull::_scene_cull_threaded(uint32_t p_thread, CullData *cull_d
 }
 
 void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cull_result, uint64_t p_from, uint64_t p_to) {
+	GodotProfileZone("RendererSceneCull::_scene_cull");
 	uint64_t frame_number = RSG::rasterizer->get_frame_number();
 	float lightmap_probe_update_speed = RSG::light_storage->lightmap_get_probe_capture_update_speed() * RSG::rasterizer->get_frame_delta_time();
 
@@ -4395,6 +4398,7 @@ void RendererSceneCull::_prepare_parallel_dirty_aabbs() const {
 
 	parallel_aabb_results.resize(count);
 	{
+		GodotProfileZone("RendererSceneCull::parallel_dirty_aabbs");
 		RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_INSTANCE_AABB);
 		RSG::mesh_storage->mesh_get_aabb_batch(parallel_aabb_requests.ptr(), parallel_aabb_results.ptr(), count);
 	}
@@ -4408,6 +4412,7 @@ void RendererSceneCull::_prepare_parallel_dirty_aabbs() const {
 }
 
 void RendererSceneCull::_update_dirty_instance(Instance *p_instance, int p_precomputed_index) const {
+	GodotProfileZone("RendererSceneCull::_update_dirty_instance");
 	if (p_instance->update_aabb) {
 #ifdef THREADS_ENABLED
 		if (p_precomputed_index >= 0) {
@@ -4617,16 +4622,19 @@ void RendererSceneCull::_update_dirty_instance(Instance *p_instance, int p_preco
 	}
 
 	{
+		GodotProfileZone("RendererSceneCull::dirty_instance_remove");
 		RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_DIRTY_INSTANCE_REMOVE);
 		_instance_update_list.remove(&p_instance->update_item);
 	}
 
 	{
+		GodotProfileZone("RendererSceneCull::update_instance");
 		RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_UPDATE_INSTANCE);
 		_update_instance(p_instance);
 	}
 
 	{
+		GodotProfileZone("RendererSceneCull::dirty_instance_flags");
 		RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_DIRTY_INSTANCE_FLAGS);
 		p_instance->teleported = false;
 		p_instance->update_aabb = false;
@@ -4636,6 +4644,7 @@ void RendererSceneCull::_update_dirty_instance(Instance *p_instance, int p_preco
 }
 
 void RendererSceneCull::update_dirty_instances() const {
+	GodotProfileZone("RendererSceneCull::update_dirty_instances");
 #ifdef THREADS_ENABLED
 	if (ParallelExecution::is_enabled(ParallelExecution::MODULE_DIRTY_AABB)) {
 		_prepare_parallel_dirty_aabbs();
@@ -4669,12 +4678,14 @@ void RendererSceneCull::update_dirty_instances() const {
 }
 
 void RendererSceneCull::update() {
+	GodotProfileZone("RendererSceneCull::update");
 	//optimize bvhs
 
 	uint32_t rid_count = scenario_owner.get_rid_count();
 	RID *rids = (RID *)alloca(sizeof(RID) * rid_count);
 	scenario_owner.fill_owned_buffer(rids);
 	{
+		GodotProfileZone("RendererSceneCull::indexer_optimize");
 		RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_INDEXER_OPTIMIZE);
 		for (uint32_t i = 0; i < rid_count; i++) {
 			Scenario *s = scenario_owner.get_or_null(rids[i]);
@@ -4684,6 +4695,7 @@ void RendererSceneCull::update() {
 	}
 	scene_render->update();
 	{
+		GodotProfileZone("RendererSceneCull::dirty_instances");
 		RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_DIRTY_INSTANCES);
 		update_dirty_instances();
 	}

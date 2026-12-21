@@ -34,6 +34,7 @@
 #include "core/config/engine.h"
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
+#include "core/profiling/profiling.h"
 #include "core/os/os.h"
 #include "scene/main/scene_tree.h"
 
@@ -305,6 +306,7 @@ void AnimationPlayer::_blend_playback_data(double p_delta, bool p_started) {
 }
 
 bool AnimationPlayer::_blend_pre_process(double p_delta, int p_track_count, const AHashMap<NodePath, int> &p_track_map) {
+	GodotProfileZone("AnimationPlayer::_blend_pre_process");
 	if (!playback.current.is_enabled) {
 		_set_process(false);
 		return false;

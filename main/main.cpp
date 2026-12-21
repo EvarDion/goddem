@@ -5266,6 +5266,7 @@ bool Main::iteration(double p_delta_seconds) {
 	RuntimeProfileGroupedScope _runtime_profile_zone;
 	_runtime_profile_zone.begin_subsystem(RuntimeProfiler::SUB_PREPARE);
 
+	GodotProfileFrameMark;
 	GodotProfileZone("Main::iteration");
 	GodotProfileZoneGroupedFirst(_profile_zone, "prepare");
 	iterating++;

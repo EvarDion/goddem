@@ -34,6 +34,7 @@
 #include "core/config/project_settings.h"
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
+#include "core/profiling/profiling.h"
 #include "main/runtime_profiler.h"
 #include "scene/3d/skeleton_modifier_3d.h"
 #if !defined(DISABLE_DEPRECATED) && !defined(PHYSICS_3D_DISABLED)
@@ -254,6 +255,7 @@ void Skeleton3D::_update_process_order() const {
 	if (!process_order_dirty) {
 		return;
 	}
+	GodotProfileZone("Skeleton3D::_update_process_order");
 
 	Bone *bonesptr = bones.ptr();
 	int len = bones.size();
@@ -352,9 +354,11 @@ void Skeleton3D::_notification(int p_what) {
 		} break;
 #endif // TOOLS_ENABLED
 		case NOTIFICATION_UPDATE_SKELETON: {
+			GodotProfileZone("Skeleton3D::update_skeleton");
 			RuntimeProfileZone(RuntimeProfiler::SUB_SCENE_TREE_SKELETON_UPDATE);
 			// Update bone transforms to apply unprocessed poses.
 			{
+				GodotProfileZone("Skeleton3D::global_pose");
 				RuntimeProfileZone(RuntimeProfiler::SUB_SKELETON_GLOBAL_POSE);
 				force_update_all_dirty_bones();
 			}
@@ -371,6 +375,7 @@ void Skeleton3D::_notification(int p_what) {
 			LocalVector<BonePoseBackup> bones_backup;
 			_find_modifiers();
 			if (!modifiers.is_empty()) {
+				GodotProfileZone("Skeleton3D::modifiers");
 				RuntimeProfileZone(RuntimeProfiler::SUB_SKELETON_MODIFIERS);
 				bones_backup.resize(bones.size());
 				// Store unmodified bone poses.
@@ -393,6 +398,7 @@ void Skeleton3D::_notification(int p_what) {
 			}
 
 			{
+				GodotProfileZone("Skeleton3D::emit_updated");
 				RuntimeProfileZone(RuntimeProfiler::SUB_SKELETON_EMIT_UPDATED);
 				emit_signal(SceneStringName(skeleton_updated));
 			}
@@ -407,6 +413,7 @@ void Skeleton3D::_notification(int p_what) {
 			// a binding whose skin or skeleton differs always writes.
 			RID last_written_skeleton;
 			const Skin *last_written_skin = nullptr;
+			GodotProfileZone("Skeleton3D::skin_write");
 			RuntimeProfileZone(RuntimeProfiler::SUB_SKELETON_SKIN_WRITE);
 			for (SkinReference *E : skin_bindings) {
 				const Skin *skin = E->skin.operator->();
@@ -618,6 +625,7 @@ void Skeleton3D::_make_bone_global_pose_subtree_dirty(int p_bone) const {
 }
 
 void Skeleton3D::_update_bone_global_pose(int p_bone) const {
+	GodotProfileZone("Skeleton3D::_update_bone_global_pose");
 	const int bone_size = bones.size();
 	ERR_FAIL_INDEX(p_bone, bone_size);
 
@@ -665,6 +673,7 @@ void Skeleton3D::_update_bone_global_pose(int p_bone) const {
 }
 
 Transform3D Skeleton3D::get_bone_global_pose(int p_bone) const {
+	GodotProfileZone("Skeleton3D::get_bone_global_pose");
 	const int bone_size = bones.size();
 	ERR_FAIL_INDEX_V(p_bone, bone_size, Transform3D());
 	_update_bone_global_pose(p_bone);
@@ -1207,6 +1216,7 @@ void Skeleton3D::_force_update_all_dirty_bones() const {
 	if (!dirty) {
 		return;
 	}
+	GodotProfileZone("Skeleton3D::_force_update_all_dirty_bones");
 	_force_update_all_bone_transforms();
 }
 
@@ -1215,6 +1225,7 @@ void Skeleton3D::force_update_all_bone_transforms() {
 }
 
 void Skeleton3D::_force_update_all_bone_transforms() const {
+	GodotProfileZone("Skeleton3D::_force_update_all_bone_transforms");
 	_update_process_order();
 	for (int i = 0; i < parentless_bones.size(); i++) {
 		_force_update_bone_children_transforms(parentless_bones[i]);
@@ -1237,6 +1248,7 @@ void Skeleton3D::force_update_bone_children_transforms(int p_bone_idx) {
 }
 
 void Skeleton3D::_force_update_bone_children_transforms(int p_bone_idx) const {
+	GodotProfileZone("Skeleton3D::_force_update_bone_children_transforms");
 	const int bone_size = bones.size();
 	ERR_FAIL_INDEX(p_bone_idx, bone_size);
 

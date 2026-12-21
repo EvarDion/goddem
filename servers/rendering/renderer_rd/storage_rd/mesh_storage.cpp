@@ -31,6 +31,7 @@
 #include "mesh_storage.h"
 
 #include "core/config/project_settings.h"
+#include "core/profiling/profiling.h"
 #include "main/runtime_profiler.h"
 #include "main/gpu_transaction_profiler.h"
 #include "servers/rendering/parallel_mesh_aabb.h"
@@ -1158,6 +1159,7 @@ AABB MeshStorage::mesh_get_aabb(RID p_mesh, RID p_skeleton) {
 }
 
 void MeshStorage::mesh_get_aabb_batch(const RendererMeshStorage::MeshAABBBatchRequest *p_requests, AABB *r_results, int p_count) {
+	GodotProfileZone("MeshStorage::mesh_get_aabb_batch");
 	if (p_count <= 0) {
 		return;
 	}
@@ -1909,6 +1911,7 @@ void MeshStorage::mesh_instance_set_canvas_item_transform(RID p_mesh_instance, c
 }
 
 void MeshStorage::update_mesh_instances() {
+	GodotProfileZone("MeshStorage::update_mesh_instances");
 	RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_SKINNING);
 #ifdef GPU_TRANSACTION_PROFILER_ENABLED
 	GpuTxnPassScope gpu_txn_skinning_scope(GpuTxnPass::SKINNING);
@@ -3410,6 +3413,7 @@ void MeshStorage::skeleton_bone_set_transform(RID p_skeleton, int p_bone, const 
 }
 
 void MeshStorage::skeleton_bone_set_transforms(RID p_skeleton, const Vector<Transform3D> &p_transforms) {
+	GodotProfileZone("MeshStorage::skeleton_bone_set_transforms");
 	Skeleton *skeleton = skeleton_owner.get_or_null(p_skeleton);
 	ERR_FAIL_NULL(skeleton);
 	ERR_FAIL_COND(skeleton->use_2d);
@@ -3525,6 +3529,7 @@ void MeshStorage::skeleton_set_base_transform_2d(RID p_skeleton, const Transform
 }
 
 void MeshStorage::_update_dirty_skeletons() {
+	GodotProfileZone("MeshStorage::_update_dirty_skeletons");
 	RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_SKELETON_UPLOAD);
 #ifdef GPU_TRANSACTION_PROFILER_ENABLED
 	GpuTxnPassScope gpu_txn_skeleton_upload_scope(GpuTxnPass::UPLOAD);
@@ -3543,6 +3548,7 @@ void MeshStorage::_update_dirty_skeletons() {
 		uint32_t atlas_dirty_max = 0;
 
 		{
+			GodotProfileZone("MeshStorage::skeleton_mirror");
 			RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_SKELETON_MIRROR);
 			Skeleton *sk = skeleton_dirty_list;
 			while (sk) {
@@ -3572,11 +3578,13 @@ void MeshStorage::_update_dirty_skeletons() {
 			uint32_t byte_offset = atlas_dirty_min * sizeof(float);
 			uint32_t byte_size = (atlas_dirty_max - atlas_dirty_min) * sizeof(float);
 			{
+				GodotProfileZone("MeshStorage::skeleton_gpu_upload");
 				RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_SKELETON_GPU_UPLOAD);
 				_skeleton_atlas_upload(byte_offset, byte_size, skeleton_atlas_data.ptr() + atlas_dirty_min);
 			}
 			GPU_TXN_SKELETON_UPLOAD(byte_size, 0);
 			{
+				GodotProfileZone("MeshStorage::skeleton_uniform_set");
 				RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_SKELETON_UNIFORM_SET);
 				_skeleton_atlas_rebuild_uniform_set();
 			}

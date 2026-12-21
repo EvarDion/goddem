@@ -75,8 +75,13 @@ Full plan also in `ForwardPlusOptimizationPlan.MD`:
 Do not attempt a side-by-side mirror + AoS dual writes; earlier analysis showed
 it duplicates gather/scatter and cannot validate the SoA benefit.
 
-**Next-step tooling**: bring enhanced profiling to measure per-function execution
-time / CPU load with SIMD switch on/off, not just whole-frame FPS.
+**Next-step tooling (done 2026-12-22)**: Tracy v0.13.0 set up for 10K captures
+  (`profiler=tracy` + `extra_suffix=tracy_prof` build, `W:\Work\Godot\.tmp\profile-10k.ps1`,
+  `GodotProfileZone` instrumentation in skeleton/animation/scene-cull/render-fill
+  paths, CSV export via `tracy-csvexport`). First capture recorded in
+  `benchmarks.md` ("Tracy 10K instrumentation and first capture"); use Tracy for
+  per-function call counts/execution time and keep stable-warmup 10K A/B for FPS
+  acceptance. Captures are in `W:\Work\Godot\.tmp\tracy-10k\`.
 
 ---
 

@@ -35,6 +35,7 @@
 #include "core/config/project_settings.h"
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
+#include "core/profiling/profiling.h"
 #include "core/string/string_name.h"
 #include "main/runtime_profiler.h"
 #include "scene/2d/audio_stream_player_2d.h"
@@ -1025,6 +1026,7 @@ bool AnimationMixer::_update_caches() {
 /* -------------------------------------------- */
 
 void AnimationMixer::_process_animation(double p_delta, bool p_update_only) {
+	GodotProfileZone("AnimationMixer::_process_animation");
 	RuntimeProfileZone(RuntimeProfiler::SUB_ANIMATION_MIXER);
 	{
 		RuntimeProfileZone(RuntimeProfiler::SUB_ANIMATION_BLEND_INIT);
@@ -1094,6 +1096,7 @@ Variant AnimationMixer::post_process_key_value(const Ref<Animation> &p_anim, int
 }
 
 void AnimationMixer::_blend_init() {
+	GodotProfileZone("AnimationMixer::_blend_init");
 	// Check all tracks, see if they need modification.
 	root_motion_position = Vector3(0, 0, 0);
 	root_motion_rotation = Quaternion(0, 0, 0, 1);
@@ -1151,14 +1154,17 @@ void AnimationMixer::_blend_init() {
 }
 
 bool AnimationMixer::_blend_pre_process(double p_delta, int p_track_count, const AHashMap<NodePath, int> &p_track_map) {
+	GodotProfileZone("AnimationMixer::_blend_pre_process");
 	return true;
 }
 
 void AnimationMixer::_blend_post_process() {
+	GodotProfileZone("AnimationMixer::_blend_post_process");
 	//
 }
 
 void AnimationMixer::_blend_capture(double p_delta) {
+	GodotProfileZone("AnimationMixer::_blend_capture");
 	blend_capture(p_delta);
 }
 
@@ -1196,6 +1202,7 @@ void AnimationMixer::blend_capture(double p_delta) {
 }
 
 void AnimationMixer::_blend_calc_total_weight() {
+	GodotProfileZone("AnimationMixer::_blend_calc_total_weight");
 	for (const AnimationInstance &ai : animation_instances) {
 		const Ref<Animation> &a = ai.animation;
 		real_t weight = ai.playback_info.weight;
@@ -1257,6 +1264,7 @@ void AnimationMixer::_blend_calc_total_weight() {
 }
 
 void AnimationMixer::_blend_process(double p_delta, bool p_update_only) {
+	GodotProfileZone("AnimationMixer::_blend_process");
 	// Apply value/transform/blend/bezier blends to track caches and execute method/audio/animation tracks.
 #ifdef TOOLS_ENABLED
 	bool can_call = is_inside_tree() && !Engine::get_singleton()->is_editor_hint();
@@ -1960,6 +1968,7 @@ void AnimationMixer::_blend_process(double p_delta, bool p_update_only) {
 }
 
 void AnimationMixer::_blend_apply() {
+	GodotProfileZone("AnimationMixer::_blend_apply");
 	// Finally, set the tracks.
 #ifndef _3D_DISABLED
 	ObjectID cached_skeleton_id;

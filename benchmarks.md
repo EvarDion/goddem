@@ -2536,3 +2536,44 @@ Stable-warmup 10K run with b47 after the cache:
   directional, not an isolated A/B. No regression observed; cache kept.
 - The cache is not a SIMD win by itself; it removes per-element lookup overhead
   and is a prerequisite for a bulk instance-packing layout later.
+
+### Tracy 10K instrumentation and first capture (2026-12-22)
+
+Tracy v0.13.0 is the full-instrumentation profiler for the 10K avatar benchmark
+on Windows (call counts and per-function durations per thread, plus timeline).
+
+- Source: `W:\Work\Godot\.tmp\tracy` (tag `v0.13.0`); tools (v0.13.0):
+  `W:\Work\Godot\.tmp\tracy-tools\tracy-profiler.exe`, `tracy-capture.exe`,
+  `tracy-csvexport.exe`.
+- Dedicated profiled build (isolated objects, keeps normal b47 build intact):
+  `scons platform=windows target=editor arch=x86_64 module_mono_enabled=yes accesskit=no d3d12=no -j24 c_compiler_launcher=ccache import_env_vars=LOCALAPPDATA,APPDATA profiler=tracy profiler_path=W:\Work\Godot\.tmp\tracy debug_symbols=yes extra_suffix=tracy_prof`
+  -> `bin\godot.windows.editor.x86_64.tracy_prof.mono.console.exe`.
+- Engine instrumentation added (`GodotProfileZone`, no-op without `profiler=tracy`):
+  `Skeleton3D` update/pose/skin phases, `AnimationMixer`/`AnimationPlayer` blend
+  phases, `MeshStorage` AABB batch/skinning/skeleton mirror+upload, `RendererSceneCull`
+  cull/dirty-instance/update phases, `RenderForwardClustered` render scene/list/
+  fill phases, plus a Tracy frame mark in `Main::iteration`.
+- Benchmark harness `W:\Work\Godot\animation-bench-webgpu\main.gd` gained
+  `trace_wait=<s>` and emits `ANIM_BENCH_PROFILE_READY`,
+  `ANIM_BENCH_SAMPLE_START`, `ANIM_BENCH_SAMPLE_END` so capture covers only the
+  stable sample window. `W:\Work\Godot\.tmp\profile-10k.ps1` runs the benchmark,
+  waits for warmup, attaches `tracy-capture`, and exports CSV.
+- First capture (SIMD on and off, 10K, 16 frames captured incl. 15 sample frames,
+  ~352-355 ms frame under Tracy vs ~330 ms unprofiled; use for attribution and
+  call counts, not FPS gating). SIMD-on key zones (`benchmarks`/`.tmp/tracy-10k`):
+  - `Main::iteration` 351.4 ms/frame.
+  - `RenderingServer::draw` 213.8 ms/frame: `scene->update` 87.5 ms
+    (`update_dirty_instances` 87.4 ms mean incl. one ~125 ms call;
+    `_update_dirty_instance` 114k calls/frame, 65.5 ms total;
+    `_scene_cull` 4 calls/frame, 4.5 ms; `parallel_dirty_aabbs` 4.7 ms),
+    `_render_scene` 112.5 ms (`_render_list` 3 calls/frame, 79.8 ms total;
+    `_fill_instance_data` 3 calls/frame, 22.0 ms; `_fill_render_list` 5.5 ms),
+    `skeleton_mirror` 19.9 ms/frame, `skeleton_bone_set_transforms` 10k calls/frame
+    (1.55 ms total), `update_mesh_instances` 5.25 ms/frame.
+  - `process` 138.1 ms/frame: `AnimationMixer::_process_animation` 10k calls/frame,
+    50.9 ms total; `Skeleton3D::update_skeleton` 10k calls/frame, 66.2 ms total
+    (`global_pose` 24.7 ms, `emit_updated` 21.7 ms, `skin_write` 18.8 ms).
+  - SIMD on/off within Tracy capture was flat (352 vs 355 ms), matching the
+    stable A/B; the new value is exact per-function call counts and CPU breakdown.
+
+
