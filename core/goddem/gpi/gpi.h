@@ -9,9 +9,32 @@
 
 #include "gpi_types.h"
 
+#include <atomic>
+
 namespace GPI {
 
-// Backend selection. AUTO uses the fastest supported compiled backend.
+namespace Detail {
+// Single process-wide runtime switch. Atomic so worker threads and the main
+// thread can toggle/read it safely between frames.
+extern std::atomic<bool> runtime_simd_enabled;
+} // namespace Detail
+
+// Inline fast path for call sites that can skip SIMD-specific data marshaling
+// entirely when SIMD is switched off. Storage is relaxed atomic: toggling is
+// expected between frames or between benchmark runs, not concurrently with a
+// single in-flight kernel.
+inline bool is_simd_enabled() {
+	return Detail::runtime_simd_enabled.load(std::memory_order_relaxed);
+}
+
+// Runtime switch for all GPI SIMD kernels. false forces scalar execution and
+// makes call sites using is_simd_enabled() take their scalar path. This is the
+// single toggle exposed as project setting "goddem/gpi/simd" and
+// Engine.gpi_simd_enabled.
+void set_simd_enabled(bool p_enabled);
+
+// Backend selection. AUTO uses the fastest supported compiled backend when SIMD
+// is enabled; otherwise get_active_backend() returns SCALAR.
 CpuFeatures get_cpu_features();
 Backend get_active_backend();
 bool is_backend_available(Backend p_backend);

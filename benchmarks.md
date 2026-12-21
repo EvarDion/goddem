@@ -2295,3 +2295,51 @@ Correctness at this point: 5 GPI test cases / 792 assertions pass, covering rand
 tails, SoA/AoS layouts, signed zero, NaN, infinity and frustum boundaries, with
 SIMD outputs bit-identical to scalar where IEEE ordering permits. Full notes in
 `docs/gpi.md`.
+
+## GPI first engine integration: scene-cull main frustum (2026-12-22)
+
+`RendererSceneCull::_scene_cull` now classifies each culling slice's contiguous
+main-camera frustum visibility in 64-element chunks through
+`GPI::classify_aabbs_frustum`. When the single runtime switch
+(`goddem/gpi/simd`, `Engine.gpi_simd_enabled`, or `GPI::is_simd_enabled()`) is
+off, the SIMD marshalling block is skipped and the original
+`InstanceBounds::in_frustum` loop runs. Shadow-cascade frustums still use the
+original per-instance path.
+
+Same-binary A/B, native editor build b47 (`feature/gpi` working tree), RTX 3060,
+Forward+/Vulkan, 1000 avatars, Walk, 4 models, shadows off, Safe MT, 4 workers,
+profiler off, VSync off, max-fps 0. Four interleaved pairs alternating on/off
+order via `--simd=1|0`; every receipt reported `gpi_simd=true|false` matching the
+arm and `counter_ok=true`, with the same 1000/8250/10250 census, 8263 draws and
+3,529,990 primitives on all 8 runs.
+
+| Pair | Order | SIMD off FPS / ms | SIMD on FPS / ms | Delta FPS | Delta % |
+|---:|---|---:|---:|---:|---:|
+| 1 | on/off | 47.24 / 21.17 | 46.29 / 21.60 | -0.95 | -2.01% |
+| 2 | off/on | 46.10 / 21.69 | 46.44 / 21.53 | +0.34 | +0.74% |
+| 3 | on/off | 45.47 / 21.99 | 46.09 / 21.69 | +0.62 | +1.36% |
+| 4 | off/on | 46.11 / 21.69 | 46.20 / 21.65 | +0.09 | +0.20% |
+| **Median** | | **46.10 / 21.69** | **46.24 / 21.67** | **+0.21** | **+0.47%** |
+
+- Paired delta median: **+0.21 FPS (+0.47%)**, positive in **3/4** pairs. The
+  effect is small and mostly within run-to-run noise: the integration only
+  replaces the main-camera frustum test, which is a small part of the 21.7 ms
+  frame, while shadow culling and all other engine paths are unchanged.
+- No regression was observed; the off arm remains effectively the original
+  scalar path. The b45 pre-SIMD baseline was 45.20 FPS in the earlier session;
+  the b47 off arm's 46.10 reflects session/run variation, so comparisons for
+  this integration use the interleaved same-binary pairs above.
+- **Correctness:** static 100-avatar screenshots with HUD off and `anim=0`,
+  SIMD on vs off, are pixel-identical (1280x720, 921,600 compared, diff 0).
+  Animated screenshots vary slightly because capture occurs at an arbitrary
+  animation phase; two identical SIMD-on animated runs differ in the same way
+  (9,109 pixels vs 13,182 on-vs-off), so animated captures are not used for
+  exact pixel comparison.
+- **Logs:** `W:\Work\Godot\.tmp\gpi-ab-1k-2026-12-22\pair{1..4}-arm{0,1}.out.log`;
+  screenshot pair `W:\Work\Godot\.tmp\gpi-parity-static-100-simd{1,0}.png`;
+  harness A/B switch `--simd=0|1` in `animation-bench-webgpu\main.gd`.
+
+Next integration targets are the actually hot loops: the skinned-mesh bone AABB
+transform path (`ParallelMeshAABB`), skeleton/animation batch work and shadow
+culling. Each should be gated by the same runtime switch and measured with the
+same interleaved same-binary protocol.

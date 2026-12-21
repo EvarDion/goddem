@@ -369,6 +369,9 @@ void register_core_settings() {
 	// pool instead of allocating one worker per logical CPU.
 	GLOBAL_DEF("threading/worker_pool/max_threads", 4);
 	GLOBAL_DEF("threading/worker_pool/low_priority_thread_ratio", 0.3);
+
+	// Project Goddem: single runtime switch for all GPI CPU-SIMD kernels.
+	GLOBAL_DEF("goddem/gpi/simd", true);
 }
 
 void register_early_core_singletons() {

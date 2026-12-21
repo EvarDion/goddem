@@ -285,12 +285,25 @@
 				- [constant ERR_ALREADY_EXISTS] if [code]ScriptServer[/code] already contains a language with similar extension/name/type.
 			</description>
 		</method>
+		<method name="is_gpi_simd_enabled">
+			<return type="bool" />
+			<description>
+				Returns [code]true[/code] when the Goddem Platform Intrinsics (GPI) runtime SIMD switch is enabled. When [code]false[/code], GPI kernels and integrated engine paths run their scalar fallback. See also [member gpi_simd_enabled].
+			</description>
+		</method>
 		<method name="register_singleton">
 			<return type="void" />
 			<param index="0" name="name" type="StringName" />
 			<param index="1" name="instance" type="Object" />
 			<description>
 				Registers the given [Object] [param instance] as a singleton, available globally under [param name]. Useful for plugins.
+			</description>
+		</method>
+		<method name="set_gpi_simd_enabled">
+			<return type="void" />
+			<param index="0" name="enabled" type="bool" />
+			<description>
+				Turns all Goddem Platform Intrinsics (GPI) CPU-SIMD paths on or off at runtime. Disabling this forces scalar execution and is useful for debugging, testing, and measuring SIMD gains without rebuilding. The initial value comes from [member ProjectSettings.goddem/gpi/simd].
 			</description>
 		</method>
 		<method name="unregister_script_language">
@@ -312,6 +325,9 @@
 		</method>
 	</methods>
 	<members>
+		<member name="gpi_simd_enabled" type="bool" setter="set_gpi_simd_enabled" getter="is_gpi_simd_enabled" default="true">
+			If [code]true[/code], Project Goddem's GPI SIMD kernels may run. If [code]false[/code], all GPI call sites use scalar execution. Can be changed at runtime to compare performance or isolate SIMD-related issues.
+		</member>
 		<member name="max_fps" type="int" setter="set_max_fps" getter="get_max_fps" default="0">
 			The maximum number of frames that can be rendered every second (FPS). A value of [code]0[/code] means the framerate is uncapped.
 			Limiting the FPS can be useful to reduce the host machine's power consumption, which reduces heat, noise emissions, and improves battery life.

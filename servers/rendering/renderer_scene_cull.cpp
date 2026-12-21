@@ -32,6 +32,7 @@
 
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
+#include "core/goddem/gpi/gpi.h"
 #include "core/math/geometry_3d.h"
 #include "core/object/callable_mp.h"
 #include "core/object/worker_thread_pool.h"
@@ -3005,6 +3006,7 @@ void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cul
 	// Minimize allocations when picking the most relevant lights per mesh.
 	// We need to track the score and current index of the best N lights.
 	thread_local LocalVector<Pair<float, uint32_t>> omni_score_idx, spot_score_idx, area_score_idx;
+	thread_local LocalVector<uint8_t> main_frustum_visible;
 	omni_score_idx.clear();
 	spot_score_idx.clear();
 	area_score_idx.clear();
@@ -3014,6 +3016,50 @@ void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cul
 	Transform3D inv_cam_transform = cull_data.cam_transform.inverse();
 	float z_near = cull_data.camera_matrix->get_z_near();
 	bool is_orthogonal = cull_data.camera_matrix->is_orthogonal();
+
+	// Project Goddem: classify the thread's instance slice against the main
+	// camera frustum in bulk. With GPI SIMD switched off (or a scalar-only
+	// build) the original per-instance scalar path runs with no marshalling.
+	{
+		const Frustum &main_frustum = cull_data.cull->frustum;
+		const uint64_t slice_count = p_to - p_from;
+		main_frustum_visible.resize((uint32_t)slice_count);
+		if (GPI::is_simd_enabled() && GPI::get_active_backend() != GPI::Backend::SCALAR && main_frustum.plane_count <= 6) {
+			GPI::FrustumPlanes gpi_frustum;
+			for (uint32_t p = 0; p < main_frustum.plane_count; p++) {
+				const Plane &plane = main_frustum.planes_ptr[p];
+				gpi_frustum.set_plane(p, plane.normal.x, plane.normal.y, plane.normal.z, plane.d);
+			}
+			constexpr uint32_t CHUNK = 64;
+			alignas(32) float min_x[CHUNK];
+			alignas(32) float min_y[CHUNK];
+			alignas(32) float min_z[CHUNK];
+			alignas(32) float max_x[CHUNK];
+			alignas(32) float max_y[CHUNK];
+			alignas(32) float max_z[CHUNK];
+			for (uint64_t base = 0; base < slice_count; base += CHUNK) {
+				const uint32_t n = MIN((uint64_t)CHUNK, slice_count - base);
+				for (uint32_t k = 0; k < n; k++) {
+					const float *bounds = cull_data.scenario->instance_aabbs[p_from + base + k].bounds;
+					min_x[k] = bounds[0];
+					min_y[k] = bounds[1];
+					min_z[k] = bounds[2];
+					max_x[k] = bounds[3];
+					max_y[k] = bounds[4];
+					max_z[k] = bounds[5];
+				}
+				GPI::AabbBatchView bounds_view {
+					{ min_x, 1 }, { min_y, 1 }, { min_z, 1 },
+					{ max_x, 1 }, { max_y, 1 }, { max_z, 1 },
+				};
+				GPI::classify_aabbs_frustum(bounds_view, gpi_frustum, main_frustum_visible.ptr() + base, n);
+			}
+		} else {
+			for (uint64_t i = 0; i < slice_count; i++) {
+				main_frustum_visible[i] = cull_data.scenario->instance_aabbs[p_from + i].in_frustum(main_frustum) ? 1 : 0;
+			}
+		}
+	}
 
 	for (uint64_t i = p_from; i < p_to; i++) {
 		bool mesh_visible = false;
@@ -3031,7 +3077,7 @@ void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cul
 #define OCCLUSION_CULLED (cull_data.occlusion_buffer != nullptr && (cull_data.scenario->instance_data[i].flags & InstanceData::FLAG_IGNORE_OCCLUSION_CULLING) == 0 && cull_data.occlusion_buffer->is_occluded(cull_data.scenario->instance_aabbs[i].bounds, cull_data.cam_transform.origin, inv_cam_transform, *cull_data.camera_matrix, z_near, is_orthogonal, cull_data.scenario->instance_data[i].occlusion_timeout))
 
 		if (!HIDDEN_BY_VISIBILITY_CHECKS) {
-			if ((LAYER_CHECK && IN_FRUSTUM(cull_data.cull->frustum) && VIS_CHECK && !OCCLUSION_CULLED) || (cull_data.scenario->instance_data[i].flags & InstanceData::FLAG_IGNORE_ALL_CULLING)) {
+			if ((LAYER_CHECK && main_frustum_visible[(uint32_t)(i - p_from)] && VIS_CHECK && !OCCLUSION_CULLED) || (cull_data.scenario->instance_data[i].flags & InstanceData::FLAG_IGNORE_ALL_CULLING)) {
 				uint32_t base_type = idata.flags & InstanceData::FLAG_BASE_TYPE_MASK;
 				if (base_type == RSE::INSTANCE_LIGHT) {
 					cull_result.lights.push_back(idata.instance);

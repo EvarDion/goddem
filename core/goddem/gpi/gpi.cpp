@@ -14,8 +14,16 @@
 
 namespace GPI {
 
+namespace Detail {
+std::atomic<bool> runtime_simd_enabled { true };
+} // namespace Detail
+
 static std::atomic<uint32_t> active_backend { (uint32_t)Backend::AUTO };
 static std::atomic<bool> backend_forced { false };
+
+void set_simd_enabled(bool p_enabled) {
+	Detail::runtime_simd_enabled.store(p_enabled, std::memory_order_relaxed);
+}
 
 static inline bool _contiguous(const FloatArrayView &p_view) {
 	return p_view.stride == 1;
@@ -105,6 +113,9 @@ static Backend _select_default_backend() {
 }
 
 Backend get_active_backend() {
+	if (!is_simd_enabled()) {
+		return Backend::SCALAR;
+	}
 	const Backend current = (Backend)active_backend.load(std::memory_order_acquire);
 	if (current != Backend::AUTO) {
 		return current;

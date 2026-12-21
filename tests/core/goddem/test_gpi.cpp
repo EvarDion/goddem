@@ -402,3 +402,31 @@ TEST_CASE("[GPI] edge values follow the scalar reference semantics") {
 	}
 	REQUIRE(GPI::set_backend_override(GPI::Backend::AUTO));
 }
+
+TEST_CASE("[GPI] runtime SIMD switch forces scalar and restores dispatch") {
+	REQUIRE(GPI::set_backend_override(GPI::Backend::AUTO));
+	GPI::set_simd_enabled(true);
+	CHECK(GPI::is_simd_enabled());
+	const GPI::Backend original = GPI::get_active_backend();
+	CHECK(original != GPI::Backend::SCALAR);
+
+	// Even an explicit backend override must not run SIMD while the global
+	// switch is off: this is the switch developers/testers/users toggle.
+	if (GPI::is_backend_available(GPI::Backend::AVX2)) {
+		REQUIRE(GPI::set_backend_override(GPI::Backend::AVX2));
+		GPI::set_simd_enabled(false);
+		CHECK_FALSE(GPI::is_simd_enabled());
+		CHECK(GPI::get_active_backend() == GPI::Backend::SCALAR);
+		GPI::set_simd_enabled(true);
+		CHECK(GPI::is_simd_enabled());
+		CHECK(GPI::get_active_backend() == GPI::Backend::AVX2);
+	} else {
+		GPI::set_simd_enabled(false);
+		CHECK_FALSE(GPI::is_simd_enabled());
+		CHECK(GPI::get_active_backend() == GPI::Backend::SCALAR);
+		GPI::set_simd_enabled(true);
+		CHECK(GPI::is_simd_enabled());
+	}
+	REQUIRE(GPI::set_backend_override(GPI::Backend::AUTO));
+	CHECK(GPI::get_active_backend() == original);
+}

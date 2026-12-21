@@ -592,6 +592,9 @@ public:
 	void set_max_fps(int p_fps);
 	int get_max_fps() const;
 
+	void set_gpi_simd_enabled(bool p_enabled);
+	bool is_gpi_simd_enabled() const;
+
 	double get_frames_per_second() const;
 	uint64_t get_physics_frames() const;
 	uint64_t get_process_frames() const;

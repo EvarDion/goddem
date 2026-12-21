@@ -35,6 +35,7 @@
 #include "core/core_globals.h"
 #include "core/crypto/crypto.h"
 #include "core/debugger/engine_debugger.h"
+#include "core/goddem/gpi/gpi.h"
 #include "core/extension/extension_api_dump.h"
 #include "core/extension/gdextension_interface_dump.gen.h"
 #include "core/extension/gdextension_interface_header_generator.h"
@@ -2397,6 +2398,9 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 
 	OS::get_singleton()->_in_editor = editor;
 	if (globals->setup(project_path, main_pack, false, editor) == OK) {
+		// Project Goddem: apply the project's GPI SIMD switch after project.godot
+		// (and override.cfg) is loaded. Runtime changes go through Engine.
+		GPI::set_simd_enabled(GLOBAL_GET("goddem/gpi/simd"));
 #ifdef TOOLS_ENABLED
 		found_project = true;
 #endif

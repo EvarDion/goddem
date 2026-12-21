@@ -12,6 +12,17 @@ Initial x86-64 slice, validated on Windows (MSVC, RTX 3060 machine):
 - Portable bulk API plus a scalar reference backend.
 - SSE2 backend and runtime-dispatched AVX2 backend.
 - Runtime x86 CPUID/XGETBV detection, cached after the first call.
+- One process-wide runtime switch, `GPI::is_simd_enabled()` /
+  `GPI::set_simd_enabled(bool)`, backed by project setting `goddem/gpi/simd`
+  and the script-exposed `Engine.gpi_simd_enabled` property. Turning it off
+  forces scalar execution everywhere in GPI; call sites can also use the
+  inline `GPI::is_simd_enabled()` check to skip SIMD-only data marshalling and
+  run their original scalar path unchanged.
+- First engine integration: `RendererSceneCull::_scene_cull` batches the main
+  camera frustum classification for each culling slice in 64-element chunks.
+  With the switch off, that code is skipped and `InstanceBounds::in_frustum`
+  runs per instance exactly as before. Shadow-cascade frustums still use the
+  existing per-frustum path.
 - Build switches in `SConstruct`: `gpi_enable_simd`, `gpi_enable_runtime_dispatch`,
   `gpi_enable_avx2`, `gpi_enable_fma`, `gpi_enable_neon`,
   `gpi_enable_wasm_simd128`, `gpi_enable_debug_validation`.
@@ -34,8 +45,15 @@ AABB AoS uses six views with `stride = 6`; an affine AoS uses twelve views with
 ## Dispatch policy
 
 `get_active_backend()` selects AVX2, then SSE2, then scalar, based on what the build
-contains and what the CPU reports. `set_backend_override()` is a process-global
-diagnostic/test hook, not a runtime game setting; concurrent calls must not race it.
+contains and what the CPU reports. When `is_simd_enabled()` is false it always
+returns SCALAR, even if a backend override was set. `set_backend_override()` is a
+process-global diagnostic/test hook, not a runtime game setting; concurrent calls
+must not race it.
+
+The user-facing switch is `Engine.gpi_simd_enabled = true|false`
+(`Engine.set_gpi_simd_enabled` / `Engine.is_gpi_simd_enabled`) or project setting
+`goddem/gpi/simd`. It is read once at project load and can be toggled dynamically
+between frames. Developers and testers can A/B the same binary without rebuilding.
 
 Automatic dispatch also accounts for layout and batch size:
 
