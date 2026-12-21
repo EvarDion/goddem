@@ -137,6 +137,9 @@ private:
 			};
 			BatchVersion *batch_versions = nullptr;
 			uint32_t batch_version_count = 0;
+			// Unique per-surface generation, bumped whenever batch versions are
+			// released, for thread-local lookup caches.
+			uint64_t cache_generation = 0;
 
 			RID index_buffer;
 			uint32_t index_buffer_size = 0;
@@ -704,7 +707,31 @@ public:
 		// back to the per-instance legacy buffers (converted before draw).
 		if (mis->batch_slot != UINT32_MAX && !p_input_motion_vectors && s->batch_shared_vao_eligible &&
 				!(p_input_mask & ((1ULL << RSE::ARRAY_BONES) | (1ULL << RSE::ARRAY_WEIGHTS)))) {
-			_mesh_surface_get_batch_version(s, p_input_mask, p_input_motion_vectors, p_point_size_emulated, r_vertex_array_rd, r_vertex_format);
+			struct BatchVertexCacheEntry {
+				const Mesh::Surface *surface = nullptr;
+				uint64_t generation = 0;
+				uint64_t input_mask = 0;
+				RD::VertexFormatID vertex_format = 0;
+				RID vertex_array;
+				bool point_size_emulated = false;
+			};
+			static thread_local BatchVertexCacheEntry batch_cache[128];
+			uintptr_t cache_key = reinterpret_cast<uintptr_t>(s) >> 5;
+			cache_key ^= p_input_mask * 0x9E3779B97F4A7C15ull;
+			cache_key ^= p_point_size_emulated ? 0xA5A5A5A5A5A5A5A5ull : 0ull;
+			BatchVertexCacheEntry &cache_entry = batch_cache[(cache_key ^ (cache_key >> 17)) & 127];
+			if (cache_entry.surface == s && cache_entry.generation == s->cache_generation && cache_entry.input_mask == p_input_mask && cache_entry.point_size_emulated == p_point_size_emulated) {
+				r_vertex_format = cache_entry.vertex_format;
+				r_vertex_array_rd = cache_entry.vertex_array;
+			} else {
+				_mesh_surface_get_batch_version(s, p_input_mask, p_input_motion_vectors, p_point_size_emulated, r_vertex_array_rd, r_vertex_format);
+				cache_entry.surface = s;
+				cache_entry.generation = s->cache_generation;
+				cache_entry.input_mask = p_input_mask;
+				cache_entry.point_size_emulated = p_point_size_emulated;
+				cache_entry.vertex_format = r_vertex_format;
+				cache_entry.vertex_array = r_vertex_array_rd;
+			}
 			if (r_base_vertex != nullptr) {
 				*r_base_vertex = mis->batch_slot * s->vertex_count;
 			}

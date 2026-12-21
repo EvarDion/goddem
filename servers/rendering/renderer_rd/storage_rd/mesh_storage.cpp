@@ -30,6 +30,8 @@
 
 #include "mesh_storage.h"
 
+#include <atomic>
+
 #include "core/config/project_settings.h"
 #include "core/profiling/profiling.h"
 #include "main/runtime_profiler.h"
@@ -48,6 +50,8 @@ enum SkeletonAtlasMode {
 };
 
 MeshStorage *MeshStorage::singleton = nullptr;
+
+static std::atomic<uint64_t> s_surface_cache_generation = { 1 };
 
 MeshStorage *MeshStorage::get_singleton() {
 	return singleton;
@@ -506,6 +510,7 @@ void MeshStorage::mesh_add_surface(RID p_mesh, const RenderingServerTypes::Surfa
 #endif
 
 	Mesh::Surface *s = memnew(Mesh::Surface);
+	s->cache_generation = s_surface_cache_generation.fetch_add(1, std::memory_order_relaxed);
 
 	s->format = new_surface.format;
 	s->primitive = new_surface.primitive;
@@ -2472,6 +2477,7 @@ void MeshStorage::_mesh_surface_get_batch_version(Mesh::Surface *s, uint64_t p_i
 }
 
 void MeshStorage::_mesh_surface_release_batch_versions(Mesh::Surface *s) {
+	s->cache_generation = s_surface_cache_generation.fetch_add(1, std::memory_order_relaxed);
 	if (s->batch_versions == nullptr) {
 		return;
 	}
