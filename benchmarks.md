@@ -2411,3 +2411,55 @@ Same-binary b47 interleaved A/B, 1000 avatars, four pairs per scenario,
   `W:\Work\Godot\.tmp\gpi-parity-shadow-static-100-simd{1,0}.png`.
 - Decision: keep. It is neutral-to-positive on the measured scenes, covers all
   per-instance frustum tests in `_scene_cull`, and has an exact scalar fallback.
+
+## 10K CPU-saturation baseline (2026-12-22)
+
+Purpose: a larger 10K animation workload for future render-CPU SIMD work. Native
+editor b47 at `05664fa4fec23e` (`4.8.stable.mono.2dog.b47.05664fa4f`), RTX 3060,
+Forward+/Vulkan, 10,000 avatars, Walk, 4 models, shadows off, Safe MT, 4 workers,
+profiler off, VSync off, max-fps 0. Same-binary interleaved on/off, `--simd=1|0`,
+four pairs. Every run `counter_ok=true`, matching `gpi_simd` receipt, 10,000
+skeletons, 82,500 skinned meshes, 102,500 meshes, 82,522 draws, 22,008,093
+primitives.
+
+| Pair | Order | SIMD off FPS / ms | SIMD on FPS / ms | Delta FPS | Delta % |
+|---:|---|---:|---:|---:|---:|
+| 1 | on/off | 2.11 / 473.86 | 2.28 / 437.87 | +0.17 | +8.06% |
+| 2 | off/on | 2.48 / 402.64 | 2.48 / 403.08 | 0.00 | 0.00% |
+| 3 | on/off | 2.88 / 347.65 | 3.09 / 323.57 | +0.21 | +7.29% |
+| 4 | off/on | 2.65 / 376.87 | 2.50 / 400.21 | -0.15 | -5.66% |
+| **Median** | | **2.56 / 389.75** | **2.49 / 401.65** | **+0.08** | **+3.31%** |
+
+- The 10K workload is clearly CPU-heavy (frame 324-474 ms; GPU passes are small
+  compared with CPU stages), but variance is high: 5 s sampling yields only about
+  13 frames per run, and the paired delta is positive in only 2/4 pairs. Treat
+  this as a directional baseline, not a precise A/B result.
+- Logs: `W:\Work\Godot\.tmp\gpi-ab-10k-2026-12-22\pair{1..4}-arm{0,1}.out.log`.
+
+### 10K profile attribution (scalar arm, `--profile=1`)
+
+`W:\Work\Godot\.tmp\gpi-10k-profile-simd0.out.log` (profiled attribution only;
+zones inflate per-item costs). One 2.59 FPS frame, 377.6 ms main/process time:
+
+| CPU area | Time | Notes |
+|---|---:|---|
+| Rendering thread total | 236.0 ms | includes scene update and viewport draw |
+| `rendering_render_list` | 78.3 ms | 3 calls; draw submission / per-element state |
+| `rendering_fill_instance_data` | 20.3 ms | 3 calls; 102,500 element instance packing |
+| `rendering_scene_update` | 115.8 ms | includes dirty instances and skeleton upload |
+| `rendering_dirty_instances` | 115.7 ms incl | update_instance 62.7 ms incl |
+| `rendering_skeleton_upload` | 20.2 ms incl | skeleton mirror `memcpy` 19.2 ms |
+| `rendering_fill_render_list` | 4.4 ms | |
+| Scene tree process | 141.6 ms incl | animation and skeleton updates |
+| `animation_mixer` | 56.5 ms incl | blend process 21.7 ms, blend apply 12.5 ms |
+| `skeleton_global_pose` | 22.1 ms | |
+| `skeleton_skin_write` | 13.7 ms | |
+| `skeleton_emit_updated` | 22.5 ms | signals / BoneAttachment callbacks |
+| `Cull 3D Scene` | 8.3 ms CPU | main + shadow GPI culling already active |
+
+Conclusion from attribution: at 10K the dominant render-CPU cost is no longer
+frustum culling; it is draw-list recording, instance packing, dirty-instance
+update and animation/skeleton work. The visibility-range candidate from the
+earlier 1K plan is not exercised by this benchmark and is deferred. The next
+optimisation must target one of the measured buckets above, preferably a
+homogeneous data path with a measurable 10K gate.
