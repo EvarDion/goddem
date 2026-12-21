@@ -2215,3 +2215,42 @@ and worker/model/module values verified in `ANIM_BENCH_READY` logs. Script
   for full throughput). 2 workers would leave WebGPU ~2.5% behind. Changed in
   `core/register_core_types.cpp`; Web export already defaults `godotPoolSize` to 4.
   Users can still override `max_threads` (including `-1` auto) per project.
+
+## Pre SIMD Optimization Baseline
+
+Baseline for the GPI (Project Goddem Platform Intrinsics) CPU-SIMD work, recorded
+before any GPI code or engine integration. This is the engine-level baseline; the
+managed GoddemA prototype's existing .NET `Vector128` code is a separate workstream.
+
+- **Date:** 2026-12-22
+- **Engine source:** rolled-back `integration/webgpu` at `fb2a17e3c5b6ff` (clean).
+  `35ab0ef19b3d04..fb2a17e3c5b6ff` changes only `build_number.txt` and `handover.md`.
+- **Binary:** clean native b45 from pin `2026-12-19_35ab0ef19b`,
+  `4.8.stable.mono.2dog.b45.35ab0ef19`.
+- **Owner GPU confirmation:** confirmed free before the batch; no foreign compute
+  workloads were running, though the desktop/OpenCode UI remained active.
+- **Harness:** `animation-bench-webgpu`, `W:\Work\Godot\.tmp\bench-one-binary.ps1`,
+  1000 avatars, Walk, 4 models, shadows off, vsync off, max-fps 0.
+- **Render/thread config (from every `ANIM_BENCH_RESULT`):** Forward+, Vulkan,
+  NVIDIA GeForce RTX 3060, `threads=true`, `thread_model=Safe`, `workers=4`,
+  modules `dirty_aabb,scene_cull,visibility_cull,draw_recording`, `atlas=2`,
+  `bone_batch=true`, `profiler=off`.
+- **Census (identical in all runs):** 1000 animated instances, 1000 skeletons,
+  8250 skinned meshes, 10,250 meshes, 8263 draws, 3,529,990 primitives.
+- **Validation:** `counter_ok=true` and identical census in all runs.
+
+| Run | avg_fps | avg_frame_ms | p95_frame_ms | max_frame_ms | Frames |
+|---|---:|---:|---:|---:|---:|
+| 1 | 45.43 | 22.01 | 24.29 | 26.41 | 228 |
+| 2 | 45.20 | 22.12 | 24.11 | 29.94 | 227 |
+| 3 | 45.05 | 22.20 | 24.50 | 28.11 | 226 |
+| **Median** | **45.20** | **22.12** | **24.29** | — | — |
+
+- **Comparison with the recorded b45 reference:** recorded median **44.98 FPS**
+  (`44.98 / 46.38 / 44.90`), p95 25.3 ms. New median is **+0.22 FPS (+0.49%)**;
+  no regression, within run-to-run noise (the recorded best is higher than all
+  three new runs).
+- **Logs:** `W:\Work\Godot\.tmp\one-b45-1k-recheck-1000-{1,2,3}.out.log`.
+
+The next gate is the same 1K scene after each GPI integration, comparing scalar
+and SIMD paths in the same binary with `counter_ok=true` and the same census.
