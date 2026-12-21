@@ -2515,3 +2515,24 @@ indices, bind count < 8, or SIMD off.
   phase was useful for proving AVX2 execution in a second engine path. A real
   skin-write win needs the skeleton/skin storage itself in SoA; wrapping the
   existing AoS data is not enough.
+
+### Data-oriented surface cache in `_fill_instance_data` (2026-12-22)
+
+Cached the immutable compressed-attribute surface fields (`uses_compressed_attributes`,
+`compressed_aabb`, `compressed_uv_scale`) in `GeometryInstanceSurfaceDataCache`
+when the surface cache is constructed, instead of re-querying `MeshStorage`
+format/AABB/UV scale for every element of the fill loop each frame (102,500
+queries at 10K).
+
+Stable-warmup 10K run with b47 after the cache:
+
+| Arm | Median FPS | Median frame | Positive pairs vs other arm |
+|---|---:|---:|---:|
+| SIMD off / cached fill | 3.05 | 327.88 ms | — |
+| SIMD on / cached fill | 3.03 | 329.04 ms | 1/4 |
+
+- Off-arm median moved from the recorded 3.01 FPS / 332.35 ms to 3.05 FPS /
+  327.88 ms (~+1.3% FPS), but this is a between-build comparison and therefore
+  directional, not an isolated A/B. No regression observed; cache kept.
+- The cache is not a SIMD win by itself; it removes per-element lookup overhead
+  and is a prerequisite for a bulk instance-packing layout later.

@@ -877,12 +877,10 @@ void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, i
 		instance_data.set_lightmap_uv_scale(inst->lightmap_uv_scale);
 
 		AABB surface_aabb = AABB(Vector3(0.0, 0.0, 0.0), Vector3(1.0, 1.0, 1.0));
-		uint64_t format = RendererRD::MeshStorage::get_singleton()->mesh_surface_get_format(surface->surface);
 		Vector4 uv_scale = Vector4(0.0, 0.0, 0.0, 0.0);
-
-		if (format & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES) {
-			surface_aabb = RendererRD::MeshStorage::get_singleton()->mesh_surface_get_aabb(surface->surface);
-			uv_scale = RendererRD::MeshStorage::get_singleton()->mesh_surface_get_uv_scale(surface->surface);
+		if (surface->uses_compressed_attributes) {
+			surface_aabb = surface->compressed_aabb;
+			uv_scale = surface->compressed_uv_scale;
 		}
 
 		uint32_t material_feedback_index = UINT32_MAX;
@@ -4421,6 +4419,11 @@ void RenderForwardClustered::_geometry_instance_add_surface_with_material(Geomet
 	sdcache->sort.uses_softshadow = ginstance->using_softshadows;
 
 	uint64_t format = RendererRD::MeshStorage::get_singleton()->mesh_surface_get_format(sdcache->surface);
+	sdcache->uses_compressed_attributes = (format & RSE::ARRAY_FLAG_COMPRESS_ATTRIBUTES) != 0;
+	if (sdcache->uses_compressed_attributes) {
+		sdcache->compressed_aabb = RendererRD::MeshStorage::get_singleton()->mesh_surface_get_aabb(sdcache->surface);
+		sdcache->compressed_uv_scale = RendererRD::MeshStorage::get_singleton()->mesh_surface_get_uv_scale(sdcache->surface);
+	}
 	if (p_material->shader_data->uses_tangent && !p_material->shader_data->writes_tangent && !(format & RSE::ARRAY_FORMAT_TANGENT)) {
 		String shader_path = p_material->shader_data->path.is_empty() ? "" : "(" + p_material->shader_data->path + ")";
 		String mesh_path = mesh_storage->mesh_get_path(p_mesh).is_empty() ? "" : "(" + mesh_storage->mesh_get_path(p_mesh) + ")";

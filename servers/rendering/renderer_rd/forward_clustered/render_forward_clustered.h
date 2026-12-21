@@ -556,6 +556,9 @@ private:
 		uint32_t color_pass_inclusion_mask = 0;
 
 		void *surface = nullptr;
+		bool uses_compressed_attributes = false;
+		AABB compressed_aabb;
+		Vector4 compressed_uv_scale;
 		RID material_uniform_set;
 		SceneShaderForwardClustered::ShaderData *shader = nullptr;
 		SceneShaderForwardClustered::MaterialData *material = nullptr;
