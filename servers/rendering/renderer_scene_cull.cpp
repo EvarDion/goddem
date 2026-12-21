@@ -4683,10 +4683,28 @@ void RendererSceneCull::update_dirty_instances() const {
 		while (_instance_update_list.first()) {
 			SelfList<Instance> *item = _instance_update_list.first();
 			Instance *instance = item->self();
-			if (SelfList<Instance> *next_item = item->next()) {
-				// update_item is the first Instance member, so the next queue node
-				// address is the next Instance address; prefetch its hot lines.
-				_prefetch_cache_lines(next_item, 320);
+			{
+				SelfList<Instance> *next1 = item->next();
+				SelfList<Instance> *next2 = next1 ? next1->next() : nullptr;
+				SelfList<Instance> *next3 = next2 ? next2->next() : nullptr;
+				if (next3) {
+					_prefetch_cache_lines(next3, 320);
+				}
+				if (next2) {
+					Instance *inst2 = next2->self();
+					if (inst2->base_data && ((1 << inst2->base_type) & RSE::INSTANCE_GEOMETRY_MASK)) {
+						_prefetch_cache_lines(inst2->base_data, 128);
+					}
+				}
+				if (next1) {
+					Instance *inst1 = next1->self();
+					if (inst1->base_data && ((1 << inst1->base_type) & RSE::INSTANCE_GEOMETRY_MASK)) {
+						InstanceGeometryData *geom1 = static_cast<InstanceGeometryData *>(inst1->base_data);
+						if (geom1->geometry_instance) {
+							_prefetch_cache_lines(geom1->geometry_instance, 256);
+						}
+					}
+				}
 			}
 			int precomputed = -1;
 			if (precomputed_index < precomputed_count && parallel_aabb_precompute[precomputed_index].instance == instance) {
@@ -4707,8 +4725,28 @@ void RendererSceneCull::update_dirty_instances() const {
 	while (_instance_update_list.first()) {
 		SelfList<Instance> *item = _instance_update_list.first();
 		Instance *instance = item->self();
-		if (SelfList<Instance> *next_item = item->next()) {
-			_prefetch_cache_lines(next_item, 320);
+		{
+			SelfList<Instance> *next1 = item->next();
+			SelfList<Instance> *next2 = next1 ? next1->next() : nullptr;
+			SelfList<Instance> *next3 = next2 ? next2->next() : nullptr;
+			if (next3) {
+				_prefetch_cache_lines(next3, 320);
+			}
+			if (next2) {
+				Instance *inst2 = next2->self();
+				if (inst2->base_data && ((1 << inst2->base_type) & RSE::INSTANCE_GEOMETRY_MASK)) {
+					_prefetch_cache_lines(inst2->base_data, 128);
+				}
+			}
+			if (next1) {
+				Instance *inst1 = next1->self();
+				if (inst1->base_data && ((1 << inst1->base_type) & RSE::INSTANCE_GEOMETRY_MASK)) {
+					InstanceGeometryData *geom1 = static_cast<InstanceGeometryData *>(inst1->base_data);
+					if (geom1->geometry_instance) {
+						_prefetch_cache_lines(geom1->geometry_instance, 256);
+					}
+				}
+			}
 		}
 		_update_dirty_instance(instance);
 	}
