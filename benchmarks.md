@@ -2492,3 +2492,26 @@ update and animation/skeleton work. The visibility-range candidate from the
 earlier 1K plan is not exercised by this benchmark and is deferred. The next
 optimisation must target one of the measured buckets above, preferably a
 homogeneous data path with a measurable 10K gate.
+
+### Rejected: bulk affine composition in skeleton skin write (2026-12-22)
+
+Tried a GPI `compose_affines` bulk kernel targeting `skeleton_skin_write`
+(13.7 ms profiled): 32-bind chunks gathered into SoA, composed with SIMD, then
+scattered back to `skin_write_transforms`; fallback for scaled binds, invalid
+indices, bind count < 8, or SIMD off.
+
+- Execution proof worked: 10K on-arm receipt was `gpi_backend=avx2`,
+  `gpi_simd_calls=414536`, `gpi_simd_elements=11405034`, `gpi_scalar_calls=0`
+  (scene-cull plus skeleton chunks over warmup/sample). Headless 100-avatar run
+  likewise showed 101,900 AVX2 calls from the skeleton path.
+- Correctness: compose tested against Godot `Transform3D::operator*` and scalar
+  for SoA/SSE2/AVX2; Skeleton3D tests passed.
+- 10K stable-warmup A/B, four interleaved pairs: off median **2.93 FPS /
+  344.30 ms**, on median **3.01 FPS / 330.86 ms**, paired delta median
+  **+0.02 FPS (+0.51%)**, **2/4 pairs positive** - statistically the same as the
+  existing neutral culling-only delta. Gather/scatter copies offset the SIMD
+  matrix-math gain.
+- Decision: **reverted**, including the new GPI op, to keep the tree lean. The
+  phase was useful for proving AVX2 execution in a second engine path. A real
+  skin-write win needs the skeleton/skin storage itself in SoA; wrapping the
+  existing AoS data is not enough.
