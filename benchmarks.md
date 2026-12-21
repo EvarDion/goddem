@@ -2419,22 +2419,34 @@ editor b47 at `05664fa4fec23e` (`4.8.stable.mono.2dog.b47.05664fa4f`), RTX 3060,
 Forward+/Vulkan, 10,000 avatars, Walk, 4 models, shadows off, Safe MT, 4 workers,
 profiler off, VSync off, max-fps 0. Same-binary interleaved on/off, `--simd=1|0`,
 four pairs. Every run `counter_ok=true`, matching `gpi_simd` receipt, 10,000
-skeletons, 82,500 skinned meshes, 102,500 meshes, 82,522 draws, 22,008,093
-primitives.
+skeletons, 82,500 skinned meshes, 102,500 meshes, 82,522 draws (primitives vary
+slightly with the captured animation phase, ~22.01M).
+
+**Sampling update:** the first 10K run used warmup = 2 s AND 10 frames, which let
+early ~1 s ramp frames leak into the sample when the first 10 frames were not all
+long stalls. The harness now waits for at least 20 warmup frames, 2 s, AND 5
+consecutive frames within +/-35% of the 8-frame rolling median frame time. The
+5 s sample only starts after that stable window. All results below use the
+corrected sampling; the earlier noisy run is superseded.
 
 | Pair | Order | SIMD off FPS / ms | SIMD on FPS / ms | Delta FPS | Delta % |
 |---:|---|---:|---:|---:|---:|
-| 1 | on/off | 2.11 / 473.86 | 2.28 / 437.87 | +0.17 | +8.06% |
-| 2 | off/on | 2.48 / 402.64 | 2.48 / 403.08 | 0.00 | 0.00% |
-| 3 | on/off | 2.88 / 347.65 | 3.09 / 323.57 | +0.21 | +7.29% |
-| 4 | off/on | 2.65 / 376.87 | 2.50 / 400.21 | -0.15 | -5.66% |
-| **Median** | | **2.56 / 389.75** | **2.49 / 401.65** | **+0.08** | **+3.31%** |
+| 1 | on/off | 3.03 / 330.42 | 2.96 / 338.22 | -0.07 | -2.31% |
+| 2 | off/on | 2.84 / 352.73 | 3.02 / 330.90 | +0.18 | +6.34% |
+| 3 | on/off | 2.99 / 334.21 | 2.98 / 335.20 | -0.01 | -0.33% |
+| 4 | off/on | 3.03 / 330.48 | 3.01 / 331.83 | -0.02 | -0.66% |
+| **Median** | | **3.01 / 332.35** | **3.00 / 333.52** | **-0.02** | **-0.50%** |
 
-- The 10K workload is clearly CPU-heavy (frame 324-474 ms; GPU passes are small
-  compared with CPU stages), but variance is high: 5 s sampling yields only about
-  13 frames per run, and the paired delta is positive in only 2/4 pairs. Treat
-  this as a directional baseline, not a precise A/B result.
+- Warmup logs: `warmup_frames=20`, `warmup_s` ~11.0-12.0 s; sampled frames
+  15-16 per run over ~5.1-5.3 s. Run-to-run FPS spread dropped from 2.11-3.09
+  to 2.84-3.03 and frame times to 330-353 ms.
+- The 10K workload is CPU-heavy (frame 330-353 ms; GPU passes are small compared
+  with CPU stages). Current SIMD integration is neutral at 10K: median delta
+  -0.02 FPS (-0.50%), 1/4 pairs positive, all within noise. Do not expect the
+  small 1K culling win to show at 10K.
 - Logs: `W:\Work\Godot\.tmp\gpi-ab-10k-2026-12-22\pair{1..4}-arm{0,1}.out.log`.
+- Harness: `W:\Work\Godot\animation-bench-webgpu\main.gd` (stability warmup;
+  `warmup_frames` / `warmup_s` fields added to `ANIM_BENCH_RESULT`).
 
 ### 10K profile attribution (scalar arm, `--profile=1`)
 
