@@ -19,10 +19,10 @@ Initial x86-64 slice, validated on Windows (MSVC, RTX 3060 machine):
   inline `GPI::is_simd_enabled()` check to skip SIMD-only data marshalling and
   run their original scalar path unchanged.
 - First engine integration: `RendererSceneCull::_scene_cull` batches the main
-  camera frustum classification for each culling slice in 64-element chunks.
-  With the switch off, that code is skipped and `InstanceBounds::in_frustum`
-  runs per instance exactly as before. Shadow-cascade frustums still use the
-  existing per-frustum path.
+  camera frustum and all directional-light shadow cascade classifications for
+  each culling slice in 64-element chunks. With the switch off, that code is
+  skipped and `InstanceBounds::in_frustum` runs per instance exactly as before.
+  A cascade with more than six planes leaves shadow tests on the scalar path.
 - Build switches in `SConstruct`: `gpi_enable_simd`, `gpi_enable_runtime_dispatch`,
   `gpi_enable_avx2`, `gpi_enable_fma`, `gpi_enable_neon`,
   `gpi_enable_wasm_simd128`, `gpi_enable_debug_validation`.

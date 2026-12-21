@@ -3007,6 +3007,8 @@ void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cul
 	// We need to track the score and current index of the best N lights.
 	thread_local LocalVector<Pair<float, uint32_t>> omni_score_idx, spot_score_idx, area_score_idx;
 	thread_local LocalVector<uint8_t> main_frustum_visible;
+	thread_local LocalVector<uint8_t> shadow_frustum_visible;
+	thread_local LocalVector<GPI::FrustumPlanes> shadow_frustum_planes;
 	omni_score_idx.clear();
 	spot_score_idx.clear();
 	area_score_idx.clear();
@@ -3018,18 +3020,59 @@ void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cul
 	bool is_orthogonal = cull_data.camera_matrix->is_orthogonal();
 
 	// Project Goddem: classify the thread's instance slice against the main
-	// camera frustum in bulk. With GPI SIMD switched off (or a scalar-only
-	// build) the original per-instance scalar path runs with no marshalling.
+	// camera frustum (and, when SIMD is active, all shadow cascades) in bulk.
+	// With GPI SIMD switched off (or a scalar-only build) the original
+	// per-instance scalar path runs with no marshalling.
+	const uint64_t slice_count = p_to - p_from;
+	uint32_t shadow_cascade_offsets[RendererSceneRender::MAX_DIRECTIONAL_LIGHTS] = {};
+	uint32_t shadow_cascade_total = 0;
+	for (uint32_t j = 0; j < cull_data.cull->shadow_count && j < RendererSceneRender::MAX_DIRECTIONAL_LIGHTS; j++) {
+		shadow_cascade_offsets[j] = shadow_cascade_total;
+		shadow_cascade_total += cull_data.cull->shadows[j].cascade_count;
+	}
+	bool shadow_frustums_precomputed = false;
 	{
 		const Frustum &main_frustum = cull_data.cull->frustum;
-		const uint64_t slice_count = p_to - p_from;
 		main_frustum_visible.resize((uint32_t)slice_count);
-		if (GPI::is_simd_enabled() && GPI::get_active_backend() != GPI::Backend::SCALAR && main_frustum.plane_count <= 6) {
-			GPI::FrustumPlanes gpi_frustum;
+		const bool use_gpi_main = GPI::is_simd_enabled() && GPI::get_active_backend() != GPI::Backend::SCALAR && main_frustum.plane_count <= 6;
+		if (use_gpi_main) {
+			GPI::FrustumPlanes gpi_main_frustum;
 			for (uint32_t p = 0; p < main_frustum.plane_count; p++) {
 				const Plane &plane = main_frustum.planes_ptr[p];
-				gpi_frustum.set_plane(p, plane.normal.x, plane.normal.y, plane.normal.z, plane.d);
+				gpi_main_frustum.set_plane(p, plane.normal.x, plane.normal.y, plane.normal.z, plane.d);
 			}
+
+			// Shadow cascades use the same batched classification. If any
+			// cascade uses more than six planes, leave all shadow tests on the
+			// original scalar path for this frame.
+			bool shadows_ok = shadow_cascade_total > 0;
+			shadow_frustum_planes.clear();
+			if (shadows_ok) {
+				shadow_frustum_planes.resize(shadow_cascade_total);
+				for (uint32_t j = 0; j < cull_data.cull->shadow_count && j < RendererSceneRender::MAX_DIRECTIONAL_LIGHTS; j++) {
+					for (uint32_t k = 0; k < cull_data.cull->shadows[j].cascade_count; k++) {
+						const Frustum &cascade_frustum = cull_data.cull->shadows[j].cascades[k].frustum;
+						if (cascade_frustum.plane_count > 6) {
+							shadows_ok = false;
+							break;
+						}
+						GPI::FrustumPlanes &gpi_cascade = shadow_frustum_planes[shadow_cascade_offsets[j] + k];
+						gpi_cascade.clear();
+						for (uint32_t p = 0; p < cascade_frustum.plane_count; p++) {
+							const Plane &plane = cascade_frustum.planes_ptr[p];
+							gpi_cascade.set_plane(p, plane.normal.x, plane.normal.y, plane.normal.z, plane.d);
+						}
+					}
+					if (!shadows_ok) {
+						break;
+					}
+				}
+				if (shadows_ok) {
+					shadow_frustum_visible.resize((uint32_t)(slice_count * shadow_cascade_total));
+					shadow_frustums_precomputed = true;
+				}
+			}
+
 			constexpr uint32_t CHUNK = 64;
 			alignas(32) float min_x[CHUNK];
 			alignas(32) float min_y[CHUNK];
@@ -3052,7 +3095,13 @@ void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cul
 					{ min_x, 1 }, { min_y, 1 }, { min_z, 1 },
 					{ max_x, 1 }, { max_y, 1 }, { max_z, 1 },
 				};
-				GPI::classify_aabbs_frustum(bounds_view, gpi_frustum, main_frustum_visible.ptr() + base, n);
+				GPI::classify_aabbs_frustum(bounds_view, gpi_main_frustum, main_frustum_visible.ptr() + base, n);
+				if (shadow_frustums_precomputed) {
+					for (uint32_t cascade = 0; cascade < shadow_cascade_total; cascade++) {
+						uint8_t *dst = shadow_frustum_visible.ptr() + cascade * slice_count + base;
+						GPI::classify_aabbs_frustum(bounds_view, shadow_frustum_planes[cascade], dst, n);
+					}
+				}
 			}
 		} else {
 			for (uint64_t i = 0; i < slice_count; i++) {
@@ -3392,7 +3441,10 @@ void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cul
 					if (!light_culler->cull_directional_light(cull_data.scenario->instance_aabbs[i], j, k)) { // pass the cascade index
 						continue;
 					}
-					if (IN_FRUSTUM(cull_data.cull->shadows[j].cascades[k].frustum) && VIS_CHECK) {
+					const bool cascade_in_frustum = shadow_frustums_precomputed
+							? (shadow_frustum_visible[(uint64_t)(shadow_cascade_offsets[j] + k) * slice_count + (i - p_from)] != 0)
+							: IN_FRUSTUM(cull_data.cull->shadows[j].cascades[k].frustum);
+					if (cascade_in_frustum && VIS_CHECK) {
 						uint32_t base_type = idata.flags & InstanceData::FLAG_BASE_TYPE_MASK;
 
 						const bool is_inactive_particle = (base_type == RSE::INSTANCE_PARTICLES) && RSG::particles_storage->particles_is_inactive(idata.base_rid);

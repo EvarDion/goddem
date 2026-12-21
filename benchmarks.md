@@ -2382,3 +2382,32 @@ with the same non-FMA operation order and scalar tails.
   is not yet runtime-validated.
 - Build switches default to SSE2+AVX2 on x86-64, NEON on ARM64, WASM SIMD128 off
   (opt-in), scalar always available; the runtime SIMD switch disables all of them.
+
+## GPI shadow-cascade batch culling (2026-12-22)
+
+Extended the scene-cull integration to directional-light shadow cascades. In
+`_scene_cull`, the 64-element bounds gather already used for the main frustum is
+reused to classify every cascade through `GPI::classify_aabbs_frustum`. With SIMD
+off, or if any cascade has more than six planes, shadow tests stay on the
+original `InstanceBounds::in_frustum` path.
+
+Same-binary b47 interleaved A/B, 1000 avatars, four pairs per scenario,
+`--simd=1|0`, all `counter_ok=true` and matching gpi_simd receipts:
+
+| Scenario | SIMD off median | SIMD on median | Delta | Positive pairs |
+|---|---:|---:|---:|---:|
+| Shadows off | 45.18 FPS / 22.10 ms | 45.54 FPS / 21.99 ms | **+0.36 FPS (+0.80%)** | 2/4 |
+| Shadows on | 41.24 FPS / 24.25 ms | 41.21 FPS / 24.28 ms | **-0.03 FPS (-0.07%)** | 2/4 |
+
+- Shadows-on is performance-neutral: the batched cascade tests remove the
+  per-instance frustum work, but gather overhead and the now-dominant shadow
+  rendering cost leave the median within noise.
+- Shadows-off remains slightly positive; this run's **+0.80%** is larger than
+  the earlier **+0.47%** with the solo main-frustum path, but both are within
+  run-to-run variation.
+- Correctness: static 100-avatar screenshots, shadows on, HUD off, `anim=0`,
+  SIMD on vs off are pixel-identical (1280x720, 921,600 compared, diff 0).
+- Logs: `W:\Work\Godot\.tmp\gpi-ab-1k-shadows{0,1}-2026-12-22\`;
+  `W:\Work\Godot\.tmp\gpi-parity-shadow-static-100-simd{1,0}.png`.
+- Decision: keep. It is neutral-to-positive on the measured scenes, covers all
+  per-instance frustum tests in `_scene_cull`, and has an exact scalar fallback.
