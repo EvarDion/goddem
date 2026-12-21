@@ -2576,4 +2576,53 @@ on Windows (call counts and per-function durations per thread, plus timeline).
   - SIMD on/off within Tracy capture was flat (352 vs 355 ms), matching the
     stable A/B; the new value is exact per-function call counts and CPU breakdown.
 
+### P0 sub-zone instrumentation + P1 direct skeleton atlas write (2026-12-22)
+
+P0 added fine-grained zones in dirty-instance update, render-list per-element
+lookup/bind/draw phases, instance-fill phases, `SceneTree` process/transform
+flush, `AnimationPlayer` blend overrides and `ParallelMeshAABB` workers. P1 made
+`skeleton_atlas_data` the authoritative CPU mirror in atlas mode and removed the
+per-frame `sk->data` -> atlas `memcpy` loop in `_update_dirty_skeletons`.
+
+Final P1 stable 10K A/B (4 interleaved pairs, same binary, unprofiled after
+reverting the no-connection signal guard; SIMD on/off still neutral):
+
+| Arm | Median FPS | Median frame | Delta vs recorded 3.01 / 3.00 baseline |
+|---|---:|---:|---:|
+| SIMD off | **3.21** | ~311 ms | ~+6.6% FPS |
+| SIMD on | **3.23** | ~309 ms | ~+7.6% FPS |
+
+- On/off paired delta median 0.00 FPS (0.0%), 2/4 positive = neutral SIMD as
+  before; kept per owner rule (do not roll back SIMD unless it regresses).
+- P1 removes the atlas mirror `memcpy`: old `skeleton_mirror` 19.9 ms/frame ->
+  new `skeleton_dirty_range` 14.3 ms/frame (the remaining loop is dependency
+  notifications/version bumps for 10k skeletons, not the copy; new capture
+  13-15 frames gives ~14.8 ms/frame on the profiled run). Stable frame time
+  dropped ~21 ms (332 -> 311 ms), matching the removed copy plus cache
+  locality in `skeleton_bone_set_transforms` (skin_write 18.8 -> ~13.5-16.9
+  ms/frame profiled).
+- P0 Tracy capture (SIMD on, 15 sample frames, profiled frame ~380 ms due to
+  per-element zones):
+  - Render list lookup is the dominant draw sub-phase; follow-up split
+    (`p2c-simd1`): `render_list::lookup_vertex` ~13.6 ms/frame and
+    `render_list::lookup_pipeline` ~19.8 ms/frame across the two template
+    instantiations (parent `render_list::lookup` 55-66 ms/frame includes nested
+    zone overhead; setup ~5 ms, binds ~2 ms, draw ~6 ms). Next P5 target: cache
+    resolved vertex arrays and pipeline lookups.
+  - `_fill_instance_data` ~31 ms/frame profiled: attrs ~23 ms, transform pack
+    ~2.7 ms, write ~1.8 ms, flush ~0.02 ms.
+  - Dirty-instance detail (profiled, per frame): `instance_geometry` ~20.6 ms
+    (108k calls/frame), `instance_quantize` ~12.6 ms (102.5k calls; 92.4k
+    `fast_leaf_kept`), `instance_bvh_update` ~10.7 ms (6.4k updates), `pair`
+    ~0.1 ms, `dirty_instance_dependencies` ~12.6 ms (12.3k instances),
+    `instance_aabb` ~3.2 ms, `instance_transform` ~1.4 ms.
+  - `SceneTree::process` ~133 ms/frame (nearly all of `process`), with
+    `_process_group` ~117 ms and `flush_transform_notifications` ~16 ms/frame.
+  - `ParallelMeshAABB::compute_batch` ~2.2 ms main + ~7 ms worker chunk sum;
+    parallel AABB precompute is not the bottleneck.
+  - Note: `Skeleton3D::emit_updated` (22 ms/frame) is real `BoneAttachment3D`
+    callbacks (each avatar has a `BoneAttachment3D` connected to
+    `skeleton_updated`); no-connection signal guard experiment did not reduce
+    time and was reverted.
+
 

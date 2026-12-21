@@ -201,6 +201,7 @@ void SceneTree::remove_from_group(const StringName &p_group, Node *p_node) {
 
 void SceneTree::flush_transform_notifications() {
 	_THREAD_SAFE_METHOD_
+	GodotProfileZone("SceneTree::flush_transform_notifications");
 	RuntimeProfileZone(RuntimeProfiler::SUB_SCENE_TREE_FLUSH_TRANSFORMS);
 
 	SelfList<Node> *n = xform_change_list.first();
@@ -696,6 +697,7 @@ void SceneTree::iteration_end() {
 }
 
 bool SceneTree::process(double p_time) {
+	GodotProfileZone("SceneTree::process");
 	RuntimeProfileZone(RuntimeProfiler::SUB_SCENE_TREE_PROCESS);
 	// First pass of scene tree fixed timestep interpolation.
 	if (get_scene_tree_fti().is_enabled()) {
@@ -1210,6 +1212,7 @@ bool SceneTree::is_suspended() const {
 }
 
 void SceneTree::_process_group(ProcessGroup *p_group, bool p_physics) {
+	GodotProfileZone("SceneTree::_process_group");
 	// When reading this function, keep in mind that this code must work in a way where
 	// if any node is removed, this needs to continue working.
 
@@ -1281,6 +1284,7 @@ void SceneTree::_process_groups_thread(uint32_t p_index, bool p_physics) {
 }
 
 void SceneTree::_process(bool p_physics) {
+	GodotProfileZone("SceneTree::_process");
 	if (process_groups_dirty) {
 		{
 			// First, remove dirty groups.

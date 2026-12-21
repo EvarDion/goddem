@@ -75,13 +75,20 @@ Full plan also in `ForwardPlusOptimizationPlan.MD`:
 Do not attempt a side-by-side mirror + AoS dual writes; earlier analysis showed
 it duplicates gather/scatter and cannot validate the SoA benefit.
 
-**Next-step tooling (done 2026-12-22)**: Tracy v0.13.0 set up for 10K captures
-  (`profiler=tracy` + `extra_suffix=tracy_prof` build, `W:\Work\Godot\.tmp\profile-10k.ps1`,
-  `GodotProfileZone` instrumentation in skeleton/animation/scene-cull/render-fill
-  paths, CSV export via `tracy-csvexport`). First capture recorded in
-  `benchmarks.md` ("Tracy 10K instrumentation and first capture"); use Tracy for
-  per-function call counts/execution time and keep stable-warmup 10K A/B for FPS
-  acceptance. Captures are in `W:\Work\Godot\.tmp\tracy-10k\`.
+**Profiling / optimization status 2026-12-22**
+- Tracy 10K capture workflow + first profile complete; targets and P0-P5 plan
+  recorded in `ForwardPlusOptimizationPlan.MD` ("ACTIVE: 10K optimization targets
+  from Tracy capture") and `benchmarks.md`.
+- P0 instrumentation landed; P1 direct skeleton atlas write landed (final 10K
+  A/B: 3.21/3.23 FPS vs 3.05/3.03 prior baseline, ~+6.6%/+7.6%; `skeleton_mirror`
+  copy removed, ~21 ms frame reduction).
+- P0 lookup split: `render_list::lookup_vertex` ~13.6 ms/frame;
+  `render_list::lookup_pipeline` ~19.8 ms/frame (profiled).
+- Next measured targets: render-list lookup cache (vertex/pipeline), dirty-instance
+  update specialization (~87 ms cluster), remaining skeleton dirty-range
+  notification loop (~14.3 ms), SoA skeleton + GPI FK/skin write (`global_pose` +
+  `skin_write`), animation mixer track caches, render instance packing. Keep SIMD
+  unless measured regression.
 
 ---
 

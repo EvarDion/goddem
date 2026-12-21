@@ -1648,6 +1648,7 @@ void RendererSceneCull::_update_instance(Instance *p_instance) const {
 	// When not using interpolation the transform is used straight.
 	const Transform3D *instance_xform = &p_instance->transform;
 	if (p_instance->update_transform) {
+		GodotProfileZone("RendererSceneCull::instance_transform");
 		RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_UPDATE_INSTANCE_TRANSFORM);
 		const Basis &basis = instance_xform->basis;
 		// Cache per-transform properties used by the AABB update path; most skinned
@@ -1765,6 +1766,7 @@ void RendererSceneCull::_update_instance(Instance *p_instance) const {
 
 	AABB new_aabb;
 	{
+		GodotProfileZone("RendererSceneCull::instance_aabb");
 		RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_UPDATE_INSTANCE_AABB);
 		if (p_instance->transform_basis_identity) {
 			// Translation-only transform: match Transform3D::xform(AABB) arithmetic exactly
@@ -1778,6 +1780,7 @@ void RendererSceneCull::_update_instance(Instance *p_instance) const {
 	p_instance->transformed_aabb = new_aabb;
 
 	if ((1 << p_instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) {
+		GodotProfileZone("RendererSceneCull::instance_geometry");
 		RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_UPDATE_INSTANCE_GEOMETRY);
 		InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(p_instance->base_data);
 		//make sure lights are updated if it casts shadow
@@ -1827,11 +1830,13 @@ void RendererSceneCull::_update_instance(Instance *p_instance) const {
 	bool keep_existing_leaf = false;
 
 	if (p_instance->indexer_id.is_valid()) {
+		GodotProfileZone("RendererSceneCull::instance_quantize");
 		RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_UPDATE_INSTANCE_QUANTIZE);
 		if (keep_leaf_allowed && p_instance->prev_bvh_aabb.encloses(bvh_aabb)) {
 			// Conservative fat-bounds fast path: the existing quantized leaf already covers the
 			// new bounds, so motion resolution and quantization can be skipped entirely; the
 			// leaf stays loose until the bounds escape it.
+			GodotProfileZone("RendererSceneCull::fast_leaf_kept");
 			keep_existing_leaf = true;
 		} else if (bvh_aabb != p_instance->prev_transformed_aabb) {
 			//assume motion, see if bounds need to be quantized
@@ -1848,7 +1853,7 @@ void RendererSceneCull::_update_instance(Instance *p_instance) const {
 				int exp = 0;
 				float frac = std::frexp(motion_longest_axis, &exp);
 				int ceil_log2 = (frac > 0.5f) ? exp : (exp - 1);
-				float quantize_size = Math::pow(2.0, double(ceil_log2)) * 0.5f; //one fifth
+				float quantize_size = float(std::ldexp(1.0, ceil_log2 - 1)); // one fifth
 				bvh_aabb.quantize(quantize_size);
 			}
 		}
@@ -1865,6 +1870,7 @@ void RendererSceneCull::_update_instance(Instance *p_instance) const {
 		p_instance->has_prev_bvh_aabb = true;
 
 		p_instance->array_index = p_instance->scenario->instance_data.size();
+		GodotProfileZone("RendererSceneCull::instance_data_create");
 		RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_UPDATE_INSTANCE_DATA);
 		InstanceData idata;
 		idata.instance = p_instance;
@@ -1952,6 +1958,7 @@ void RendererSceneCull::_update_instance(Instance *p_instance) const {
 			// Quantized/kept bounds unchanged: the DynamicBVH entry and light/probe pairs are still valid.
 			bvh_changed = false;
 		} else {
+			GodotProfileZone("RendererSceneCull::instance_bvh_update");
 			RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_UPDATE_INSTANCE_BVH);
 			if ((1 << p_instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) {
 				p_instance->scenario->indexers[Scenario::INDEXER_GEOMETRY].update(p_instance->indexer_id, bvh_aabb);
@@ -1970,6 +1977,7 @@ void RendererSceneCull::_update_instance(Instance *p_instance) const {
 
 	//move instance and repair
 	if (bvh_changed) {
+		GodotProfileZone("RendererSceneCull::instance_pair");
 		RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_UPDATE_INSTANCE_PAIR);
 		pair_pass++;
 
@@ -4414,6 +4422,7 @@ void RendererSceneCull::_prepare_parallel_dirty_aabbs() const {
 void RendererSceneCull::_update_dirty_instance(Instance *p_instance, int p_precomputed_index) const {
 	GodotProfileZone("RendererSceneCull::_update_dirty_instance");
 	if (p_instance->update_aabb) {
+		GodotProfileZone("RendererSceneCull::dirty_instance_aabb");
 #ifdef THREADS_ENABLED
 		if (p_precomputed_index >= 0) {
 			// The precompute pass and this apply loop run back-to-back with no engine
@@ -4431,6 +4440,7 @@ void RendererSceneCull::_update_dirty_instance(Instance *p_instance, int p_preco
 	}
 
 	if (p_instance->update_dependencies) {
+		GodotProfileZone("RendererSceneCull::dirty_instance_dependencies");
 		RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_DIRTY_DEPENDENCIES);
 		p_instance->dependency_tracker.update_begin();
 
@@ -4645,6 +4655,12 @@ void RendererSceneCull::_update_dirty_instance(Instance *p_instance, int p_preco
 
 void RendererSceneCull::update_dirty_instances() const {
 	GodotProfileZone("RendererSceneCull::update_dirty_instances");
+	if (!_instance_update_list.first()) {
+		// No dirty instances; keep the dirty-resource update contract and skip
+		// parallel prep / update-list traversals for this common call shape.
+		RSG::utilities->update_dirty_resources();
+		return;
+	}
 #ifdef THREADS_ENABLED
 	if (ParallelExecution::is_enabled(ParallelExecution::MODULE_DIRTY_AABB)) {
 		_prepare_parallel_dirty_aabbs();

@@ -951,42 +951,185 @@ Expected: modest. This area may end up neutral like R4; define a kill criterion
 
 ---
 
-## TODO (explore): SoA skeleton pose storage + GPI batch FK / skin write (2026-12-22)
+## ACTIVE: 10K optimization targets from Tracy capture (2026-12-22)
 
-Status: **TODO / explore**. Owner-approved as the next major refactor after the
-GPI POC. Full details and handover state: `handover.md` (top section) and
-`docs/gpi.md`.
+Status: **ACTIVE**. Owner-approved direction: use Tracy per-function call counts
+and execution times to target CPU-heavy engine paths, and **do not roll back a
+SIMD implementation unless it measurably regresses performance — equal or better
+is a keeper, and lower CPU time with flat frame time is a win.** Full detail:
+`benchmarks.md` ("Tracy 10K instrumentation and first capture"), `handover.md`,
+and the session plan. Rejected/neutral AoS-SIMD attempts remain documented below.
 
-Why: at 10K the profile attributes ~56.5 ms to `animation_mixer`, ~22.1 ms to
-`skeleton_global_pose`, ~13.7 ms to `skeleton_skin_write`, ~22.5 ms to
-`skeleton_emit_updated` and ~20 ms to skeleton mirror upload. Wrapping the
-existing AoS `Bone` data in SIMD failed/neutral:
-- `ParallelMeshAABB` single/bulk gather: -1.30% / -1.02%, reverted.
-- `compose_affines` skin write with SoA temp chunks: +0.51% (2/4 pairs, same as
-  the neutral culling-only delta), SIMD verified (414,536 AVX2 calls), reverted.
+Measurement rules:
+- Stable 10K A/B (`W:\Work\Godot\.tmp\gpi-ab-10k.ps1`, 4 interleaved pairs,
+  same binary, `--simd=0|1`) is the FPS gate.
+- Tracy 10K capture (`W:\Work\Godot\.tmp\profile-10k.ps1`, built with
+  `profiler=tracy debug_symbols=yes extra_suffix=tracy_prof`) is the
+  attribution/call-count gate. Profiled frames ~352-355 ms vs ~330 ms unprofiled;
+  use in-capture SIMD on/off per-zone deltas and dispatch counters, not raw FPS.
+- GPI runtime switch `GPI::is_simd_enabled()` / `goddem/gpi/simd` /
+  `Engine.gpi_simd_enabled` and exact scalar fallbacks must remain at every site.
+- Correctness before benchmarking: unit tests, deterministic skeleton/skin tests,
+  atlas on/off round-trips, pixel-parity screenshots for render changes.
+- Optional companion: VerySleepy sampling on the `tracy_prof` PDB build.
 
-A side-by-side SoA mirror next to `Bone` is not sufficient: it duplicates writes
-and still gathers by arbitrary bind indices. The refactor must make SoA arrays
-the working pose storage, with AoS `Bone.global_pose` exported only as a
-compatibility view.
+Tracy 10K profile baseline (SIMD on, 15 sample frames; nested zones inclusive):
 
-Planned steps:
-1. Make SoA pose storage authoritative for local/global pose components + depth
-   order in `Skeleton3D`; keep an AoS export view for API/modifiers/deprecated
-   paths.
-2. Level-order bone FK composition with GPI `compose_affines`.
-3. Indexed SoA skin-write composition (global pose by bind bone index + bind
-   pose), exporting the final `Vector<Transform3D>` for `RenderingServer`.
-4. Feed the same SoA transforms to `ParallelMeshAABB` active-bone AABB
-   transforms (removing the gather path that failed).
-5. Keep the single runtime switch `goddem/gpi/simd` / `Engine.gpi_simd_enabled`
-   and scalar fallback at every site.
-6. Measure with stable-warmup 10K A/B plus CPU profiling tools (execution time
-   and CPU load, not only frame time), per owner direction 2026-12-22.
+| Zone | Calls/frame | Time/frame | Notes |
+|---|---:|---:|---|
+| `Main::iteration` | 1 | 351.4 ms | profiled frame |
+| `RenderingServer::draw` | 1 | 213.8 ms | render thread pipeline |
+| `process` | 1 | 138.1 ms | animation + skeleton + other nodes |
+| `scene->update` | 1 | 87.5 ms | inside `RenderingServer::draw` |
+| `RendererSceneCull::dirty_instances` | 1 | 87.4 ms | heaviest single bucket |
+| · `update_dirty_instances` (heavy call) | ~1 | 87.4 ms | 12.8k cheap calls/frame too |
+| · `_update_dirty_instance` | ~114,000 | 65.5 ms | nested `update_instance` 38.1 ms |
+| · `_update_instance` | ~114,000 | 33.8 ms | transform/AABB/BVH/pair work |
+| · `parallel_dirty_aabbs` / `mesh_get_aabb_batch` | 1 | 4.7 ms | parallel AABB batch |
+| · `_scene_cull` | 4 | 4.5 ms | 4 cull threads |
+| `RenderForwardClustered::_render_scene` | 1 | 112.5 ms | inside viewport draw |
+| · `_render_list` | 3 | 79.8 ms | ~82.5k draws/frame |
+| · `_fill_instance_data` | 3 | 22.0 ms | instance buffer packing |
+| · `_fill_render_list` | 1 | 5.5 ms | list sort/fill |
+| `MeshStorage::skeleton_mirror` | 1 | 19.9 ms | memcpy of 10k skeleton mirrors |
+| `MeshStorage::skeleton_bone_set_transforms` | 10,000 | 1.55 ms | per-skeleton write into `sk->data` |
+| `MeshStorage::update_mesh_instances` | 1 | 5.25 ms | skinning prep |
+| `AnimationMixer::_process_animation` | 10,000 | 50.9 ms | `_blend_process` 21.8, `_blend_apply` 11.1 |
+| `Skeleton3D::update_skeleton` | 10,000 | 66.2 ms | `global_pose` 24.7, `emit_updated` 21.7, `skin_write` 18.8 |
 
-Acceptance: equal or better 10K performance and/or measured CPU load reduction;
-do not roll back a SIMD path merely for a flat frame-time delta unless it
-regresses. At this stage no SoA skeleton code has been landed.
+### Targets and execution order
+
+**P0 - Close attribution gaps (low effort, first).**
+Add fine-grained `GodotProfileZone`/RuntimeProfiler sub-zones and branch counters:
+- `_update_dirty_instance`: AABB apply, dependencies block, dirty-list remove,
+  `update_instance`, flags. In `_update_instance`: transform branch, AABB
+  transform, geometry `set_aabb`/lightmap/shadow branch, quantize/fast-leaf
+  check, BVH update, instance-data creation, visibility deps, `pair.pair()`.
+  Counters: `keep_existing_leaf` hits, `bvh_changed`, `update_dependencies`,
+  base types.
+- `RenderForwardClustered::_render_list_template`: setup/state read,
+  pipeline/vertex-array lookup, uniform/pipeline bindings, push constants, draw
+  call; repeated vs unique state-change counts. Add worker-thread zones to
+  `ParallelMeshAABB` and render worker tasks.
+- `_fill_instance_data`: common transform-cache branch, surface attr pack,
+  repeat grouping, buffer write/flush.
+- Missing process coverage: `AnimationPlayer::_blend_post_process` override,
+  `SceneTree::process`/flush transforms/groups, and the ~21 ms `process` gap
+  outside `AnimationMixer` + `Skeleton3D`.
+- Re-capture SIMD on/off after instrumentation.
+
+**P1 - Direct skeleton atlas write; eliminate mirror copy (~20 ms/frame).**
+- Measured: `skeleton_mirror` 19.9 ms + `skeleton_bone_set_transforms` 1.55 ms.
+- Make `skeleton_atlas_data` the authoritative CPU mirror in atlas mode:
+  `skeleton_bone_set_transforms`/single-bone write directly at
+  `atlas_offset * 4`, track dirty float range, skip per-skeleton `memcpy` in
+  `_update_dirty_skeletons`. Keep non-atlas/2D paths on `sk->data`; make
+  `skeleton_bone_get_transform()` read the mirror (or keep `sk->data` lazily).
+  Preserve dependency/version signaling and upload union range.
+- Follow-up: fuse SoA skin-write output directly into atlas destination.
+
+**P0 — done 2026-12-22.** Added fine-grained `GodotProfileZone` sub-zones
+(dirty-instance update, render-list lookup/bind/draw, fill-instance phases,
+SceneTree process/flush, AnimationPlayer overrides, ParallelMeshAABB workers) and
+captured updated SIMD on/off profiles. Findings: `render_list::lookup` dominates
+render draw loop (~55 ms/frame profiled across both template instantiations);
+dirty-instance geometry ~20.6 ms, quantize ~12.6 ms (92.4k fast-leaf hits/frame),
+BVH update ~10.7 ms (6.4k updates), dependencies ~12.6 ms; `SceneTree::process`
+accounts for the process gap (flush transforms ~16 ms/frame); `Skeleton3D::emit_updated`
+is real `BoneAttachment3D` callbacks (each avatar has one; a no-connection signal
+guard experiment did not help and was reverted).
+
+**P1 — done 2026-12-22.** Made `skeleton_atlas_data` the authoritative CPU mirror
+in atlas mode; `skeleton_bone_set_transforms`/single/2D writes go directly to the
+atlas slot and `_update_dirty_skeletons` only computes the dirty upload range.
+Removed the per-skeleton `sk->data` -> atlas copy loop. Final stable 10K A/B
+(4 pairs): off **3.21 FPS / ~311 ms**, on **3.23 FPS / ~309 ms** vs recorded
+3.01/3.00 baseline (~+6.6%/+7.6% FPS); on/off neutral (kept per SIMD rule).
+Remaining `skeleton_dirty_range` loop is ~14.3-14.8 ms/frame (10k skeletons'
+dependency notifications/version updates) - next upload-side target.
+Small P2 wins landed: `update_dirty_instances()` empty-list early-out (still
+calls `update_dirty_resources()`), and quantize `pow` -> `std::ldexp`.
+P0 follow-up split (`p2c`): `render_list::lookup_vertex` ~13.6 ms/frame,
+`render_list::lookup_pipeline` ~19.8 ms/frame (profiled; parent lookup includes
+nested-zone overhead); render-list lookup caching is the top P5 target.
+
+**P2 - Dirty-instance update path (~87 ms/frame cluster).**
+- Add `if (!_instance_update_list.first()) return;` early-out in
+  `update_dirty_instances()` before parallel prep (12.8k calls/frame).
+- Specialize common skinned `INSTANCE_MESH` update (`update_transform == false`,
+  `update_aabb == true`, `update_dependencies == false`, no lightmap/custom
+  AABB/visibility deps): skip irrelevant switches/branches, call `set_aabb`
+  directly, reuse parallel precomputed AABB.
+- Inspect `GeometryInstanceForwardClustered::set_aabb` (~82.5k/frame) for
+  redundant dirty flags/notifications; optimize AABB handoff.
+- Replace `Math::pow(2.0, ceil_log2)` in quantize with exponent-bit float
+  construction if P0 confirms cost; tune `keep_existing_leaf`/fat bounds for
+  in-place animated rigs (keep culling correctness).
+- Profile `pair.pair()`; skip/cache pairs when scenario masks are empty or BVH
+  leaf is kept; cache immutable material/mesh flags if dependency block runs
+  every frame; suppress unchanged `materials_finish`/`set_surface_materials`.
+- After SoA skeleton, feed GPI batch AABB transforms; parallelize only pure-math
+  chunks separable from serial BVH/pair mutation.
+
+**P3 - Authoritative SoA skeleton + GPI batch FK / indexed skin write.**
+- `Skeleton3D::update_skeleton` 66.2 ms/frame; `global_pose` 24.7 ms,
+  `skin_write` 18.8 ms, `emit_updated` 21.7 ms; 10k skeleton updates/frame.
+- Make SoA local/global pose arrays authoritative (local affine components,
+  global affine components, parent/depth/level order, dirty bits). Keep AoS
+  `Bone.global_pose` only as compatibility/export view for API, modifiers and
+  deprecated paths; export lazily/once, no hot-path dual writes.
+- Level-order FK with GPI `compose_affines`. Because a single rig's depth levels
+  are narrow for AVX2, add a batched multi-skeleton pass grouped by compatible
+  rig (same bone count/topology, no modifiers/pose overrides/rest-only):
+  compose one bone level across 4-8 skeletons in contiguous SoA; scalar/SSE2
+  fallback and per-skeleton path for generic cases.
+- Convert `Skin` bind storage to SoA component arrays (bind transforms, bone
+  indices) for contiguous indexed GPI composition; write results directly to the
+  atlas destination (P1) and keep `Vector<Transform3D>` only as fallback/API.
+- Feed same SoA transforms to `ParallelMeshAABB` active-bone AABB path.
+- Keep modifiers, deprecated overrides, `show_rest_only`, invalid indices and
+  skin scaling on exact scalar fallback; add equivalence tests against
+  `Transform3D::operator*`.
+- Previous AoS gather attempts still rejected: `ParallelMeshAABB` single-AABB
+  -1.30%, bulk -1.02%; skin-write temp-chunk `compose_affines` +0.51% (2/4).
+  A side-by-side SoA mirror beside `Bone` is rejected (duplicates writes/gather);
+  SoA storage must be authoritative.
+
+**P4 - Signal cost and AnimationMixer internals.**
+- `Skeleton3D::emit_updated` 21.7 ms (10k emits): check whether avatars have
+  `skeleton_updated` connections (none found in project scripts; verify
+  `BoneAttachment3D`/embedded scenes). Under `DEBUG_ENABLED`,
+  `Object::emit_signalp` performs signal validation when the signal is not in
+  `signal_map` plus lock/Variant source setup; add a fast path for no-connection
+  emission (preserve debug error semantics for invalid names; keep listener
+  behavior). Target most of ~22 ms if no listeners.
+- `AnimationMixer::_process_animation` 50.9 ms: instrument track types/counts
+  inside `_blend_process` (21.8) and `_blend_apply` (11.1); compact active track
+  caches into contiguous arrays and precompute per-animation metadata; remove
+  per-avatar map/Variant lookups. Coordinate `_blend_apply` with P3 SoA pose
+  arrays (batch local pose writes, then one FK pass). Cache playback state in
+  `_blend_pre_process` (4.5 ms). Optimize the remaining ~21 ms `process` gap
+  after P0 attribution.
+
+**P5 - Render list + instance packing (~102 ms/frame combined).**
+- `_render_list` 79.8 ms (~82.5k draws/frame), `_fill_instance_data` 22.0 ms,
+  `_fill_render_list` 5.5 ms.
+- Render-list compaction: copy hot per-element fields (surface/owner refs or
+  resolved RIDs, transforms, flags, compressed surface attrs) into contiguous
+  render-list storage during fill to remove pointer chasing in fill and draw.
+- Instance packing: specialize common path (no multimesh/mesh-instance repeat,
+  no material feedback, standard transform cache) and use GPI SIMD for
+  contiguous transform/prev-transform/AABB/UV block packing. Keep data layout
+  and pass semantics.
+- Per-draw lookup caching: cache mesh surface vertex/index-array RIDs and vertex
+  format per (surface, input mask, motion-vector, point-size mode); hoist
+  `get_debug_draw_mode()` and invariants out of loop; cache resolved pipeline
+  handle per shared (shader, specialization, pass flags) group.
+- Only if RD submission dominates after P0, inspect `RD::draw_list_draw*`
+  validation/recording while preserving draw-list ABI and screenshot parity.
+- Validate with Tracy zone/count comparison, static screenshot pixel diff
+  (shadows off/on), and stable 10K A/B.
 
 Log: 2026-12-22 GPI / SIMD workstream tracked on branch `feature/gpi` (see
-`handover.md`).
+`handover.md`). Update `benchmarks.md` with stable A/B and Tracy per-zone
+on/off numbers for every landed change; keep SIMD unless measured regression.

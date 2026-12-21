@@ -473,6 +473,17 @@ private:
 	HashMap<uint32_t, LocalVector<uint32_t>> skeleton_atlas_free_slots;
 	uint32_t _skeleton_atlas_alloc(uint32_t p_float_count);
 	void _skeleton_atlas_release(Skeleton *p_skeleton);
+	// Authoritative CPU-side bone data: in atlas mode it lives directly in the
+	// atlas mirror at the skeleton's slot; otherwise in the per-skeleton buffer.
+	_FORCE_INLINE_ bool _skeleton_has_data(const Skeleton *p_skeleton) const {
+		return use_skeleton_atlas ? p_skeleton->atlas_alloc_size > 0 : !p_skeleton->data.is_empty();
+	}
+	_FORCE_INLINE_ const float *skeleton_data_ptr(const Skeleton *p_skeleton) const {
+		return use_skeleton_atlas ? (skeleton_atlas_data.ptr() + p_skeleton->atlas_offset * 4) : p_skeleton->data.ptr();
+	}
+	_FORCE_INLINE_ float *skeleton_data_ptr(Skeleton *p_skeleton) {
+		return use_skeleton_atlas ? (skeleton_atlas_data.ptr() + p_skeleton->atlas_offset * 4) : p_skeleton->data.ptr();
+	}
 	void _skeleton_atlas_ensure_capacity(uint32_t p_floats_needed);
 	void _skeleton_atlas_upload(uint32_t p_offset_bytes, uint32_t p_size_bytes, const float *p_data);
 	void _skeleton_atlas_rebuild_uniform_set();

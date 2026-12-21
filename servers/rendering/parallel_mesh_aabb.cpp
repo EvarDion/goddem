@@ -30,6 +30,7 @@
 
 #include "parallel_mesh_aabb.h"
 
+#include "core/profiling/profiling.h"
 #include "core/templates/local_vector.h"
 #include "parallel_execution.h"
 
@@ -285,6 +286,7 @@ struct ChunkTaskData {
 };
 
 static void _compute_chunk(void *p_userdata, uint32_t p_chunk_index) {
+	GodotProfileZone("ParallelMeshAABB::_compute_chunk");
 	ChunkTaskData *data = static_cast<ChunkTaskData *>(p_userdata);
 	const Batch &batch = *data->batch;
 	const uint32_t count = batch.items.size();
@@ -296,6 +298,7 @@ static void _compute_chunk(void *p_userdata, uint32_t p_chunk_index) {
 }
 
 void compute_batch(const Batch &p_batch, AABB *r_results, bool p_parallel) {
+	GodotProfileZone("ParallelMeshAABB::compute_batch");
 	const uint32_t count = p_batch.items.size();
 	if (count == 0) {
 		return;

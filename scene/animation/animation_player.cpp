@@ -335,10 +335,12 @@ bool AnimationPlayer::_blend_pre_process(double p_delta, int p_track_count, cons
 }
 
 void AnimationPlayer::_blend_capture(double p_delta) {
+	GodotProfileZone("AnimationPlayer::_blend_capture");
 	blend_capture(p_delta * Math::abs(speed_scale));
 }
 
 void AnimationPlayer::_blend_post_process() {
+	GodotProfileZone("AnimationPlayer::_blend_post_process");
 	if (end_reached) {
 		// If the method track changes current animation, the animation is not finished.
 		if (tmp_from == animation_set[playback.current.animation_name].animation->get_instance_id()) {

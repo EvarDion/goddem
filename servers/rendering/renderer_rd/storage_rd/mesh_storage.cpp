@@ -951,7 +951,7 @@ AABB MeshStorage::mesh_get_aabb(RID p_mesh, RID p_skeleton) {
 			int bs = surface.bone_aabbs.size();
 			int sbs = skeleton->size;
 			ERR_CONTINUE(bs > sbs);
-			const float *baseptr = skeleton->data.ptr();
+			const float *baseptr = skeleton_data_ptr(skeleton);
 
 			bool found_bone_aabb = false;
 			if (!surface.active_bone_indices.is_empty()) {
@@ -1206,7 +1206,7 @@ void MeshStorage::mesh_get_aabb_batch(const RendererMeshStorage::MeshAABBBatchRe
 				continue;
 			}
 
-			if (skeleton->data.is_empty()) {
+			if (!_skeleton_has_data(skeleton)) {
 				item.shortcut = true;
 				item.shortcut_aabb = mesh_get_aabb(request.mesh, request.skeleton);
 				batch.items[i] = item;
@@ -1216,7 +1216,7 @@ void MeshStorage::mesh_get_aabb_batch(const RendererMeshStorage::MeshAABBBatchRe
 			item.shortcut = false;
 			item.skeleton_size = skeleton->size;
 			item.skeleton_use_2d = skeleton->use_2d;
-			item.skeleton_data = skeleton->data.ptr();
+			item.skeleton_data = skeleton_data_ptr(skeleton);
 
 			uint32_t surface_offset = 0;
 			if (mesh->aabb_batch_stamp == batch_stamp) {
@@ -1957,7 +1957,7 @@ void MeshStorage::update_mesh_instances() {
 			Mesh::Surface *mesh_surface = mi->mesh->surfaces[i];
 
 			if (mi_surf.batch_slot != UINT32_MAX) {
-				const bool sk_valid = sk != nullptr && !sk->use_2d && sk->size > 0 && !sk->data.is_empty();
+				const bool sk_valid = sk != nullptr && !sk->use_2d && sk->size > 0 && _skeleton_has_data(sk);
 				const bool can_batch = use_batched_skinning && sk_valid && mesh_surface->uniform_set.is_valid() &&
 						mesh_surface->vertex_count > 0 && mi_surf.batch_slot < mesh_surface->batch_pool_capacity &&
 						mesh_surface->batch_params_buffer.is_valid() && mesh_surface->batch_task_buffer.is_valid() && mesh_surface->batch_uniform_set.is_valid();
@@ -3345,14 +3345,17 @@ void MeshStorage::skeleton_allocate_data(RID p_skeleton, int p_bones, bool p_2d_
 
 	if (skeleton->size) {
 		uint32_t float_count = skeleton->size * (skeleton->use_2d ? 8 : 12);
-		skeleton->data.resize(float_count);
-		memset(skeleton->data.ptr(), 0, float_count * sizeof(float));
 
 		if (use_skeleton_atlas) {
-			// Atlas offset is in vec4 units (4 floats per vec4).
+			// Atlas offset is in vec4 units (4 floats per vec4). The atlas CPU
+			// mirror is the authoritative storage in atlas mode; zero the new slot
+			// so a freshly allocated skeleton uploads zeroes until first write.
 			skeleton->atlas_offset = _skeleton_atlas_alloc(float_count) / 4;
 			skeleton->atlas_alloc_size = float_count;
+			memset(skeleton_atlas_data.ptr() + skeleton->atlas_offset * 4, 0, float_count * sizeof(float));
 		} else {
+			skeleton->data.resize(float_count);
+			memset(skeleton->data.ptr(), 0, float_count * sizeof(float));
 			skeleton->buffer = RD::get_singleton()->storage_buffer_create(float_count * sizeof(float));
 			{
 				Vector<RD::Uniform> uniforms;
@@ -3394,7 +3397,7 @@ void MeshStorage::skeleton_bone_set_transform(RID p_skeleton, int p_bone, const 
 	ERR_FAIL_INDEX(p_bone, skeleton->size);
 	ERR_FAIL_COND(skeleton->use_2d);
 
-	float *dataptr = skeleton->data.ptr() + p_bone * 12;
+	float *dataptr = skeleton_data_ptr(skeleton) + p_bone * 12;
 
 	dataptr[0] = p_transform.basis.rows[0][0];
 	dataptr[1] = p_transform.basis.rows[0][1];
@@ -3422,7 +3425,7 @@ void MeshStorage::skeleton_bone_set_transforms(RID p_skeleton, const Vector<Tran
 	ERR_FAIL_COND_MSG(p_transforms.size() > skeleton->size, "Skeleton bone transform count exceeds the allocated skeleton size.");
 
 	const Transform3D *src = p_transforms.ptr();
-	float *dataptr = skeleton->data.ptr();
+	float *dataptr = skeleton_data_ptr(skeleton);
 	for (int i = 0; i < count; i++) {
 		const Transform3D &p_transform = src[i];
 		float *bone_data = dataptr + i * 12;
@@ -3452,7 +3455,7 @@ Transform3D MeshStorage::skeleton_bone_get_transform(RID p_skeleton, int p_bone)
 	ERR_FAIL_INDEX_V(p_bone, skeleton->size, Transform3D());
 	ERR_FAIL_COND_V(skeleton->use_2d, Transform3D());
 
-	const float *dataptr = skeleton->data.ptr() + p_bone * 12;
+	const float *dataptr = skeleton_data_ptr(skeleton) + p_bone * 12;
 
 	Transform3D t;
 
@@ -3485,7 +3488,7 @@ void MeshStorage::skeleton_bone_set_transform_2d(RID p_skeleton, int p_bone, con
 	ERR_FAIL_NULL(skeleton);
 	ERR_FAIL_INDEX(p_bone, skeleton->size);
 	ERR_FAIL_COND(!skeleton->use_2d);
-	float *dataptr = skeleton->data.ptr() + p_bone * 8;
+	float *dataptr = skeleton_data_ptr(skeleton) + p_bone * 8;
 
 	dataptr[0] = p_transform.columns[0][0];
 	dataptr[1] = p_transform.columns[1][0];
@@ -3506,7 +3509,7 @@ Transform2D MeshStorage::skeleton_bone_get_transform_2d(RID p_skeleton, int p_bo
 	ERR_FAIL_INDEX_V(p_bone, skeleton->size, Transform2D());
 	ERR_FAIL_COND_V(!skeleton->use_2d, Transform2D());
 
-	const float *dataptr = skeleton->data.ptr() + p_bone * 8;
+	const float *dataptr = skeleton_data_ptr(skeleton) + p_bone * 8;
 
 	Transform2D t;
 	t.columns[0][0] = dataptr[0];
@@ -3548,15 +3551,16 @@ void MeshStorage::_update_dirty_skeletons() {
 		uint32_t atlas_dirty_max = 0;
 
 		{
-			GodotProfileZone("MeshStorage::skeleton_mirror");
+			GodotProfileZone("MeshStorage::skeleton_dirty_range");
 			RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_SKELETON_MIRROR);
 			Skeleton *sk = skeleton_dirty_list;
 			while (sk) {
-				if (sk->size) {
+				if (sk->atlas_alloc_size > 0) {
 					uint32_t float_offset = sk->atlas_offset * 4; // atlas_offset is in vec4 units
-					uint32_t float_count = sk->data.size();
-					memcpy(skeleton_atlas_data.ptr() + float_offset, sk->data.ptr(), float_count * sizeof(float));
+					uint32_t float_count = sk->atlas_alloc_size;
 
+					// Atlas mode writes bone data directly into skeleton_atlas_data;
+					// no per-skeleton copy is needed here, only the dirty upload range.
 					atlas_dirty_min = MIN(atlas_dirty_min, float_offset);
 					atlas_dirty_max = MAX(atlas_dirty_max, float_offset + float_count);
 				}
