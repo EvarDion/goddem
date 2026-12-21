@@ -1054,6 +1054,12 @@ P0 follow-up split (`p2c`): `render_list::lookup_vertex` ~13.6 ms/frame,
 nested-zone overhead); render-list lookup caching is the top P5 target.
 
 **P2 - Dirty-instance update path (~87 ms/frame cluster).**
+Progress 2026-12-22: landed `update_dirty_instances()` empty-list early-out, quantize
+`pow` -> `std::ldexp`, and inline `RenderGeometryInstanceBase::aabb` (moves AABB
+out of heap `Data`; `set_aabb` touches one object). Shadow-skip and render-list
+vertex-cache experiments were neutral/unproven and reverted (vertex cache missed
+because motion-vector pass uses per-frame flipping legacy buffers). Next: instrument
+the ~13k/frame dependency-block hits and specialize the common skinned-mesh path.
 - Add `if (!_instance_update_list.first()) return;` early-out in
   `update_dirty_instances()` before parallel prep (12.8k calls/frame).
 - Specialize common skinned `INSTANCE_MESH` update (`update_transform == false`,

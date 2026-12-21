@@ -67,7 +67,7 @@ void RenderGeometryInstanceBase::set_mesh_instance(RID p_mesh_instance) {
 void RenderGeometryInstanceBase::set_transform(const Transform3D &p_transform, const AABB &p_aabb, const AABB &p_transformed_aabb) {
 	transform = p_transform;
 	mirror = p_transform.basis.determinant() < 0;
-	data->aabb = p_aabb;
+	aabb = p_aabb;
 	transformed_aabb = p_transformed_aabb;
 
 	Vector3 model_scale_vec = p_transform.basis.get_scale_abs();
@@ -81,7 +81,7 @@ void RenderGeometryInstanceBase::set_transform(const Transform3D &p_transform, c
 }
 
 void RenderGeometryInstanceBase::set_aabb(const AABB &p_aabb, const AABB &p_transformed_aabb) {
-	data->aabb = p_aabb;
+	aabb = p_aabb;
 	transformed_aabb = p_transformed_aabb;
 }
 
@@ -147,5 +147,5 @@ Transform3D RenderGeometryInstanceBase::get_transform() {
 }
 
 AABB RenderGeometryInstanceBase::get_aabb() {
-	return data->aabb;
+	return aabb;
 }

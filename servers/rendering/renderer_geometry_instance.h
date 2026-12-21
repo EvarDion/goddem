@@ -91,6 +91,7 @@ public:
 
 	Transform3D transform;
 	bool mirror = false;
+	AABB aabb;
 	AABB transformed_aabb;
 	bool non_uniform_scale = false;
 	float lod_model_scale = 1.0;
@@ -121,7 +122,6 @@ public:
 		Vector<RID> surface_materials;
 		RID material_override;
 		RID material_overlay;
-		AABB aabb;
 
 		bool use_baked_light = false;
 		bool use_dynamic_gi = false;

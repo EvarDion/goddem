@@ -82,13 +82,16 @@ it duplicates gather/scatter and cannot validate the SoA benefit.
 - P0 instrumentation landed; P1 direct skeleton atlas write landed (final 10K
   A/B: 3.21/3.23 FPS vs 3.05/3.03 prior baseline, ~+6.6%/+7.6%; `skeleton_mirror`
   copy removed, ~21 ms frame reduction).
-- P0 lookup split: `render_list::lookup_vertex` ~13.6 ms/frame;
-  `render_list::lookup_pipeline` ~19.8 ms/frame (profiled).
-- Next measured targets: render-list lookup cache (vertex/pipeline), dirty-instance
-  update specialization (~87 ms cluster), remaining skeleton dirty-range
-  notification loop (~14.3 ms), SoA skeleton + GPI FK/skin write (`global_pose` +
-  `skin_write`), animation mixer track caches, render instance packing. Keep SIMD
-  unless measured regression.
+- P2 partial: `update_dirty_instances()` empty early-out, quantize `pow` -> `ldexp`,
+  and inline `RenderGeometryInstanceBase::aabb` landed. Shadow light skip and
+  render-list vertex cache tried, neutral/unproven, reverted (vertex cache misses
+  due legacy per-frame buffer flips). External CPU/GPU load made small A/B deltas
+  noisy late in the session; re-measure in a quiet window.
+- Next measured targets: instrument the ~13k/frame dirty-instance dependency hits
+  and specialize skinned-mesh update; render-list lookup cache (needs buffer-aware
+  cache in `MeshInstance::Surface`); dirty-instance quantization/BVH; SoA skeleton
+  + GPI FK/skin write (`global_pose` + `skin_write`); animation mixer track caches;
+  render instance packing. Keep SIMD unless measured regression.
 
 ---
 

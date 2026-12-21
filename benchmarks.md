@@ -2576,6 +2576,27 @@ on Windows (call counts and per-function durations per thread, plus timeline).
   - SIMD on/off within Tracy capture was flat (352 vs 355 ms), matching the
     stable A/B; the new value is exact per-function call counts and CPU breakdown.
 
+P2 progress (2026-12-22):
+- Landed small changes: `update_dirty_instances()` empty-list early-out (still calls
+  `update_dirty_resources()`); quantize `pow` -> `std::ldexp`; and moved
+  `RenderGeometryInstanceBase::aabb` out of heap `Data` into the inline base object
+  so the per-instance `set_aabb` update no longer touches a second heap allocation
+  (correctness/sanity verified; machine had heavy external CPU/GPU noise during
+  A/B, so no clean micro-delta claimed; no regression observed; kept).
+- Tried and did not keep: shadow-casting light count to skip per-geometry light
+  dirty loop (no measurable gain; initial version also added a per-pair
+  `light_has_shadow` lookup that regressed; fixed version neutral and dropped),
+  and a render-list vertex lookup cache (profiled lookup_vertex 13.6 -> ~12 ms/frame
+  at best; misses because motion-vector pass uses legacy per-instance buffers whose
+  `current_buffer` flips each frame; no clean A/B win; reverted).
+- P0 sub-zone breakdown remains the guide: `instance_geometry` ~20 ms,
+  `dirty_instance_dependencies` ~13 ms, `instance_quantize` ~13 ms (92k
+  fast-leaf hits/frame), `instance_bvh_update` ~11 ms (6.4k updates/frame),
+  `instance_aabb` ~5 ms, `dirty_instance_remove` ~4.7 ms. Next P2 work should
+  instrument/optimize the dependency block (why ~13k instances/frame) and the
+  common skinned-mesh path, or move to P3 SoA skeleton + GPI FK/skin write. Keep
+  SIMD unless measured regression.
+
 ### P0 sub-zone instrumentation + P1 direct skeleton atlas write (2026-12-22)
 
 P0 added fine-grained zones in dirty-instance update, render-list per-element
