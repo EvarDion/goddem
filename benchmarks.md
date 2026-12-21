@@ -2254,3 +2254,44 @@ managed GoddemA prototype's existing .NET `Vector128` code is a separate workstr
 
 The next gate is the same 1K scene after each GPI integration, comparing scalar
 and SIMD paths in the same binary with `counter_ok=true` and the same census.
+
+## GPI initial x86-64 kernel benchmark (2026-12-22)
+
+CPU-only microbenchmark of the first GPI rendering-hotpath kernels. Test build
+(`tests=yes extra_suffix=gpi_tests`, MSVC editor build, b55 test banner), Ryzen 9
+5900X class host, no GPU work involved. Command:
+`godot.windows.editor.x86_64.gpi_tests.mono.console.exe --headless --test gpi-bench`.
+Each point is the median of five samples after warmup; `ns_per_elem` includes the
+GPI dispatch call. Log: `W:\Work\Godot\.tmp\gpi-bench-x86_64-2026-12-22.log`.
+
+The benchmark vectors are contiguous SoA (`stride=1`) and AoS bounds/transforms
+(`stride=6` / `stride=12`). `auto` uses the production dispatch policy: AVX2 only
+for contiguous SoA with at least 8 elements, SSE2 for AoS, scalar below 4.
+
+| Operation / layout @1024 | scalar | SSE2 | AVX2 | auto | auto vs scalar |
+|---|---:|---:|---:|---:|---:|
+| `transform_positions` SoA | 4.5854 | 1.8061 | 0.8697 | **0.8232** | **5.57x** |
+| `transform_aabbs` SoA | 14.7932 | 3.2424 | 1.1858 | **1.1691** | **12.65x** |
+| `classify_aabbs_frustum` SoA | 8.3572 | 2.8902 | 1.4531 | **1.4528** | **5.75x** |
+| `transform_aabbs` AoS | 14.7409 | 5.3509 | 10.7341 | **4.8834** | **3.02x** |
+| `classify_aabbs_frustum` AoS | 8.4345 | 3.4845 | 4.3801 | **3.2303** | **2.61x** |
+
+Findings and dispatch consequences:
+
+- All five operations beat scalar at 1024 elements (2.6x to 12.6x).
+- At 4 elements, auto uses SSE2 and is still a win (for example
+  `transform_positions` 2.7881 vs scalar 6.0046 ns/elem, 2.15x).
+- At 1 element SIMD gives no benefit; auto routes fewer than 4 elements straight
+  to scalar (measured parity with scalar within run-to-run noise; the dispatch
+  check itself remains).
+- AVX2 gather/scatter on AoS is slower than SSE2 contiguous/scalar field loads
+  (AABB AoS 10.73 vs 5.35 ns/elem; frustum AoS 4.38 vs 3.48). Automatic dispatch
+  therefore sends strided/AoS batches to SSE2. This is why the API accepts strided
+  views and why layout-aware dispatch is required.
+- Throughput at 100,000 elements flattens versus 1024 due to cache/memory
+  bandwidth (example auto AABB SoA 1.37 ns/elem), still far below scalar.
+
+Correctness at this point: 5 GPI test cases / 792 assertions pass, covering random
+tails, SoA/AoS layouts, signed zero, NaN, infinity and frustum boundaries, with
+SIMD outputs bit-identical to scalar where IEEE ordering permits. Full notes in
+`docs/gpi.md`.

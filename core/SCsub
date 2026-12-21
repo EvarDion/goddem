@@ -11,6 +11,25 @@ Import("env")
 
 env.core_sources = []
 
+# Project Goddem - GPI build feature defines. These select which backends are
+# compiled into the core library; per-call backend selection is runtime state.
+if env["gpi_enable_simd"]:
+    env.Append(CPPDEFINES=["GPI_ENABLE_SIMD=1"])
+    if env["gpi_enable_runtime_dispatch"]:
+        env.Append(CPPDEFINES=["GPI_ENABLE_RUNTIME_DISPATCH=1"])
+    if env["gpi_enable_fma"]:
+        env.Append(CPPDEFINES=["GPI_ENABLE_FMA=1"])
+    if env["gpi_enable_debug_validation"]:
+        env.Append(CPPDEFINES=["GPI_ENABLE_DEBUG_VALIDATION=1"])
+    if env["arch"] in ("x86_64", "x86_32"):
+        env.Append(CPPDEFINES=["GPI_ENABLE_X86_SSE2=1"])
+        if env["arch"] == "x86_64" and env["gpi_enable_avx2"]:
+            env.Append(CPPDEFINES=["GPI_ENABLE_X86_AVX2=1"])
+    if env["arch"] in ("arm64", "arm32") and env["gpi_enable_neon"]:
+        env.Append(CPPDEFINES=["GPI_ENABLE_ARM_NEON=1"])
+    if env["arch"] in ("wasm32", "wasm64") and env["gpi_enable_wasm_simd128"]:
+        env.Append(CPPDEFINES=["GPI_ENABLE_WASM_SIMD128=1"])
+
 # Add required thirdparty code.
 
 thirdparty_obj = []
@@ -275,6 +294,7 @@ env.CommandNoCache(
 SConscript("profiling/SCsub")
 SConscript("os/SCsub")
 SConscript("math/SCsub")
+SConscript("goddem/SCsub")
 SConscript("crypto/SCsub")
 SConscript("io/SCsub")
 SConscript("debugger/SCsub")

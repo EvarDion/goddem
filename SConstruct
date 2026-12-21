@@ -399,6 +399,15 @@ opts.Add("rcflags", "Custom flags for Windows resource compiler")
 opts.Add("c_compiler_launcher", "C compiler launcher (e.g. `ccache`)")
 opts.Add("cpp_compiler_launcher", "C++ compiler launcher (e.g. `ccache`)")
 
+# Project Goddem - GPI (Goddem Platform Intrinsics).
+opts.Add(BoolVariable("gpi_enable_simd", "Enable GPI architecture SIMD backends", True))
+opts.Add(BoolVariable("gpi_enable_runtime_dispatch", "Enable GPI runtime CPU feature dispatch", True))
+opts.Add(BoolVariable("gpi_enable_avx2", "Build GPI AVX2 backend (runtime-dispatched)", True))
+opts.Add(BoolVariable("gpi_enable_fma", "Allow GPI FMA capability (never changes reference kernels)", True))
+opts.Add(BoolVariable("gpi_enable_neon", "Enable GPI ARM NEON backend when implemented", True))
+opts.Add(BoolVariable("gpi_enable_wasm_simd128", "Enable GPI WebAssembly SIMD128 backend when implemented", False))
+opts.Add(BoolVariable("gpi_enable_debug_validation", "Enable GPI extra debug validation", False))
+
 # Update the environment to have all above options defined
 # in following code (especially platform and custom_modules).
 opts.Update(env)

@@ -1,0 +1,29 @@
+#!/usr/bin/env python
+from misc.utility.scons_hints import *
+
+Import("env")
+
+# Portable API and scalar reference are always built.
+env.add_source_files(env.core_sources, [
+    "gpi/gpi.cpp",
+    "gpi/dispatch/cpu_features.cpp",
+    "gpi/backends/scalar.cpp",
+])
+
+if env["gpi_enable_simd"]:
+    if env["arch"] == "x86_64":
+        env.add_source_files(env.core_sources, "gpi/backends/sse2.cpp")
+        if env["gpi_enable_avx2"]:
+            # Keep AVX2 code isolated in its own translation unit. MSVC does
+            # not support GCC/Clang function target attributes, and the base
+            # x86-64 objects must remain runnable on non-AVX2 CPUs.
+            avx2_env = env.Clone()
+            if env.msvc:
+                avx2_env.Append(CCFLAGS=["/arch:AVX2"])
+            else:
+                avx2_env.Append(CCFLAGS=["-mavx2"])
+                if env["gpi_enable_fma"]:
+                    # FMA state is enabled for future explicit FMA kernels, but
+                    # contraction stays off so mul/add kernels remain reference-exact.
+                    avx2_env.Append(CCFLAGS=["-mfma", "-ffp-contract=off"])
+            avx2_env.add_source_files(env.core_sources, "gpi/backends/avx2.cpp")
