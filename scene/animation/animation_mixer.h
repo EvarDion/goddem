@@ -312,7 +312,14 @@ protected:
 	// only when the cache changes (not per frame).
 	LocalVector<TrackCache *> track_cache_list;
 	void _rebuild_track_cache_list();
-	AHashMap<Ref<Animation>, LocalVector<TrackCache *>> animation_track_num_to_track_cache;
+	// Dense per-animation track cache view. all_transform is true when every
+	// track is a 3D transform track, enabling the compact single-animation
+	// blend fast path in _blend_process().
+	struct AnimationTrackCache {
+		LocalVector<TrackCache *> track_num_to_track_cache;
+		bool all_transform = false;
+	};
+	AHashMap<Ref<Animation>, AnimationTrackCache> animation_track_num_to_track_cache;
 	HashSet<TrackCache *> playing_caches;
 	Vector<Node *> playing_audio_stream_players;
 
@@ -376,6 +383,7 @@ protected:
 	virtual bool _blend_pre_process(double p_delta, int p_track_count, const AHashMap<NodePath, int> &p_track_map);
 	virtual void _blend_capture(double p_delta);
 	void _blend_calc_total_weight(); // For indeterministic blending.
+	bool _can_fast_single_animation_blend() const;
 	void _blend_process(double p_delta, bool p_update_only = false);
 	void _blend_apply();
 	virtual void _blend_post_process();

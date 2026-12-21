@@ -656,18 +656,26 @@ void AnimationMixer::_create_track_num_to_track_cache_for_animation(const Ref<An
 		// Since multiple AnimationLibraries can share the same Animation, it is possible that the cache is already created.
 		return;
 	}
-	LocalVector<TrackCache *> &track_num_to_track_cache = animation_track_num_to_track_cache.insert_new(p_animation, LocalVector<TrackCache *>())->value;
+	AnimationTrackCache &track_cache_view = animation_track_num_to_track_cache.insert_new(p_animation, AnimationTrackCache())->value;
+	LocalVector<TrackCache *> &track_num_to_track_cache = track_cache_view.track_num_to_track_cache;
 	const LocalVector<Animation::Track *> &tracks = p_animation->get_tracks();
 
 	track_num_to_track_cache.resize(tracks.size());
+	bool all_transform = true;
 	for (uint32_t i = 0; i < tracks.size(); i++) {
-		TrackCache **track_ptr = track_cache.getptr(tracks[i]->get_unique_id());
+		const Animation::Track *animation_track = tracks[i];
+		const Animation::TrackType ttype = animation_track->type;
+		if (ttype != Animation::TYPE_POSITION_3D && ttype != Animation::TYPE_ROTATION_3D && ttype != Animation::TYPE_SCALE_3D) {
+			all_transform = false;
+		}
+		TrackCache **track_ptr = track_cache.getptr(animation_track->get_unique_id());
 		if (track_ptr == nullptr) {
 			track_num_to_track_cache[i] = nullptr;
 		} else {
 			track_num_to_track_cache[i] = *track_ptr;
 		}
 	}
+	track_cache_view.all_transform = all_transform;
 }
 
 bool AnimationMixer::_update_caches() {
@@ -1054,7 +1062,12 @@ void AnimationMixer::_process_animation(double p_delta, bool p_update_only) {
 		}
 		{
 			RuntimeProfileZone(RuntimeProfiler::SUB_ANIMATION_BLEND_TOTAL_WEIGHT);
-			_blend_calc_total_weight();
+			// The single-animation weight-1 fast path sets total_weight directly
+			// while consuming the track list, so the separate accumulation pass is
+			// redundant for that case.
+			if (!_can_fast_single_animation_blend()) {
+				_blend_calc_total_weight();
+			}
 		}
 		{
 			RuntimeProfileZone(RuntimeProfiler::SUB_ANIMATION_BLEND_PROCESS);
@@ -1134,9 +1147,15 @@ void AnimationMixer::_blend_init() {
 					root_motion_cache.rot = Quaternion(0, 0, 0, 1);
 					root_motion_cache.scale = Vector3(1, 1, 1);
 				}
-				t->loc = t->init_loc;
-				t->rot = t->init_rot;
-				t->scale = t->init_scale;
+				if (t->loc_used) {
+					t->loc = t->init_loc;
+				}
+				if (t->rot_used) {
+					t->rot = t->init_rot;
+				}
+				if (t->scale_used) {
+					t->scale = t->init_scale;
+				}
 			} break;
 			case Animation::TYPE_BLEND_SHAPE: {
 				TrackCacheBlendShape *t = static_cast<TrackCacheBlendShape *>(track);
@@ -1219,10 +1238,12 @@ void AnimationMixer::_blend_calc_total_weight() {
 			continue;
 		}
 		Span<real_t> track_weights = ai.playback_info.track_weights;
+		const bool has_track_weights = !track_weights.is_empty();
+		const int track_weights_size = track_weights.size();
 
-		LocalVector<TrackCache *> *t_cache = animation_track_num_to_track_cache.getptr(a);
+		AnimationTrackCache *t_cache = animation_track_num_to_track_cache.getptr(a);
 		ERR_CONTINUE_EDMSG(!t_cache, "No animation in cache.");
-		LocalVector<TrackCache *> &track_num_to_track_cache = *t_cache;
+		LocalVector<TrackCache *> &track_num_to_track_cache = t_cache->track_num_to_track_cache;
 
 		uint64_t pass_id = ++animation_instance_weight_pass_counter;
 		// Handle wrap (slower but rare).
@@ -1258,13 +1279,17 @@ void AnimationMixer::_blend_calc_total_weight() {
 				continue;
 			}
 
-			int blend_idx = track->blend_idx;
-			ERR_CONTINUE(blend_idx < 0 || blend_idx >= track_count);
 			real_t blend;
-			if (!track_weights.is_empty() && blend_idx < static_cast<int>(track_weights.size())) {
-				blend = track_weights[blend_idx] * weight;
-			} else {
+			if (!has_track_weights) {
 				blend = weight;
+			} else {
+				int blend_idx = track->blend_idx;
+				ERR_CONTINUE(blend_idx < 0 || blend_idx >= track_count);
+				if (blend_idx < track_weights_size) {
+					blend = track_weights[blend_idx] * weight;
+				} else {
+					blend = weight;
+				}
 			}
 			track->total_weight += blend;
 			track->animation_instance_weight_applied_at = pass_id;
@@ -1272,8 +1297,21 @@ void AnimationMixer::_blend_calc_total_weight() {
 	}
 }
 
+bool AnimationMixer::_can_fast_single_animation_blend() const {
+	if (animation_instances.size() != 1) {
+		return false;
+	}
+	const AnimationInstance &ai = animation_instances[0];
+	if (ai.playback_info.weight != (real_t)1.0 || !ai.playback_info.track_weights.is_empty() || !root_motion_track.is_empty()) {
+		return false;
+	}
+	const AnimationTrackCache *t_cache = animation_track_num_to_track_cache.getptr(ai.animation);
+	return t_cache != nullptr && t_cache->all_transform;
+}
+
 void AnimationMixer::_blend_process(double p_delta, bool p_update_only) {
 	GodotProfileZone("AnimationMixer::_blend_process");
+	const bool fast_single_animation = _can_fast_single_animation_blend();
 	// Apply value/transform/blend/bezier blends to track caches and execute method/audio/animation tracks.
 #ifdef TOOLS_ENABLED
 	bool can_call = is_inside_tree() && !Engine::get_singleton()->is_editor_hint();
@@ -1299,16 +1337,99 @@ void AnimationMixer::_blend_process(double p_delta, bool p_update_only) {
 #ifndef _3D_DISABLED
 		bool calc_root = !seeked || is_external_seeking;
 #endif // _3D_DISABLED
-		LocalVector<TrackCache *> *t_cache = animation_track_num_to_track_cache.getptr(a);
+		AnimationTrackCache *t_cache = animation_track_num_to_track_cache.getptr(a);
 		ERR_CONTINUE_EDMSG(!t_cache, "No animation in cache.");
-		LocalVector<TrackCache *> &track_num_to_track_cache = *t_cache;
+		LocalVector<TrackCache *> &track_num_to_track_cache = t_cache->track_num_to_track_cache;
 
 		const LocalVector<Animation::Track *> &tracks = a->get_tracks();
 		Animation::Track *const *tracks_ptr = tracks.ptr();
 		double a_length = a->get_length();
 		int count = tracks.size();
 		Span<real_t> track_weights = ai.playback_info.track_weights;
+		const bool has_track_weights = !track_weights.is_empty();
+		const int track_weights_size = track_weights.size();
 		const bool has_root_motion_track = !root_motion_track.is_empty();
+#ifndef _3D_DISABLED
+		// Single unweighted transform-only animation: skip the generic blend
+		// bookkeeping (per-track blend index/weight branches, root-motion path
+		// compares and zero-weight checks) and apply the weight-1 interpolation
+		// result with the exact same arithmetic as the generic path.
+		if (fast_single_animation) {
+			const real_t blend = (real_t)1.0;
+			for (int i = 0; i < count; i++) {
+				const Animation::Track *animation_track = tracks_ptr[i];
+				if (!animation_track->enabled) {
+					continue;
+				}
+				TrackCache *track = track_num_to_track_cache[i];
+				if (track == nullptr) {
+					continue;
+				}
+				track->total_weight = blend;
+				if (unlikely(track->root_motion)) {
+					track->root_motion = false;
+				}
+				switch (animation_track->type) {
+					case Animation::TYPE_POSITION_3D: {
+						TrackCacheTransform *t = static_cast<TrackCacheTransform *>(track);
+						Vector3 loc;
+						Error err = a->try_position_track_interpolate(i, time, &loc, false, &t->last_pos_key);
+						if (err != OK) {
+							continue;
+						}
+						if (is_GDVIRTUAL_CALL_post_process_key_value) {
+							loc = post_process_key_value(a, i, loc, t->object_id, t->bone_idx);
+						} else if (t->bone_idx >= 0) {
+							if (cached_post_process_skeleton_id != t->object_id || cached_post_process_skeleton == nullptr) {
+								cached_post_process_skeleton_id = t->object_id;
+								cached_post_process_skeleton = ObjectDB::get_instance<Skeleton3D>(t->object_id);
+								if (cached_post_process_skeleton) {
+									cached_post_process_motion_scale = cached_post_process_skeleton->get_motion_scale();
+								}
+							}
+							if (cached_post_process_skeleton && cached_post_process_motion_scale != 1.0f) {
+								loc *= cached_post_process_motion_scale;
+							}
+						}
+						t->loc += (loc - t->init_loc) * blend;
+					} break;
+					case Animation::TYPE_ROTATION_3D: {
+						TrackCacheTransform *t = static_cast<TrackCacheTransform *>(track);
+						Quaternion rot;
+						Error err = a->try_rotation_track_interpolate(i, time, &rot, false, &t->last_rot_key);
+						if (err != OK) {
+							continue;
+						}
+						if (is_GDVIRTUAL_CALL_post_process_key_value) {
+							rot = post_process_key_value(a, i, rot, t->object_id, t->bone_idx);
+						}
+#ifndef MATH_CHECKS
+						const real_t len = Math::sqrt(rot.x * rot.x + rot.y * rot.y + rot.z * rot.z + rot.w * rot.w);
+						const real_t inv_len = (real_t)1.0 / len;
+						t->rot = Quaternion(rot.x * inv_len, rot.y * inv_len, rot.z * inv_len, rot.w * inv_len);
+#else
+						t->rot = rot.normalized();
+#endif
+					} break;
+					case Animation::TYPE_SCALE_3D: {
+						TrackCacheTransform *t = static_cast<TrackCacheTransform *>(track);
+						Vector3 scale;
+						Error err = a->try_scale_track_interpolate(i, time, &scale, false, &t->last_scale_key);
+						if (err != OK) {
+							continue;
+						}
+						if (is_GDVIRTUAL_CALL_post_process_key_value) {
+							scale = post_process_key_value(a, i, scale, t->object_id, t->bone_idx);
+						}
+						t->scale += (scale - t->init_scale) * blend;
+					} break;
+					default: {
+					} break;
+				}
+			}
+			continue;
+		}
+#endif // _3D_DISABLED
 		for (int i = 0; i < count; i++) {
 			const Animation::Track *animation_track = tracks_ptr[i];
 			if (!animation_track->enabled) {
@@ -1318,13 +1439,17 @@ void AnimationMixer::_blend_process(double p_delta, bool p_update_only) {
 			if (track == nullptr) {
 				continue; // No path, but avoid error spamming.
 			}
-			int blend_idx = track->blend_idx;
-			ERR_CONTINUE(blend_idx < 0 || blend_idx >= track_count);
 			real_t blend;
-			if (!track_weights.is_empty() && blend_idx < static_cast<int>(track_weights.size())) {
-				blend = track_weights[blend_idx] * weight;
-			} else {
+			if (!has_track_weights) {
 				blend = weight;
+			} else {
+				int blend_idx = track->blend_idx;
+				ERR_CONTINUE(blend_idx < 0 || blend_idx >= track_count);
+				if (blend_idx < track_weights_size) {
+					blend = track_weights[blend_idx] * weight;
+				} else {
+					blend = weight;
+				}
 			}
 
 			if (!deterministic) {
@@ -2039,10 +2164,16 @@ void AnimationMixer::_blend_apply() {
 					}
 					Skeleton3D::BonePoseUpdate update;
 					update.bone = t->bone_idx;
-					update.position = t->loc;
-					update.rotation = t->rot;
-					update.scale = t->scale;
 					update.components_mask = (t->loc_used ? 1 : 0) | (t->rot_used ? 2 : 0) | (t->scale_used ? 4 : 0);
+					if (t->loc_used) {
+						update.position = t->loc;
+					}
+					if (t->rot_used) {
+						update.rotation = t->rot;
+					}
+					if (t->scale_used) {
+						update.scale = t->scale;
+					}
 					pending_skeleton_updates.push_back(update);
 
 				} else if (!t->skeleton_id.is_valid()) {

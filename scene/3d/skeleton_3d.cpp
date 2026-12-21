@@ -37,6 +37,7 @@
 #include "core/object/class_db.h"
 #include "core/profiling/profiling.h"
 #include "main/runtime_profiler.h"
+#include "scene/3d/bone_attachment_3d.h"
 #include "scene/3d/skeleton_modifier_3d.h"
 #if !defined(DISABLE_DEPRECATED) && !defined(PHYSICS_3D_DISABLED)
 #include "scene/3d/physics/physical_bone_simulator_3d.h"
@@ -70,6 +71,31 @@ void SkinReference::_skin_changed() {
 		skeleton_node->_make_dirty();
 	}
 	skeleton_version = 0;
+}
+
+void Skeleton3D::_register_bone_attachment(BoneAttachment3D *p_attachment) {
+	if (!bone_attachments.has(p_attachment)) {
+		bone_attachments.push_back(p_attachment);
+	}
+}
+
+void Skeleton3D::_unregister_bone_attachment(BoneAttachment3D *p_attachment) {
+	const int64_t idx = bone_attachments.find(p_attachment);
+	if (idx >= 0) {
+		bone_attachments.remove_at((uint32_t)idx);
+	}
+}
+
+void Skeleton3D::_emit_skeleton_updated() {
+	if (is_blocking_signals()) {
+		return;
+	}
+	for (uint32_t i = 0; i < bone_attachments.size(); i++) {
+		bone_attachments[i]->on_skeleton_update();
+	}
+	if (has_connections(SceneStringName(skeleton_updated))) {
+		emit_signal(SceneStringName(skeleton_updated));
+	}
 }
 
 void SkinReference::_bind_methods() {
@@ -536,7 +562,7 @@ void Skeleton3D::_notification(int p_what) {
 			{
 				GodotProfileZone("Skeleton3D::emit_updated");
 				RuntimeProfileZone(RuntimeProfiler::SUB_SKELETON_EMIT_UPDATED);
-				emit_signal(SceneStringName(skeleton_updated));
+				_emit_skeleton_updated();
 			}
 
 			// Update skins.
@@ -2121,6 +2147,12 @@ Skeleton3D::Skeleton3D() {
 }
 
 Skeleton3D::~Skeleton3D() {
+	// Detach direct BoneAttachment listeners. They may outlive an external
+	// skeleton; clear their registration so they never hold a dangling pointer.
+	for (uint32_t i = 0; i < bone_attachments.size(); i++) {
+		bone_attachments[i]->_on_skeleton_destroyed(this);
+	}
+	bone_attachments.clear();
 	// Some skins may remain bound.
 	for (SkinReference *E : skin_bindings) {
 		E->skeleton_node = nullptr;

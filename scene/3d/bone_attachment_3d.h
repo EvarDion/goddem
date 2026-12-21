@@ -36,6 +36,7 @@ class BoneAttachment3D : public Node3D {
 	GDCLASS(BoneAttachment3D, Node3D);
 
 	bool bound = false;
+	Skeleton3D *bound_skeleton = nullptr;
 	String bone_name;
 	int bone_idx = -1;
 
@@ -88,10 +89,12 @@ public:
 	NodePath get_external_skeleton() const;
 
 	virtual void on_skeleton_update();
+	void _on_skeleton_destroyed(Skeleton3D *p_skeleton);
 
 #ifdef TOOLS_ENABLED
 	virtual void notify_rebind_required();
 #endif
 
 	BoneAttachment3D();
+	~BoneAttachment3D();
 };

@@ -32,7 +32,6 @@
 #include "bone_attachment_3d.compat.inc"
 
 #include "core/config/engine.h"
-#include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
 #include "core/profiling/profiling.h"
 #include "scene/main/scene_tree.h"
@@ -137,7 +136,8 @@ void BoneAttachment3D::_check_bind() {
 			bone_idx = sk->find_bone(bone_name);
 		}
 		if (bone_idx != -1) {
-			sk->connect(SceneStringName(skeleton_updated), callable_mp(this, &BoneAttachment3D::on_skeleton_update));
+			sk->_register_bone_attachment(this);
+			bound_skeleton = sk;
 			bound = true;
 			on_skeleton_update();
 		}
@@ -162,11 +162,19 @@ Skeleton3D *BoneAttachment3D::get_skeleton() {
 
 void BoneAttachment3D::_check_unbind() {
 	if (bound) {
-		Skeleton3D *sk = get_skeleton();
+		Skeleton3D *sk = bound_skeleton ? bound_skeleton : get_skeleton();
 
 		if (sk) {
-			sk->disconnect(SceneStringName(skeleton_updated), callable_mp(this, &BoneAttachment3D::on_skeleton_update));
+			sk->_unregister_bone_attachment(this);
 		}
+		bound_skeleton = nullptr;
+		bound = false;
+	}
+}
+
+void BoneAttachment3D::_on_skeleton_destroyed(Skeleton3D *p_skeleton) {
+	if (bound_skeleton == p_skeleton) {
+		bound_skeleton = nullptr;
 		bound = false;
 	}
 }
@@ -375,6 +383,10 @@ void BoneAttachment3D::notify_rebind_required() {
 
 BoneAttachment3D::BoneAttachment3D() {
 	set_physics_interpolation_mode(PHYSICS_INTERPOLATION_MODE_OFF);
+}
+
+BoneAttachment3D::~BoneAttachment3D() {
+	_check_unbind();
 }
 
 void BoneAttachment3D::_bind_methods() {

@@ -224,7 +224,7 @@ void RetargetModifier3D::_force_update_child_skeletons() {
 			continue;
 		}
 		c->force_update_all_dirty_bones();
-		c->emit_signal(SceneStringName(skeleton_updated));
+		c->_emit_skeleton_updated();
 	}
 }
 #endif // TOOLS_ENABLED

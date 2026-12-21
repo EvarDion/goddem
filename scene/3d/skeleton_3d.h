@@ -37,6 +37,7 @@
 typedef int BoneId;
 
 class Skeleton3D;
+class BoneAttachment3D;
 
 class SkinReference : public RefCounted {
 	GDCLASS(SkinReference, RefCounted)
@@ -68,6 +69,7 @@ class Skeleton3D : public Node3D {
 
 	friend class SkeletonModifier3D;
 	friend class PhysicalBoneSimulator3D;
+	friend class BoneAttachment3D;
 
 	const Vector3 DEFAULT_SKIN_SCALE = Vector3(1, 1, 1);
 
@@ -205,6 +207,12 @@ private:
 	void _set_global_affine(int p_bone, const Transform3D &p_transform) const { _set_affine(global_affine_soa, p_bone, p_transform); }
 
 	HashSet<SkinReference *> skin_bindings;
+	// Internal BoneAttachment3D listeners are invoked directly on skeleton update
+	// instead of going through generic signal dispatch. BoneAttachment3D keeps
+	// these registrations in sync with its bind lifecycle.
+	LocalVector<BoneAttachment3D *> bone_attachments;
+	void _register_bone_attachment(BoneAttachment3D *p_attachment);
+	void _unregister_bone_attachment(BoneAttachment3D *p_attachment);
 	void _skin_changed();
 	bool bone_batch_upload = true;
 	uint32_t skin_scaled_bone_count = 0;
@@ -358,6 +366,7 @@ public:
 	void force_update_all_dirty_bones();
 	void _force_update_all_dirty_bones() const;
 	void force_update_all_bone_transforms();
+	void _emit_skeleton_updated();
 	void _force_update_all_bone_transforms() const;
 	void force_update_bone_children_transforms(int bone_idx);
 	void _force_update_bone_children_transforms(int bone_idx) const;
