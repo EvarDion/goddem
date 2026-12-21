@@ -51,6 +51,9 @@ private:
 	Mutex *compilations_mutex = nullptr;
 	uint32_t *compilations = nullptr;
 	RBMap<uint32_t, RID> hash_map;
+	// Bumped whenever cached pipelines are invalidated/freed so per-surface
+	// pipeline caches can validate their entries without a lookup.
+	std::atomic<uint32_t> map_version { 1 };
 	LocalVector<Pair<uint32_t, RID>> compiled_queue;
 	Mutex compiled_queue_mutex;
 	RBSet<uint32_t> compilation_set;
@@ -224,6 +227,10 @@ public:
 		}
 	}
 
+	uint32_t get_map_version() const {
+		return map_version.load(std::memory_order_acquire);
+	}
+
 	// Delete all cached pipelines. Can stall if background compilation is in progress.
 	void clear_pipelines() {
 		_wait_for_all_pipelines();
@@ -235,6 +242,7 @@ public:
 
 		hash_map.clear();
 		compilation_set.clear();
+		map_version.fetch_add(1, std::memory_order_release);
 	}
 
 	// Set the external pipeline compilations array to increase the counters on every time a pipeline is compiled.

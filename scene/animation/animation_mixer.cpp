@@ -597,9 +597,18 @@ void AnimationMixer::_clear_caches(bool p_clear_track_cache) {
 		memdelete(K.value);
 	}
 	track_cache.clear();
+	track_cache_list.clear();
 	animation_track_num_to_track_cache.clear();
 	cache_valid = false;
 	emit_signal(SNAME("caches_cleared"));
+}
+
+void AnimationMixer::_rebuild_track_cache_list() {
+	track_cache_list.clear();
+	track_cache_list.reserve(track_cache.size());
+	for (const KeyValue<Animation::TrackCacheID, TrackCache *> &K : track_cache) {
+		track_cache_list.push_back(K.value);
+	}
 }
 
 void AnimationMixer::_clear_audio_streams() {
@@ -990,17 +999,18 @@ bool AnimationMixer::_update_caches() {
 		memdelete(track_cache[unique_id]);
 		track_cache.erase(unique_id);
 	}
+	_rebuild_track_cache_list();
 
 	track_map.clear();
 
 	int idx = 0;
-	for (const KeyValue<Animation::TrackCacheID, TrackCache *> &K : track_cache) {
-		track_map[K.value->path] = idx;
+	for (TrackCache *track : track_cache_list) {
+		track_map[track->path] = idx;
 		idx++;
 	}
 
-	for (KeyValue<Animation::TrackCacheID, TrackCache *> &K : track_cache) {
-		K.value->blend_idx = track_map[K.value->path];
+	for (TrackCache *track : track_cache_list) {
+		track->blend_idx = track_map[track->path];
 	}
 
 	track_map_version++;
@@ -1112,8 +1122,7 @@ void AnimationMixer::_blend_init() {
 	}
 
 	// Init all value/transform/blend/bezier tracks that track_cache has.
-	for (const KeyValue<Animation::TrackCacheID, TrackCache *> &K : track_cache) {
-		TrackCache *track = K.value;
+	for (TrackCache *track : track_cache_list) {
 
 		track->total_weight = 0.0;
 
@@ -1573,7 +1582,19 @@ void AnimationMixer::_blend_process(double p_delta, bool p_update_only) {
 						if (is_GDVIRTUAL_CALL_post_process_key_value) {
 							rot = post_process_key_value(a, i, rot, t->object_id, t->bone_idx);
 						}
-						t->rot = Animation::interpolate_via_rest(t->rot, rot, blend, t->init_rot);
+#ifndef MATH_CHECKS
+						// interpolate_via_rest() returns p_to.normalized() when weight is
+						// exactly 1 (single-animation playback); inline it to avoid the
+						// out-of-line call per rotation track per rig.
+						if (blend == (real_t)1.0) {
+							const real_t len = Math::sqrt(rot.x * rot.x + rot.y * rot.y + rot.z * rot.z + rot.w * rot.w);
+							const real_t inv_len = (real_t)1.0 / len;
+							t->rot = Quaternion(rot.x * inv_len, rot.y * inv_len, rot.z * inv_len, rot.w * inv_len);
+						} else
+#endif
+						{
+							t->rot = Animation::interpolate_via_rest(t->rot, rot, blend, t->init_rot);
+						}
 					}
 #endif // _3D_DISABLED
 				} break;
@@ -1973,13 +1994,28 @@ void AnimationMixer::_blend_apply() {
 #ifndef _3D_DISABLED
 	ObjectID cached_skeleton_id;
 	Skeleton3D *cached_skeleton = nullptr;
+	// Skeleton transform tracks are accumulated and applied in one batch per
+	// skeleton so the per-bone pose setter's invariant checks and dirty
+	// notification setup run once instead of 20+ times per rig per frame.
+	static thread_local LocalVector<Skeleton3D::BonePoseUpdate> pending_skeleton_updates;
+	pending_skeleton_updates.clear();
+	auto flush_pending_skeleton_updates = [&]() {
+		if (!pending_skeleton_updates.is_empty() && cached_skeleton) {
+			cached_skeleton->apply_bone_pose_updates(pending_skeleton_updates.ptr(), pending_skeleton_updates.size());
+			pending_skeleton_updates.clear();
+		}
+	};
 #endif
-	for (const KeyValue<Animation::TrackCacheID, TrackCache *> &K : track_cache) {
-		TrackCache *track = K.value;
+	for (TrackCache *track : track_cache_list) {
 		bool is_zero_amount = Math::is_zero_approx(track->total_weight);
 		if (!deterministic && is_zero_amount) {
 			continue;
 		}
+#ifndef _3D_DISABLED
+		if (track->type != Animation::TYPE_POSITION_3D) {
+			flush_pending_skeleton_updates();
+		}
+#endif
 		switch (track->type) {
 			case Animation::TYPE_POSITION_3D: {
 #ifndef _3D_DISABLED
@@ -1994,17 +2030,25 @@ void AnimationMixer::_blend_apply() {
 					root_motion_scale_accumulator = t->scale;
 				} else if (t->skeleton_id.is_valid() && t->bone_idx >= 0) {
 					if (t->skeleton_id != cached_skeleton_id || cached_skeleton == nullptr) {
+						flush_pending_skeleton_updates();
 						cached_skeleton_id = t->skeleton_id;
 						cached_skeleton = ObjectDB::get_instance<Skeleton3D>(t->skeleton_id);
 					}
 					if (!cached_skeleton) {
 						return;
 					}
-					cached_skeleton->set_bone_pose_components(t->bone_idx, t->loc, t->rot, t->scale, t->loc_used, t->rot_used, t->scale_used);
+					Skeleton3D::BonePoseUpdate update;
+					update.bone = t->bone_idx;
+					update.position = t->loc;
+					update.rotation = t->rot;
+					update.scale = t->scale;
+					update.components_mask = (t->loc_used ? 1 : 0) | (t->rot_used ? 2 : 0) | (t->scale_used ? 4 : 0);
+					pending_skeleton_updates.push_back(update);
 
 				} else if (!t->skeleton_id.is_valid()) {
 					Node3D *t_node_3d = ObjectDB::get_instance<Node3D>(t->object_id);
 					if (!t_node_3d) {
+						flush_pending_skeleton_updates();
 						return;
 					}
 					if (t->loc_used && t->rot_used && t->scale_used) {
@@ -2136,6 +2180,9 @@ void AnimationMixer::_blend_apply() {
 			} // The rest don't matter.
 		}
 	}
+#ifndef _3D_DISABLED
+	flush_pending_skeleton_updates();
+#endif
 }
 
 void AnimationMixer::_call_object(ObjectID p_object_id, const StringName &p_method, const Vector<Variant> &p_params, bool p_deferred) {
@@ -2371,8 +2418,10 @@ void AnimationMixer::reset() {
 void AnimationMixer::restore(const Ref<AnimatedValuesBackup> &p_backup) {
 	ERR_FAIL_COND(p_backup.is_null());
 	track_cache = p_backup->get_data();
+	_rebuild_track_cache_list();
 	_blend_apply();
 	track_cache = AHashMap<Animation::TrackCacheID, AnimationMixer::TrackCache *, HashHasher>();
+	track_cache_list.clear();
 	cache_valid = false;
 }
 

@@ -65,6 +65,17 @@ void transform_aabbs(
 		const AabbBatchWriter &r_out,
 		uint32_t p_count);
 
+// Computes r_out[i] = p_a[i] * p_b[i] for affine transforms in the same
+// row-major layout as Transform3D (r_out = a followed by b, matching
+// Transform3D::operator*). Scalar fallback matches its floating-point
+// operation order; SIMD backends run across contiguous SoA batches.
+// Input and output buffers must not overlap.
+void compose_affines(
+		const TransformBatchView &p_a,
+		const TransformBatchView &p_b,
+		const TransformBatchWriter &r_out,
+		uint32_t p_count);
+
 // Writes 1 for every AABB not rejected by any plane, 0 otherwise.
 void classify_aabbs_frustum(
 		const AabbBatchView &p_in,

@@ -64,7 +64,8 @@ private:
 
 	struct PlaybackData {
 		bool is_enabled = false;
-		String animation_name;
+		StringName animation_name;
+		Animation::LoopMode loop_mode = Animation::LOOP_NONE;
 		double animation_length = 0.0;
 		double pos = 0.0;
 		float speed_scale = 1.0;

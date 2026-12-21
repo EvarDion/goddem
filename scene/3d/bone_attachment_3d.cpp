@@ -34,6 +34,7 @@
 #include "core/config/engine.h"
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
+#include "core/profiling/profiling.h"
 #include "scene/main/scene_tree.h"
 
 void BoneAttachment3D::_validate_property(PropertyInfo &p_property) const {
@@ -313,6 +314,7 @@ void BoneAttachment3D::_notification(int p_what) {
 }
 
 void BoneAttachment3D::on_skeleton_update() {
+	GodotProfileZone("BoneAttachment3D::on_skeleton_update");
 	if (updating) {
 		return;
 	}

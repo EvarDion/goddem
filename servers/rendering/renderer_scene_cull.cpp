@@ -47,6 +47,20 @@
 #include "servers/xr/xr_interface.h"
 #endif
 
+#if defined(_MSC_VER) || defined(__SSE__)
+#include <xmmintrin.h>
+#define GODDEM_PREFETCH_T0(ptr) _mm_prefetch((const char *)(ptr), _MM_HINT_T0)
+#else
+#define GODDEM_PREFETCH_T0(ptr) ((void)0)
+#endif
+
+static _FORCE_INLINE_ void _prefetch_cache_lines(const void *p_data, uint32_t p_bytes) {
+	const char *p = (const char *)p_data;
+	for (uint32_t offset = 0; offset < p_bytes; offset += 64) {
+		GODDEM_PREFETCH_T0(p + offset);
+	}
+}
+
 //#define DEBUG_CULL_TIME
 #ifdef DEBUG_CULL_TIME
 #include "core/os/os.h"
@@ -1853,7 +1867,7 @@ void RendererSceneCull::_update_instance(Instance *p_instance) const {
 				int exp = 0;
 				float frac = std::frexp(motion_longest_axis, &exp);
 				int ceil_log2 = (frac > 0.5f) ? exp : (exp - 1);
-				float quantize_size = float(std::ldexp(1.0, ceil_log2 - 1)); // one fifth
+				float quantize_size = float(std::ldexp(1.0, ceil_log2)); // full power-of-two cell
 				bvh_aabb.quantize(quantize_size);
 			}
 		}
@@ -4667,7 +4681,13 @@ void RendererSceneCull::update_dirty_instances() const {
 		uint32_t precomputed_index = 0;
 		const uint32_t precomputed_count = parallel_aabb_precompute.size();
 		while (_instance_update_list.first()) {
-			Instance *instance = _instance_update_list.first()->self();
+			SelfList<Instance> *item = _instance_update_list.first();
+			Instance *instance = item->self();
+			if (SelfList<Instance> *next_item = item->next()) {
+				// update_item is the first Instance member, so the next queue node
+				// address is the next Instance address; prefetch its hot lines.
+				_prefetch_cache_lines(next_item, 320);
+			}
 			int precomputed = -1;
 			if (precomputed_index < precomputed_count && parallel_aabb_precompute[precomputed_index].instance == instance) {
 				precomputed = int(precomputed_index);
@@ -4685,7 +4705,11 @@ void RendererSceneCull::update_dirty_instances() const {
 	}
 #endif
 	while (_instance_update_list.first()) {
-		Instance *instance = _instance_update_list.first()->self();
+		SelfList<Instance> *item = _instance_update_list.first();
+		Instance *instance = item->self();
+		if (SelfList<Instance> *next_item = item->next()) {
+			_prefetch_cache_lines(next_item, 320);
+		}
 		_update_dirty_instance(instance);
 	}
 

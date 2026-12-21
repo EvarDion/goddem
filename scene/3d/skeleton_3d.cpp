@@ -32,6 +32,7 @@
 #include "skeleton_3d.compat.inc"
 
 #include "core/config/project_settings.h"
+#include "core/goddem/gpi/gpi.h"
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
 #include "core/profiling/profiling.h"
@@ -41,6 +42,28 @@
 #include "scene/3d/physics/physical_bone_simulator_3d.h"
 #endif // _DISABLE_DEPRECATED && PHYSICS_3D_DISABLED
 #include "servers/rendering/rendering_server.h"
+
+// Local inline transform helpers for the skeleton update hot path. Transform3D
+// operator* and Basis::set_quaternion_scale live in core/math/*.cpp, so calling
+// them per bone turns the FK/skin loops into out-of-line calls across 10k rigs.
+// These replicate their exact arithmetic (same operand order) so results are
+// bit-identical while staying inline.
+static _FORCE_INLINE_ Transform3D _skeleton_compose_affine(const Transform3D &p_a, const Transform3D &p_b) {
+Transform3D r;
+	r.basis.rows[0][0] = (p_a.basis.rows[0][0] * p_b.basis.rows[0][0] + p_a.basis.rows[0][1] * p_b.basis.rows[1][0]) + p_a.basis.rows[0][2] * p_b.basis.rows[2][0];
+	r.basis.rows[0][1] = (p_a.basis.rows[0][0] * p_b.basis.rows[0][1] + p_a.basis.rows[0][1] * p_b.basis.rows[1][1]) + p_a.basis.rows[0][2] * p_b.basis.rows[2][1];
+	r.basis.rows[0][2] = (p_a.basis.rows[0][0] * p_b.basis.rows[0][2] + p_a.basis.rows[0][1] * p_b.basis.rows[1][2]) + p_a.basis.rows[0][2] * p_b.basis.rows[2][2];
+	r.origin.x = ((p_a.basis.rows[0][0] * p_b.origin.x + p_a.basis.rows[0][1] * p_b.origin.y) + p_a.basis.rows[0][2] * p_b.origin.z) + p_a.origin.x;
+	r.basis.rows[1][0] = (p_a.basis.rows[1][0] * p_b.basis.rows[0][0] + p_a.basis.rows[1][1] * p_b.basis.rows[1][0]) + p_a.basis.rows[1][2] * p_b.basis.rows[2][0];
+	r.basis.rows[1][1] = (p_a.basis.rows[1][0] * p_b.basis.rows[0][1] + p_a.basis.rows[1][1] * p_b.basis.rows[1][1]) + p_a.basis.rows[1][2] * p_b.basis.rows[2][1];
+	r.basis.rows[1][2] = (p_a.basis.rows[1][0] * p_b.basis.rows[0][2] + p_a.basis.rows[1][1] * p_b.basis.rows[1][2]) + p_a.basis.rows[1][2] * p_b.basis.rows[2][2];
+	r.origin.y = ((p_a.basis.rows[1][0] * p_b.origin.x + p_a.basis.rows[1][1] * p_b.origin.y) + p_a.basis.rows[1][2] * p_b.origin.z) + p_a.origin.y;
+	r.basis.rows[2][0] = (p_a.basis.rows[2][0] * p_b.basis.rows[0][0] + p_a.basis.rows[2][1] * p_b.basis.rows[1][0]) + p_a.basis.rows[2][2] * p_b.basis.rows[2][0];
+	r.basis.rows[2][1] = (p_a.basis.rows[2][0] * p_b.basis.rows[0][1] + p_a.basis.rows[2][1] * p_b.basis.rows[1][1]) + p_a.basis.rows[2][2] * p_b.basis.rows[2][1];
+	r.basis.rows[2][2] = (p_a.basis.rows[2][0] * p_b.basis.rows[0][2] + p_a.basis.rows[2][1] * p_b.basis.rows[1][2]) + p_a.basis.rows[2][2] * p_b.basis.rows[2][2];
+	r.origin.z = ((p_a.basis.rows[2][0] * p_b.origin.x + p_a.basis.rows[2][1] * p_b.origin.y) + p_a.basis.rows[2][2] * p_b.origin.z) + p_a.origin.z;
+	return r;
+}
 
 void SkinReference::_skin_changed() {
 	if (skeleton_node) {
@@ -68,6 +91,117 @@ SkinReference::~SkinReference() {
 		skeleton_node->skin_bindings.erase(this);
 	}
 	RS::get_singleton()->free_rid(skeleton);
+}
+
+void Skeleton3D::_ensure_pose_capacity(int p_bone_count) {
+	if (p_bone_count <= (int)pose_capacity) {
+		return;
+	}
+	uint32_t new_capacity = MAX<uint32_t>(4, pose_capacity);
+	while (new_capacity < (uint32_t)p_bone_count) {
+		new_capacity *= 2;
+	}
+	const uint32_t old_capacity = pose_capacity;
+	const int old_count = bones.size();
+
+	LocalVector<float> new_pose;
+	new_pose.resize(POSE_COMPONENT_COUNT * new_capacity);
+	LocalVector<float> new_local;
+	new_local.resize(AFF_COMPONENT_COUNT * new_capacity);
+	LocalVector<float> new_global;
+	new_global.resize(AFF_COMPONENT_COUNT * new_capacity);
+	for (int c = 0; c < POSE_COMPONENT_COUNT; c++) {
+		for (int b = 0; b < old_count; b++) {
+			new_pose[(uint64_t)c * new_capacity + b] = pose_soa[(uint64_t)c * old_capacity + b];
+		}
+	}
+	for (int c = 0; c < AFF_COMPONENT_COUNT; c++) {
+		for (int b = 0; b < old_count; b++) {
+			new_local[(uint64_t)c * new_capacity + b] = local_affine_soa[(uint64_t)c * old_capacity + b];
+			new_global[(uint64_t)c * new_capacity + b] = global_affine_soa[(uint64_t)c * old_capacity + b];
+		}
+	}
+	LocalVector<uint8_t> new_dirty;
+	new_dirty.resize(new_capacity);
+	LocalVector<int32_t> new_parents;
+	new_parents.resize(new_capacity);
+	LocalVector<uint8_t> new_enabled;
+	new_enabled.resize(new_capacity);
+	LocalVector<int32_t> new_offsets;
+	new_offsets.resize(new_capacity);
+	LocalVector<int32_t> new_spans;
+	new_spans.resize(new_capacity);
+	if (old_count > 0) {
+		memcpy(new_dirty.ptr(), bone_local_affine_dirty.ptr(), (size_t)old_count * sizeof(uint8_t));
+		memcpy(new_parents.ptr(), bone_parents.ptr(), (size_t)old_count * sizeof(int32_t));
+		memcpy(new_enabled.ptr(), bone_enabled_flags.ptr(), (size_t)old_count * sizeof(uint8_t));
+		memcpy(new_offsets.ptr(), bone_nested_offsets.ptr(), (size_t)old_count * sizeof(int32_t));
+		memcpy(new_spans.ptr(), bone_nested_spans.ptr(), (size_t)old_count * sizeof(int32_t));
+	}
+
+	pose_capacity = new_capacity;
+	pose_soa = std::move(new_pose);
+	local_affine_soa = std::move(new_local);
+	global_affine_soa = std::move(new_global);
+	bone_local_affine_dirty = std::move(new_dirty);
+	bone_parents = std::move(new_parents);
+	bone_enabled_flags = std::move(new_enabled);
+	bone_nested_offsets = std::move(new_offsets);
+	bone_nested_spans = std::move(new_spans);
+}
+
+void Skeleton3D::_init_pose_slot(int p_bone) {
+	bone_parents[p_bone] = -1;
+	bone_enabled_flags[p_bone] = 1;
+	bone_nested_offsets[p_bone] = 0;
+	bone_nested_spans[p_bone] = 0;
+	_pose_ref(POSE_PX, p_bone) = 0.0f;
+	_pose_ref(POSE_PY, p_bone) = 0.0f;
+	_pose_ref(POSE_PZ, p_bone) = 0.0f;
+	_pose_ref(POSE_QX, p_bone) = 0.0f;
+	_pose_ref(POSE_QY, p_bone) = 0.0f;
+	_pose_ref(POSE_QZ, p_bone) = 0.0f;
+	_pose_ref(POSE_QW, p_bone) = 1.0f;
+	_pose_ref(POSE_SX, p_bone) = 1.0f;
+	_pose_ref(POSE_SY, p_bone) = 1.0f;
+	_pose_ref(POSE_SZ, p_bone) = 1.0f;
+	bone_local_affine_dirty[p_bone] = 1;
+	for (int c = 0; c < AFF_COMPONENT_COUNT; c++) {
+		const float identity = (c == AFF_M00 || c == AFF_M11 || c == AFF_M22) ? 1.0f : 0.0f;
+		_affine_ref(local_affine_soa, c, p_bone) = identity;
+		_affine_ref(global_affine_soa, c, p_bone) = identity;
+	}
+}
+
+void Skeleton3D::_ensure_local_affine(int p_bone) const {
+	if (!bone_local_affine_dirty[p_bone]) {
+		return;
+	}
+	Quaternion q;
+	q.x = _pose_get(POSE_QX, p_bone);
+	q.y = _pose_get(POSE_QY, p_bone);
+	q.z = _pose_get(POSE_QZ, p_bone);
+	q.w = _pose_get(POSE_QW, p_bone);
+	const Vector3 s(_pose_get(POSE_SX, p_bone), _pose_get(POSE_SY, p_bone), _pose_get(POSE_SZ, p_bone));
+	const real_t d = q.length_squared();
+	const real_t scale = 2.0f / d;
+	const real_t xs = q.x * scale, ys = q.y * scale, zs = q.z * scale;
+	const real_t wx = q.w * xs, wy = q.w * ys, wz = q.w * zs;
+	const real_t xx = q.x * xs, xy = q.x * ys, xz = q.x * zs;
+	const real_t yy = q.y * ys, yz = q.y * zs, zz = q.z * zs;
+	_affine_ref(local_affine_soa, AFF_M00, p_bone) = (1.0f - (yy + zz)) * s.x;
+	_affine_ref(local_affine_soa, AFF_M01, p_bone) = (xy - wz) * s.y;
+	_affine_ref(local_affine_soa, AFF_M02, p_bone) = (xz + wy) * s.z;
+	_affine_ref(local_affine_soa, AFF_TX, p_bone) = _pose_get(POSE_PX, p_bone);
+	_affine_ref(local_affine_soa, AFF_M10, p_bone) = (xy + wz) * s.x;
+	_affine_ref(local_affine_soa, AFF_M11, p_bone) = (1.0f - (xx + zz)) * s.y;
+	_affine_ref(local_affine_soa, AFF_M12, p_bone) = (yz - wx) * s.z;
+	_affine_ref(local_affine_soa, AFF_TY, p_bone) = _pose_get(POSE_PY, p_bone);
+	_affine_ref(local_affine_soa, AFF_M20, p_bone) = (xz - wy) * s.x;
+	_affine_ref(local_affine_soa, AFF_M21, p_bone) = (yz + wx) * s.y;
+	_affine_ref(local_affine_soa, AFF_M22, p_bone) = (1.0f - (xx + yy)) * s.z;
+	_affine_ref(local_affine_soa, AFF_TZ, p_bone) = _pose_get(POSE_PZ, p_bone);
+	bone_local_affine_dirty[p_bone] = 0;
 }
 
 ///////////////////////////////////////
@@ -267,14 +401,14 @@ void Skeleton3D::_update_process_order() const {
 	}
 
 	for (int i = 0; i < len; i++) {
-		if (bonesptr[i].parent >= len) {
+		if (bone_parents[i] >= len) {
 			// Validate this just in case.
-			ERR_PRINT("Bone " + itos(i) + " has invalid parent: " + itos(bonesptr[i].parent));
-			bonesptr[i].parent = -1;
+			ERR_PRINT("Bone " + itos(i) + " has invalid parent: " + itos(bone_parents[i]));
+			bone_parents[i] = -1;
 		}
 
-		if (bonesptr[i].parent != -1) {
-			int parent_bone_idx = bonesptr[i].parent;
+		if (bone_parents[i] != -1) {
+			int parent_bone_idx = bone_parents[i];
 
 			// Check to see if this node is already added to the parent.
 			if (!bonesptr[parent_bone_idx].child_bones.has(i)) {
@@ -372,17 +506,19 @@ void Skeleton3D::_notification(int p_what) {
 
 			// Process modifiers.
 
-			LocalVector<BonePoseBackup> bones_backup;
+			LocalVector<float> pose_soa_backup;
+			LocalVector<float> local_affine_soa_backup;
+			LocalVector<float> global_affine_soa_backup;
+			LocalVector<uint8_t> local_affine_dirty_backup;
 			_find_modifiers();
 			if (!modifiers.is_empty()) {
 				GodotProfileZone("Skeleton3D::modifiers");
 				RuntimeProfileZone(RuntimeProfiler::SUB_SKELETON_MODIFIERS);
-				bones_backup.resize(bones.size());
-				// Store unmodified bone poses.
-				for (uint32_t i = 0; i < bones.size(); i++) {
-					bones_backup[i].save(bonesptr[i]);
-				}
-				// Store dirty flags for global bone poses.
+				// Store unmodified poses/affines and dirty flags.
+				pose_soa_backup = pose_soa;
+				local_affine_soa_backup = local_affine_soa;
+				global_affine_soa_backup = global_affine_soa;
+				local_affine_dirty_backup = bone_local_affine_dirty;
 				bone_global_pose_dirty_backup = bone_global_pose_dirty;
 
 				if (update_flags & UPDATE_FLAG_MODIFIER) {
@@ -413,6 +549,13 @@ void Skeleton3D::_notification(int p_what) {
 			// a binding whose skin or skeleton differs always writes.
 			RID last_written_skeleton;
 			const Skin *last_written_skin = nullptr;
+			// Shared scratch buffers: all skeleton updates run back-to-back on the
+			// main thread, so reusing one hot L1-resident buffer is both smaller
+			// (avoids ~1 KB per skeleton retained heap) and cache-friendlier than
+			// per-skeleton arrays.
+			static thread_local Vector<Transform3D> skin_write_transforms;
+			static thread_local LocalVector<float> skin_write_soa;
+			static thread_local LocalVector<float> skin_write_gather;
 			GodotProfileZone("Skeleton3D::skin_write");
 			RuntimeProfileZone(RuntimeProfiler::SUB_SKELETON_SKIN_WRITE);
 			for (SkinReference *E : skin_bindings) {
@@ -428,6 +571,7 @@ void Skeleton3D::_notification(int p_what) {
 				}
 
 				if (E->skeleton_version != version) {
+					bool identity_bind = bind_count <= (uint32_t)len;
 					for (uint32_t i = 0; i < bind_count; i++) {
 						StringName bind_name = skin->get_bind_name(i);
 
@@ -458,8 +602,12 @@ void Skeleton3D::_notification(int p_what) {
 							ERR_PRINT("Skin bind #" + itos(i) + " does not contain a name nor a bone index.");
 							E->skin_bone_indices_ptrs[i] = 0;
 						}
+						if (E->skin_bone_indices_ptrs[i] != i) {
+							identity_bind = false;
+						}
 					}
 
+					E->skin_identity_bind = identity_bind;
 					E->skeleton_version = version;
 				}
 
@@ -467,44 +615,171 @@ void Skeleton3D::_notification(int p_what) {
 					continue;
 				}
 
-				if (bone_batch_upload) {
-					skin_write_transforms.resize(bind_count);
-					Transform3D *dst = skin_write_transforms.ptrw();
+				const bool any_skin_scaled = skin_scaled_bone_count > 0;
+				bool wrote_batch = false;
+				if (bind_count > 0 && !any_skin_scaled) {
+					const uint32_t bcount = bind_count;
+					GPI::TransformBatchView a_view;
 					bool all_valid = true;
-					for (uint32_t i = 0; i < bind_count; i++) {
-						uint32_t bone_index = E->skin_bone_indices_ptrs[i];
-						if (bone_index >= (uint32_t)len) {
-							all_valid = false;
-							break;
+					if (E->skin_identity_bind) {
+						// Global affine SoA is component-major with stride pose_capacity,
+						// and bind bone i reads bone i, so each component is contiguous
+						// for the first bind_count bones.
+						const float *gb = global_affine_soa.ptr();
+						const uint32_t stride = pose_capacity;
+						a_view.m00 = { gb + AFF_M00 * stride, 1 };
+						a_view.m01 = { gb + AFF_M01 * stride, 1 };
+						a_view.m02 = { gb + AFF_M02 * stride, 1 };
+						a_view.tx = { gb + AFF_TX * stride, 1 };
+						a_view.m10 = { gb + AFF_M10 * stride, 1 };
+						a_view.m11 = { gb + AFF_M11 * stride, 1 };
+						a_view.m12 = { gb + AFF_M12 * stride, 1 };
+						a_view.ty = { gb + AFF_TY * stride, 1 };
+						a_view.m20 = { gb + AFF_M20 * stride, 1 };
+						a_view.m21 = { gb + AFF_M21 * stride, 1 };
+						a_view.m22 = { gb + AFF_M22 * stride, 1 };
+						a_view.tz = { gb + AFF_TZ * stride, 1 };
+					} else {
+						skin_write_gather.resize((uint64_t)AFF_COMPONENT_COUNT * bcount);
+						float *gather = skin_write_gather.ptr();
+						const uint32_t *indices = E->skin_bone_indices_ptrs;
+						for (uint32_t i = 0; i < bcount; i++) {
+							const uint32_t bone_index = indices[i];
+							if (unlikely(bone_index >= (uint32_t)len)) {
+								all_valid = false;
+								break;
+							}
+							const float *gb = global_affine_soa.ptr();
+							const uint32_t stride = pose_capacity;
+							gather[0 * bcount + i] = gb[AFF_M00 * stride + bone_index];
+							gather[1 * bcount + i] = gb[AFF_M01 * stride + bone_index];
+							gather[2 * bcount + i] = gb[AFF_M02 * stride + bone_index];
+							gather[3 * bcount + i] = gb[AFF_TX * stride + bone_index];
+							gather[4 * bcount + i] = gb[AFF_M10 * stride + bone_index];
+							gather[5 * bcount + i] = gb[AFF_M11 * stride + bone_index];
+							gather[6 * bcount + i] = gb[AFF_M12 * stride + bone_index];
+							gather[7 * bcount + i] = gb[AFF_TY * stride + bone_index];
+							gather[8 * bcount + i] = gb[AFF_M20 * stride + bone_index];
+							gather[9 * bcount + i] = gb[AFF_M21 * stride + bone_index];
+							gather[10 * bcount + i] = gb[AFF_M22 * stride + bone_index];
+							gather[11 * bcount + i] = gb[AFF_TZ * stride + bone_index];
 						}
-						Transform3D bind_pose_transform = skin->get_bind_pose(i);
-						if (bonesptr[bone_index].is_skin_scaled) {
-							bind_pose_transform = bind_pose_transform.scaled(bonesptr[bone_index].skin_scale);
+						if (all_valid) {
+							a_view.m00 = { gather + 0 * bcount, 1 };
+							a_view.m01 = { gather + 1 * bcount, 1 };
+							a_view.m02 = { gather + 2 * bcount, 1 };
+							a_view.tx = { gather + 3 * bcount, 1 };
+							a_view.m10 = { gather + 4 * bcount, 1 };
+							a_view.m11 = { gather + 5 * bcount, 1 };
+							a_view.m12 = { gather + 6 * bcount, 1 };
+							a_view.ty = { gather + 7 * bcount, 1 };
+							a_view.m20 = { gather + 8 * bcount, 1 };
+							a_view.m21 = { gather + 9 * bcount, 1 };
+							a_view.m22 = { gather + 10 * bcount, 1 };
+							a_view.tz = { gather + 11 * bcount, 1 };
 						}
-						dst[i] = bonesptr[bone_index].global_pose * bind_pose_transform;
 					}
-					if (all_valid) {
-						rs->skeleton_bone_set_transforms(skeleton, skin_write_transforms);
+					if (likely(all_valid)) {
+						GPI::TransformBatchView b_view;
+						b_view.m00 = { skin->get_bind_pose_soa_ptr(Skin::BIND_M00), 1 };
+						b_view.m01 = { skin->get_bind_pose_soa_ptr(Skin::BIND_M01), 1 };
+						b_view.m02 = { skin->get_bind_pose_soa_ptr(Skin::BIND_M02), 1 };
+						b_view.tx = { skin->get_bind_pose_soa_ptr(Skin::BIND_TX), 1 };
+						b_view.m10 = { skin->get_bind_pose_soa_ptr(Skin::BIND_M10), 1 };
+						b_view.m11 = { skin->get_bind_pose_soa_ptr(Skin::BIND_M11), 1 };
+						b_view.m12 = { skin->get_bind_pose_soa_ptr(Skin::BIND_M12), 1 };
+						b_view.ty = { skin->get_bind_pose_soa_ptr(Skin::BIND_TY), 1 };
+						b_view.m20 = { skin->get_bind_pose_soa_ptr(Skin::BIND_M20), 1 };
+						b_view.m21 = { skin->get_bind_pose_soa_ptr(Skin::BIND_M21), 1 };
+						b_view.m22 = { skin->get_bind_pose_soa_ptr(Skin::BIND_M22), 1 };
+						b_view.tz = { skin->get_bind_pose_soa_ptr(Skin::BIND_TZ), 1 };
+
+						skin_write_soa.resize((uint64_t)AFF_COMPONENT_COUNT * bcount);
+						float *out = skin_write_soa.ptr();
+						GPI::TransformBatchWriter out_view;
+						out_view.m00 = { out + 0 * bcount, 1 };
+						out_view.m01 = { out + 1 * bcount, 1 };
+						out_view.m02 = { out + 2 * bcount, 1 };
+						out_view.tx = { out + 3 * bcount, 1 };
+						out_view.m10 = { out + 4 * bcount, 1 };
+						out_view.m11 = { out + 5 * bcount, 1 };
+						out_view.m12 = { out + 6 * bcount, 1 };
+						out_view.ty = { out + 7 * bcount, 1 };
+						out_view.m20 = { out + 8 * bcount, 1 };
+						out_view.m21 = { out + 9 * bcount, 1 };
+						out_view.m22 = { out + 10 * bcount, 1 };
+						out_view.tz = { out + 11 * bcount, 1 };
+
+						GPI::compose_affines(a_view, b_view, out_view, bcount);
+
+						skin_write_transforms.resize(bcount);
+						Transform3D *dst = skin_write_transforms.ptrw();
+						for (uint32_t i = 0; i < bcount; i++) {
+							Transform3D &t = dst[i];
+							t.basis.rows[0][0] = out[0 * bcount + i];
+							t.basis.rows[0][1] = out[1 * bcount + i];
+							t.basis.rows[0][2] = out[2 * bcount + i];
+							t.origin.x = out[3 * bcount + i];
+							t.basis.rows[1][0] = out[4 * bcount + i];
+							t.basis.rows[1][1] = out[5 * bcount + i];
+							t.basis.rows[1][2] = out[6 * bcount + i];
+							t.origin.y = out[7 * bcount + i];
+							t.basis.rows[2][0] = out[8 * bcount + i];
+							t.basis.rows[2][1] = out[9 * bcount + i];
+							t.basis.rows[2][2] = out[10 * bcount + i];
+							t.origin.z = out[11 * bcount + i];
+						}
+						if (bone_batch_upload) {
+							rs->skeleton_bone_set_transforms(skeleton, skin_write_transforms);
+						} else {
+							for (uint32_t i = 0; i < bcount; i++) {
+								rs->skeleton_bone_set_transform(skeleton, i, dst[i]);
+							}
+						}
+						wrote_batch = true;
+					}
+				}
+
+				if (!wrote_batch) {
+					if (bone_batch_upload) {
+						skin_write_transforms.resize(bind_count);
+						Transform3D *dst = skin_write_transforms.ptrw();
+						bool all_valid = true;
+						for (uint32_t i = 0; i < bind_count; i++) {
+							uint32_t bone_index = E->skin_bone_indices_ptrs[i];
+							if (unlikely(bone_index >= (uint32_t)len)) {
+								all_valid = false;
+								break;
+							}
+							Transform3D bind_pose_transform = skin->get_bind_pose(i);
+							if (unlikely(any_skin_scaled) && bonesptr[bone_index].is_skin_scaled) {
+								bind_pose_transform = bind_pose_transform.scaled(bonesptr[bone_index].skin_scale);
+							}
+							dst[i] = _skeleton_compose_affine(_get_global_affine(bone_index), bind_pose_transform);
+						}
+						if (likely(all_valid)) {
+							rs->skeleton_bone_set_transforms(skeleton, skin_write_transforms);
+						} else {
+							for (uint32_t i = 0; i < bind_count; i++) {
+								uint32_t bone_index = E->skin_bone_indices_ptrs[i];
+								ERR_CONTINUE(bone_index >= (uint32_t)len);
+								Transform3D bind_pose_transform = skin->get_bind_pose(i);
+								if (unlikely(any_skin_scaled) && bonesptr[bone_index].is_skin_scaled) {
+									bind_pose_transform = bind_pose_transform.scaled(bonesptr[bone_index].skin_scale);
+								}
+								rs->skeleton_bone_set_transform(skeleton, i, _skeleton_compose_affine(_get_global_affine(bone_index), bind_pose_transform));
+							}
+						}
 					} else {
 						for (uint32_t i = 0; i < bind_count; i++) {
 							uint32_t bone_index = E->skin_bone_indices_ptrs[i];
 							ERR_CONTINUE(bone_index >= (uint32_t)len);
 							Transform3D bind_pose_transform = skin->get_bind_pose(i);
-							if (bonesptr[bone_index].is_skin_scaled) {
+							if (unlikely(any_skin_scaled) && bonesptr[bone_index].is_skin_scaled) {
 								bind_pose_transform = bind_pose_transform.scaled(bonesptr[bone_index].skin_scale);
 							}
-							rs->skeleton_bone_set_transform(skeleton, i, bonesptr[bone_index].global_pose * bind_pose_transform);
+							rs->skeleton_bone_set_transform(skeleton, i, _skeleton_compose_affine(_get_global_affine(bone_index), bind_pose_transform));
 						}
-					}
-				} else {
-					for (uint32_t i = 0; i < bind_count; i++) {
-						uint32_t bone_index = E->skin_bone_indices_ptrs[i];
-						ERR_CONTINUE(bone_index >= (uint32_t)len);
-						Transform3D bind_pose_transform = skin->get_bind_pose(i);
-						if (bonesptr[bone_index].is_skin_scaled) {
-							bind_pose_transform = bind_pose_transform.scaled(bonesptr[bone_index].skin_scale);
-						}
-						rs->skeleton_bone_set_transform(skeleton, i, bonesptr[bone_index].global_pose * bind_pose_transform);
 					}
 				}
 				last_written_skeleton = skeleton;
@@ -513,9 +788,10 @@ void Skeleton3D::_notification(int p_what) {
 
 			if (!modifiers.is_empty()) {
 				// Restore unmodified bone poses.
-				for (uint32_t i = 0; i < bones.size(); i++) {
-					bones_backup[i].restore(bones[i]);
-				}
+				pose_soa = std::move(pose_soa_backup);
+				local_affine_soa = std::move(local_affine_soa_backup);
+				global_affine_soa = std::move(global_affine_soa_backup);
+				bone_local_affine_dirty = std::move(local_affine_dirty_backup);
 				// Restore dirty flags for global bone poses.
 				bone_global_pose_dirty = bone_global_pose_dirty_backup;
 			}
@@ -593,8 +869,8 @@ int Skeleton3D::_update_bone_nested_set(int p_bone, int p_offset) const {
 	}
 
 	nested_set_offset_to_bone_index[p_offset] = p_bone;
-	bone.nested_set_offset = p_offset;
-	bone.nested_set_span = span;
+	bone_nested_offsets[p_bone] = p_offset;
+	bone_nested_spans[p_bone] = span;
 
 	return span;
 }
@@ -610,15 +886,14 @@ void Skeleton3D::_make_bone_global_pose_subtree_dirty(int p_bone) const {
 		return;
 	}
 
-	const Bone &bone = bones[p_bone];
-	int span_offset = bone.nested_set_offset;
+	int span_offset = bone_nested_offsets[p_bone];
 	// No need to make subtree dirty when bone is already dirty.
 	if (bone_global_pose_dirty[span_offset]) {
 		return;
 	}
 
 	// Make global poses of subtree dirty.
-	int span_end = span_offset + bone.nested_set_span;
+	int span_end = span_offset + bone_nested_spans[p_bone];
 	for (int i = span_offset; i < span_end; i++) {
 		bone_global_pose_dirty[i] = true;
 	}
@@ -632,7 +907,7 @@ void Skeleton3D::_update_bone_global_pose(int p_bone) const {
 	_update_process_order();
 
 	// Global pose is already calculated.
-	int nested_set_offset = bones[p_bone].nested_set_offset;
+	int nested_set_offset = bone_nested_offsets[p_bone];
 	if (!bone_global_pose_dirty[nested_set_offset]) {
 		return;
 	}
@@ -642,11 +917,11 @@ void Skeleton3D::_update_bone_global_pose(int p_bone) const {
 	Transform3D global_pose;
 
 	// Create list of parent bones for which the global pose needs to be recalculated.
-	for (int bone = p_bone; bone >= 0; bone = bones[bone].parent) {
-		int offset = bones[bone].nested_set_offset;
+	for (int bone = p_bone; bone >= 0; bone = bone_parents[bone]) {
+		int offset = bone_nested_offsets[bone];
 		// Stop searching when global pose is not dirty.
 		if (!bone_global_pose_dirty[offset]) {
-			global_pose = bones[bone].global_pose;
+			global_pose = _get_global_affine(bone);
 			break;
 		}
 
@@ -657,18 +932,18 @@ void Skeleton3D::_update_bone_global_pose(int p_bone) const {
 	for (int i = bone_list.size() - 1; i >= 0; i--) {
 		int bone_idx = bone_list[i];
 		Bone &bone = bones[bone_idx];
-		bool bone_enabled = bone.enabled && !show_rest_only;
+		bool bone_enabled = bone_enabled_flags[bone_idx] && !show_rest_only;
 		Transform3D bone_pose = bone_enabled ? get_bone_pose(bone_idx) : get_bone_rest(bone_idx);
 
-		global_pose *= bone_pose;
+		global_pose = _skeleton_compose_affine(global_pose, bone_pose);
 #ifndef DISABLE_DEPRECATED
 		if (bone.global_pose_override_amount >= CMP_EPSILON) {
 			global_pose = global_pose.interpolate_with(bone.global_pose_override, bone.global_pose_override_amount);
 		}
 #endif // _DISABLE_DEPRECATED
 
-		bone.global_pose = global_pose;
-		bone_global_pose_dirty[bone.nested_set_offset] = false;
+		_set_global_affine(bone_idx, global_pose);
+		bone_global_pose_dirty[bone_nested_offsets[bone_idx]] = false;
 	}
 }
 
@@ -677,7 +952,7 @@ Transform3D Skeleton3D::get_bone_global_pose(int p_bone) const {
 	const int bone_size = bones.size();
 	ERR_FAIL_INDEX_V(p_bone, bone_size, Transform3D());
 	_update_bone_global_pose(p_bone);
-	return bones[p_bone].global_pose;
+	return _get_global_affine(p_bone);
 }
 
 void Skeleton3D::set_bone_global_pose(int p_bone, const Transform3D &p_pose) {
@@ -685,8 +960,8 @@ void Skeleton3D::set_bone_global_pose(int p_bone, const Transform3D &p_pose) {
 	ERR_FAIL_INDEX(p_bone, bone_size);
 
 	Transform3D pt;
-	if (bones[p_bone].parent >= 0) {
-		pt = get_bone_global_pose(bones[p_bone].parent);
+	if (bone_parents[p_bone] >= 0) {
+		pt = get_bone_global_pose(bone_parents[p_bone]);
 	}
 	Transform3D t = pt.affine_inverse() * p_pose;
 	set_bone_pose(p_bone, t);
@@ -717,8 +992,10 @@ int Skeleton3D::add_bone(const String &p_name) {
 
 	Bone b;
 	b.name = p_name;
+	_ensure_pose_capacity(bones.size() + 1);
 	bones.push_back(b);
 	int new_idx = bones.size() - 1;
+	_init_pose_slot(new_idx);
 	name_to_bone_index.insert(p_name, new_idx);
 	process_order_dirty = true;
 	version++;
@@ -831,7 +1108,7 @@ void Skeleton3D::set_bone_parent(int p_bone, int p_parent) {
 	ERR_FAIL_COND(p_parent != -1 && (p_parent < 0));
 	ERR_FAIL_COND(p_bone == p_parent);
 
-	bones[p_bone].parent = p_parent;
+	bone_parents[p_bone] = p_parent;
 	process_order_dirty = true;
 	rest_dirty = true;
 	_make_dirty();
@@ -843,13 +1120,13 @@ void Skeleton3D::unparent_bone_and_rest(int p_bone) {
 
 	_update_process_order();
 
-	int parent = bones[p_bone].parent;
+	int parent = bone_parents[p_bone];
 	while (parent >= 0) {
 		bones[p_bone].rest = bones[parent].rest * bones[p_bone].rest;
-		parent = bones[parent].parent;
+		parent = bone_parents[parent];
 	}
 
-	bones[p_bone].parent = -1;
+	bone_parents[p_bone] = -1;
 	process_order_dirty = true;
 
 	rest_dirty = true;
@@ -862,7 +1139,7 @@ int Skeleton3D::get_bone_parent(int p_bone) const {
 	if (process_order_dirty) {
 		_update_process_order();
 	}
-	return bones[p_bone].parent;
+	return bone_parents[p_bone];
 }
 
 Vector<int> Skeleton3D::get_bone_children(int p_bone) const {
@@ -909,7 +1186,7 @@ void Skeleton3D::set_bone_enabled(int p_bone, bool p_enabled) {
 	const int bone_size = bones.size();
 	ERR_FAIL_INDEX(p_bone, bone_size);
 
-	bones[p_bone].enabled = p_enabled;
+	bone_enabled_flags[p_bone] = p_enabled ? 1 : 0;
 	emit_signal(SceneStringName(bone_enabled_changed), p_bone);
 	_make_dirty();
 	_make_bone_global_pose_subtree_dirty(p_bone);
@@ -918,7 +1195,7 @@ void Skeleton3D::set_bone_enabled(int p_bone, bool p_enabled) {
 bool Skeleton3D::is_bone_enabled(int p_bone) const {
 	const int bone_size = bones.size();
 	ERR_FAIL_INDEX_V(p_bone, bone_size, false);
-	return bones[p_bone].enabled;
+	return bone_enabled_flags[p_bone] != 0;
 }
 
 void Skeleton3D::set_show_rest_only(bool p_enabled) {
@@ -934,6 +1211,17 @@ bool Skeleton3D::is_show_rest_only() const {
 
 void Skeleton3D::clear_bones() {
 	bones.clear();
+	pose_soa.clear();
+	local_affine_soa.clear();
+	global_affine_soa.clear();
+	bone_local_affine_dirty.clear();
+	bone_parents.clear();
+	bone_enabled_flags.clear();
+	bone_nested_offsets.clear();
+	bone_nested_spans.clear();
+	pose_capacity = 0;
+	skin_scaled_bone_count = 0;
+	global_pose_override_active = 0;
 	name_to_bone_index.clear();
 
 	// All these structures contain references to now invalid bone indices.
@@ -953,12 +1241,23 @@ void Skeleton3D::set_bone_pose(int p_bone, const Transform3D &p_pose) {
 	const int bone_size = bones.size();
 	ERR_FAIL_INDEX(p_bone, bone_size);
 	if (modifier_updating) {
-		bones[p_bone].make_bone_modified();
+		bones[p_bone].modifier_applied = true;
+		bones[p_bone].modifier_pose_cache = _get_local_affine_raw(p_bone);
 	}
-	bones[p_bone].pose_position = p_pose.origin;
-	bones[p_bone].pose_rotation = p_pose.basis.get_rotation_quaternion();
-	bones[p_bone].pose_scale = p_pose.basis.get_scale();
-	bones[p_bone].pose_cache_dirty = true;
+	const Vector3 pos = p_pose.origin;
+	const Quaternion rot = p_pose.basis.get_rotation_quaternion();
+	const Vector3 scl = p_pose.basis.get_scale();
+	_pose_ref(POSE_PX, p_bone) = pos.x;
+	_pose_ref(POSE_PY, p_bone) = pos.y;
+	_pose_ref(POSE_PZ, p_bone) = pos.z;
+	_pose_ref(POSE_QX, p_bone) = rot.x;
+	_pose_ref(POSE_QY, p_bone) = rot.y;
+	_pose_ref(POSE_QZ, p_bone) = rot.z;
+	_pose_ref(POSE_QW, p_bone) = rot.w;
+	_pose_ref(POSE_SX, p_bone) = scl.x;
+	_pose_ref(POSE_SY, p_bone) = scl.y;
+	_pose_ref(POSE_SZ, p_bone) = scl.z;
+	bone_local_affine_dirty[p_bone] = 1;
 	if (is_inside_tree()) {
 		_make_dirty();
 		_make_bone_global_pose_subtree_dirty(p_bone);
@@ -969,10 +1268,13 @@ void Skeleton3D::set_bone_pose_position(int p_bone, const Vector3 &p_position) {
 	const int bone_size = bones.size();
 	ERR_FAIL_INDEX(p_bone, bone_size);
 	if (modifier_updating) {
-		bones[p_bone].make_bone_modified();
+		bones[p_bone].modifier_applied = true;
+		bones[p_bone].modifier_pose_cache = _get_local_affine_raw(p_bone);
 	}
-	bones[p_bone].pose_position = p_position;
-	bones[p_bone].pose_cache_dirty = true;
+	_pose_ref(POSE_PX, p_bone) = p_position.x;
+	_pose_ref(POSE_PY, p_bone) = p_position.y;
+	_pose_ref(POSE_PZ, p_bone) = p_position.z;
+	bone_local_affine_dirty[p_bone] = 1;
 	if (is_inside_tree()) {
 		_make_dirty();
 		_make_bone_global_pose_subtree_dirty(p_bone);
@@ -982,10 +1284,14 @@ void Skeleton3D::set_bone_pose_rotation(int p_bone, const Quaternion &p_rotation
 	const int bone_size = bones.size();
 	ERR_FAIL_INDEX(p_bone, bone_size);
 	if (modifier_updating) {
-		bones[p_bone].make_bone_modified();
+		bones[p_bone].modifier_applied = true;
+		bones[p_bone].modifier_pose_cache = _get_local_affine_raw(p_bone);
 	}
-	bones[p_bone].pose_rotation = p_rotation;
-	bones[p_bone].pose_cache_dirty = true;
+	_pose_ref(POSE_QX, p_bone) = p_rotation.x;
+	_pose_ref(POSE_QY, p_bone) = p_rotation.y;
+	_pose_ref(POSE_QZ, p_bone) = p_rotation.z;
+	_pose_ref(POSE_QW, p_bone) = p_rotation.w;
+	bone_local_affine_dirty[p_bone] = 1;
 	if (is_inside_tree()) {
 		_make_dirty();
 		_make_bone_global_pose_subtree_dirty(p_bone);
@@ -995,10 +1301,13 @@ void Skeleton3D::set_bone_pose_scale(int p_bone, const Vector3 &p_scale) {
 	const int bone_size = bones.size();
 	ERR_FAIL_INDEX(p_bone, bone_size);
 	if (modifier_updating) {
-		bones[p_bone].make_bone_modified();
+		bones[p_bone].modifier_applied = true;
+		bones[p_bone].modifier_pose_cache = _get_local_affine_raw(p_bone);
 	}
-	bones[p_bone].pose_scale = p_scale;
-	bones[p_bone].pose_cache_dirty = true;
+	_pose_ref(POSE_SX, p_bone) = p_scale.x;
+	_pose_ref(POSE_SY, p_bone) = p_scale.y;
+	_pose_ref(POSE_SZ, p_bone) = p_scale.z;
+	bone_local_affine_dirty[p_bone] = 1;
 	if (is_inside_tree()) {
 		_make_dirty();
 		_make_bone_global_pose_subtree_dirty(p_bone);
@@ -1011,49 +1320,115 @@ void Skeleton3D::set_bone_pose_components(int p_bone, const Vector3 &p_position,
 	if (!p_position_used && !p_rotation_used && !p_scale_used) {
 		return;
 	}
-	Bone &bone = bones[p_bone];
 	if (modifier_updating) {
-		bone.make_bone_modified();
+		bones[p_bone].modifier_applied = true;
+		bones[p_bone].modifier_pose_cache = _get_local_affine_raw(p_bone);
 	}
 	if (p_position_used) {
-		bone.pose_position = p_position;
+		_pose_ref(POSE_PX, p_bone) = p_position.x;
+		_pose_ref(POSE_PY, p_bone) = p_position.y;
+		_pose_ref(POSE_PZ, p_bone) = p_position.z;
 	}
 	if (p_rotation_used) {
-		bone.pose_rotation = p_rotation;
+		_pose_ref(POSE_QX, p_bone) = p_rotation.x;
+		_pose_ref(POSE_QY, p_bone) = p_rotation.y;
+		_pose_ref(POSE_QZ, p_bone) = p_rotation.z;
+		_pose_ref(POSE_QW, p_bone) = p_rotation.w;
 	}
 	if (p_scale_used) {
-		bone.pose_scale = p_scale;
+		_pose_ref(POSE_SX, p_bone) = p_scale.x;
+		_pose_ref(POSE_SY, p_bone) = p_scale.y;
+		_pose_ref(POSE_SZ, p_bone) = p_scale.z;
 	}
-	bone.pose_cache_dirty = true;
+	bone_local_affine_dirty[p_bone] = 1;
 	if (is_inside_tree()) {
 		_make_dirty();
 		_make_bone_global_pose_subtree_dirty(p_bone);
 	}
 }
 
+void Skeleton3D::apply_bone_pose_updates(const BonePoseUpdate *p_updates, uint32_t p_count) {
+	if (p_count == 0) {
+		return;
+	}
+	const int bone_size = bones.size();
+	const bool in_tree = is_inside_tree();
+	if (in_tree) {
+		_make_dirty();
+	}
+	for (uint32_t i = 0; i < p_count; i++) {
+		const BonePoseUpdate &u = p_updates[i];
+		const int p_bone = u.bone;
+		if (unlikely(p_bone < 0 || p_bone >= bone_size)) {
+			ERR_FAIL_INDEX(p_bone, bone_size);
+			continue;
+		}
+		if (u.components_mask == 0) {
+			continue;
+		}
+		if (unlikely(modifier_updating)) {
+			bones[p_bone].modifier_applied = true;
+			bones[p_bone].modifier_pose_cache = _get_local_affine_raw(p_bone);
+		}
+		if (u.components_mask & 1) {
+			_pose_ref(POSE_PX, p_bone) = u.position.x;
+			_pose_ref(POSE_PY, p_bone) = u.position.y;
+			_pose_ref(POSE_PZ, p_bone) = u.position.z;
+		}
+		if (u.components_mask & 2) {
+			_pose_ref(POSE_QX, p_bone) = u.rotation.x;
+			_pose_ref(POSE_QY, p_bone) = u.rotation.y;
+			_pose_ref(POSE_QZ, p_bone) = u.rotation.z;
+			_pose_ref(POSE_QW, p_bone) = u.rotation.w;
+		}
+		if (u.components_mask & 4) {
+			_pose_ref(POSE_SX, p_bone) = u.scale.x;
+			_pose_ref(POSE_SY, p_bone) = u.scale.y;
+			_pose_ref(POSE_SZ, p_bone) = u.scale.z;
+		}
+		bone_local_affine_dirty[p_bone] = 1;
+		if (in_tree) {
+			_make_bone_global_pose_subtree_dirty(p_bone);
+		}
+	}
+}
+
 Vector3 Skeleton3D::get_bone_pose_position(int p_bone) const {
 	const int bone_size = bones.size();
 	ERR_FAIL_INDEX_V(p_bone, bone_size, Vector3());
-	return bones[p_bone].pose_position;
+	return Vector3(_pose_get(POSE_PX, p_bone), _pose_get(POSE_PY, p_bone), _pose_get(POSE_PZ, p_bone));
 }
 
 Quaternion Skeleton3D::get_bone_pose_rotation(int p_bone) const {
 	const int bone_size = bones.size();
 	ERR_FAIL_INDEX_V(p_bone, bone_size, Quaternion());
-	return bones[p_bone].pose_rotation;
+	Quaternion q;
+	q.x = _pose_get(POSE_QX, p_bone);
+	q.y = _pose_get(POSE_QY, p_bone);
+	q.z = _pose_get(POSE_QZ, p_bone);
+	q.w = _pose_get(POSE_QW, p_bone);
+	return q;
 }
 
 Vector3 Skeleton3D::get_bone_pose_scale(int p_bone) const {
 	const int bone_size = bones.size();
 	ERR_FAIL_INDEX_V(p_bone, bone_size, Vector3());
-	return bones[p_bone].pose_scale;
+	return Vector3(_pose_get(POSE_SX, p_bone), _pose_get(POSE_SY, p_bone), _pose_get(POSE_SZ, p_bone));
 }
 
 void Skeleton3D::set_bone_skin_scale(int p_bone, const Vector3 &p_skin_scale) {
 	const int bone_size = bones.size();
 	ERR_FAIL_INDEX(p_bone, bone_size);
+	const bool was_scaled = bones[p_bone].is_skin_scaled;
 	bones[p_bone].skin_scale = p_skin_scale;
 	bones[p_bone].is_skin_scaled = !bones[p_bone].skin_scale.is_equal_approx(DEFAULT_SKIN_SCALE);
+	if (was_scaled != bones[p_bone].is_skin_scaled) {
+		if (bones[p_bone].is_skin_scaled) {
+			skin_scaled_bone_count++;
+		} else {
+			skin_scaled_bone_count--;
+		}
+	}
 	if (is_inside_tree()) {
 		_make_dirty();
 	}
@@ -1086,8 +1461,8 @@ void Skeleton3D::reset_bone_poses(bool p_reset_bone_skin_scale) {
 Transform3D Skeleton3D::get_bone_pose(int p_bone) const {
 	const int bone_size = bones.size();
 	ERR_FAIL_INDEX_V(p_bone, bone_size, Transform3D());
-	bones[p_bone].update_pose_cache();
-	return bones[p_bone].pose_cache;
+	_ensure_local_affine(p_bone);
+	return _get_local_affine_raw(p_bone);
 }
 
 void Skeleton3D::_make_dirty() {
@@ -1120,8 +1495,8 @@ void Skeleton3D::localize_rests() {
 		int current_bone_idx = bones_to_process[0];
 		bones_to_process.erase(current_bone_idx);
 
-		if (bones[current_bone_idx].parent >= 0) {
-			set_bone_rest(current_bone_idx, bones[bones[current_bone_idx].parent].rest.affine_inverse() * bones[current_bone_idx].rest);
+		if (bone_parents[current_bone_idx] >= 0) {
+			set_bone_rest(current_bone_idx, bones[bone_parents[current_bone_idx]].rest.affine_inverse() * bones[current_bone_idx].rest);
 		}
 
 		// Add the bone's children to the list of bones to be processed.
@@ -1156,7 +1531,7 @@ Ref<Skin> Skeleton3D::create_skin_from_rest_transforms() {
 		LocalVector<int> child_bones_vector;
 		child_bones_vector = get_bone_children(current_bone_idx);
 		int child_bones_size = child_bones_vector.size();
-		if (b.parent < 0) {
+		if (bone_parents[current_bone_idx] < 0) {
 			skin->set_bind_pose(current_bone_idx, b.rest);
 		}
 		for (int i = 0; i < child_bones_size; i++) {
@@ -1259,84 +1634,196 @@ void Skeleton3D::_force_update_bone_children_transforms(int p_bone_idx) const {
 #ifndef DISABLE_DEPRECATED
 	// When no bone has an active global pose override the deprecated no-override pose is
 	// identical to the regular global pose; skip the second transform chain in that case.
-	bool has_pose_overrides = false;
-	for (int i = 0; i < bone_size; i++) {
-		if (bonesptr[i].global_pose_override_amount >= CMP_EPSILON) {
-			has_pose_overrides = true;
-			break;
+	// The active override count is maintained by the override setters/reset path so
+	// the common animated rig does not scan every bone twice per frame.
+	bool has_pose_overrides = global_pose_override_active > 0;
+	pose_global_no_override_valid = has_pose_overrides;
+#else
+	const bool has_pose_overrides = false;
+#endif // _DISABLE_DEPRECATED
+	const bool rest_now = rest_dirty;
+	const bool rest_only = show_rest_only;
+	const int *order = nested_set_offset_to_bone_index.ptr();
+
+	// Full-skeleton fast path: when every parentless root is dirty, the whole
+	// skeleton is dirty by the subtree-dirty invariant. Normal animated rigs hit
+	// this every frame, so skip per-bone dirty tests and rest/dirty bookkeeping.
+	if (!has_pose_overrides) {
+		bool full_dirty = true;
+		for (int i = 0; i < (int)parentless_bones.size(); i++) {
+			if (!bone_global_pose_dirty[bone_nested_offsets[parentless_bones[i]]]) {
+				full_dirty = false;
+				break;
+			}
+		}
+		if (full_dirty) {
+			float *pose_ptr = pose_soa.ptr();
+			float *local_ptr = local_affine_soa.ptr();
+			float *global_ptr = global_affine_soa.ptr();
+			uint8_t *local_dirty = bone_local_affine_dirty.ptr();
+			const uint32_t cap = pose_capacity;
+			for (int offset = 0; offset < bone_size; offset++) {
+				const int current_bone_idx = order[offset];
+				Bone &b = bonesptr[current_bone_idx];
+				const int parent = bone_parents[current_bone_idx];
+				if (rest_now) {
+					b.global_rest = parent >= 0 ? bonesptr[parent].global_rest * b.rest : b.rest;
+				}
+				real_t l00, l01, l02, ltx, l10, l11, l12, lty, l20, l21, l22, ltz;
+				if (bone_enabled_flags[current_bone_idx] && !rest_only) {
+					if (local_dirty[current_bone_idx]) {
+						const real_t qx = pose_ptr[POSE_QX * cap + current_bone_idx];
+						const real_t qy = pose_ptr[POSE_QY * cap + current_bone_idx];
+						const real_t qz = pose_ptr[POSE_QZ * cap + current_bone_idx];
+						const real_t qw = pose_ptr[POSE_QW * cap + current_bone_idx];
+						const real_t d = qx * qx + qy * qy + qz * qz + qw * qw;
+						const real_t quat_scale = 2.0f / d;
+						const real_t xs = qx * quat_scale, ys = qy * quat_scale, zs = qz * quat_scale;
+						const real_t wx = qw * xs, wy = qw * ys, wz = qw * zs;
+						const real_t xx = qx * xs, xy = qx * ys, xz = qx * zs;
+						const real_t yy = qy * ys, yz = qy * zs, zz = qz * zs;
+						const real_t sx = pose_ptr[POSE_SX * cap + current_bone_idx];
+						const real_t sy = pose_ptr[POSE_SY * cap + current_bone_idx];
+						const real_t sz = pose_ptr[POSE_SZ * cap + current_bone_idx];
+						local_ptr[AFF_M00 * cap + current_bone_idx] = (1.0f - (yy + zz)) * sx;
+						local_ptr[AFF_M01 * cap + current_bone_idx] = (xy - wz) * sy;
+						local_ptr[AFF_M02 * cap + current_bone_idx] = (xz + wy) * sz;
+						local_ptr[AFF_TX * cap + current_bone_idx] = pose_ptr[POSE_PX * cap + current_bone_idx];
+						local_ptr[AFF_M10 * cap + current_bone_idx] = (xy + wz) * sx;
+						local_ptr[AFF_M11 * cap + current_bone_idx] = (1.0f - (xx + zz)) * sy;
+						local_ptr[AFF_M12 * cap + current_bone_idx] = (yz - wx) * sz;
+						local_ptr[AFF_TY * cap + current_bone_idx] = pose_ptr[POSE_PY * cap + current_bone_idx];
+						local_ptr[AFF_M20 * cap + current_bone_idx] = (xz - wy) * sx;
+						local_ptr[AFF_M21 * cap + current_bone_idx] = (yz + wx) * sy;
+						local_ptr[AFF_M22 * cap + current_bone_idx] = (1.0f - (xx + yy)) * sz;
+						local_ptr[AFF_TZ * cap + current_bone_idx] = pose_ptr[POSE_PZ * cap + current_bone_idx];
+						local_dirty[current_bone_idx] = 0;
+					}
+					l00 = local_ptr[AFF_M00 * cap + current_bone_idx];
+					l01 = local_ptr[AFF_M01 * cap + current_bone_idx];
+					l02 = local_ptr[AFF_M02 * cap + current_bone_idx];
+					ltx = local_ptr[AFF_TX * cap + current_bone_idx];
+					l10 = local_ptr[AFF_M10 * cap + current_bone_idx];
+					l11 = local_ptr[AFF_M11 * cap + current_bone_idx];
+					l12 = local_ptr[AFF_M12 * cap + current_bone_idx];
+					lty = local_ptr[AFF_TY * cap + current_bone_idx];
+					l20 = local_ptr[AFF_M20 * cap + current_bone_idx];
+					l21 = local_ptr[AFF_M21 * cap + current_bone_idx];
+					l22 = local_ptr[AFF_M22 * cap + current_bone_idx];
+					ltz = local_ptr[AFF_TZ * cap + current_bone_idx];
+				} else {
+					l00 = b.rest.basis.rows[0][0];
+					l01 = b.rest.basis.rows[0][1];
+					l02 = b.rest.basis.rows[0][2];
+					ltx = b.rest.origin.x;
+					l10 = b.rest.basis.rows[1][0];
+					l11 = b.rest.basis.rows[1][1];
+					l12 = b.rest.basis.rows[1][2];
+					lty = b.rest.origin.y;
+					l20 = b.rest.basis.rows[2][0];
+					l21 = b.rest.basis.rows[2][1];
+					l22 = b.rest.basis.rows[2][2];
+					ltz = b.rest.origin.z;
+				}
+				if (parent >= 0) {
+					const real_t pa00 = global_ptr[AFF_M00 * cap + parent];
+					const real_t pa01 = global_ptr[AFF_M01 * cap + parent];
+					const real_t pa02 = global_ptr[AFF_M02 * cap + parent];
+					const real_t patx = global_ptr[AFF_TX * cap + parent];
+					const real_t pa10 = global_ptr[AFF_M10 * cap + parent];
+					const real_t pa11 = global_ptr[AFF_M11 * cap + parent];
+					const real_t pa12 = global_ptr[AFF_M12 * cap + parent];
+					const real_t paty = global_ptr[AFF_TY * cap + parent];
+					const real_t pa20 = global_ptr[AFF_M20 * cap + parent];
+					const real_t pa21 = global_ptr[AFF_M21 * cap + parent];
+					const real_t pa22 = global_ptr[AFF_M22 * cap + parent];
+					const real_t patz = global_ptr[AFF_TZ * cap + parent];
+					global_ptr[AFF_M00 * cap + current_bone_idx] = (pa00 * l00 + pa01 * l10) + pa02 * l20;
+					global_ptr[AFF_M01 * cap + current_bone_idx] = (pa00 * l01 + pa01 * l11) + pa02 * l21;
+					global_ptr[AFF_M02 * cap + current_bone_idx] = (pa00 * l02 + pa01 * l12) + pa02 * l22;
+					global_ptr[AFF_TX * cap + current_bone_idx] = ((pa00 * ltx + pa01 * lty) + pa02 * ltz) + patx;
+					global_ptr[AFF_M10 * cap + current_bone_idx] = (pa10 * l00 + pa11 * l10) + pa12 * l20;
+					global_ptr[AFF_M11 * cap + current_bone_idx] = (pa10 * l01 + pa11 * l11) + pa12 * l21;
+					global_ptr[AFF_M12 * cap + current_bone_idx] = (pa10 * l02 + pa11 * l12) + pa12 * l22;
+					global_ptr[AFF_TY * cap + current_bone_idx] = ((pa10 * ltx + pa11 * lty) + pa12 * ltz) + paty;
+					global_ptr[AFF_M20 * cap + current_bone_idx] = (pa20 * l00 + pa21 * l10) + pa22 * l20;
+					global_ptr[AFF_M21 * cap + current_bone_idx] = (pa20 * l01 + pa21 * l11) + pa22 * l21;
+					global_ptr[AFF_M22 * cap + current_bone_idx] = (pa20 * l02 + pa21 * l12) + pa22 * l22;
+					global_ptr[AFF_TZ * cap + current_bone_idx] = ((pa20 * ltx + pa21 * lty) + pa22 * ltz) + patz;
+				} else {
+					global_ptr[AFF_M00 * cap + current_bone_idx] = l00;
+					global_ptr[AFF_M01 * cap + current_bone_idx] = l01;
+					global_ptr[AFF_M02 * cap + current_bone_idx] = l02;
+					global_ptr[AFF_TX * cap + current_bone_idx] = ltx;
+					global_ptr[AFF_M10 * cap + current_bone_idx] = l10;
+					global_ptr[AFF_M11 * cap + current_bone_idx] = l11;
+					global_ptr[AFF_M12 * cap + current_bone_idx] = l12;
+					global_ptr[AFF_TY * cap + current_bone_idx] = lty;
+					global_ptr[AFF_M20 * cap + current_bone_idx] = l20;
+					global_ptr[AFF_M21 * cap + current_bone_idx] = l21;
+					global_ptr[AFF_M22 * cap + current_bone_idx] = l22;
+					global_ptr[AFF_TZ * cap + current_bone_idx] = ltz;
+				}
+				bone_global_pose_dirty[offset] = false;
+			}
+			return;
 		}
 	}
-	pose_global_no_override_valid = has_pose_overrides;
-#endif // _DISABLE_DEPRECATED
 
 	// Loop through nested set.
 	for (int offset = 0; offset < bone_size; offset++) {
-		if (rest_dirty) {
-			int current_bone_idx = nested_set_offset_to_bone_index[offset];
-			Bone &b = bonesptr[current_bone_idx];
-			b.global_rest = b.parent >= 0 ? bonesptr[b.parent].global_rest * b.rest : b.rest; // Rest needs update apert from pose.
+		const int current_bone_idx = order[offset];
+		Bone &b = bonesptr[current_bone_idx];
+		const int parent = bone_parents[current_bone_idx];
+		if (rest_now) {
+			b.global_rest = parent >= 0 ? bonesptr[parent].global_rest * b.rest : b.rest; // Rest needs update apert from pose.
 		}
 
 		if (!bone_global_pose_dirty[offset]) {
 #ifndef DISABLE_DEPRECATED
 			if (has_pose_overrides) {
-				Bone &b = bonesptr[nested_set_offset_to_bone_index[offset]];
-				b.pose_global_no_override = b.global_pose;
+				b.pose_global_no_override = _get_global_affine(current_bone_idx);
 			}
 #endif // _DISABLE_DEPRECATED
 			continue;
 		}
 
-		int current_bone_idx = nested_set_offset_to_bone_index[offset];
-		Bone &b = bonesptr[current_bone_idx];
-		bool bone_enabled = b.enabled && !show_rest_only;
-
+		const bool bone_enabled = bone_enabled_flags[current_bone_idx] && !rest_only;
+		Transform3D pose;
 		if (bone_enabled) {
-			b.update_pose_cache();
-			Transform3D pose = b.pose_cache;
-
-			if (b.parent >= 0) {
-				b.global_pose = bonesptr[b.parent].global_pose * pose;
-			} else {
-				b.global_pose = pose;
-			}
+			_ensure_local_affine(current_bone_idx);
+			pose = _get_local_affine_raw(current_bone_idx);
 		} else {
-			if (b.parent >= 0) {
-				b.global_pose = bonesptr[b.parent].global_pose * b.rest;
-			} else {
-				b.global_pose = b.rest;
-			}
+			pose = b.rest;
+		}
+		Transform3D global_pose;
+		if (parent >= 0) {
+			global_pose = _skeleton_compose_affine(_get_global_affine(parent), pose);
+		} else {
+			global_pose = pose;
 		}
 
 #ifndef DISABLE_DEPRECATED
 		if (has_pose_overrides) {
-			if (bone_enabled) {
-				Transform3D pose = b.pose_cache;
-				if (b.parent >= 0) {
-					b.pose_global_no_override = bonesptr[b.parent].pose_global_no_override * pose;
-				} else {
-					b.pose_global_no_override = pose;
-				}
+			if (parent >= 0) {
+				b.pose_global_no_override = _skeleton_compose_affine(bonesptr[parent].pose_global_no_override, pose);
 			} else {
-				if (b.parent >= 0) {
-					b.pose_global_no_override = bonesptr[b.parent].pose_global_no_override * b.rest;
-				} else {
-					b.pose_global_no_override = b.rest;
-				}
+				b.pose_global_no_override = pose;
 			}
 			if (b.global_pose_override_amount >= CMP_EPSILON) {
-				b.global_pose = b.global_pose.interpolate_with(b.global_pose_override, b.global_pose_override_amount);
+				global_pose = global_pose.interpolate_with(b.global_pose_override, b.global_pose_override_amount);
 			}
 			if (b.global_pose_override_reset) {
+				if (b.global_pose_override_amount >= CMP_EPSILON && global_pose_override_active > 0) {
+					global_pose_override_active--;
+				}
 				b.global_pose_override_amount = 0.0;
-			}
-		} else {
-			if (b.global_pose_override_reset) {
-				b.global_pose_override_amount = 0.0;
+				b.global_pose_override_reset = false;
 			}
 		}
 #endif // _DISABLE_DEPRECATED
 
+		_set_global_affine(current_bone_idx, global_pose);
 		bone_global_pose_dirty[offset] = false;
 	}
 }
@@ -1381,11 +1868,11 @@ void Skeleton3D::_process_modifiers() {
 				if (!bones[i].modifier_applied) {
 					continue; // Avoid unneeded calculation.
 				}
-				bones[i].update_pose_cache(); // Update new pose which is 100% of modified result.
-				if (bones[i].pose_cache == bones[i].modifier_pose_cache) {
+				const Transform3D modified_pose = get_bone_pose(i); // Update new pose which is 100% of modified result.
+				if (modified_pose == bones[i].modifier_pose_cache) {
 					continue; // Avoid unneeded calculation.
 				}
-				set_bone_pose(i, bones[i].modifier_pose_cache.interpolate_with(bones[i].pose_cache, influence)); // Interpolation by infuluence.
+				set_bone_pose(i, bones[i].modifier_pose_cache.interpolate_with(modified_pose, influence)); // Interpolation by infuluence.
 				bones[i].modifier_applied = false;
 			}
 		} else {
@@ -1531,6 +2018,7 @@ void Skeleton3D::clear_bones_global_pose_override() {
 		bones[i].global_pose_override_amount = 0;
 		bones[i].global_pose_override_reset = true;
 	}
+	global_pose_override_active = 0;
 	_make_dirty();
 	_make_bone_global_poses_dirty();
 }
@@ -1538,7 +2026,16 @@ void Skeleton3D::clear_bones_global_pose_override() {
 void Skeleton3D::set_bone_global_pose_override(int p_bone, const Transform3D &p_pose, real_t p_amount, bool p_persistent) {
 	const int bone_size = bones.size();
 	ERR_FAIL_INDEX(p_bone, bone_size);
+	const bool was_active = bones[p_bone].global_pose_override_amount >= CMP_EPSILON;
 	bones[p_bone].global_pose_override_amount = p_amount;
+	const bool is_active = p_amount >= CMP_EPSILON;
+	if (was_active != is_active) {
+		if (is_active) {
+			global_pose_override_active++;
+		} else if (global_pose_override_active > 0) {
+			global_pose_override_active--;
+		}
+	}
 	bones[p_bone].global_pose_override = p_pose;
 	bones[p_bone].global_pose_override_reset = !p_persistent;
 	_make_dirty();
@@ -1557,11 +2054,11 @@ Transform3D Skeleton3D::get_bone_global_pose_no_override(int p_bone) const {
 	_force_update_all_dirty_bones();
 #ifndef DISABLE_DEPRECATED
 	if (!pose_global_no_override_valid) {
-		return bones[p_bone].global_pose;
+		return _get_global_affine(p_bone);
 	}
 	return bones[p_bone].pose_global_no_override;
 #else
-	return bones[p_bone].global_pose;
+	return _get_global_affine(p_bone);
 #endif // _DISABLE_DEPRECATED
 }
 

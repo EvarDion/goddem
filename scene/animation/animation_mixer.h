@@ -308,6 +308,10 @@ protected:
 
 	RootMotionCache root_motion_cache;
 	AHashMap<Animation::TrackCacheID, TrackCache *, HashHasher> track_cache;
+	// Dense iteration order over track_cache for the per-frame blend passes. Rebuilt
+	// only when the cache changes (not per frame).
+	LocalVector<TrackCache *> track_cache_list;
+	void _rebuild_track_cache_list();
 	AHashMap<Ref<Animation>, LocalVector<TrackCache *>> animation_track_num_to_track_cache;
 	HashSet<TrackCache *> playing_caches;
 	Vector<Node *> playing_audio_stream_players;

@@ -563,6 +563,18 @@ private:
 		SceneShaderForwardClustered::ShaderData *shader = nullptr;
 		SceneShaderForwardClustered::MaterialData *material = nullptr;
 
+		// Small per-surface cache of recently resolved pipelines. The color and
+		// motion/alpha passes revisit the same surface with a different pass-mode
+		// hash every frame, so two entries cover the alternating passes without a
+		// red-black-tree lookup in pipeline_hash_map.
+		struct PipelineCacheEntry {
+			SceneShaderForwardClustered::ShaderData *shader = nullptr;
+			uint32_t hash = 0;
+			uint32_t map_version = 0;
+			RID pipeline_rd;
+		};
+		mutable PipelineCacheEntry pipeline_cache[2];
+
 		void *surface_shadow = nullptr;
 		RID material_uniform_set_shadow;
 		SceneShaderForwardClustered::ShaderData *shader_shadow = nullptr;

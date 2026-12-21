@@ -34,8 +34,19 @@
 
 void Skin::set_bind_count(int p_size) {
 	ERR_FAIL_COND(p_size < 0);
+	const int old_size = bind_count;
 	binds.resize(p_size);
 	binds_ptr = binds.ptrw();
+	for (int c = 0; c < BIND_POSE_COMPONENT_COUNT; c++) {
+		bind_pose_soa[c].resize(p_size);
+		if (p_size > old_size) {
+			float *w = bind_pose_soa[c].ptrw();
+			const float initial = (c == BIND_M00 || c == BIND_M11 || c == BIND_M22) ? 1.0f : 0.0f;
+			for (int i = old_size; i < p_size; i++) {
+				w[i] = initial;
+			}
+		}
+	}
 	bind_count = p_size;
 	emit_changed();
 }
@@ -72,13 +83,27 @@ void Skin::set_bind_bone(int p_index, int p_bone) {
 
 void Skin::set_bind_pose(int p_index, const Transform3D &p_pose) {
 	ERR_FAIL_INDEX(p_index, bind_count);
-	binds_ptr[p_index].pose = p_pose;
+	bind_pose_soa[BIND_M00].write[p_index] = p_pose.basis.rows[0][0];
+	bind_pose_soa[BIND_M01].write[p_index] = p_pose.basis.rows[0][1];
+	bind_pose_soa[BIND_M02].write[p_index] = p_pose.basis.rows[0][2];
+	bind_pose_soa[BIND_TX].write[p_index] = p_pose.origin.x;
+	bind_pose_soa[BIND_M10].write[p_index] = p_pose.basis.rows[1][0];
+	bind_pose_soa[BIND_M11].write[p_index] = p_pose.basis.rows[1][1];
+	bind_pose_soa[BIND_M12].write[p_index] = p_pose.basis.rows[1][2];
+	bind_pose_soa[BIND_TY].write[p_index] = p_pose.origin.y;
+	bind_pose_soa[BIND_M20].write[p_index] = p_pose.basis.rows[2][0];
+	bind_pose_soa[BIND_M21].write[p_index] = p_pose.basis.rows[2][1];
+	bind_pose_soa[BIND_M22].write[p_index] = p_pose.basis.rows[2][2];
+	bind_pose_soa[BIND_TZ].write[p_index] = p_pose.origin.z;
 	emit_changed();
 }
 
 void Skin::clear_binds() {
 	binds.clear();
 	binds_ptr = nullptr;
+	for (int c = 0; c < BIND_POSE_COMPONENT_COUNT; c++) {
+		bind_pose_soa[c].clear();
+	}
 	bind_count = 0;
 	emit_changed();
 }

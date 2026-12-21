@@ -111,6 +111,30 @@ static inline bool _classify_aabb_frustum_scalar(const AabbBatchView &p_in, cons
 	return true;
 }
 
+void compose_affines_scalar(const TransformBatchView &p_a, const TransformBatchView &p_b, const TransformBatchWriter &r_out, uint32_t p_from, uint32_t p_to) {
+	for (uint32_t i = p_from; i < p_to; i++) {
+		const float a00 = _load(p_a.m00, i), a01 = _load(p_a.m01, i), a02 = _load(p_a.m02, i), atx = _load(p_a.tx, i);
+		const float a10 = _load(p_a.m10, i), a11 = _load(p_a.m11, i), a12 = _load(p_a.m12, i), aty = _load(p_a.ty, i);
+		const float a20 = _load(p_a.m20, i), a21 = _load(p_a.m21, i), a22 = _load(p_a.m22, i), atz = _load(p_a.tz, i);
+		const float b00 = _load(p_b.m00, i), b01 = _load(p_b.m01, i), b02 = _load(p_b.m02, i), btx = _load(p_b.tx, i);
+		const float b10 = _load(p_b.m10, i), b11 = _load(p_b.m11, i), b12 = _load(p_b.m12, i), bty = _load(p_b.ty, i);
+		const float b20 = _load(p_b.m20, i), b21 = _load(p_b.m21, i), b22 = _load(p_b.m22, i), btz = _load(p_b.tz, i);
+
+		_store(r_out.m00, i, ((a00 * b00 + a01 * b10) + a02 * b20));
+		_store(r_out.m01, i, ((a00 * b01 + a01 * b11) + a02 * b21));
+		_store(r_out.m02, i, ((a00 * b02 + a01 * b12) + a02 * b22));
+		_store(r_out.tx, i, (((a00 * btx + a01 * bty) + a02 * btz) + atx));
+		_store(r_out.m10, i, ((a10 * b00 + a11 * b10) + a12 * b20));
+		_store(r_out.m11, i, ((a10 * b01 + a11 * b11) + a12 * b21));
+		_store(r_out.m12, i, ((a10 * b02 + a11 * b12) + a12 * b22));
+		_store(r_out.ty, i, (((a10 * btx + a11 * bty) + a12 * btz) + aty));
+		_store(r_out.m20, i, ((a20 * b00 + a21 * b10) + a22 * b20));
+		_store(r_out.m21, i, ((a20 * b01 + a21 * b11) + a22 * b21));
+		_store(r_out.m22, i, ((a20 * b02 + a21 * b12) + a22 * b22));
+		_store(r_out.tz, i, (((a20 * btx + a21 * bty) + a22 * btz) + atz));
+	}
+}
+
 void classify_aabbs_frustum_scalar(const AabbBatchView &p_in, const FrustumPlanes &p_frustum, uint8_t *r_visible, uint32_t p_from, uint32_t p_to) {
 	for (uint32_t i = p_from; i < p_to; i++) {
 		r_visible[i] = _classify_aabb_frustum_scalar(p_in, p_frustum, i) ? 1 : 0;

@@ -73,6 +73,13 @@ struct TransformBatchView {
 	FloatArrayView m20, m21, m22, tz;
 };
 
+// Writable form of TransformBatchView for batch composition outputs.
+struct TransformBatchWriter {
+	FloatArrayWriter m00, m01, m02, tx;
+	FloatArrayWriter m10, m11, m12, ty;
+	FloatArrayWriter m20, m21, m22, tz;
+};
+
 // Bounds are stored as separate min/max corners.
 struct AabbBatchView {
 	FloatArrayView min_x, min_y, min_z;

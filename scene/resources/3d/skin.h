@@ -38,10 +38,31 @@ class Skin : public Resource {
 	struct Bind {
 		int bone = -1;
 		StringName name;
-		Transform3D pose;
+	};
+
+	// Authoritative bind poses in SoA form (component-major, matching
+	// GPI::TransformBatchView): bind_pose_soa[c][i] is component c of bind i.
+	// Keeping poses out of Bind removes a 48-byte AoS copy per bind and lets
+	// skin writes feed GPI compose_affines directly.
+public:
+	enum BindPoseComponent {
+		BIND_M00,
+		BIND_M01,
+		BIND_M02,
+		BIND_TX,
+		BIND_M10,
+		BIND_M11,
+		BIND_M12,
+		BIND_TY,
+		BIND_M20,
+		BIND_M21,
+		BIND_M22,
+		BIND_TZ,
+		BIND_POSE_COMPONENT_COUNT,
 	};
 
 	Vector<Bind> binds;
+	Vector<float> bind_pose_soa[BIND_POSE_COMPONENT_COUNT];
 
 	Bind *binds_ptr = nullptr;
 	int bind_count = 0;
@@ -77,7 +98,24 @@ public:
 
 	inline Transform3D get_bind_pose(int p_index) const {
 		ERR_FAIL_INDEX_V(p_index, bind_count, Transform3D());
-		return binds_ptr[p_index].pose;
+		Transform3D t;
+		t.basis.rows[0][0] = bind_pose_soa[BIND_M00][p_index];
+		t.basis.rows[0][1] = bind_pose_soa[BIND_M01][p_index];
+		t.basis.rows[0][2] = bind_pose_soa[BIND_M02][p_index];
+		t.origin.x = bind_pose_soa[BIND_TX][p_index];
+		t.basis.rows[1][0] = bind_pose_soa[BIND_M10][p_index];
+		t.basis.rows[1][1] = bind_pose_soa[BIND_M11][p_index];
+		t.basis.rows[1][2] = bind_pose_soa[BIND_M12][p_index];
+		t.origin.y = bind_pose_soa[BIND_TY][p_index];
+		t.basis.rows[2][0] = bind_pose_soa[BIND_M20][p_index];
+		t.basis.rows[2][1] = bind_pose_soa[BIND_M21][p_index];
+		t.basis.rows[2][2] = bind_pose_soa[BIND_M22][p_index];
+		t.origin.z = bind_pose_soa[BIND_TZ][p_index];
+		return t;
+	}
+
+	_FORCE_INLINE_ const float *get_bind_pose_soa_ptr(int p_component) const {
+		return bind_pose_soa[p_component].ptr();
 	}
 
 	void clear_binds();

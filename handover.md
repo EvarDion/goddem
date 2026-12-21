@@ -92,6 +92,20 @@ it duplicates gather/scatter and cannot validate the SoA benefit.
   cache in `MeshInstance::Surface`); dirty-instance quantization/BVH; SoA skeleton
   + GPI FK/skin write (`global_pose` + `skin_write`); animation mixer track caches;
   render instance packing. Keep SIMD unless measured regression.
+- **2026-12-22 update (P3/P4 + rendering prefetch batch):** authoritative SoA
+  `Skeleton3D` pose arrays + inline FK fast path, SoA `Skin` binds + GPI
+  `compose_affines` for skin write, AnimationMixer dense track list + batched
+  skeleton pose apply + weight-1 rotation fast path + StringName/loop-mode
+  playback caching, `AHashMap` dependency trackers + inline hot callback, 2-entry
+  per-surface pipeline cache, two-step prefetch in `_fill_instance_data` and
+  `_render_list_template`, dirty-instance queue prefetch, doubled fat-bounds
+  quantization. Cumulative 10K A/B vs `ab71ea6a58d1f6`: **3.13 -> 3.88 FPS
+  (+23.8%, 4/4)**; later isolated runs reached **~4.10 FPS / ~244 ms** (fat-bounds
+  +2.52% 4/4, dirty prefetch cumulative +4.46% 4/4). Static screenshots pixel
+  identical (shadows off/on), pose/skin outputs bit-identical, SIMD on/off +1.68%
+  (3/4, kept). See `benchmarks.md` for details and next targets (emit/signal
+  ~22 ms, FK ~21 ms, blend_process ~22 ms, instance_geometry/bvh, flush
+  transforms).
 
 ---
 

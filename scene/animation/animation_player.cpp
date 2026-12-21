@@ -169,11 +169,10 @@ void AnimationPlayer::_process_playback_data(PlaybackData &cd, double p_delta, f
 
 	double start = cd.get_start_time();
 	double end = cd.get_end_time();
-	AnimationData *p_from = &animation_set[cd.animation_name];
 
 	Animation::LoopedFlag looped_flag = Animation::LOOPED_FLAG_NONE;
 
-	switch (p_from->animation->get_loop_mode()) {
+	switch (cd.loop_mode) {
 		case Animation::LOOP_NONE: {
 			if (Animation::is_less_approx(next_pos, start)) {
 				next_pos = start;
@@ -213,7 +212,7 @@ void AnimationPlayer::_process_playback_data(PlaybackData &cd, double p_delta, f
 
 	// End detection.
 	if (p_is_current) {
-		if (p_from->animation->get_loop_mode() == Animation::LOOP_NONE) {
+		if (cd.loop_mode == Animation::LOOP_NONE) {
 			if (!backwards && Animation::is_less_or_equal_approx(prev_pos, end) && Math::is_equal_approx(next_pos, end)) {
 				// Playback finished.
 				next_pos = end; // Snap to the edge.
@@ -312,8 +311,6 @@ bool AnimationPlayer::_blend_pre_process(double p_delta, int p_track_count, cons
 		return false;
 	}
 
-	AnimationData *p_from = &animation_set[playback.current.animation_name];
-	tmp_from = p_from->animation->get_instance_id();
 	end_reached = false;
 	end_notify = false;
 
@@ -324,11 +321,22 @@ bool AnimationPlayer::_blend_pre_process(double p_delta, int p_track_count, cons
 		playback.started = false;
 	}
 
-	String prev_animation_name = playback.current.animation_name;
+	StringName prev_animation_name = playback.current.animation_name;
 	_blend_playback_data(p_delta, started);
 
 	if (prev_animation_name != playback.current.animation_name) {
+		tmp_from = ObjectID();
 		return false; // Animation has been changed in the process (may be caused by method track), abort process.
+	}
+
+	if (end_reached) {
+		// Capture the animation that finished so post-process can detect a method
+		// track changing the current animation during the blend/apply step. The
+		// common looping path never needs this lookup.
+		AnimationData *p_from = animation_set.getptr(playback.current.animation_name);
+		tmp_from = p_from != nullptr && p_from->animation.is_valid() ? p_from->animation->get_instance_id() : ObjectID();
+	} else {
+		tmp_from = ObjectID();
 	}
 
 	return true;
@@ -518,7 +526,9 @@ void AnimationPlayer::play_section(const StringName &p_name, double p_start_time
 
 	c.current.is_enabled = true;
 	c.current.animation_name = name;
-	c.current.animation_length = animation_set[name].animation->get_length();
+	AnimationData *current_ad = animation_set.getptr(name);
+	c.current.loop_mode = current_ad->animation->get_loop_mode();
+	c.current.animation_length = current_ad->animation->get_length();
 	c.current.speed_scale = p_custom_scale;
 	c.current.start_time = p_start_time;
 	c.current.end_time = p_end_time;
@@ -640,7 +650,9 @@ void AnimationPlayer::set_assigned_animation(const StringName &p_animation) {
 		playback.current.pos = 0;
 		playback.current.is_enabled = true;
 		playback.current.animation_name = p_animation;
-		playback.current.animation_length = animation_set[p_animation].animation->get_length();
+		AnimationData *current_ad = animation_set.getptr(p_animation);
+		playback.current.loop_mode = current_ad->animation->get_loop_mode();
+		playback.current.animation_length = current_ad->animation->get_length();
 		playback.current.start_time = -1;
 		playback.current.end_time = -1;
 		playback.assigned = p_animation;
@@ -691,6 +703,7 @@ void AnimationPlayer::seek_internal(double p_time, bool p_update, bool p_update_
 			ERR_FAIL_NULL_MSG(ad, vformat("Animation not found: %s.", playback.assigned));
 			playback.current.is_enabled = true;
 			playback.current.animation_name = playback.assigned;
+			playback.current.loop_mode = ad->animation->get_loop_mode();
 			playback.current.animation_length = ad->animation->get_length();
 		}
 		if (!playback.current.is_enabled) {
@@ -816,7 +829,9 @@ bool AnimationPlayer::is_clear_cache_on_stop_enabled() const {
 void AnimationPlayer::_animation_changed(const StringName &p_name) {
 	AnimationMixer::_animation_changed(p_name);
 	if (playback.current.is_enabled && playback.current.animation_name == p_name && animation_set.has(p_name)) {
-		playback.current.animation_length = animation_set[p_name].animation->get_length();
+		AnimationData *ad = animation_set.getptr(p_name);
+		playback.current.loop_mode = ad->animation->get_loop_mode();
+		playback.current.animation_length = ad->animation->get_length();
 	}
 }
 
@@ -832,7 +847,7 @@ void AnimationPlayer::_stop_internal(bool p_reset, bool p_keep_state) {
 			seek_internal(start, true, true, true);
 		}
 		c.current.is_enabled = false;
-		c.current.animation_name = String();
+		c.current.animation_name = StringName();
 		c.current.speed_scale = 1;
 		emit_signal(SNAME("current_animation_changed"), "");
 	}

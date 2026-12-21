@@ -102,14 +102,14 @@ void PhysicalBoneSimulator3D::_pose_updated() {
 		// pose_updated is emitted after all dirty global poses were recalculated; read the
 		// bone poses directly instead of going through get_bone_global_pose per bone.
 		for (int i = 0; i < skeleton->get_bone_count(); i++) {
-			bones[i].global_pose = skeleton->bones[i].global_pose;
+			bones[i].global_pose = skeleton->get_bone_global_pose(i);
 		}
 	}
 }
 
 void PhysicalBoneSimulator3D::_bone_pose_updated(Skeleton3D *p_skeleton, int p_bone_id) {
 	ERR_FAIL_UNSIGNED_INDEX((uint32_t)p_bone_id, bones.size());
-	bones[p_bone_id].global_pose = p_skeleton->bones[p_bone_id].global_pose;
+	bones[p_bone_id].global_pose = p_skeleton->get_bone_global_pose(p_bone_id);
 }
 
 void PhysicalBoneSimulator3D::_set_active(bool p_active) {

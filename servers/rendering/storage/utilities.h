@@ -33,6 +33,7 @@
 #include "core/math/aabb.h"
 #include "core/math/vector2i.h"
 #include "core/string/ustring.h"
+#include "core/templates/a_hash_map.h"
 #include "core/templates/hash_map.h"
 #include "core/templates/hash_set.h"
 #include "core/templates/list.h"
@@ -70,7 +71,9 @@ public:
 
 private:
 	friend class DependencyTracker;
-	HashMap<DependencyTracker *, uint32_t> instances;
+	// Iterated on every skeleton/geometry dependency notification; keep entries
+	// contiguous in memory (HashMap iterates heap nodes through next pointers).
+	AHashMap<DependencyTracker *, uint32_t> instances;
 };
 
 class DependencyTracker {
@@ -96,7 +99,7 @@ public:
 
 		for (Dependency *E : dependencies) {
 			Dependency *dep = E;
-			HashMap<DependencyTracker *, uint32_t>::Iterator F = dep->instances.find(this);
+			AHashMap<DependencyTracker *, uint32_t>::Iterator F = dep->instances.find(this);
 			ERR_CONTINUE(!F);
 			if (F->value != instance_version) {
 				Pair<Dependency *, DependencyTracker *> p;

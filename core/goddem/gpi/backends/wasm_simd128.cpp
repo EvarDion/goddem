@@ -110,6 +110,42 @@ void transform_aabbs_wasm_simd128(const AabbBatchView &p_in, const TransformBatc
 	}
 }
 
+void compose_affines_wasm_simd128(const TransformBatchView &p_a, const TransformBatchView &p_b, const TransformBatchWriter &r_out, uint32_t p_count) {
+	uint32_t i = 0;
+	for (; i + 4 <= p_count; i += 4) {
+		const v128_t a00 = _load4(p_a.m00, i), a01 = _load4(p_a.m01, i), a02 = _load4(p_a.m02, i), atx = _load4(p_a.tx, i);
+		const v128_t a10 = _load4(p_a.m10, i), a11 = _load4(p_a.m11, i), a12 = _load4(p_a.m12, i), aty = _load4(p_a.ty, i);
+		const v128_t a20 = _load4(p_a.m20, i), a21 = _load4(p_a.m21, i), a22 = _load4(p_a.m22, i), atz = _load4(p_a.tz, i);
+		const v128_t b00 = _load4(p_b.m00, i), b01 = _load4(p_b.m01, i), b02 = _load4(p_b.m02, i), btx = _load4(p_b.tx, i);
+		const v128_t b10 = _load4(p_b.m10, i), b11 = _load4(p_b.m11, i), b12 = _load4(p_b.m12, i), bty = _load4(p_b.ty, i);
+		const v128_t b20 = _load4(p_b.m20, i), b21 = _load4(p_b.m21, i), b22 = _load4(p_b.m22, i), btz = _load4(p_b.tz, i);
+
+#define GPI_AFFINE_ROW(am0, am1, am2, bm0, bm1, bm2) \
+	wasm_f32x4_add(wasm_f32x4_add(wasm_f32x4_mul(am0, bm0), wasm_f32x4_mul(am1, bm1)), wasm_f32x4_mul(am2, bm2))
+#define GPI_AFFINE_ORIGIN(am0, am1, am2, bm0, bm1, bm2, atv) \
+	wasm_f32x4_add(wasm_f32x4_add(wasm_f32x4_add(wasm_f32x4_mul(am0, bm0), wasm_f32x4_mul(am1, bm1)), wasm_f32x4_mul(am2, bm2)), atv)
+
+		_store4(r_out.m00, i, GPI_AFFINE_ROW(a00, a01, a02, b00, b10, b20));
+		_store4(r_out.m01, i, GPI_AFFINE_ROW(a00, a01, a02, b01, b11, b21));
+		_store4(r_out.m02, i, GPI_AFFINE_ROW(a00, a01, a02, b02, b12, b22));
+		_store4(r_out.tx, i, GPI_AFFINE_ORIGIN(a00, a01, a02, btx, bty, btz, atx));
+		_store4(r_out.m10, i, GPI_AFFINE_ROW(a10, a11, a12, b00, b10, b20));
+		_store4(r_out.m11, i, GPI_AFFINE_ROW(a10, a11, a12, b01, b11, b21));
+		_store4(r_out.m12, i, GPI_AFFINE_ROW(a10, a11, a12, b02, b12, b22));
+		_store4(r_out.ty, i, GPI_AFFINE_ORIGIN(a10, a11, a12, btx, bty, btz, aty));
+		_store4(r_out.m20, i, GPI_AFFINE_ROW(a20, a21, a22, b00, b10, b20));
+		_store4(r_out.m21, i, GPI_AFFINE_ROW(a20, a21, a22, b01, b11, b21));
+		_store4(r_out.m22, i, GPI_AFFINE_ROW(a20, a21, a22, b02, b12, b22));
+		_store4(r_out.tz, i, GPI_AFFINE_ORIGIN(a20, a21, a22, btx, bty, btz, atz));
+
+#undef GPI_AFFINE_ROW
+#undef GPI_AFFINE_ORIGIN
+	}
+	if (i < p_count) {
+		compose_affines_scalar(p_a, p_b, r_out, i, p_count);
+	}
+}
+
 void classify_aabbs_frustum_wasm_simd128(const AabbBatchView &p_in, const FrustumPlanes &p_frustum, uint8_t *r_visible, uint32_t p_count) {
 	const v128_t zero = wasm_f32x4_splat(0.0f);
 	uint32_t i = 0;

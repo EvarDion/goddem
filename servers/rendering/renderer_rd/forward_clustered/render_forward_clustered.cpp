@@ -46,6 +46,13 @@
 
 #include "modules/modules_enabled.gen.h"
 
+#if defined(_MSC_VER) || defined(__SSE__)
+#include <xmmintrin.h>
+#define GODDEM_PREFETCH_T0(ptr) _mm_prefetch((const char *)(ptr), _MM_HINT_T0)
+#else
+#define GODDEM_PREFETCH_T0(ptr) ((void)0)
+#endif
+
 #ifdef MODULE_TEXTURE_STREAMING_ENABLED
 #include "modules/texture_streaming/texture_streaming.h"
 #endif
@@ -349,7 +356,23 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 
 	bool should_request_redraw = false;
 
+	// Sorted elements point at unrelated surface/geometry-instance objects; a
+	// two-step prefetch pipeline hides their cache-miss latency across setup and
+	// lookup. Repeats simply prefetch the same/adjacent entries (harmless).
+	if (p_from_element < p_to_element) {
+		GODDEM_PREFETCH_T0(p_params->elements[p_from_element]);
+	}
+	if (p_from_element + 1 < p_to_element) {
+		GODDEM_PREFETCH_T0(p_params->elements[p_from_element + 1]);
+	}
+
 	for (uint32_t i = p_from_element; i < p_to_element; i++) {
+		if (i + 2 < p_to_element) {
+			GODDEM_PREFETCH_T0(p_params->elements[i + 2]);
+		}
+		if (i + 1 < p_to_element) {
+			GODDEM_PREFETCH_T0(p_params->elements[i + 1]->owner);
+		}
 		GodotProfileZoneGroupedFirst(_render_element_zone, "render_list::setup");
 		const GeometryInstanceSurfaceDataCache *surf = p_params->elements[i];
 		const RenderElementInfo &element_info = p_params->element_info[i];
@@ -541,10 +564,35 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 				pipeline_hash = pipeline_key.hash();
 
 				if (shader != prev_shader || pipeline_hash != prev_pipeline_hash) {
+					const uint32_t map_version = shader->pipeline_hash_map.get_map_version();
+					GeometryInstanceSurfaceDataCache::PipelineCacheEntry *cache_entries = surf->pipeline_cache;
+					bool cache_hit = false;
+					if (cache_entries[0].hash == pipeline_hash && cache_entries[0].shader == shader && cache_entries[0].map_version == map_version && cache_entries[0].pipeline_rd.is_valid()) {
+						pipeline_rd = cache_entries[0].pipeline_rd;
+						cache_hit = true;
+					} else if (cache_entries[1].hash == pipeline_hash && cache_entries[1].shader == shader && cache_entries[1].map_version == map_version && cache_entries[1].pipeline_rd.is_valid()) {
+						pipeline_rd = cache_entries[1].pipeline_rd;
+						const GeometryInstanceSurfaceDataCache::PipelineCacheEntry tmp = cache_entries[1];
+						cache_entries[1] = cache_entries[0];
+						cache_entries[0] = tmp;
+						cache_hit = true;
+					}
+					if (cache_hit) {
+						pipeline_valid = true;
+						prev_shader = shader;
+						prev_pipeline_hash = pipeline_hash;
+						break;
+					}
 					RSE::PipelineSource pipeline_source = pipeline_key.ubershader ? RSE::PIPELINE_SOURCE_DRAW : RSE::PIPELINE_SOURCE_SPECIALIZATION;
 					pipeline_rd = shader->pipeline_hash_map.get_pipeline(pipeline_key, pipeline_hash, pipeline_key.ubershader, pipeline_source);
 
 					if (pipeline_rd.is_valid()) {
+						// Keep the two most recent pass configurations for this surface.
+						cache_entries[1] = cache_entries[0];
+						cache_entries[0].shader = shader;
+						cache_entries[0].hash = pipeline_hash;
+						cache_entries[0].map_version = map_version;
+						cache_entries[0].pipeline_rd = pipeline_rd;
 						pipeline_valid = true;
 						prev_shader = shader;
 						prev_pipeline_hash = pipeline_hash;
@@ -855,8 +903,24 @@ void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, i
 
 	uint32_t repeats = 0;
 	GeometryInstanceSurfaceDataCache *prev_surface = nullptr;
+	// The render list is sorted by material/shader, so consecutive elements point
+	// at unrelated surface and geometry-instance objects. Running a two-step
+	// prefetch pipeline hides the cache-miss latency of the per-element attrs
+	// reads (each surface and its owner are touched once per pass).
+	if (element_total > 0) {
+		GODDEM_PREFETCH_T0(rl->elements[p_offset]);
+	}
+	if (element_total > 1) {
+		GODDEM_PREFETCH_T0(rl->elements[p_offset + 1]);
+	}
 	for (uint32_t i = 0; i < element_total; i++) {
 		GodotProfileZoneGroupedFirst(_fill_element_zone, "fill_instance::transform");
+		if (i + 2 < element_total) {
+			GODDEM_PREFETCH_T0(rl->elements[i + p_offset + 2]);
+		}
+		if (i + 1 < element_total) {
+			GODDEM_PREFETCH_T0(rl->elements[i + p_offset + 1]->owner);
+		}
 		GeometryInstanceSurfaceDataCache *surface = rl->elements[i + p_offset];
 		GeometryInstanceForwardClustered *inst = surface->owner;
 

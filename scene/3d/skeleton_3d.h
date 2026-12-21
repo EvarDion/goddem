@@ -49,6 +49,7 @@ class SkinReference : public RefCounted {
 	uint64_t skeleton_version = 0;
 	Vector<uint32_t> skin_bone_indices;
 	uint32_t *skin_bone_indices_ptrs = nullptr;
+	bool skin_identity_bind = false;
 
 protected:
 	static void _bind_methods();
@@ -101,33 +102,10 @@ private:
 	bool updating = false; // Is updating now?
 	double update_delta = 0.0;
 
+	// Authoritative pose storage lives in component-major SoA arrays on
+	// Skeleton3D (see pose_soa / local_affine_soa / global_affine_soa and the
+	// structural arrays below). Bone keeps only cold/structural data.
 	struct Bone {
-		// Hot per-frame fields first (pose/FK update path): keep the skeleton loop's
-		// working set compact across many animated rigs.
-		int parent = -1;
-		int nested_set_offset = 0; // Offset in nested set of bone hierarchy.
-		int nested_set_span = 0; // Subtree span in nested set of bone hierarchy.
-		bool enabled = true;
-		bool pose_cache_dirty = true;
-		Transform3D pose_cache;
-		Vector3 pose_position;
-		Quaternion pose_rotation;
-		Vector3 pose_scale = Vector3(1, 1, 1);
-		Transform3D global_pose;
-#ifndef DISABLE_DEPRECATED
-		real_t global_pose_override_amount = 0.0;
-		bool global_pose_override_reset = false;
-#endif // _DISABLE_DEPRECATED
-
-		void update_pose_cache() {
-			if (pose_cache_dirty) {
-				pose_cache.basis.set_quaternion_scale(pose_rotation, pose_scale);
-				pose_cache.origin = pose_position;
-				pose_cache_dirty = false;
-			}
-		}
-
-		// Cold structure/rest/skin/modifier data.
 		String name;
 		Vector<int> child_bones;
 		Transform3D rest;
@@ -136,45 +114,101 @@ private:
 		bool is_skin_scaled = false;
 		bool modifier_applied = false;
 		Transform3D modifier_pose_cache;
-		void make_bone_modified() {
-			modifier_applied = true;
-			modifier_pose_cache = pose_cache;
-		}
-		HashMap<StringName, Variant> metadata;
 #ifndef DISABLE_DEPRECATED
+		real_t global_pose_override_amount = 0.0;
+		bool global_pose_override_reset = false;
 		Transform3D pose_global_no_override;
 		Transform3D global_pose_override;
 #endif // _DISABLE_DEPRECATED
+		HashMap<StringName, Variant> metadata;
 	};
 
-	struct BonePoseBackup {
-		Transform3D pose_cache;
-		Vector3 pose_position;
-		Quaternion pose_rotation;
-		Vector3 pose_scale = Vector3(1, 1, 1);
-		Transform3D global_pose;
-
-		void save(const Bone &p_bone) {
-			pose_cache = p_bone.pose_cache;
-			pose_position = p_bone.pose_position;
-			pose_rotation = p_bone.pose_rotation;
-			pose_scale = p_bone.pose_scale;
-			global_pose = p_bone.global_pose;
-		}
-
-		void restore(Bone &r_bone) {
-			r_bone.pose_cache = pose_cache;
-			r_bone.pose_position = pose_position;
-			r_bone.pose_rotation = pose_rotation;
-			r_bone.pose_scale = pose_scale;
-			r_bone.global_pose = global_pose;
-		}
+	enum PoseComponent {
+		POSE_PX,
+		POSE_PY,
+		POSE_PZ,
+		POSE_QX,
+		POSE_QY,
+		POSE_QZ,
+		POSE_QW,
+		POSE_SX,
+		POSE_SY,
+		POSE_SZ,
+		POSE_COMPONENT_COUNT,
 	};
+
+	enum AffineComponent {
+		AFF_M00,
+		AFF_M01,
+		AFF_M02,
+		AFF_TX,
+		AFF_M10,
+		AFF_M11,
+		AFF_M12,
+		AFF_TY,
+		AFF_M20,
+		AFF_M21,
+		AFF_M22,
+		AFF_TZ,
+		AFF_COMPONENT_COUNT,
+	};
+
+	mutable uint32_t pose_capacity = 0;
+	mutable LocalVector<float> pose_soa; // POSE_COMPONENT_COUNT arrays of pose_capacity.
+	mutable LocalVector<float> local_affine_soa; // AFF_COMPONENT_COUNT arrays of pose_capacity.
+	mutable LocalVector<float> global_affine_soa; // AFF_COMPONENT_COUNT arrays of pose_capacity.
+	mutable LocalVector<uint8_t> bone_local_affine_dirty; // pose_capacity.
+	mutable LocalVector<int32_t> bone_parents; // pose_capacity.
+	mutable LocalVector<uint8_t> bone_enabled_flags; // pose_capacity.
+	mutable LocalVector<int32_t> bone_nested_offsets; // pose_capacity.
+	mutable LocalVector<int32_t> bone_nested_spans; // pose_capacity.
+
+	void _ensure_pose_capacity(int p_bone_count);
+	void _init_pose_slot(int p_bone);
+	_FORCE_INLINE_ float &_pose_ref(int p_component, int p_bone) { return pose_soa[(uint64_t)p_component * pose_capacity + p_bone]; }
+	_FORCE_INLINE_ float _pose_get(int p_component, int p_bone) const { return pose_soa[(uint64_t)p_component * pose_capacity + p_bone]; }
+	_FORCE_INLINE_ float &_affine_ref(LocalVector<float> &p_array, int p_component, int p_bone) const { return p_array[(uint64_t)p_component * pose_capacity + p_bone]; }
+	_FORCE_INLINE_ float _affine_get(const LocalVector<float> &p_array, int p_component, int p_bone) const { return p_array[(uint64_t)p_component * pose_capacity + p_bone]; }
+	_FORCE_INLINE_ Transform3D _get_affine(const LocalVector<float> &p_array, int p_bone) const {
+		Transform3D t;
+		t.basis.rows[0][0] = _affine_get(p_array, AFF_M00, p_bone);
+		t.basis.rows[0][1] = _affine_get(p_array, AFF_M01, p_bone);
+		t.basis.rows[0][2] = _affine_get(p_array, AFF_M02, p_bone);
+		t.origin.x = _affine_get(p_array, AFF_TX, p_bone);
+		t.basis.rows[1][0] = _affine_get(p_array, AFF_M10, p_bone);
+		t.basis.rows[1][1] = _affine_get(p_array, AFF_M11, p_bone);
+		t.basis.rows[1][2] = _affine_get(p_array, AFF_M12, p_bone);
+		t.origin.y = _affine_get(p_array, AFF_TY, p_bone);
+		t.basis.rows[2][0] = _affine_get(p_array, AFF_M20, p_bone);
+		t.basis.rows[2][1] = _affine_get(p_array, AFF_M21, p_bone);
+		t.basis.rows[2][2] = _affine_get(p_array, AFF_M22, p_bone);
+		t.origin.z = _affine_get(p_array, AFF_TZ, p_bone);
+		return t;
+	}
+	_FORCE_INLINE_ void _set_affine(LocalVector<float> &p_array, int p_bone, const Transform3D &p_transform) const {
+		_affine_ref(p_array, AFF_M00, p_bone) = p_transform.basis.rows[0][0];
+		_affine_ref(p_array, AFF_M01, p_bone) = p_transform.basis.rows[0][1];
+		_affine_ref(p_array, AFF_M02, p_bone) = p_transform.basis.rows[0][2];
+		_affine_ref(p_array, AFF_TX, p_bone) = p_transform.origin.x;
+		_affine_ref(p_array, AFF_M10, p_bone) = p_transform.basis.rows[1][0];
+		_affine_ref(p_array, AFF_M11, p_bone) = p_transform.basis.rows[1][1];
+		_affine_ref(p_array, AFF_M12, p_bone) = p_transform.basis.rows[1][2];
+		_affine_ref(p_array, AFF_TY, p_bone) = p_transform.origin.y;
+		_affine_ref(p_array, AFF_M20, p_bone) = p_transform.basis.rows[2][0];
+		_affine_ref(p_array, AFF_M21, p_bone) = p_transform.basis.rows[2][1];
+		_affine_ref(p_array, AFF_M22, p_bone) = p_transform.basis.rows[2][2];
+		_affine_ref(p_array, AFF_TZ, p_bone) = p_transform.origin.z;
+	}
+	void _ensure_local_affine(int p_bone) const;
+	Transform3D _get_local_affine_raw(int p_bone) const { return _get_affine(local_affine_soa, p_bone); }
+	Transform3D _get_global_affine(int p_bone) const { return _get_affine(global_affine_soa, p_bone); }
+	void _set_global_affine(int p_bone, const Transform3D &p_transform) const { _set_affine(global_affine_soa, p_bone, p_transform); }
 
 	HashSet<SkinReference *> skin_bindings;
 	void _skin_changed();
-	Vector<Transform3D> skin_write_transforms;
 	bool bone_batch_upload = true;
+	uint32_t skin_scaled_bone_count = 0;
+	mutable uint32_t global_pose_override_active = 0;
 
 	mutable LocalVector<Bone> bones;
 	mutable bool process_order_dirty = false;
@@ -293,6 +327,18 @@ public:
 	void set_bone_pose_rotation(int p_bone, const Quaternion &p_rotation);
 	void set_bone_pose_scale(int p_bone, const Vector3 &p_scale);
 	void set_bone_pose_components(int p_bone, const Vector3 &p_position, const Quaternion &p_rotation, const Vector3 &p_scale, bool p_position_used, bool p_rotation_used, bool p_scale_used);
+
+	// Batched pose component application for AnimationMixer::_blend_apply. Each entry
+	// updates only the components selected by p_components_mask (1 = position,
+	// 2 = rotation, 4 = scale), matching set_bone_pose_components() semantics.
+	struct BonePoseUpdate {
+		int bone = -1;
+		Vector3 position;
+		Quaternion rotation;
+		Vector3 scale;
+		uint8_t components_mask = 0;
+	};
+	void apply_bone_pose_updates(const BonePoseUpdate *p_updates, uint32_t p_count);
 
 	void set_bone_skin_scale(int p_bone, const Vector3 &p_skin_scale);
 	Vector3 get_bone_skin_scale(int p_bone) const;

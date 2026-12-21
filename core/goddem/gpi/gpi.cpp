@@ -77,6 +77,12 @@ static inline bool _contiguous(const TransformBatchView &p_view) {
 			_contiguous(p_view.m20) && _contiguous(p_view.m21) && _contiguous(p_view.m22) && _contiguous(p_view.tz);
 }
 
+static inline bool _contiguous(const TransformBatchWriter &p_view) {
+	return _contiguous(p_view.m00) && _contiguous(p_view.m01) && _contiguous(p_view.m02) && _contiguous(p_view.tx) &&
+			_contiguous(p_view.m10) && _contiguous(p_view.m11) && _contiguous(p_view.m12) && _contiguous(p_view.ty) &&
+			_contiguous(p_view.m20) && _contiguous(p_view.m21) && _contiguous(p_view.m22) && _contiguous(p_view.tz);
+}
+
 static inline bool _contiguous(const AabbBatchView &p_view) {
 	return _contiguous(p_view.min_x) && _contiguous(p_view.min_y) && _contiguous(p_view.min_z) &&
 			_contiguous(p_view.max_x) && _contiguous(p_view.max_y) && _contiguous(p_view.max_z);
@@ -276,6 +282,39 @@ void transform_aabbs(const AabbBatchView &p_in, const TransformBatchView &p_tran
 #endif
 		default:
 			Internal::transform_aabbs_scalar(p_in, p_transform, r_out, 0, p_count);
+			return;
+	}
+}
+
+void compose_affines(const TransformBatchView &p_a, const TransformBatchView &p_b, const TransformBatchWriter &r_out, uint32_t p_count) {
+	if (p_count == 0) {
+		return;
+	}
+	const Backend selected = _backend_for_batch(get_active_backend(), p_count, _contiguous(p_a) && _contiguous(p_b) && _contiguous(r_out));
+	_record_dispatch(selected, p_count);
+	switch (selected) {
+#if defined(GPI_COMPILED_SSE2)
+		case Backend::SSE2:
+			Internal::compose_affines_sse2(p_a, p_b, r_out, p_count);
+			return;
+#endif
+#if defined(GPI_COMPILED_AVX2)
+		case Backend::AVX2:
+			Internal::compose_affines_avx2(p_a, p_b, r_out, p_count);
+			return;
+#endif
+#if defined(GPI_COMPILED_NEON)
+		case Backend::NEON:
+			Internal::compose_affines_neon(p_a, p_b, r_out, p_count);
+			return;
+#endif
+#if defined(GPI_COMPILED_WASM_SIMD128)
+		case Backend::WASM_SIMD128:
+			Internal::compose_affines_wasm_simd128(p_a, p_b, r_out, p_count);
+			return;
+#endif
+		default:
+			Internal::compose_affines_scalar(p_a, p_b, r_out, 0, p_count);
 			return;
 	}
 }

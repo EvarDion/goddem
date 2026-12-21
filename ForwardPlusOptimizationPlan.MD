@@ -1058,8 +1058,16 @@ Progress 2026-12-22: landed `update_dirty_instances()` empty-list early-out, qua
 `pow` -> `std::ldexp`, and inline `RenderGeometryInstanceBase::aabb` (moves AABB
 out of heap `Data`; `set_aabb` touches one object). Shadow-skip and render-list
 vertex-cache experiments were neutral/unproven and reverted (vertex cache missed
-because motion-vector pass uses per-frame flipping legacy buffers). Next: instrument
-the ~13k/frame dependency-block hits and specialize the common skinned-mesh path.
+because motion-vector pass uses per-frame flipping legacy buffers).
+Correction: the ~13k/frame `dirty_instance_dependencies` figure was teardown
+contamination in the 10 s capture (steady state ~0 hits); steady per-frame
+`update_dirty_instances` = 101.3 ms (72.6 ms `_update_dirty_instance`, 3.7 ms
+parallel AABB, ~21.5 ms `update_dirty_resources` incl 14.8 ms
+`skeleton_dirty_range`). Real targets: `instance_geometry` 19.6 ms,
+`instance_quantize` 13.4 ms, `instance_bvh_update` 10.9 ms, `skeleton_dirty_range`
+14.8 ms; then P3 SoA skeleton (62 ms incl 22.7 emit / 24.4 FK / 14.1 skin write)
+and P4 AnimationMixer (53.5 ms). `profile-10k.ps1` now captures only the sample
+window (default 4.5 s from `ANIM_BENCH_SAMPLE_START`).
 - Add `if (!_instance_update_list.first()) return;` early-out in
   `update_dirty_instances()` before parallel prep (12.8k calls/frame).
 - Specialize common skinned `INSTANCE_MESH` update (`update_transform == false`,
@@ -1078,6 +1086,15 @@ the ~13k/frame dependency-block hits and specialize the common skinned-mesh path
   chunks separable from serial BVH/pair mutation.
 
 **P3 - Authoritative SoA skeleton + GPI batch FK / indexed skin write.**
+Progress 2026-12-22: authoritative component-major SoA pose arrays landed on
+`Skeleton3D` (local pose components, local/global affine, dirty/parent/level
+metadata; `Bone` cold only), inline full-dirty FK fast path, SoA `Skin` bind
+storage and GPI `compose_affines` kernel feeding `skin_write` directly (AVX2 +
+scalar/SSE2/NEON/WASM fallbacks, thread-local scratch). Verified bit-identical
+pose/skin outputs vs baseline; 10K A/B cumulative +23.8% (4/4) with P4/rendering
+work, later runs ~4.10 FPS / ~244 ms. Remaining P3: cross-skeleton batched FK for
+compatible rigs (would cut `global_pose` ~21 ms/frame) and feeding SoA transforms
+to `ParallelMeshAABB`. Full original notes:
 - `Skeleton3D::update_skeleton` 66.2 ms/frame; `global_pose` 24.7 ms,
   `skin_write` 18.8 ms, `emit_updated` 21.7 ms; 10k skeleton updates/frame.
 - Make SoA local/global pose arrays authoritative (local affine components,
@@ -1102,6 +1119,13 @@ the ~13k/frame dependency-block hits and specialize the common skinned-mesh path
   SoA storage must be authoritative.
 
 **P4 - Signal cost and AnimationMixer internals.**
+Progress 2026-12-22: dense `track_cache_list`, `StringName` playback name +
+cached loop mode, deferred end-animation id lookup, batched skeleton pose apply,
+inline weight-1 rotation normalization. `_blend_apply` 1128 -> ~890 ns/call,
+`_blend_pre_process` 523 -> ~405 ns, `_process_animation` ~53 ms -> ~47-51 ms
+profiled per frame. Remaining: compact hot per-track cache storage for
+`_blend_process` (~22 ms/frame), and Skeleton3D `emit_updated` (~22 ms: ~15 ms
+BoneAttachment callback + ~7 ms signal machinery). Original notes:
 - `Skeleton3D::emit_updated` 21.7 ms (10k emits): check whether avatars have
   `skeleton_updated` connections (none found in project scripts; verify
   `BoneAttachment3D`/embedded scenes). Under `DEBUG_ENABLED`,
@@ -1118,6 +1142,11 @@ the ~13k/frame dependency-block hits and specialize the common skinned-mesh path
   after P0 attribution.
 
 **P5 - Render list + instance packing (~102 ms/frame combined).**
+Progress 2026-12-22: per-surface 2-entry pipeline cache, two-step prefetch in
+`_fill_instance_data` (attrs 232 -> ~100 ns) and `_render_list_template`
+(`_render_list` 105 -> ~80 ms/frame; `_fill_instance_data` 33 -> ~20 ms/frame),
+`AHashMap` dependency trackers + inline callback (`skeleton_dirty_range` 14.8 ->
+~5.3 ms/frame), dirty-instance queue prefetch. Original notes:
 - `_render_list` 79.8 ms (~82.5k draws/frame), `_fill_instance_data` 22.0 ms,
   `_fill_render_list` 5.5 ms.
 - Render-list compaction: copy hot per-element fields (surface/owner refs or

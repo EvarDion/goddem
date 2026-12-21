@@ -2589,13 +2589,122 @@ P2 progress (2026-12-22):
   and a render-list vertex lookup cache (profiled lookup_vertex 13.6 -> ~12 ms/frame
   at best; misses because motion-vector pass uses legacy per-instance buffers whose
   `current_buffer` flips each frame; no clean A/B win; reverted).
+- Correction (2026-12-22, steady-state re-analysis excluding teardown): the
+  original Tracy capture window (10 s) extended ~4.5 s past the 5 s sample into
+  scene teardown, where freeing ~102.5k instances calls
+  `update_dirty_instances()`/`_update_dirty_instance()` and triggers the
+  dependency block once per freed instance. Filtering zone events to the
+  `Main::iteration` frame windows (13 steady frames in `p2c`) shows:
+  `dirty_instance_dependencies` is **~0 ms/frame in steady state** (teardown-only
+  artifact, 185k hits), and `update_dirty_instances()` is called **1x/frame**
+  (not 14.6k). Corrected steady-state per-frame profile (`p2c`, profiled
+  ~403 ms frame): `update_dirty_instances` 101.3 ms = `_update_dirty_instance`
+  72.6 ms (`_update_instance` 56.6, of which `instance_geometry` 19.6,
+  `instance_quantize` 13.4, `instance_bvh_update` 10.9, `instance_aabb` 4.9,
+  `instance_transform` 1.4; `dirty_instance_remove` 4.0) + `parallel_dirty_aabbs`
+  3.7 + `update_dirty_resources` ~21.5 (`skeleton_dirty_range` 14.8,
+  `update_mesh_instances` 5.5); `Skeleton3D::update_skeleton` 62.2
+  (`global_pose` 24.4, `emit_updated` 22.7, `skin_write` 14.1);
+  `AnimationMixer::_process_animation` 53.5 (`_blend_process` 22.1,
+  `_blend_apply` 11.3, `_blend_init` 5.3, `AnimationPlayer::_blend_pre_process`
+  5.2, `_blend_calc_total_weight` 4.2); `_render_list` 106.8
+  (`lookup` 66.7 incl `lookup_pipeline` 19.8, `lookup_vertex` 13.8, `draw` 6.3,
+  `setup` 5.4, `bind` 2.0; `_fill_instance_data` 34.2 = attrs 25.3, transform
+  3.0, write 1.9; `_fill_render_list` 5.4). `profile-10k.ps1` now waits for
+  `ANIM_BENCH_SAMPLE_START` and defaults to a 4.5 s capture so teardown is
+  excluded. P2's dependency-block target was therefore a profiling artifact;
+  real P2 targets are `instance_geometry`, `instance_quantize`,
+  `instance_bvh_update`, `skeleton_dirty_range` (dependency notifications), then
+  P3/P4 (skeleton + animation ~115 ms/frame profiled) and P5 lookup/fill.
 - P0 sub-zone breakdown remains the guide: `instance_geometry` ~20 ms,
-  `dirty_instance_dependencies` ~13 ms, `instance_quantize` ~13 ms (92k
-  fast-leaf hits/frame), `instance_bvh_update` ~11 ms (6.4k updates/frame),
-  `instance_aabb` ~5 ms, `dirty_instance_remove` ~4.7 ms. Next P2 work should
-  instrument/optimize the dependency block (why ~13k instances/frame) and the
-  common skinned-mesh path, or move to P3 SoA skeleton + GPI FK/skin write. Keep
-  SIMD unless measured regression.
+  `instance_quantize` ~13 ms (92k fast-leaf hits/frame),
+  `instance_bvh_update` ~11 ms (6.4k updates/frame), `instance_aabb` ~5 ms,
+  `dirty_instance_remove` ~4 ms. Next P2 work should optimize the common
+  skinned-mesh update path / quantization / BVH fast path and
+  `skeleton_dirty_range`, or move to P3 SoA skeleton + GPI FK/skin write and P4
+  AnimationMixer. Keep SIMD unless measured regression.
+
+### P3/P4 SoA skeleton + animation batch, dependency and render-loop prefetch (2026-12-22)
+
+Changes landed in the working tree on `feature/gpi` (on top of `ab71ea6a58d1f6`):
+- **Authoritative SoA skeleton pose storage** (`scene/3d/skeleton_3d.*`):
+  - Removed hot pose/transform fields from `Bone`; authoritative component-major
+    arrays on `Skeleton3D`: `pose_soa` (position/rotation/scale), `local_affine_soa`,
+    `global_affine_soa`, local-affine dirty bits, and compact parent/enabled/
+    nested-offset/span arrays. `Bone` now holds only cold structural/rest/skin/
+    modifier/deprecated data; `PhysicalBoneSimulator3D` reads via public getter.
+  - Inline FK fast path for fully dirty rigs (root-dirty fast path), with hoisted
+    raw SoA pointers and exact operation order matching `Transform3D::operator*` /
+    `Basis::set_quaternion_scale`. `CONFIG` `global_pose_override_active` counter
+    skips the deprecated override scan when no override is active.
+- **SoA `Skin` bind storage + GPI `compose_affines`** (`scene/resources/3d/skin.*`,
+  `core/goddem/gpi/*`):
+  - `Skin` stores bind poses in 12 component-major SoA arrays (`bind_pose_soa`),
+    removing the 48-byte AoS pose copy per bind; API getter/setter updated.
+  - Added `GPI::compose_affines(a, b, out, count)` with scalar/SSE2/AVX2/NEON/
+    WASM-SIMD128 backends, exact scalar fallback under `--simd=0`; dispatch stats
+    verified AVX2 execution. `Skeleton3D::skin_write` feeds GPI directly from
+    global-pose SoA and `Skin` SoA for identity binds (gathers for mapped binds),
+    with exact scalar fallback for scaled bones/invalid binds and a thread-local
+    scratch buffer shared across skeleton updates (removes ~1 KB/skeleton heap).
+  - Verified bit-identical global poses (110/110 lines) and skin outputs (44/44
+    lines) against baseline for identity and shuffled bind mappings.
+- **AnimationMixer/Player** (`scene/animation/animation_mixer.*`,
+  `animation_player.*`):
+  - Dense `track_cache_list` maintained alongside `track_cache`; hot per-frame
+    loops (`_blend_init`, `_blend_apply`) iterate the contiguous list.
+  - `PlaybackData::animation_name` is `StringName`, cached `loop_mode` removes
+    per-frame animation-set lookups in `_process_playback_data`; `_blend_pre_process`
+    defers the finished-animation id lookup to the `end_reached` path.
+  - `_blend_apply` batches skeleton bone pose updates into one
+    `Skeleton3D::apply_bone_pose_updates()` call per skeleton.
+  - `_blend_process` inlines the exact weight-1 `interpolate_via_rest` result
+    (`p_to.normalized()`) for rotation tracks.
+- **Rendering**:
+  - `Dependency::instances` switched from `HashMap` to contiguous `AHashMap`;
+    inline hot dependency callback in `Instance::dependency_changed`.
+  - Per-surface 2-entry pipeline cache (`GeometryInstanceSurfaceDataCache`) with
+    `PipelineHashMapRD` map-version invalidation on `clear_pipelines()`.
+  - Two-step prefetch pipelines in `_fill_instance_data` and
+    `_render_list_template`; `Instance::update_item` moved to offset 0 and
+    `update_dirty_instances()` prefetches next queued Instance hot lines.
+  - Fat-bounds quantization unit doubled (`ldexp(1.0, ceil_log2)`); conservative
+    bounds remain enclosing; static screenshots identical.
+  - Added `BoneAttachment3D::on_skeleton_update` profile zone for attribution.
+
+Measured results (all paired native Forward+/Vulkan 10K, `--disable-vsync
+--max-fps 0`, stable warmup, `counter_ok=true`):
+- Cumulative vs `ab71ea6a58d1f6` baseline binary, 4 pairs after SoA/animation/
+  dependency/pipeline/prefetch-fill: baseline median **3.13 FPS (~319 ms)** ->
+  candidate median **3.88 FPS (~255 ms)**, **+23.8%**, 4/4 positive. Subsequent
+  isolated runs: fat-bounds quantization alone vs previous binary: **3.76 ->
+  4.00 FPS, +2.52%, 4/4**; quantize + dirty-instance prefetch vs previous binary:
+  **3.92 -> 4.10 FPS, +4.46%, 4/4** (candidate ~4.1 FPS / ~244 ms).
+- Final FK raw-pointer/SoA pointer-hoisting change verified bit-identical with
+  `pose_compare.gd`; pending next A/B/capture.
+- SIMD on/off check on the SoA/GPI binary: on 3.35 vs off 3.27 FPS median
+  (+1.68%, 3/4 positive; scalar fallback exact) — kept per SIMD rule.
+- Correctness: static 1280x720 screenshots pixel-identical to baseline with
+  shadows off and on (`different=0 max_delta=0`); deterministic seeked animation
+  output identical to 7 decimals; skinned-mesh draw count unchanged (82,522).
+- Tracy steady-state attribution (s6 vs p2c baseline, profiled frames):
+  - `skeleton_dirty_range` 14.8 -> **~5.3-6.1 ms/frame** (AHashMap + inline
+    callback).
+  - `Skeleton3D::skin_write` mean 1403 -> **~825-835 ns** (~7.8-8.3 ms/frame;
+    SoA + GPI compose).
+  - `AnimationMixer::_blend_apply` mean 1128 -> **~890 ns**; `_blend_pre_process`
+    523 -> ~405 ns; `_process_animation` 5333 -> ~4700-4830 ns/call.
+  - `RenderForwardClustered::_fill_instance_data` attrs mean 232 -> **~100 ns**;
+    `_fill_instance_data` 32.8 -> ~19.8 ms/frame; `_render_list` 105 ->
+    ~80.6 ms/frame after prefetch pipelines; `render_list::lookup` ~66 ->
+    ~52-55 ms/frame.
+  - `RendererSceneCull::dirty_instances` 101 -> ~80-85 ms/frame before the
+    dirty-instance queue prefetch; remaining targets in capture:
+    `emit_updated` ~22 ms (BoneAttachment callback 15.3 + signal ~7),
+    `global_pose` ~21 ms, `_blend_process` ~22 ms, `instance_geometry` ~16 ms,
+    `instance_bvh_update` ~10-11 ms, `_scene_cull` ~5 ms, flush transforms ~15 ms.
+- `profile-10k.ps1` now captures only the sample window (default 4.2-4.5 s from
+  `ANIM_BENCH_SAMPLE_START`), excluding setup/teardown.
 
 ### P0 sub-zone instrumentation + P1 direct skeleton atlas write (2026-12-22)
 

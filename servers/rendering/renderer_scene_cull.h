@@ -407,8 +407,12 @@ public:
 	};
 
 	struct Instance {
+		// update_item first: the dirty-update queue links SelfList nodes that live
+		// inside Instance, so a queue node pointer is also the Instance address and
+		// the update loop can prefetch upcoming Instance cache lines directly.
+		SelfList<Instance> update_item;
 		// Hot fields touched by the dirty-instance update path, queueing and pairing.
-		// Kept grouped at the front for cache locality (10k instance updates/frame).
+		// Kept grouped next for cache locality.
 		RSE::InstanceType base_type;
 		RID base;
 		RID skeleton;
@@ -445,7 +449,6 @@ public:
 		float extra_margin;
 		uint64_t version; // changes to this, and changes to base increase version
 
-		SelfList<Instance> update_item;
 		SelfList<InstancePair>::List pairs;
 		uint64_t pair_check;
 
@@ -487,8 +490,12 @@ public:
 				case Dependency::DEPENDENCY_CHANGED_SKELETON_DATA:
 				case Dependency::DEPENDENCY_CHANGED_SKELETON_BONES:
 				case Dependency::DEPENDENCY_CHANGED_AABB: {
-					singleton->_instance_queue_update(instance, true, false, false);
-
+					// Hot path (every animated mesh instance, every frame): inline the
+					// queue update instead of calling the out-of-line helper.
+					instance->update_aabb = true;
+					if (!instance->update_item.in_list()) {
+						singleton->_instance_update_list.add(&instance->update_item);
+					}
 				} break;
 				case Dependency::DEPENDENCY_CHANGED_MULTIMESH_VISIBLE_INSTANCES:
 				case Dependency::DEPENDENCY_CHANGED_MATERIAL: {
