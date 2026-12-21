@@ -1970,6 +1970,25 @@ bool Engine::is_gpi_simd_enabled() const {
 	return GPI::is_simd_enabled();
 }
 
+Dictionary Engine::get_gpi_dispatch_stats() const {
+	const GPI::DispatchStats stats = GPI::get_dispatch_stats();
+	Dictionary d;
+	d["backend"] = String(GPI::get_backend_name(GPI::get_active_backend()));
+	d["simd_calls"] = (int64_t)stats.simd_calls;
+	d["scalar_calls"] = (int64_t)stats.scalar_calls;
+	d["simd_elements"] = (int64_t)stats.simd_elements;
+	d["scalar_elements"] = (int64_t)stats.scalar_elements;
+	return d;
+}
+
+String Engine::get_gpi_active_backend() const {
+	return String(GPI::get_backend_name(GPI::get_active_backend()));
+}
+
+void Engine::reset_gpi_dispatch_stats() {
+	GPI::reset_dispatch_stats();
+}
+
 double Engine::get_frames_per_second() const {
 	return ::Engine::get_singleton()->get_frames_per_second();
 }
@@ -2151,6 +2170,9 @@ void Engine::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_max_fps"), &Engine::get_max_fps);
 	ClassDB::bind_method(D_METHOD("set_gpi_simd_enabled", "enabled"), &Engine::set_gpi_simd_enabled);
 	ClassDB::bind_method(D_METHOD("is_gpi_simd_enabled"), &Engine::is_gpi_simd_enabled);
+	ClassDB::bind_method(D_METHOD("get_gpi_dispatch_stats"), &Engine::get_gpi_dispatch_stats);
+	ClassDB::bind_method(D_METHOD("get_gpi_active_backend"), &Engine::get_gpi_active_backend);
+	ClassDB::bind_method(D_METHOD("reset_gpi_dispatch_stats"), &Engine::reset_gpi_dispatch_stats);
 
 	ClassDB::bind_method(D_METHOD("set_time_scale", "time_scale"), &Engine::set_time_scale);
 	ClassDB::bind_method(D_METHOD("get_time_scale"), &Engine::get_time_scale);

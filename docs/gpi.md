@@ -63,6 +63,16 @@ The user-facing switch is `Engine.gpi_simd_enabled = true|false`
 `goddem/gpi/simd`. It is read once at project load and can be toggled dynamically
 between frames. Developers and testers can A/B the same binary without rebuilding.
 
+Dispatch verification: `GPI::get_dispatch_stats()` /
+`Engine.get_gpi_dispatch_stats()` reports `simd_calls`, `scalar_calls`,
+`simd_elements` and `scalar_elements` from relaxed atomic counters updated once
+per bulk call. `Engine.get_gpi_active_backend()` reports the selected backend.
+The animation benchmark resets these at startup and prints `gpi_backend`,
+`gpi_simd_calls`, `gpi_scalar_calls` and `gpi_simd_elements` in its result line so
+a run can prove that the SIMD path actually executed. `scalar_calls` counts only
+calls that went through GPI and selected its scalar backend; integrated sites can
+bypass GPI entirely when the switch is off, which is intentional.
+
 Automatic dispatch also accounts for layout and batch size:
 
 - Fewer than 4 elements: scalar (SIMD call overhead is not amortized).

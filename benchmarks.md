@@ -2448,6 +2448,23 @@ corrected sampling; the earlier noisy run is superseded.
 - Harness: `W:\Work\Godot\animation-bench-webgpu\main.gd` (stability warmup;
   `warmup_frames` / `warmup_s` fields added to `ANIM_BENCH_RESULT`).
 
+### SIMD execution verification (2026-12-22)
+
+The benchmark now resets GPI dispatch counters at startup and prints them in
+`ANIM_BENCH_RESULT`. Verified on the same 10K b47 run:
+
+- SIMD on arm: `gpi_simd=true gpi_backend=avx2 gpi_simd_calls=54536
+  gpi_scalar_calls=0 gpi_simd_elements=3485034` — proof the AVX2 bulk kernels
+  actually executed (scene-cull main-frustum chunks over warmup + sample frames).
+- SIMD off arm: `gpi_simd=false gpi_backend=scalar gpi_simd_calls=0
+  gpi_scalar_calls=0` — the integrated site skips GPI entirely and runs the
+  original engine scalar `InstanceBounds::in_frustum` loop, so no GPI dispatch
+  occurs. `scalar_calls` counts only GPI-dispatched scalar fallback calls.
+- Current 10K result in this verification run: off median 2.94 FPS / 340.39 ms,
+  on median 2.92 FPS / 342.45 ms, paired delta median +0.01 FPS (+0.51%),
+  2/4 positive — neutral within noise, consistent with the earlier stable
+  10K baseline. All runs `counter_ok=true`.
+
 ### 10K profile attribution (scalar arm, `--profile=1`)
 
 `W:\Work\Godot\.tmp\gpi-10k-profile-simd0.out.log` (profiled attribution only;

@@ -38,6 +38,11 @@ void set_simd_enabled(bool p_enabled);
 CpuFeatures get_cpu_features();
 Backend get_active_backend();
 bool is_backend_available(Backend p_backend);
+
+// Dispatch verification/diagnostics (relaxed atomic counters, one update per
+// bulk call). Proves whether SIMD or scalar kernels actually executed.
+DispatchStats get_dispatch_stats();
+void reset_dispatch_stats();
 const char *get_backend_name(Backend p_backend);
 
 // Diagnostics/testing hook. Pass AUTO to restore normal dispatch. Forcing a

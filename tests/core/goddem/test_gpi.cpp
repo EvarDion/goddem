@@ -429,4 +429,37 @@ TEST_CASE("[GPI] runtime SIMD switch forces scalar and restores dispatch") {
 	}
 	REQUIRE(GPI::set_backend_override(GPI::Backend::AUTO));
 	CHECK(GPI::get_active_backend() == original);
+
+	// Dispatch counters must prove which family actually ran.
+	GPI::set_simd_enabled(true);
+	GPI::reset_dispatch_stats();
+	float min_x[8], min_y[8], min_z[8], max_x[8], max_y[8], max_z[8];
+	for (int i = 0; i < 8; i++) {
+		min_x[i] = min_y[i] = min_z[i] = 0.0f;
+		max_x[i] = max_y[i] = max_z[i] = 1.0f;
+	}
+	GPI::AabbBatchView view{ { min_x, 1 }, { min_y, 1 }, { min_z, 1 }, { max_x, 1 }, { max_y, 1 }, { max_z, 1 } };
+	GPI::FrustumPlanes planes;
+	planes.set_plane(0, 1.0f, 0.0f, 0.0f, 10.0f);
+	uint8_t visible[8];
+	GPI::classify_aabbs_frustum(view, planes, visible, 8);
+	GPI::DispatchStats stats = GPI::get_dispatch_stats();
+	if (original == GPI::Backend::SCALAR) {
+		CHECK(stats.scalar_calls == 1);
+		CHECK(stats.scalar_elements == 8);
+		CHECK(stats.simd_calls == 0);
+	} else {
+		CHECK(stats.simd_calls == 1);
+		CHECK(stats.simd_elements == 8);
+		CHECK(stats.scalar_calls == 0);
+	}
+	GPI::set_simd_enabled(false);
+	GPI::reset_dispatch_stats();
+	GPI::classify_aabbs_frustum(view, planes, visible, 8);
+	stats = GPI::get_dispatch_stats();
+	CHECK(stats.scalar_calls == 1);
+	CHECK(stats.scalar_elements == 8);
+	CHECK(stats.simd_calls == 0);
+	GPI::set_simd_enabled(true);
+	GPI::reset_dispatch_stats();
 }

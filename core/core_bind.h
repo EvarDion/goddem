@@ -594,6 +594,9 @@ public:
 
 	void set_gpi_simd_enabled(bool p_enabled);
 	bool is_gpi_simd_enabled() const;
+	Dictionary get_gpi_dispatch_stats() const;
+	String get_gpi_active_backend() const;
+	void reset_gpi_dispatch_stats();
 
 	double get_frames_per_second() const;
 	uint64_t get_physics_frames() const;

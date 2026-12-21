@@ -20,9 +20,39 @@ std::atomic<bool> runtime_simd_enabled { true };
 
 static std::atomic<uint32_t> active_backend { (uint32_t)Backend::AUTO };
 static std::atomic<bool> backend_forced { false };
+static std::atomic<uint64_t> stat_simd_calls { 0 };
+static std::atomic<uint64_t> stat_scalar_calls { 0 };
+static std::atomic<uint64_t> stat_simd_elements { 0 };
+static std::atomic<uint64_t> stat_scalar_elements { 0 };
 
 void set_simd_enabled(bool p_enabled) {
 	Detail::runtime_simd_enabled.store(p_enabled, std::memory_order_relaxed);
+}
+
+static inline void _record_dispatch(Backend p_backend, uint32_t p_count) {
+	if (p_backend != Backend::SCALAR) {
+		stat_simd_calls.fetch_add(1, std::memory_order_relaxed);
+		stat_simd_elements.fetch_add(p_count, std::memory_order_relaxed);
+	} else {
+		stat_scalar_calls.fetch_add(1, std::memory_order_relaxed);
+		stat_scalar_elements.fetch_add(p_count, std::memory_order_relaxed);
+	}
+}
+
+DispatchStats get_dispatch_stats() {
+	DispatchStats stats;
+	stats.simd_calls = stat_simd_calls.load(std::memory_order_relaxed);
+	stats.scalar_calls = stat_scalar_calls.load(std::memory_order_relaxed);
+	stats.simd_elements = stat_simd_elements.load(std::memory_order_relaxed);
+	stats.scalar_elements = stat_scalar_elements.load(std::memory_order_relaxed);
+	return stats;
+}
+
+void reset_dispatch_stats() {
+	stat_simd_calls.store(0, std::memory_order_relaxed);
+	stat_scalar_calls.store(0, std::memory_order_relaxed);
+	stat_simd_elements.store(0, std::memory_order_relaxed);
+	stat_scalar_elements.store(0, std::memory_order_relaxed);
 }
 
 static inline bool _contiguous(const FloatArrayView &p_view) {
@@ -188,7 +218,9 @@ void transform_positions(const PositionBatchView &p_in, const TransformBatchView
 	if (p_count == 0) {
 		return;
 	}
-	switch (_backend_for_batch(get_active_backend(), p_count, _contiguous(p_in) && _contiguous(p_transform) && _contiguous(r_out))) {
+	const Backend selected = _backend_for_batch(get_active_backend(), p_count, _contiguous(p_in) && _contiguous(p_transform) && _contiguous(r_out));
+	_record_dispatch(selected, p_count);
+	switch (selected) {
 #if defined(GPI_COMPILED_SSE2)
 		case Backend::SSE2:
 			Internal::transform_positions_sse2(p_in, p_transform, r_out, p_count);
@@ -219,7 +251,9 @@ void transform_aabbs(const AabbBatchView &p_in, const TransformBatchView &p_tran
 	if (p_count == 0) {
 		return;
 	}
-	switch (_backend_for_batch(get_active_backend(), p_count, _contiguous(p_in) && _contiguous(p_transform) && _contiguous(r_out))) {
+	const Backend selected = _backend_for_batch(get_active_backend(), p_count, _contiguous(p_in) && _contiguous(p_transform) && _contiguous(r_out));
+	_record_dispatch(selected, p_count);
+	switch (selected) {
 #if defined(GPI_COMPILED_SSE2)
 		case Backend::SSE2:
 			Internal::transform_aabbs_sse2(p_in, p_transform, r_out, p_count);
@@ -247,13 +281,19 @@ void transform_aabbs(const AabbBatchView &p_in, const TransformBatchView &p_tran
 }
 
 void classify_aabbs_frustum(const AabbBatchView &p_in, const FrustumPlanes &p_frustum, uint8_t *r_visible, uint32_t p_count) {
-	if (p_count == 0 || p_frustum.plane_count == 0) {
+	if (p_count == 0) {
+		return;
+	}
+	if (p_frustum.plane_count == 0) {
+		_record_dispatch(Backend::SCALAR, p_count);
 		for (uint32_t i = 0; i < p_count; i++) {
 			r_visible[i] = 1;
 		}
 		return;
 	}
-	switch (_backend_for_batch(get_active_backend(), p_count, _contiguous(p_in))) {
+	const Backend selected = _backend_for_batch(get_active_backend(), p_count, _contiguous(p_in));
+	_record_dispatch(selected, p_count);
+	switch (selected) {
 #if defined(GPI_COMPILED_SSE2)
 		case Backend::SSE2:
 			Internal::classify_aabbs_frustum_sse2(p_in, p_frustum, r_visible, p_count);

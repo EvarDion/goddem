@@ -285,6 +285,18 @@
 				- [constant ERR_ALREADY_EXISTS] if [code]ScriptServer[/code] already contains a language with similar extension/name/type.
 			</description>
 		</method>
+		<method name="get_gpi_active_backend">
+			<return type="String" />
+			<description>
+				Returns the active Goddem Platform Intrinsics backend name: [code]scalar[/code], [code]sse2[/code], [code]avx2[/code], [code]neon[/code] or [code]wasm_simd128[/code].
+			</description>
+		</method>
+		<method name="get_gpi_dispatch_stats">
+			<return type="Dictionary" />
+			<description>
+				Returns GPI dispatch verification counters: [code]backend[/code], [code]simd_calls[/code], [code]scalar_calls[/code], [code]simd_elements[/code] and [code]scalar_elements[/code]. Use this to confirm which implementation actually executed.
+			</description>
+		</method>
 		<method name="is_gpi_simd_enabled">
 			<return type="bool" />
 			<description>
@@ -297,6 +309,12 @@
 			<param index="1" name="instance" type="Object" />
 			<description>
 				Registers the given [Object] [param instance] as a singleton, available globally under [param name]. Useful for plugins.
+			</description>
+		</method>
+		<method name="reset_gpi_dispatch_stats">
+			<return type="void" />
+			<description>
+				Resets the GPI dispatch verification counters returned by [method get_gpi_dispatch_stats].
 			</description>
 		</method>
 		<method name="set_gpi_simd_enabled">

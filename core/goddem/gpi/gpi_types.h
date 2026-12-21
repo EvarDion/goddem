@@ -34,6 +34,13 @@ struct CpuFeatures {
 	bool wasm_simd128 = false;
 };
 
+struct DispatchStats {
+	uint64_t simd_calls = 0;
+	uint64_t scalar_calls = 0;
+	uint64_t simd_elements = 0;
+	uint64_t scalar_elements = 0;
+};
+
 // Strided views let the same bulk API read contiguous SoA arrays (stride 1)
 // or extract one field from an AoS struct (for example stride 6 for an AABB).
 // Strides are measured in floats.
