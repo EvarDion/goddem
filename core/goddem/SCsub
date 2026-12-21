@@ -27,3 +27,9 @@ if env["gpi_enable_simd"]:
                     # contraction stays off so mul/add kernels remain reference-exact.
                     avx2_env.Append(CCFLAGS=["-mfma", "-ffp-contract=off"])
             avx2_env.add_source_files(env.core_sources, "gpi/backends/avx2.cpp")
+    if env["arch"] == "arm64" and env["gpi_enable_neon"]:
+        env.add_source_files(env.core_sources, "gpi/backends/neon.cpp")
+    if env["arch"] in ("wasm32", "wasm64") and env["gpi_enable_wasm_simd128"]:
+        wasm_simd_env = env.Clone()
+        wasm_simd_env.Append(CCFLAGS=["-msimd128"])
+        wasm_simd_env.add_source_files(env.core_sources, "gpi/backends/wasm_simd128.cpp")

@@ -26,8 +26,16 @@ Initial x86-64 slice, validated on Windows (MSVC, RTX 3060 machine):
 - Build switches in `SConstruct`: `gpi_enable_simd`, `gpi_enable_runtime_dispatch`,
   `gpi_enable_avx2`, `gpi_enable_fma`, `gpi_enable_neon`,
   `gpi_enable_wasm_simd128`, `gpi_enable_debug_validation`.
-- ARM64 NEON and WASM SIMD128 are reserved in the API/build switches but no backend
-  is implemented yet. SVE/SVE2, AVX-512 and console SDK backends are not implemented.
+- x86-64 SSE2 and runtime-dispatched AVX2 backends validated on Windows.
+- ARM64 NEON backend implemented under `backends/neon.cpp` and selected
+  automatically on AArch64 builds (`gpi_enable_neon`). It has not yet been run on
+  ARM64 hardware in this workspace.
+- WASM SIMD128 backend implemented under `backends/wasm_simd128.cpp` and
+  compile-checked with Emscripten 6.0.3 (`-msimd128`); runtime/browser validation
+  is still pending. It is opt-in via `gpi_enable_wasm_simd128=yes`. Plain scalar
+  WASM remains the default until the compatibility matrix is checked.
+- ARM32 NEON runtime detection is not implemented yet; ARM32 stays scalar.
+- SVE/SVE2, AVX-512 and console SDK backends are not implemented.
 - GPU compute is a separate rendering layer, not a CPU GPI backend.
 
 The first operations are the float32 rendering hotpath kernels:

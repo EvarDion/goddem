@@ -2343,3 +2343,42 @@ Next integration targets are the actually hot loops: the skinned-mesh bone AABB
 transform path (`ParallelMeshAABB`), skeleton/animation batch work and shadow
 culling. Each should be gated by the same runtime switch and measured with the
 same interleaved same-binary protocol.
+
+## Rejected GPI ParallelMeshAABB experiments (2026-12-22)
+
+Two approaches to SIMD-accelerating the compact active-bone 3D loop in
+`ParallelMeshAABB::compute_one` were measured on the same b47 1K A/B protocol and
+both regressed, so both were reverted; the original scalar loop is retained.
+
+1. **Single-AABB axis-vectorized kernel** (`transform_aabb`, lanes = x/y/z, 1.8x
+   faster in isolation: 6.5 vs 11.6 ns per transform): engine median **45.39 FPS
+   on vs 46.01 off, -0.60 FPS (-1.30%), 1/4 pairs positive**. The opaque per-bone
+   call and forced AABB materialization defeated the inlined scalar code's
+   scheduling/merge optimization.
+2. **Bulk 64-element SoA gather + `transform_aabbs` + merge** (gather/transform/
+   merge synthetic speedup 1.66x at 4096 bones): engine median **44.52 FPS on vs
+   45.14 off, -0.46 FPS (-1.02%), 0/4 pairs positive**. Real per-surface active
+   bone counts and gather/merge overhead did not amortize in the engine loop.
+
+Conclusion: do not SIMD this path via per-bone leaf calls or gathered temporary
+SoA. GPI scalar remains the safe fallback. The only retained engine integration
+is the scene-cull main-frustum batch above (+0.47% median, 3/4 pairs positive).
+Logs: `W:\Work\Godot\.tmp\gpi-ab-1k-2026-12-22\` (later runs overwrite the same
+pair filenames; the rejected figures above are the recorded summaries from those
+sessions).
+
+## GPI ARM64 NEON / WASM SIMD128 backends (2026-12-22)
+
+Added `backends/neon.cpp` and `backends/wasm_simd128.cpp` implementing the same
+three bulk kernels (position transform, AABB transform, frustum classification)
+with the same non-FMA operation order and scalar tails.
+
+- WASM file compiles cleanly with Emscripten 6.0.3 `-msimd128`;
+  `gpi.cpp` also compiles with `GPI_ENABLE_WASM_SIMD128=1`. Runtime/browser test
+  is pending (the local Emscripten frozen sysroot cache is missing link libs, so
+  no node/browser executable was produced).
+- NEON is selected automatically for AArch64 builds when `gpi_enable_neon` is on.
+  No ARM64 hardware or cross-toolchain is available in this workspace yet, so it
+  is not yet runtime-validated.
+- Build switches default to SSE2+AVX2 on x86-64, NEON on ARM64, WASM SIMD128 off
+  (opt-in), scalar always available; the runtime SIMD switch disables all of them.

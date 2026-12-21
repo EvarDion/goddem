@@ -92,6 +92,14 @@ bool is_backend_available(Backend p_backend) {
 		case Backend::AVX2:
 			return get_cpu_features().avx2;
 #endif
+#if defined(GPI_COMPILED_NEON)
+		case Backend::NEON:
+			return get_cpu_features().neon;
+#endif
+#if defined(GPI_COMPILED_WASM_SIMD128)
+		case Backend::WASM_SIMD128:
+			return get_cpu_features().wasm_simd128;
+#endif
 		default:
 			return false;
 	}
@@ -107,6 +115,16 @@ static Backend _select_default_backend() {
 #if defined(GPI_COMPILED_SSE2)
 	if (features.sse2) {
 		return Backend::SSE2;
+	}
+#endif
+#if defined(GPI_COMPILED_NEON)
+	if (features.neon) {
+		return Backend::NEON;
+	}
+#endif
+#if defined(GPI_COMPILED_WASM_SIMD128)
+	if (features.wasm_simd128) {
+		return Backend::WASM_SIMD128;
 	}
 #endif
 	return Backend::SCALAR;
@@ -181,6 +199,16 @@ void transform_positions(const PositionBatchView &p_in, const TransformBatchView
 			Internal::transform_positions_avx2(p_in, p_transform, r_out, p_count);
 			return;
 #endif
+#if defined(GPI_COMPILED_NEON)
+		case Backend::NEON:
+			Internal::transform_positions_neon(p_in, p_transform, r_out, p_count);
+			return;
+#endif
+#if defined(GPI_COMPILED_WASM_SIMD128)
+		case Backend::WASM_SIMD128:
+			Internal::transform_positions_wasm_simd128(p_in, p_transform, r_out, p_count);
+			return;
+#endif
 		default:
 			Internal::transform_positions_scalar(p_in, p_transform, r_out, 0, p_count);
 			return;
@@ -200,6 +228,16 @@ void transform_aabbs(const AabbBatchView &p_in, const TransformBatchView &p_tran
 #if defined(GPI_COMPILED_AVX2)
 		case Backend::AVX2:
 			Internal::transform_aabbs_avx2(p_in, p_transform, r_out, p_count);
+			return;
+#endif
+#if defined(GPI_COMPILED_NEON)
+		case Backend::NEON:
+			Internal::transform_aabbs_neon(p_in, p_transform, r_out, p_count);
+			return;
+#endif
+#if defined(GPI_COMPILED_WASM_SIMD128)
+		case Backend::WASM_SIMD128:
+			Internal::transform_aabbs_wasm_simd128(p_in, p_transform, r_out, p_count);
 			return;
 #endif
 		default:
@@ -224,6 +262,16 @@ void classify_aabbs_frustum(const AabbBatchView &p_in, const FrustumPlanes &p_fr
 #if defined(GPI_COMPILED_AVX2)
 		case Backend::AVX2:
 			Internal::classify_aabbs_frustum_avx2(p_in, p_frustum, r_visible, p_count);
+			return;
+#endif
+#if defined(GPI_COMPILED_NEON)
+		case Backend::NEON:
+			Internal::classify_aabbs_frustum_neon(p_in, p_frustum, r_visible, p_count);
+			return;
+#endif
+#if defined(GPI_COMPILED_WASM_SIMD128)
+		case Backend::WASM_SIMD128:
+			Internal::classify_aabbs_frustum_wasm_simd128(p_in, p_frustum, r_visible, p_count);
 			return;
 #endif
 		default:

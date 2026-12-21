@@ -87,8 +87,11 @@ CpuFeatures get_cpu_features() {
 	features.neon = true;
 #endif
 
-#if defined(__wasm_simd128__)
+#if defined(__wasm_simd128__) || defined(GPI_COMPILED_WASM_SIMD128)
 	features.wasm_simd128 = true;
+#endif
+#if defined(GPI_COMPILED_NEON)
+	features.neon = true;
 #endif
 
 #if !GPI_ENABLE_SCALAR_FALLBACK

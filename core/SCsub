@@ -25,7 +25,7 @@ if env["gpi_enable_simd"]:
         env.Append(CPPDEFINES=["GPI_ENABLE_X86_SSE2=1"])
         if env["arch"] == "x86_64" and env["gpi_enable_avx2"]:
             env.Append(CPPDEFINES=["GPI_ENABLE_X86_AVX2=1"])
-    if env["arch"] in ("arm64", "arm32") and env["gpi_enable_neon"]:
+    if env["arch"] == "arm64" and env["gpi_enable_neon"]:
         env.Append(CPPDEFINES=["GPI_ENABLE_ARM_NEON=1"])
     if env["arch"] in ("wasm32", "wasm64") and env["gpi_enable_wasm_simd128"]:
         env.Append(CPPDEFINES=["GPI_ENABLE_WASM_SIMD128=1"])

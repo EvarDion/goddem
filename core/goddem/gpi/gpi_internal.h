@@ -30,5 +30,17 @@ void transform_aabbs_avx2(const AabbBatchView &p_in, const TransformBatchView &p
 void classify_aabbs_frustum_avx2(const AabbBatchView &p_in, const FrustumPlanes &p_frustum, uint8_t *r_visible, uint32_t p_count);
 #endif
 
+#if defined(GPI_COMPILED_NEON)
+void transform_positions_neon(const PositionBatchView &p_in, const TransformBatchView &p_transform, const PositionBatchWriter &r_out, uint32_t p_count);
+void transform_aabbs_neon(const AabbBatchView &p_in, const TransformBatchView &p_transform, const AabbBatchWriter &r_out, uint32_t p_count);
+void classify_aabbs_frustum_neon(const AabbBatchView &p_in, const FrustumPlanes &p_frustum, uint8_t *r_visible, uint32_t p_count);
+#endif
+
+#if defined(GPI_COMPILED_WASM_SIMD128)
+void transform_positions_wasm_simd128(const PositionBatchView &p_in, const TransformBatchView &p_transform, const PositionBatchWriter &r_out, uint32_t p_count);
+void transform_aabbs_wasm_simd128(const AabbBatchView &p_in, const TransformBatchView &p_transform, const AabbBatchWriter &r_out, uint32_t p_count);
+void classify_aabbs_frustum_wasm_simd128(const AabbBatchView &p_in, const FrustumPlanes &p_frustum, uint8_t *r_visible, uint32_t p_count);
+#endif
+
 } // namespace Internal
 } // namespace GPI
