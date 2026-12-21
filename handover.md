@@ -12,9 +12,17 @@ of the older 2026-12-19 handover below.
   (`experimental/prototype-renderer`) is separate and untouched by GPI.
 - GPI = **Goddem Platform Intrinsics**. Project Goddem = *Godot Optimised Dynamic
   Data Execution Model* (colloquial: Godot Extreme Multithreading).
-- No new pin was created; `pinned\godot-mt-webgpu` is untouched. Native b47
+- Current HEAD: `5468df118966dd` ("skeleton: SoA poses, GPI skin compose,
+  animation and render prefetch"), branch `feature/gpi`, working tree clean.
+- No new pin was created; `pinned\godot-mt-webgpu` is untouched. Native b57
   editor builds were used for measurements. Restore/avoid committing
   `build_number.txt` build noise.
+- Temporary benchmark/profile tooling (outside git): `W:\Work\Godot\.tmp\profile-10k.ps1`
+  (now waits for `ANIM_BENCH_SAMPLE_START` and defaults to 4.2-4.5 s captures so
+  teardown is excluded), `W:\Work\Godot\.tmp\engine-ab-10k.ps1` (paired
+  baseline-vs-candidate binary A/B), `W:\Work\Godot\.tmp\gpi-ab-10k.ps1`
+  (same-binary SIMD on/off), and deterministic pose/skin/animation comparison
+  scripts (`pose_compare.gd`, `skin_compare.gd`, `anim_compare2.gd`).
 
 **Accomplished**
 - Recorded **Pre SIMD Optimization Baseline** in `benchmarks.md` (1K native b45:
@@ -58,22 +66,70 @@ of the older 2026-12-19 handover below.
 - Conclusion: wrappers around AoS data lose to gather/scatter/inlining; real
   wins need SoA data-oriented refactor.
 
-**TODO (explore) — next major refactor**
-Full plan also in `ForwardPlusOptimizationPlan.MD`:
-**SoA skeleton pose storage + GPI batch FK / skin write**.
-1. Make SoA local/global pose arrays authoritative in `Skeleton3D`; keep AoS
-   `Bone.global_pose` only as compatibility/export view for API/modifiers and
-   deprecated paths.
-2. Level-order FK batches via GPI `compose_affines`.
-3. Indexed SoA skin-write composition, export final `Vector<Transform3D>` to
-   RenderingServer.
-4. Feed same SoA transforms to `ParallelMeshAABB` active-bone AABB path.
-5. Runtime switch + scalar fallback everywhere.
-6. Measure with stable 10K A/B **and** richer CPU execution-time profiling;
-   owner direction 2026-12-22: keep SIMD that is equal/better even if frame time
-   flat (CPU-load reduction counts), roll back only confirmed regressions.
-Do not attempt a side-by-side mirror + AoS dual writes; earlier analysis showed
-it duplicates gather/scatter and cannot validate the SoA benefit.
+**SoA skeleton / GPI skin compose / animation / rendering update (commit
+`5468df118966dd`, 2026-12-22)** ? completed and committed:
+- Authoritative component-major SoA pose arrays on `Skeleton3D` (local pose
+  components, local/global affine, dirty bits, compact parent/enabled/level
+  metadata); `Bone` now cold-only; full-dirty inline FK fast path with hoisted
+  raw SoA pointers matching `Transform3D` arithmetic bit-for-bit.
+- SoA `Skin` bind storage (`bind_pose_soa[12]`) and `GPI::compose_affines` with
+  scalar/SSE2/AVX2/NEON/WASM-SIMD128 backends and exact scalar fallback;
+  `Skeleton3D::skin_write` uses GPI directly from global-pose SoA + Skin SoA for
+  identity binds, gather path for mapped binds, scalar fallback for skin scaling/
+  invalid binds; thread-local scratch buffers.
+- AnimationMixer dense `track_cache_list`; AnimationPlayer StringName playback
+  name + cached loop mode + deferred end-animation lookup; `_blend_apply` batches
+  skeleton pose updates via `Skeleton3D::apply_bone_pose_updates()`; weight-1
+  rotation normalization inlined in `_blend_process`.
+- `Dependency::instances` AHashMap + inline hot dependency callback;
+  `GeometryInstanceSurfaceDataCache` 2-entry pipeline cache with pipeline-map
+  version; two-step prefetch in `_fill_instance_data` and `_render_list_template`;
+  `Instance::update_item` moved to offset 0 with next-instance prefetch in
+  `update_dirty_instances`; doubled fat-bounds quantization; BoneAttachment
+  profile zone.
+- Correctness: pose/skin outputs bit-identical vs baseline (identity/shuffled
+  binds), deterministic animation seek identical, static 1280x720 screenshots
+  pixel-identical with shadows off/on, draw count unchanged (82,522).
+- Stable 10K A/B: cumulative vs `ab71ea6a58d1f6` baseline binary reached
+  **3.13 -> 3.88 FPS (+23.8%, 4/4 positive)**; subsequent isolated runs reached
+  **~4.10 FPS / ~244 ms** (fat-bounds +2.52% 4/4, quantize+dirty prefetch
+  cumulative +4.46% 4/4). SIMD on/off check on the SoA/GPI binary: +1.68%,
+  3/4 positive, scalar fallback exact ? kept per SIMD rule. The final FK raw-
+  pointer commit is bit-identical verified; run one fresh A/B + Tracy capture
+  and record it in `benchmarks.md` when starting the next session.
+- Stay within the approach: keep SoA authoritative (no AoS mirror/dual writes);
+  all GPI-backed paths must retain exact scalar fallback via the single runtime
+  switch; keep SIMD unless measured regression.
+
+**Next targets (see `benchmarks.md` s3/s6 breakdown for numbers):**
+1. `Skeleton3D::emit_updated` ~21-23 ms/frame: BoneAttachment3D callback ~14-15
+   ms (`set_transform`/transform propagation) + generic signal ~7 ms. Consider a
+   typed BoneAttachment update list or faster single-slot signal path while
+   preserving public `skeleton_updated` semantics; avoid breaking tests that rely
+   on BoneAttachment updating on direct `NOTIFICATION_UPDATE_SKELETON`.
+2. `Skeleton3D::global_pose`/FK ~21 ms/frame: cross-skeleton batched FK for
+   compatible rigs (same bone count/topology) grouped across deferred skeleton
+   updates, or further SoA pointer/loop tightening; keep bit-exact fallbacks.
+3. `AnimationMixer::_blend_process` ~22 ms/frame: compact hot per-track cache
+   storage (TrackCache fields/paths are scattered per avatar; path is only used
+   in cache build) and consider batching shared-clip track interpolation.
+4. `RendererSceneCull::dirty_instances` ~80 ms/frame: `instance_geometry` ~16 ms
+   (`instance_bounds`/geometry virtual set_aabb + light shadow dirty loop),
+   `instance_bvh_update` ~10-11 ms (consider tuning fat bounds further/keeping
+   leaf for in-place animated rigs), quantize ~8-9 ms.
+5. `MeshStorage::update_mesh_instances` ~5 ms/frame + `_scene_cull` ~5 ms +
+   `mesh_instance_check_for_update` (cache last skeleton, prefetch MeshInstance
+   list nodes; `MeshInstance::array_update_list` can move to offset 0 like
+   `Instance::update_item`).
+6. `RenderForwardClustered` ~80 ms/frame after prefetch: revisit lookup
+   vertex/pipeline caching (pipeline cache currently only modestly helps because
+   hash/specialization setup remains), `_fill_render_list` ~6-7 ms prefetch, and
+   direct mapped-buffer writes in `_fill_instance_data`.
+7. `SceneTree::flush_transform_notifications` ~15 ms/frame (driven by
+   BoneAttachment child transforms); investigate only with care for general
+   Node3D/GeometryInstance semantics.
+8. `ParallelMeshAABB` still reads atlas `sk->data`; feed authoritative SoA
+   skeleton transforms where possible (P3 follow-up).
 
 **Profiling / optimization status 2026-12-22**
 - Tracy 10K capture workflow + first profile complete; targets and P0-P5 plan
@@ -92,20 +148,25 @@ it duplicates gather/scatter and cannot validate the SoA benefit.
   cache in `MeshInstance::Surface`); dirty-instance quantization/BVH; SoA skeleton
   + GPI FK/skin write (`global_pose` + `skin_write`); animation mixer track caches;
   render instance packing. Keep SIMD unless measured regression.
-- **2026-12-22 update (P3/P4 + rendering prefetch batch):** authoritative SoA
-  `Skeleton3D` pose arrays + inline FK fast path, SoA `Skin` binds + GPI
-  `compose_affines` for skin write, AnimationMixer dense track list + batched
-  skeleton pose apply + weight-1 rotation fast path + StringName/loop-mode
-  playback caching, `AHashMap` dependency trackers + inline hot callback, 2-entry
-  per-surface pipeline cache, two-step prefetch in `_fill_instance_data` and
-  `_render_list_template`, dirty-instance queue prefetch, doubled fat-bounds
-  quantization. Cumulative 10K A/B vs `ab71ea6a58d1f6`: **3.13 -> 3.88 FPS
-  (+23.8%, 4/4)**; later isolated runs reached **~4.10 FPS / ~244 ms** (fat-bounds
-  +2.52% 4/4, dirty prefetch cumulative +4.46% 4/4). Static screenshots pixel
-  identical (shadows off/on), pose/skin outputs bit-identical, SIMD on/off +1.68%
-  (3/4, kept). See `benchmarks.md` for details and next targets (emit/signal
-  ~22 ms, FK ~21 ms, blend_process ~22 ms, instance_geometry/bvh, flush
-  transforms).
+- **2026-12-22 wrap-up (commit `5468df118966dd`, working tree clean):** P3 SoA
+  skeleton poses + SoA `Skin` + GPI `compose_affines` skin write, P4 dense
+  animation track list/batched pose apply/playback caching, dependency AHashMap +
+  inline callback, surface pipeline cache, two-step prefetch in fill-instance and
+  render-list loops, dirty-instance queue prefetch, and doubled fat-bounds
+  quantization are committed. Cumulative 10K A/B vs `ab71ea6a58d1f6`: **3.13 ->
+  3.88 FPS (+23.8%, 4/4)**; later isolated runs reached **~4.10 FPS / ~244 ms**
+  (fat-bounds +2.52% 4/4, dirty prefetch cumulative +4.46% 4/4). Static screenshots
+  pixel identical (shadows off/on), pose/skin outputs bit-identical, SIMD on/off
+  +1.68% (3/4, kept). Remaining targets from capture: `emit_updated` ~21-23 ms
+  (BoneAttachment callback ~15 + signal ~7), FK/global_pose ~21 ms (cross-
+  skeleton batched FK is the main remaining P3 item), `_blend_process` ~22 ms
+  (compact hot track cache storage), `dirty_instances` ~80 ms
+  (`instance_geometry` ~16, `instance_bvh_update` ~10-11, quantize ~8-9),
+  `update_mesh_instances` ~5 ms, `flush_transform_notifications` ~15 ms,
+  `_render_list` ~80 ms and `_fill_instance_data` ~20 ms. First action next
+  session: fresh A/B + steady-state Tracy capture of `5468df118966dd` and record
+  the final FK raw-pointer delta; then continue with the handover.md next-target
+  list.
 
 ---
 

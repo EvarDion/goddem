@@ -1142,11 +1142,19 @@ BoneAttachment callback + ~7 ms signal machinery). Original notes:
   after P0 attribution.
 
 **P5 - Render list + instance packing (~102 ms/frame combined).**
-Progress 2026-12-22: per-surface 2-entry pipeline cache, two-step prefetch in
-`_fill_instance_data` (attrs 232 -> ~100 ns) and `_render_list_template`
-(`_render_list` 105 -> ~80 ms/frame; `_fill_instance_data` 33 -> ~20 ms/frame),
-`AHashMap` dependency trackers + inline callback (`skeleton_dirty_range` 14.8 ->
-~5.3 ms/frame), dirty-instance queue prefetch. Original notes:
+Progress 2026-12-22 (committed `5468df118966dd`): per-surface 2-entry pipeline
+cache, two-step prefetch in `_fill_instance_data` (attrs 232 -> ~100 ns) and
+`_render_list_template` (`_render_list` 105 -> ~80 ms/frame;
+`_fill_instance_data` 33 -> ~20 ms/frame), `AHashMap` dependency trackers +
+inline callback (`skeleton_dirty_range` 14.8 -> ~5.3 ms/frame), dirty-instance
+queue prefetch, doubled fat-bounds quantization. Cumulative 10K A/B vs
+`ab71ea6a58d1f6`: 3.13 -> 3.88 FPS (+23.8%, 4/4); later runs ~4.10 FPS / ~244 ms.
+Next P3/P4/P5 items: cross-skeleton batched FK (global_pose ~21 ms),
+emit_updated signal/BoneAttachment (~22 ms), compact AnimationMixer hot track
+cache storage (`_blend_process` ~22 ms), dirty-instance geometry/BVH tuning,
+MeshStorage update_mesh_instances/skeleton culling cache, remaining render-list
+lookup/packing. First next-session step: fresh A/B + steady-state Tracy capture
+of `5468df118966dd` and record the final FK raw-pointer delta. Original notes:
 - `_render_list` 79.8 ms (~82.5k draws/frame), `_fill_instance_data` 22.0 ms,
   `_fill_render_list` 5.5 ms.
 - Render-list compaction: copy hot per-element fields (surface/owner refs or
