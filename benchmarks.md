@@ -2756,3 +2756,88 @@ reverting the no-connection signal guard; SIMD on/off still neutral):
     time and was reverted.
 
 
+
+
+### P3/P4 follow-up: BoneAttachment direct dispatch, animation fast path, batch vertex cache, deep dirty prefetch (2026-12-22)
+
+Fresh gate before changes (HEAD `03e0a4ddb4e3b5` vs baseline `ab71ea6a58d1f6`
+binary, 4 paired 10K runs): **3.18 -> 4.17 FPS (+30.93%, 4/4)**, ~240 ms
+candidate frame. Steady-state Tracy capture `p3head-simd1` recorded.
+Baseline hotspots: `render_list::lookup_pipeline` ~21-38 ms (no map misses:
+all surface cache hits), `render_list::lookup_vertex` ~13.9 ms,
+`BoneAttachment3D::on_skeleton_update` ~17.7 ms, `Skeleton3D::emit_updated`
+~25.0 ms, `_process_animation` ~51 ms, `dirty_instances` ~79 ms,
+`SceneTree::flush_transform_notifications` ~16.7 ms.
+
+Landed commits:
+- `36d7204cf2ffd6` **skeleton/animation: direct bone-attachment updates and
+  single-clip blend fast path**
+  - `BoneAttachment3D` registers on a direct `Skeleton3D` list
+    (`_register_bone_attachment` / `_unregister_bone_attachment`, cleared on
+    skeleton destruction); `_emit_skeleton_updated()` runs internal attachments
+    before emitting public `skeleton_updated` only when external connections
+    exist, and is also used by `RetargetModifier3D`'s editor refresh. Blocked
+    signals preserve behavior. `Skeleton3D::emit_updated` dropped **25.0 ->
+    ~18.0 ms/frame**; generic signal dispatch overhead removed.
+  - `AnimationMixer` per-animation cache stores `all_transform`;
+    single-animation weight-1 transform-only fast path avoids generic
+    blend-index/weight/root-motion/zero-weight branches, inlines exact weight-1
+    rotation normalization/replication, skips `_blend_calc_total_weight`, sets
+    `total_weight` directly, and only resets used transform components in
+    `_blend_init`/`_blend_apply`. `_blend_process` ~23.5 -> ~20 ms/frame,
+    `_process_animation` ~50.7 -> ~46 ms/frame.
+  - A/B vs `03e0a4d`: **4.18 -> 4.35 FPS (+4.19% median, 3/4; one external
+    hitch)**. Pose/skin deterministic compares exact; animation progression,
+    blend, reverse and root-motion test script (`anim_compare3.gd`) matches
+    baseline bit-for-bit.
+- `b6628d8d89847c` **mesh: cache batched surface vertex-array lookup per thread**
+  - 128-entry thread-local direct-mapped cache for
+    `_mesh_surface_get_batch_version`, keyed by `Mesh::Surface*` + monotonic
+    `cache_generation` (bumped on batch-version release), input mask and
+    point-size flag. All 10K draw lookups hit the batched path.
+  - `render_list::lookup_vertex` **13.9 -> ~3.6 ms/frame**. Static 1280x720
+    /200-avatar screenshot pixel-identical to prior binary (`different=0`,
+    `max_delta=0`; HUD hidden).
+- `f0fe7f83655426` **scene-cull: deeper dirty-instance prefetch through geometry data**
+  - Three-stage prefetch pipeline in `update_dirty_instances`:
+    Instance lines at distance 3, `InstanceGeometryData` for next2, then the
+    wrapped `RenderGeometryInstance` object (256 bytes) for next1. Two queue
+    loops updated (threaded AABB path and serial fallback).
+  - Tracy `p3pf2` (SIMD on): `dirty_instances` **79.2 -> 52.5 ms/frame**;
+    `_update_instance` 43.9 -> 20.1 ms; `instance_geometry` 17.8 -> 2.2 ms;
+    `instance_quantize` 10.2 -> 6.3 ms. Paired A/B vs pre-prefetch:
+    **4.46 -> 4.56 FPS (+2.02%, 3/4; one external hitch)**. Latest clean A/B
+    baseline/candidate runs around **4.60-4.62 FPS / ~216-218 ms**.
+
+Rejected / reverted experiments (all measured with paired 10K A/B):
+- Additional render-list prefetch cache lines (`surf+64/128/192`, `owner+64`):
+  **-0.79% median** (2/4).
+- 64-bit `PipelineKey::identity` surface-cache key replacing per-draw murmur
+  hash: `lookup_pipeline` unchanged (~36 ms profiled), no A/B gain; reverted.
+- Inline uncompressed linear rotation key interpolation in `_blend_process`:
+  **+2.6 ms/frame** `_blend_process` regression; reverted.
+- Skeleton FK uniform-scale-1 skip and local value forwarding: neutral
+  (17.83 -> 17.85 ms); reverted.
+- MeshInstance `array_update_list` at offset 0 + queue prefetch: **-3.6%
+  median (0/4)** despite `update_mesh_instances` ~5.8 -> 4.9 ms in isolation;
+  reverted.
+- Direct bone-major skin transform RS API (`skeleton_bone_set_transforms_bone_major`,
+  GPI stride-12 output): profiled `skin_write` 8.7 -> 7.0 ms and
+  `skeleton_bone_set_transforms` 2.2 -> 1.4 ms, but paired A/B **-1.09% /
+  -1.42% median (0/8 pairs, ~4.60 -> 4.53 FPS)**; reverted per A/B gate.
+- Node3D exact-identity local transform skip (`local_transform_identity` bit):
+  **-2.16% median (0/4, ~4.62 -> 4.51 FPS)**; reverted.
+- `_fill_instance_data` owner multi-line prefetch: neutral (-0.22% median,
+  clean pairs alternating +/-0.22%); reverted.
+- `dirty_instances` `instance_aabbs` write-target prefetch: **-1.08% median
+  (0/4)**; reverted.
+
+Current steady-state 10K attribution after `f0fe7f8` (profiled capture
+`p3pf2-simd1`, ~274 ms): `_render_list` ~77 ms (`lookup_vertex` ~3.6 ms,
+`lookup_pipeline` ~36 ms incl profiler zone overhead, setup ~5 ms, bind ~2 ms,
+draw ~6.5 ms); `dirty_instances` ~52.5 ms (`_update_dirty_instance` ~36 ms:
+quantize ~6.3, dirty AABB ~4.9, BVH ~4.3; `update_mesh_instances` ~5.8;
+`skeleton_dirty_range` ~6.4; parallel AABBs ~4.2); SceneTree process ~114 ms
+(`Skeleton3D::update_skeleton` ~46: emit_updated ~18 incl BoneAttachment
+callback ~17.7, global_pose ~18, skin_write ~8.7; `AnimationMixer` ~46);
+`_fill_instance_data` ~19.5 ms; `flush_transform_notifications` ~16.7 ms.

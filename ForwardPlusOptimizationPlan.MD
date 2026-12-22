@@ -1092,9 +1092,12 @@ metadata; `Bone` cold only), inline full-dirty FK fast path, SoA `Skin` bind
 storage and GPI `compose_affines` kernel feeding `skin_write` directly (AVX2 +
 scalar/SSE2/NEON/WASM fallbacks, thread-local scratch). Verified bit-identical
 pose/skin outputs vs baseline; 10K A/B cumulative +23.8% (4/4) with P4/rendering
-work, later runs ~4.10 FPS / ~244 ms. Remaining P3: cross-skeleton batched FK for
-compatible rigs (would cut `global_pose` ~21 ms/frame) and feeding SoA transforms
-to `ParallelMeshAABB`. Full original notes:
+work, later runs ~4.10 FPS / ~244 ms. Follow-up 2026-12-22: fresh A/B of
+`03e0a4ddb4e3b5` vs `ab71ea6a58d1f6` baseline **3.18 -> 4.17 FPS (+30.93%, 4/4)**;
+direct bone-major skin RS API (-1.1/-1.4% A/B, 0/8 despite profiled zone win)
+and FK scale-1 micro-optimization (neutral) were reverted. Remaining P3:
+cross-skeleton batched FK for compatible rigs (would cut `global_pose` ~18
+ms/frame) and feeding SoA transforms to `ParallelMeshAABB`. Full original notes:
 - `Skeleton3D::update_skeleton` 66.2 ms/frame; `global_pose` 24.7 ms,
   `skin_write` 18.8 ms, `emit_updated` 21.7 ms; 10k skeleton updates/frame.
 - Make SoA local/global pose arrays authoritative (local affine components,
@@ -1119,13 +1122,21 @@ to `ParallelMeshAABB`. Full original notes:
   SoA storage must be authoritative.
 
 **P4 - Signal cost and AnimationMixer internals.**
-Progress 2026-12-22: dense `track_cache_list`, `StringName` playback name +
-cached loop mode, deferred end-animation id lookup, batched skeleton pose apply,
-inline weight-1 rotation normalization. `_blend_apply` 1128 -> ~890 ns/call,
-`_blend_pre_process` 523 -> ~405 ns, `_process_animation` ~53 ms -> ~47-51 ms
-profiled per frame. Remaining: compact hot per-track cache storage for
-`_blend_process` (~22 ms/frame), and Skeleton3D `emit_updated` (~22 ms: ~15 ms
-BoneAttachment callback + ~7 ms signal machinery). Original notes:
+Progress 2026-12-22 (`36d7204cf2ffd6`): dense `track_cache_list`, `StringName`
+playback name + cached loop mode, deferred end-animation id lookup, batched
+skeleton pose apply, inline weight-1 rotation normalization. `_blend_apply`
+1128 -> ~890 ns/call, `_blend_pre_process` 523 -> ~405 ns, `_process_animation`
+~53 -> ~46 ms profiled per frame. Follow-up `36d7204`: direct BoneAttachment
+list (bypasses generic `skeleton_updated` dispatch; `emit_updated` 25.0 -> ~18.0
+ms/frame), single-animation weight-1 transform-only blend fast path skipping the
+redundant total-weight pass and unused component resets (`_blend_process` ~23.5
+-> ~20 ms; `_process_animation` ~50.7 -> ~46 ms). A/B vs previous HEAD: **4.18
+-> 4.35 FPS (+4.19% median, 3/4, one external hitch)**; deterministic animation
+(advance/blend/reverse) and pose/skin comparisons exact. Remaining: compact hot
+per-track cache storage for `_blend_process` (~20 ms/frame), BoneAttachment
+callback + `flush_transform_notifications` (~17.7 + ~16.7 ms; inline rotation
+interpolation and Node3D identity-fast-path experiments regressed and were
+reverted), and emission overhead for external listeners. Original notes:
 - `Skeleton3D::emit_updated` 21.7 ms (10k emits): check whether avatars have
   `skeleton_updated` connections (none found in project scripts; verify
   `BoneAttachment3D`/embedded scenes). Under `DEBUG_ENABLED`,
@@ -1142,19 +1153,29 @@ BoneAttachment callback + ~7 ms signal machinery). Original notes:
   after P0 attribution.
 
 **P5 - Render list + instance packing (~102 ms/frame combined).**
-Progress 2026-12-22 (committed `5468df118966dd`): per-surface 2-entry pipeline
-cache, two-step prefetch in `_fill_instance_data` (attrs 232 -> ~100 ns) and
-`_render_list_template` (`_render_list` 105 -> ~80 ms/frame;
-`_fill_instance_data` 33 -> ~20 ms/frame), `AHashMap` dependency trackers +
-inline callback (`skeleton_dirty_range` 14.8 -> ~5.3 ms/frame), dirty-instance
-queue prefetch, doubled fat-bounds quantization. Cumulative 10K A/B vs
-`ab71ea6a58d1f6`: 3.13 -> 3.88 FPS (+23.8%, 4/4); later runs ~4.10 FPS / ~244 ms.
-Next P3/P4/P5 items: cross-skeleton batched FK (global_pose ~21 ms),
-emit_updated signal/BoneAttachment (~22 ms), compact AnimationMixer hot track
-cache storage (`_blend_process` ~22 ms), dirty-instance geometry/BVH tuning,
-MeshStorage update_mesh_instances/skeleton culling cache, remaining render-list
-lookup/packing. First next-session step: fresh A/B + steady-state Tracy capture
-of `5468df118966dd` and record the final FK raw-pointer delta. Original notes:
+Progress 2026-12-22 (committed `5468df118966dd`, `b6628d8d89847c`,
+`f0fe7f83655426`): per-surface 2-entry pipeline cache, two-step prefetch in
+`_fill_instance_data` (attrs 232 -> ~100 ns) and `_render_list_template`
+(`_render_list` 105 -> ~80 ms/frame; `_fill_instance_data` 33 -> ~20 ms/frame),
+`AHashMap` dependency trackers + inline callback (`skeleton_dirty_range` 14.8 ->
+~5.3 ms/frame), dirty-instance queue prefetch, doubled fat-bounds quantization.
+`b6628d8`: thread-local 128-entry batched vertex-version cache (surface pointer
++ generation) drops `render_list::lookup_vertex` **13.9 -> ~3.6 ms/frame**;
+static 1280x720 screenshot pixel-identical. `f0fe7f8`: three-stage dirty-instance
+prefetch (Instance, InstanceGeometryData, geometry instance object) drops
+`dirty_instances` **79.2 -> ~52.5 ms/frame** (`instance_geometry` 17.8 -> ~2.2
+ms); paired A/B **4.46 -> 4.56 FPS (+2.02%, 3/4)**, current clean runs ~4.60 FPS
+/ ~217 ms. Cumulative 10K A/B vs `ab71ea6a58d1f6`: 3.13 -> 3.88 FPS (+23.8%,
+4/4) at original batch; fresh `03e0a4d` vs baseline 4.17 FPS (+30.93%, 4/4).
+Rejected 2026-12-22: extra render-list prefetch lines (-0.79%), pipeline-cache
+64-bit identity key (neutral), MeshInstance queue reorder+prefetch (-3.6%,
+0/4), `_fill_instance_data` owner prefetch (neutral), dirty-instance aabbs
+target prefetch (-1.08%, 0/4). Next P3/P4/P5 items: cross-skeleton batched FK
+(global_pose ~18 ms), transform flush/BoneAttachment propagation (~34 ms
+combined), compact AnimationMixer hot track cache storage (`_blend_process`
+~20 ms), dirty-instance quantize/aabb/BVH (~5/4.9/4.3 ms), MeshStorage
+update_mesh_instances/skeleton_dirty_range (~5.8/6.4 ms), remaining render-list
+lookup/packing (~77 ms). Original notes:
 - `_render_list` 79.8 ms (~82.5k draws/frame), `_fill_instance_data` 22.0 ms,
   `_fill_render_list` 5.5 ms.
 - Render-list compaction: copy hot per-element fields (surface/owner refs or

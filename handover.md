@@ -12,9 +12,13 @@ of the older 2026-12-19 handover below.
   (`experimental/prototype-renderer`) is separate and untouched by GPI.
 - GPI = **Goddem Platform Intrinsics**. Project Goddem = *Godot Optimised Dynamic
   Data Execution Model* (colloquial: Godot Extreme Multithreading).
-- Current HEAD: `5468df118966dd` ("skeleton: SoA poses, GPI skin compose,
-  animation and render prefetch"), branch `feature/gpi`, working tree clean.
-- No new pin was created; `pinned\godot-mt-webgpu` is untouched. Native b57
+- Current HEAD: `f0fe7f83655426` ("scene-cull: deeper dirty-instance prefetch
+  through geometry data"), branch `feature/gpi`, working tree clean (after
+  restoring `build_number.txt`). Recent commits: `36d7204cf2ffd6` (direct
+  BoneAttachment updates + single-clip animation fast path), `b6628d8d89847c`
+  (thread-local batched vertex lookup cache), `f0fe7f83655426` (deep
+  dirty-instance prefetch through geometry data).
+- No new pin was created; `pinned\godot-mt-webgpu` is untouched. Native b57/b59
   editor builds were used for measurements. Restore/avoid committing
   `build_number.txt` build noise.
 - Temporary benchmark/profile tooling (outside git): `W:\Work\Godot\.tmp\profile-10k.ps1`
@@ -101,35 +105,76 @@ of the older 2026-12-19 handover below.
   all GPI-backed paths must retain exact scalar fallback via the single runtime
   switch; keep SIMD unless measured regression.
 
-**Next targets (see `benchmarks.md` s3/s6 breakdown for numbers):**
-1. `Skeleton3D::emit_updated` ~21-23 ms/frame: BoneAttachment3D callback ~14-15
-   ms (`set_transform`/transform propagation) + generic signal ~7 ms. Consider a
-   typed BoneAttachment update list or faster single-slot signal path while
-   preserving public `skeleton_updated` semantics; avoid breaking tests that rely
-   on BoneAttachment updating on direct `NOTIFICATION_UPDATE_SKELETON`.
-2. `Skeleton3D::global_pose`/FK ~21 ms/frame: cross-skeleton batched FK for
-   compatible rigs (same bone count/topology) grouped across deferred skeleton
-   updates, or further SoA pointer/loop tightening; keep bit-exact fallbacks.
-3. `AnimationMixer::_blend_process` ~22 ms/frame: compact hot per-track cache
-   storage (TrackCache fields/paths are scattered per avatar; path is only used
-   in cache build) and consider batching shared-clip track interpolation.
-4. `RendererSceneCull::dirty_instances` ~80 ms/frame: `instance_geometry` ~16 ms
-   (`instance_bounds`/geometry virtual set_aabb + light shadow dirty loop),
-   `instance_bvh_update` ~10-11 ms (consider tuning fat bounds further/keeping
-   leaf for in-place animated rigs), quantize ~8-9 ms.
-5. `MeshStorage::update_mesh_instances` ~5 ms/frame + `_scene_cull` ~5 ms +
-   `mesh_instance_check_for_update` (cache last skeleton, prefetch MeshInstance
-   list nodes; `MeshInstance::array_update_list` can move to offset 0 like
-   `Instance::update_item`).
-6. `RenderForwardClustered` ~80 ms/frame after prefetch: revisit lookup
-   vertex/pipeline caching (pipeline cache currently only modestly helps because
-   hash/specialization setup remains), `_fill_render_list` ~6-7 ms prefetch, and
-   direct mapped-buffer writes in `_fill_instance_data`.
-7. `SceneTree::flush_transform_notifications` ~15 ms/frame (driven by
-   BoneAttachment child transforms); investigate only with care for general
-   Node3D/GeometryInstance semantics.
-8. `ParallelMeshAABB` still reads atlas `sk->data`; feed authoritative SoA
-   skeleton transforms where possible (P3 follow-up).
+- **2026-12-22 continuation (after `03e0a4ddb4e3b5`):**
+  - Fresh stable 10K A/B of `03e0a4ddb4e3b5` vs `ab71ea6a58d1f6` baseline:
+    **3.18 -> 4.17 FPS (+30.93%, 4/4)**, ~240 ms/frame; steady-state Tracy
+    capture `p3head-simd1` recorded.
+  - `36d7204cf2ffd6`: `BoneAttachment3D` registers directly on `Skeleton3D`;
+    `_emit_skeleton_updated()` runs internal attachments before public
+    `skeleton_updated` (skipped if no external connections, blocked-signal and
+    direct `NOTIFICATION_UPDATE_SKELETON` semantics preserved). `emit_updated`
+    25.0 -> ~18.0 ms/frame. AnimationMixer single-animation weight-1
+    transform-only fast path skips generic blend bookkeeping, redundant
+    `_blend_calc_total_weight` pass, and unused component resets; `_blend_process`
+    ~23.5 -> ~20 ms/frame, `_process_animation` ~50.7 -> ~46 ms/frame. A/B vs
+    previous HEAD: **4.18 -> 4.35 FPS (+4.19% median, 3/4; one external hitch)**.
+    Deterministic animation/pose/skin comparisons exact.
+  - `b6628d8d89847c`: thread-local 128-entry direct-mapped cache for
+    `_mesh_surface_get_batch_version`, keyed by surface pointer + monotonic
+    per-surface generation bumped on batch-version release. `lookup_vertex`
+    ~13.9 -> ~3.6 ms/frame; static 1280x720/200-avatar screenshot pixel-identical
+    (`different=0, max_delta=0`).
+  - `f0fe7f83655426`: three-stage dirty-instance prefetch pipeline (Instance
+    lines at distance 3, `InstanceGeometryData` for next2, geometry instance
+    object for next1). `dirty_instances` **79.2 -> ~52.5 ms/frame**
+    (`instance_geometry` 17.8 -> ~2.2 ms; `_update_instance` 43.9 -> ~20 ms in
+    the profiled capture). Paired A/B vs pre-prefetch: **4.46 -> 4.56 FPS
+    (+2.02%, 3/4; one external hitch)**; current clean runs ~4.60 FPS /
+    ~217 ms.
+  - Tried and reverted (no gain or measured regression): extra render-list
+    prefetch lines (-0.79%), 64-bit pipeline-cache identity key (neutral),
+    inline uncompressed rotation interpolation in `_blend_process` (-2.6 ms
+    regression), Skeleton FK scale-1 skip (neutral), MeshInstance queue reorder
+    + prefetch (-3.6%, 0/4), direct bone-major skin transform RS API (-1.1/-1.4%,
+    0/8 despite ~2 ms profiled gain), Node3D exact-identity local transform skip
+    (-2.16%, 0/4), `_fill_instance_data` owner multi-line prefetch (neutral),
+    `dirty_instances` `instance_aabbs` target prefetch (-1.08%, 0/4).
+  - Current steady-state 10K hotspots (profiled capture, ~274 ms):
+    `_render_list` ~77 ms (pipeline lookup / per-draw work;
+    `lookup_vertex` now ~3.6 ms), `dirty_instances` ~52.5 ms (`_update_dirty_instance`
+    ~36 ms: quantize ~6.3, dirty AABB ~4.9, BVH update ~4.3; `update_mesh_instances`
+    ~5.8; `skeleton_dirty_range` ~6.4; parallel AABBs ~4.2), SceneTree process
+    ~114 ms (`Skeleton3D::update_skeleton` ~46: emit_updated ~18 incl
+    BoneAttachment callback ~17.7, global_pose ~18, skin_write ~8.7;
+    `AnimationMixer` ~46), `_fill_instance_data` ~19.5 ms,
+    `flush_transform_notifications` ~16.7 ms.
+
+**Next targets (see `benchmarks.md` and `ForwardPlusOptimizationPlan.MD`):**
+1. `SceneTree::flush_transform_notifications` ~16.7 ms + `BoneAttachment3D`
+   callback ~17.7 ms: transform propagation/RS transform updates for prop meshes;
+   needs a careful subtree/transform-path optimization preserving general Node3D
+   semantics (per-node boolean/micro tweaks have regressed).
+2. `Skeleton3D::global_pose` ~18 ms: cross-skeleton batched FK for compatible
+   rigs (group deferred updates; bit-exact scalar fallback) remains the main P3
+   item; per-rig scalar micro-tightening has plateaued.
+3. `AnimationMixer` ~46 ms: `_blend_process` ~20-23 ms (key-hint lookup + slerp
+   dominate; compact per-instance track layout / shared-clip batching),
+   `_blend_apply` ~9.5 ms, `_blend_init` ~5.3 ms. Avoid duplicating
+   interpolation in the mixer loop (measured regression).
+4. `RendererSceneCull::dirty_instances` ~52.5 ms: quantize / dirty AABB copy /
+   BVH updates (~4 ms each 2k updates), `update_mesh_instances` ~5.8 ms,
+   `skeleton_dirty_range` ~6.4 ms; prefetch pipeline for geometry is now in
+   place. Further fat-bounds tuning risks culling quality.
+5. `RenderForwardClustered::_render_list` ~77 ms and `_fill_instance_data`
+   ~19.5 ms: pipeline lookup / hash per draw is the largest remaining render
+   cost (profiler zone overhead makes small-zone attributions noisy; prefer
+   A/B A/B validation over per-zone deltas alone). Direct mapped-buffer write
+   experiments should be validated carefully (write-combining may hurt).
+6. `Skeleton3D::skin_write` ~8.7 ms / `update_mesh_instances` ~5.8 ms:
+   data-oriented trims or fused atlas writes only if A/B-measured positive
+   (direct bone-major RS API regressed despite profiled zone gain).
+7. `ParallelMeshAABB` still reads atlas bone-major data; feeding authoritative
+   SoA transforms remains a P3 follow-up.
 
 **Profiling / optimization status 2026-12-22**
 - Tracy 10K capture workflow + first profile complete; targets and P0-P5 plan
