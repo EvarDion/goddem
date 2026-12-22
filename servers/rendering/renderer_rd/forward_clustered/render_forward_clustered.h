@@ -40,6 +40,7 @@
 #include "servers/rendering/renderer_rd/forward_clustered/scene_shader_forward_clustered.h"
 #include "servers/rendering/renderer_rd/renderer_scene_render_rd.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/best_fit_normal.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/forward_clustered/cull.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/instance_prep.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/integrate_dfg.glsl.gen.h"
 
@@ -240,6 +241,11 @@ private:
 		bool use_directional_soft_shadow = false;
 		SceneShaderForwardClustered::ShaderSpecialization base_specialization = {};
 		bool use_material_feedback = false;
+		// GDR GPU culling: six camera frustum planes (normal.xyz, d) for the
+		// main view. Shadow/secondary passes leave this invalid and use the
+		// exact CPU-culled path.
+		float gdr_frustum_planes[24] = {};
+		bool gdr_frustum_valid = false;
 
 		RenderListParameters(GeometryInstanceSurfaceDataCache **p_elements, RenderElementInfo *p_element_info, int p_element_count, bool p_reverse_cull, PassMode p_pass_mode, uint32_t p_color_pass_flags, bool p_no_gi, bool p_use_directional_soft_shadows, RID p_render_pass_uniform_set, bool p_force_wireframe = false, const Vector2 &p_uv_offset = Vector2(), float p_lod_distance_multiplier = 0.0, float p_screen_mesh_lod_threshold = 0.0, uint32_t p_view_count = 1, uint32_t p_element_offset = 0, SceneShaderForwardClustered::ShaderSpecialization p_base_specialization = {}, bool p_use_material_feedback = false) {
 			elements = p_elements;
@@ -644,10 +650,29 @@ private:
 		bool uses_time = false; ///< True when the shader uses TIME (redraw request).
 	};
 
+	/** Per-command template consumed by the GPU culling compute shader (32 bytes). */
+	struct GdrCullCommandTemplate {
+		uint32_t index_count; ///< Indices per instance draw.
+		uint32_t instance_count; ///< CPU repeat/instance count before culling.
+		uint32_t first_index; ///< First index (always 0 here).
+		int32_t vertex_offset; ///< Signed base vertex.
+		uint32_t first_instance; ///< First instance index for push-constant base_index.
+		uint32_t element_index; ///< Render-list element index in the descriptor buffer.
+		uint32_t repeat; ///< Element repeat count (groups > 1 stay visible).
+		uint32_t pad; ///< Padding.
+	};
+
+	struct GdrRenderListCacheEntry;
+	struct GdrCullUniformEntry;
+
 	/** Scratch draw items for the current indirect render-list call (render thread only). */
 	LocalVector<GdrDrawItem> gdr_draw_items;
 	/** Scratch indirect commands for the current indirect render-list call (render thread only). */
 	LocalVector<GdrIndirectCommand> gdr_indirect_commands;
+	/** Scratch culling command templates for the current indirect render-list call (render thread only). */
+	LocalVector<GdrCullCommandTemplate> gdr_cull_templates;
+	/** True while building a cached stream that needs culling templates. */
+	bool gdr_build_cull_templates = false;
 	/** Per-call-slot reusable indirect command storage buffers. */
 	LocalVector<RID> gdr_indirect_buffers;
 	/** Capacities in bytes matching gdr_indirect_buffers. */
@@ -875,7 +900,7 @@ private:
 	 * Limitations: Caller must have verified the element is eligible
 	 * (indexed, single-instance, non-multimesh/particles/indirect).
 	 */
-	void _gdr_append_indirect_item(const RID &p_pipeline_rd, const RID &p_vertex_array_rd, const RID &p_index_array_rd, const RID &p_material_uniform_set, const RID &p_xforms_uniform_set, const SceneState::PushConstant &p_push_constant, uint32_t p_push_constant_size, uint32_t p_base_vertex, uint32_t p_draw_index_count, uint32_t p_instance_count, uint32_t p_first_instance);
+	void _gdr_append_indirect_item(const RID &p_pipeline_rd, const RID &p_vertex_array_rd, const RID &p_index_array_rd, const RID &p_material_uniform_set, const RID &p_xforms_uniform_set, const SceneState::PushConstant &p_push_constant, uint32_t p_push_constant_size, uint32_t p_base_vertex, uint32_t p_draw_index_count, uint32_t p_instance_count, uint32_t p_first_instance, uint32_t p_element_index, uint32_t p_repeat);
 
 	/**
 	 * Appends a non-indirect fallback draw item to the GDR draw list.
@@ -934,6 +959,230 @@ private:
 	 * draw list is submitted; no-op when no items were queued.
 	 */
 	void _gdr_upload_and_submit(RenderingDevice::DrawListID p_draw_list, uint32_t p_buffer_slot);
+
+	/**
+	 * Uploads an indirect command array into a per-call slot buffer.
+	 *
+	 * Purpose: Shared host upload for the non-culled Stage 1 path and the
+	 * CPU-command fallback of the GPU-culled path.
+	 * Parameters: p_buffer_slot - reusable indirect buffer slot; p_commands -
+	 * command array to upload; r_indirect_buffer - output buffer RID.
+	 * Returns: Nothing.
+	 * Side effects: May grow/recreate the slot buffer and uploads commands.
+	 * Thread safety: Render-thread only.
+	 * Performance: One buffer_update when commands are non-empty.
+	 * Limitations: Commands must be valid GdrIndirectCommand entries.
+	 */
+	void _gdr_upload_command_array(uint32_t p_buffer_slot, const LocalVector<GdrIndirectCommand> &p_commands, RID &r_indirect_buffer);
+
+	/**
+	 * Replays a cached or freshly built GDR draw-item list.
+	 *
+	 * Purpose: Shared submission for cached render-list streams and the
+	 * non-cached Stage 1 path, with optional GPU-culling indirect mode.
+	 * Parameters: p_draw_list - target draw list; p_items - draw items to
+	 * replay; p_indirect_buffer - uploaded/GPU-generated command buffer;
+	 * p_force_indirect - submit every indirect run via draw_indirect (used
+	 * when GPU culling writes instance counts into the buffer).
+	 * Returns: Nothing.
+	 * Side effects: Emits bind and draw commands into p_draw_list.
+	 * Thread safety: Render-thread only.
+	 * Performance: Linear in queued items; deduplicates binds.
+	 * Limitations: p_indirect_buffer must be valid when any item needs it.
+	 */
+	void _gdr_submit_draw_items(RenderingDevice::DrawListID p_draw_list, const LocalVector<GdrDrawItem> &p_items, const RID &p_indirect_buffer, bool p_force_indirect);
+
+	/**
+	 * Returns whether the GPU culling stage and its prerequisite stages are
+	 * enabled for this build, independent of scene stability.
+	 *
+	 * Purpose: Separates stage configuration checks from the adaptive scene
+	 * stability guard used by RendererSceneCull and the render-list cache.
+	 * Parameters: None.
+	 * Returns: true in float builds when culling, indirect draw and instance
+	 * prep stages are enabled.
+	 * Side effects: None.
+	 * Thread safety: Render-thread only; reads GDR atomics.
+	 * Performance: O(1).
+	 * Limitations: Does not apply Auto-mode thresholds or stability checks.
+	 */
+	bool _gdr_culling_stage_ready() const;
+
+	/**
+	 * Returns whether the GPU culling path should run for a render-list call.
+	 *
+	 * Purpose: Single boundary decision combining the stage switch, required
+	 * prerequisite stages (instance prep and indirect draw), float-build
+	 * support and the Auto-mode workload threshold.
+	 * Parameters: p_element_count - number of elements in the render-list call.
+	 * Returns: true when GPU culling and the persistent command stream may run.
+	 * Side effects: None.
+	 * Thread safety: Render-thread only; reads GDR atomics.
+	 * Performance: O(1); called once per render-list call.
+	 * Limitations: Returns false for empty calls and double-precision builds.
+	 */
+	bool _gdr_use_gpu_culling(uint32_t p_element_count) const;
+
+	/**
+	 * Maps render-list parameter element storage to a render-list slot.
+	 *
+	 * Purpose: Lets the indirect path find its persistent command cache and
+	 * descriptor buffer from the pointer-based RenderListParameters.
+	 * Parameters: p_params - current render-list parameters.
+	 * Returns: RenderListType index, or -1 when the elements do not belong to
+	 * a known render list.
+	 * Side effects: None.
+	 * Thread safety: Render-thread only.
+	 * Performance: Four pointer comparisons.
+	 * Limitations: Only matches the renderer's own render_list[] storage.
+	 */
+	int _gdr_find_render_list_type(const RenderListParameters *p_params) const;
+
+	/**
+	 * Fills the GDR culling frustum planes on render-list parameters.
+	 *
+	 * Purpose: Captures the main-view camera frustum once per pass so the GPU
+	 * culling compute shader can test instance AABBs without touching render
+	 * data later in the draw submission path.
+	 * Parameters: p_params - parameters to fill; p_projection - camera
+	 * projection; p_transform - camera world transform.
+	 * Returns: Nothing.
+	 * Side effects: Writes gdr_frustum_planes and gdr_frustum_valid.
+	 * Thread safety: Render-thread only.
+	 * Performance: One projection-plane extraction per main pass.
+	 * Limitations: Leaves gdr_frustum_valid false when the projection does not
+	 * produce exactly six planes.
+	 */
+	void _gdr_fill_render_list_frustum(RenderListParameters *p_params, const Projection &p_projection, const Transform3D &p_transform) const;
+
+	/**
+	 * Finds or allocates a persistent render-list command cache entry.
+	 *
+	 * Purpose: Reuses a cached draw-item/command/template stream across frames
+	 * when the render-list layout and pass identity are unchanged.
+	 * Parameters: p_render_list - render-list slot; p_params - current
+	 * parameters; p_pass_id - current pass identity; p_from_element /
+	 * p_to_element - element range of the call; p_signature - render-list
+	 * layout signature; p_state_generation - global structural generation.
+	 * Returns: Cache entry pointer; valid is true on a hit and false when the
+	 * caller must rebuild it.
+	 * Side effects: May allocate/reuse a cache slot and invalidate stale data.
+	 * Thread safety: Render-thread only.
+	 * Performance: Linear scan of at most four entries per render list.
+	 * Limitations: Only used for opaque/motion/alpha lists.
+	 */
+	GdrRenderListCacheEntry *_gdr_get_render_list_cache(int p_render_list, const RenderListParameters *p_params, uint64_t p_pass_id, uint32_t p_from_element, uint32_t p_to_element, uint64_t p_signature, uint64_t p_state_generation);
+
+	/**
+	 * Ensures a cache entry has a GPU template buffer large enough.
+	 *
+	 * Purpose: Keeps the persistent per-cache-entry command template buffer
+	 * alive across frames so GPU culling can read it without re-uploading.
+	 * Parameters: r_entry - cache entry; p_count - required template count.
+	 * Returns: true when the buffer is valid and large enough.
+	 * Side effects: May free/recreate the buffer, invalidate culling uniform
+	 * sets that referenced the old buffer and bump template_generation.
+	 * Thread safety: Render-thread only.
+	 * Performance: Early-out on capacity hit.
+	 * Limitations: Count must be > 0.
+	 */
+	bool _gdr_ensure_cull_template_buffer(GdrRenderListCacheEntry &r_entry, uint32_t p_count);
+
+	/**
+	 * Uploads cached command templates into the entry's persistent buffer.
+	 *
+	 * Purpose: Pushes CPU-built templates once per cache rebuild.
+	 * Parameters: r_entry - cache entry with templates populated.
+	 * Returns: Nothing.
+	 * Side effects: Calls buffer_update and bumps template_generation.
+	 * Thread safety: Render-thread only.
+	 * Performance: One upload on cache rebuild only.
+	 * Limitations: Requires _gdr_ensure_cull_template_buffer() to succeed.
+	 */
+	void _gdr_upload_cull_templates(GdrRenderListCacheEntry &r_entry);
+
+	/**
+	 * Returns a cached compute uniform set for GPU culling.
+	 *
+	 * Purpose: Binds instance metadata, element descriptors, command templates
+	 * and the output command buffer without recreating uniform sets per frame.
+	 * Parameters: p_render_list - render-list slot; p_template_buffer - GPU
+	 * template buffer; p_template_generation - template generation; p_output_buffer
+	 * - output command buffer.
+	 * Returns: Valid uniform set RID, or an invalid RID on failure.
+	 * Side effects: May create a new uniform set and prune stale entries.
+	 * Thread safety: Render-thread only.
+	 * Performance: Linear scan of a small cache; O(1) on hit.
+	 * Limitations: Requires prep buffers and descriptor buffer for the list.
+	 */
+	RID _gdr_get_cull_uniform_set(int p_render_list, const RID &p_template_buffer, uint64_t p_template_generation, const RID &p_output_buffer);
+
+	/**
+	 * Frees a cached culling uniform set if still owned.
+	 *
+	 * Purpose: Safely releases culling uniform sets whose RID may already have
+	 * been auto-freed when a bound buffer was freed.
+	 * Parameters: r_uniform_set - uniform set RID to free and clear.
+	 * Returns: Nothing.
+	 * Side effects: Calls RenderingDevice::free_rid when still valid.
+	 * Thread safety: Render-thread only.
+	 * Performance: O(1).
+	 * Limitations: Only for sets created by _gdr_get_cull_uniform_set().
+	 */
+	void _gdr_free_cull_uniform_set(RID &r_uniform_set);
+
+	/**
+	 * Dispatches the GPU culling compute pass for one cached command stream.
+	 *
+	 * Purpose: Reads persistent metadata/descriptors/templates and writes the
+	 * per-frame indirect command buffer with culled instance counts.
+	 * Parameters: p_render_list - render-list slot; r_entry - cache entry;
+	 * p_params - render-list parameters with frustum planes; p_output_buffer
+	 * - destination indirect command buffer.
+	 * Returns: true when compute was recorded; false when the caller must
+	 * fall back to uploading CPU commands.
+	 * Side effects: Records a compute dispatch and invalidates dependent state.
+	 * Thread safety: Render-thread only.
+	 * Performance: One dispatch per cached render-list pass; O(1) CPU.
+	 * Limitations: Requires valid template/uniform buffers and frustum planes.
+	 */
+	bool _gdr_dispatch_cull(int p_render_list, GdrRenderListCacheEntry &r_entry, const RenderListParameters *p_params, const RID &p_output_buffer);
+
+	/**
+	 * Builds the GDR indirect draw list for a render-list range.
+	 *
+	 * Purpose: Runs the per-element resolved-state loop and fills the scratch
+	 * draw items, indirect commands and cull templates; shared by the cached
+	 * and non-cached indirect paths.
+	 * Parameters: p_framebuffer_format - target framebuffer format;
+	 * p_params - render-list parameters; p_pass_id - current pass identity;
+	 * p_from_element / p_to_element - element range.
+	 * Returns: true when any drawn shader uses TIME and a redraw is needed.
+	 * Side effects: Populates gdr_draw_items, gdr_indirect_commands and
+	 * gdr_cull_templates; may update per-surface resolved caches.
+	 * Thread safety: Render-thread only.
+	 * Performance: Hot path; identical work to the original Stage 1 loop.
+	 * Limitations: Scratch vectors are cleared by the caller.
+	 */
+	template <PassMode p_pass_mode, uint32_t p_color_pass_flags>
+	bool _gdr_build_indirect_render_list(RenderingDevice::FramebufferFormatID p_framebuffer_format, RenderListParameters *p_params, uint64_t p_pass_id, uint32_t p_from_element, uint32_t p_to_element);
+
+	/**
+	 * Submits a cached or freshly built GDR render list with optional GPU culling.
+	 *
+	 * Purpose: Handles cache upload, GPU cull dispatch, command buffer fallback
+	 * and replay so _render_list_indirect stays small.
+	 * Parameters: p_draw_list - target draw list; p_params - render-list
+	 * parameters; r_entry - cache entry holding the stream; p_buffer_slot -
+	 * per-call indirect buffer slot; p_gpu_cull - whether to dispatch culling.
+	 * Returns: Nothing.
+	 * Side effects: Uploads templates/commands, dispatches compute and records
+	 * draw commands.
+	 * Thread safety: Render-thread only.
+	 * Performance: On cache hit skips the per-element CPU loop entirely.
+	 * Limitations: p_gpu_cull requires valid frustum planes and templates.
+	 */
+	void _gdr_submit_cached_render_list(RenderingDevice::DrawListID p_draw_list, RenderListParameters *p_params, GdrRenderListCacheEntry &r_entry, uint32_t p_buffer_slot, bool p_gpu_cull);
 
 	/**
 	 * Direct (original Forward+) render-list implementation.
@@ -1447,7 +1696,7 @@ private:
 	 * Limitations: Bind state must already be set by
 	 * _gdr_bind_draw_item_state().
 	 */
-	void _gdr_submit_draw_item(RenderingDevice::DrawListID p_draw_list, const GdrDrawItem &p_item, const RID &p_indirect_buffer);
+	void _gdr_submit_draw_item(RenderingDevice::DrawListID p_draw_list, const GdrDrawItem &p_item, const RID &p_indirect_buffer, bool p_force_indirect);
 
 	class GeometryInstanceForwardClustered : public RenderGeometryInstanceBase {
 	public:
@@ -1493,6 +1742,7 @@ private:
 		virtual void reset_motion_vectors() override;
 		virtual void set_use_lightmap(RID p_lightmap_instance, const Rect2 &p_lightmap_uv_scale, int p_lightmap_slice_index) override;
 		virtual void set_lightmap_capture(const Color *p_sh9) override;
+		virtual void set_ignore_all_culling(bool p_enabled) override;
 
 		virtual void clear_light_instances() override {}
 		virtual void pair_light_instance(const RID p_light_instance, RSE::LightType light_type, uint32_t placement_idx) override {}
@@ -1508,7 +1758,7 @@ private:
 	// as compact lists and scattered by compute before the per-element pass
 	// expands them into SceneState::InstanceData.
 
-	/** Persistent per-instance metadata mirrored on the GPU (124 bytes). */
+	/** Persistent per-instance metadata mirrored on the GPU (164 bytes). */
 	struct GdrInstanceMeta {
 		float transform[12]; ///< Transposed 3x4 model transform.
 		float prev_transform[12]; ///< Transposed 3x4 previous transform.
@@ -1516,6 +1766,10 @@ private:
 		uint32_t instance_uniforms_ofs; ///< Instance shader uniforms base offset.
 		float lightmap_uv_scale[4]; ///< Lightmap UV rect (position.xy, size.xy).
 		uint32_t store_transform_cache; ///< 1 when transform is stored, 0 for identity.
+		float aabb_min[4]; ///< World-space AABB minimum (w unused).
+		float aabb_max[4]; ///< World-space AABB maximum (w unused).
+		uint32_t cull_flags; ///< Bit 0: ignore all culling.
+		uint32_t pad; ///< Padding.
 	};
 
 	/** Persistent per-surface metadata mirrored on the GPU (48 bytes). */
@@ -1554,11 +1808,53 @@ private:
 		uint32_t pad; ///< Padding to 16 bytes.
 	};
 
-	static_assert(sizeof(GdrInstanceMeta) == 124);
+	/** Push constants for the GPU culling compute shader (112 bytes). */
+	struct GdrCullParams {
+		float planes[24]; ///< Six camera planes as (nx, ny, nz, d).
+		uint32_t command_count; ///< Number of commands to process.
+		uint32_t flags; ///< Reserved.
+		uint32_t pad0; ///< Padding.
+		uint32_t pad1; ///< Padding.
+	};
+
+	/** Cached GDR render-list command stream for a render list/pass. */
+	struct GdrRenderListCacheEntry {
+		LocalVector<GdrDrawItem> draw_items; ///< Cached bind/draw items.
+		LocalVector<GdrIndirectCommand> indirect_commands; ///< Cached CPU commands (fallback).
+		LocalVector<GdrCullCommandTemplate> templates; ///< Cached cull templates.
+		RID template_buffer; ///< Persistent GPU template buffer.
+		uint32_t template_capacity = 0; ///< Template buffer capacity in entries.
+		uint64_t template_generation = 0; ///< Bumped when template_buffer changes/updates.
+		bool templates_uploaded = false; ///< True when templates match the GPU buffer.
+		uint64_t signature = 0; ///< Render-list layout signature.
+		uint64_t pass_id = 0; ///< GDR pass identity.
+		uint64_t state_generation = 0; ///< Global structural state generation.
+		uint32_t element_offset = 0; ///< Render-list element offset.
+		uint32_t from_element = 0; ///< First element index of the call.
+		uint32_t to_element = 0; ///< One-past-last element index of the call.
+		uint32_t element_count = 0; ///< Render-list element count.
+		bool valid = false; ///< True when this slot holds a valid cache entry.
+		bool requests_redraw = false; ///< Cached TIME-shader redraw request.
+		bool has_indirect = false; ///< True when templates/commands are non-empty.
+	};
+
+	/** Cached compute uniform set for GPU culling. */
+	struct GdrCullUniformEntry {
+		RID uniform_set; ///< Cached uniform set.
+		RID output_buffer; ///< Output command buffer bound at creation.
+		RID template_buffer; ///< Template buffer bound at creation.
+		uint64_t template_generation = 0; ///< Template buffer generation.
+		uint64_t prep_generation = 0; ///< GDR prep buffer generation.
+		uint32_t render_list = 0; ///< Render-list slot selecting the descriptor buffer.
+	};
+
+	static_assert(sizeof(GdrInstanceMeta) == 164);
 	static_assert(sizeof(GdrSurfaceMeta) == 48);
 	static_assert(sizeof(GdrElementDesc) == 16);
-	static_assert(sizeof(GdrDirtyInstance) == 128);
+	static_assert(sizeof(GdrDirtyInstance) == 168);
 	static_assert(sizeof(GdrDirtySurface) == 52);
+	static_assert(sizeof(GdrCullCommandTemplate) == 32);
+	static_assert(sizeof(GdrCullParams) == 112);
 
 	InstancePrepShaderRD gdr_prep_shader;
 	RID gdr_prep_shader_version;
@@ -1590,6 +1886,22 @@ private:
 	LocalVector<GdrElementDesc> gdr_element_desc_upload;
 	LocalVector<GdrElementDesc> gdr_element_desc_gpu_shadows[RENDER_LIST_MAX]; ///< Last uploaded descriptors per render list.
 	bool gdr_element_desc_gpu_valid[RENDER_LIST_MAX] = {}; ///< True when each list's GPU descriptor buffer matches its shadow copy.
+	uint64_t gdr_render_list_signature[RENDER_LIST_MAX] = {}; ///< Per-list layout signature from descriptor build.
+	uint64_t gdr_render_list_signature_frame[RENDER_LIST_MAX] = {}; ///< Frame that produced the signature.
+	bool gdr_render_list_signature_valid[RENDER_LIST_MAX] = {}; ///< True when signature was built this frame.
+	uint64_t gdr_render_list_prev_signature[RENDER_LIST_MAX] = {}; ///< Previous frame's layout signature.
+	uint64_t gdr_render_list_prev_generation[RENDER_LIST_MAX] = {}; ///< Generation paired with prev signature.
+	bool gdr_render_list_signature_stable[RENDER_LIST_MAX] = {}; ///< True when layout matched the previous frame.
+	bool gdr_gpu_culling_scene_active = false; ///< True when the opaque layout is stable enough to bypass CPU culling.
+	uint32_t gdr_signature_unstable_frames = 0; ///< Consecutive frames with a changing render-list layout.
+	uint64_t gdr_signature_backoff_until_frame = 0; ///< Frame until which layout hashing is paused.
+	uint64_t gdr_render_state_generation = 1; ///< Bumped on structural draw-state changes.
+	CullShaderRD gdr_cull_shader;
+	RID gdr_cull_shader_version;
+	RID gdr_cull_pipeline;
+	LocalVector<GdrRenderListCacheEntry> gdr_render_list_cache[RENDER_LIST_MAX];
+	uint32_t gdr_render_list_cache_next[RENDER_LIST_MAX] = {}; ///< Round-robin replacement slot per render list.
+	LocalVector<GdrCullUniformEntry> gdr_cull_uniform_sets;
 
 	/**
 	 * Allocates a persistent instance metadata id and marks the instance dirty.
@@ -2051,6 +2363,7 @@ protected:
 	/* Rendering */
 
 	virtual void _render_scene(RenderDataRD *p_render_data, const Color &p_default_bg_color) override;
+	virtual bool is_gdr_gpu_culling_active() const override;
 	virtual void _render_buffers_debug_draw(const RenderDataRD *p_render_data) override;
 
 	virtual void _render_material(const Transform3D &p_cam_transform, const Projection &p_cam_projection, bool p_cam_orthogonal, const PagedArray<RenderGeometryInstance *> &p_instances, RID p_framebuffer, const Rect2i &p_region, float p_exposure_normalization) override;

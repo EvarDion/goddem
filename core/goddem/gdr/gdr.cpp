@@ -90,11 +90,13 @@ struct GdrSettingsInit {
 			// their backend lands.
 #ifndef REAL_T_IS_DOUBLE
 			const bool instance_prep_supported = true;
+			const bool culling_supported = true;
 #else
 			// The instance-prep compute path packs float InstanceData layouts.
 			const bool instance_prep_supported = false;
+			const bool culling_supported = false;
 #endif
-			runtime_stage_supported[i].store(i == STAGE_GPU_INDIRECT_DRAW || (i == STAGE_GPU_INSTANCE_PREP && instance_prep_supported), std::memory_order_relaxed);
+			runtime_stage_supported[i].store(i == STAGE_GPU_INDIRECT_DRAW || (i == STAGE_GPU_INSTANCE_PREP && instance_prep_supported) || (i == STAGE_GPU_CULLING && culling_supported), std::memory_order_relaxed);
 		}
 		recompute_enabled_mask();
 	}

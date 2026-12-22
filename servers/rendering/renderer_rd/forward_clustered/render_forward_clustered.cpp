@@ -378,6 +378,377 @@ bool RenderForwardClustered::_gdr_use_indirect_draw(uint32_t p_from_element, uin
 }
 
 /**
+ * See render_forward_clustered.h: reports whether GPU culling prerequisites
+ * are active for the scene-cull bypass.
+ *
+ * Purpose: Lets RendererSceneCull skip only the main-view geometry frustum
+ * test when the Forward+ renderer can actually cull elements on the GPU and
+ * the render-list layout has been stable across frames.
+ * Parameters: None.
+ * Returns: true when the culling, indirect-draw and instance-prep stages are
+ * enabled in a float build and the adaptive layout stability guard is open.
+ * Side effects: None.
+ * Thread safety: Render-thread / worker-thread read of GDR atomics and the
+ * previous frame's stability flag.
+ * Performance: O(1).
+ * Limitations: Does not apply the Auto-mode workload threshold; callers
+ * apply that using their scene size.
+ */
+bool RenderForwardClustered::_gdr_culling_stage_ready() const {
+#ifndef REAL_T_IS_DOUBLE
+	return GDR::is_stage_enabled(GDR::STAGE_GPU_CULLING) &&
+			GDR::is_stage_enabled(GDR::STAGE_GPU_INDIRECT_DRAW) &&
+			GDR::is_stage_enabled(GDR::STAGE_GPU_INSTANCE_PREP);
+#else
+	return false;
+#endif
+}
+
+bool RenderForwardClustered::is_gdr_gpu_culling_active() const {
+	return _gdr_culling_stage_ready() && gdr_gpu_culling_scene_active;
+}
+
+/**
+ * See render_forward_clustered.h: decides whether GPU culling runs for a call.
+ *
+ * Purpose: Evaluates the stage switches, prerequisite stages, float-build
+ * support and Auto-mode threshold once at the render-list boundary.
+ * Parameters: p_element_count - number of elements in the render-list call.
+ * Returns: true when the persistent GPU-culled command stream may run.
+ * Side effects: None.
+ * Thread safety: Render-thread only; reads GDR atomics.
+ * Performance: O(1); one call per render list.
+ * Limitations: Double builds and small Auto-mode calls fall back to CPU.
+ */
+bool RenderForwardClustered::_gdr_use_gpu_culling(uint32_t p_element_count) const {
+#ifndef REAL_T_IS_DOUBLE
+	if (!_gdr_culling_stage_ready() || p_element_count == 0) {
+		return false;
+	}
+	return !(GDR::get_mode() == GDR::MODE_AUTO && p_element_count < 4096);
+#else
+	return false;
+#endif
+}
+
+/**
+ * See render_forward_clustered.h: maps parameters to a render-list slot.
+ *
+ * Purpose: Finds the persistent cache and descriptor-buffer slot for the
+ * render list whose element pointer is stored in RenderListParameters.
+ * Parameters: p_params - current render-list parameters.
+ * Returns: RenderListType index, or -1 when the pointer is not a known list.
+ * Side effects: None.
+ * Thread safety: Render-thread only.
+ * Performance: Four pointer comparisons.
+ * Limitations: Only matches this renderer's render_list[] storage.
+ */
+int RenderForwardClustered::_gdr_find_render_list_type(const RenderListParameters *p_params) const {
+	if (p_params == nullptr || p_params->elements == nullptr) {
+		return -1;
+	}
+	for (int i = 0; i < RENDER_LIST_MAX; i++) {
+		if (render_list[i].elements.ptr() == p_params->elements) {
+			return i;
+		}
+	}
+	return -1;
+}
+
+/**
+ * See render_forward_clustered.h: fills culling frustum planes.
+ *
+ * Purpose: Extracts the six main-view frustum planes once per pass for the
+ * GPU culling compute shader.
+ * Parameters: p_params - parameters to fill; p_projection - camera projection;
+ * p_transform - camera world transform.
+ * Returns: Nothing.
+ * Side effects: Writes gdr_frustum_planes and gdr_frustum_valid.
+ * Thread safety: Render-thread only.
+ * Performance: One projection-plane extraction per main pass.
+ * Limitations: Leaves the frustum invalid when the projection is not a
+ * six-plane frustum (falls back to CPU-culled commands).
+ */
+void RenderForwardClustered::_gdr_fill_render_list_frustum(RenderListParameters *p_params, const Projection &p_projection, const Transform3D &p_transform) const {
+	Vector<Plane> planes = p_projection.get_projection_planes(p_transform);
+	if (planes.size() != 6) {
+		p_params->gdr_frustum_valid = false;
+		return;
+	}
+	for (uint32_t i = 0; i < 6; i++) {
+		const Plane &plane = planes[i];
+		p_params->gdr_frustum_planes[i * 4 + 0] = plane.normal.x;
+		p_params->gdr_frustum_planes[i * 4 + 1] = plane.normal.y;
+		p_params->gdr_frustum_planes[i * 4 + 2] = plane.normal.z;
+		p_params->gdr_frustum_planes[i * 4 + 3] = plane.d;
+	}
+	p_params->gdr_frustum_valid = true;
+}
+
+/**
+ * See render_forward_clustered.h: finds or allocates a command cache entry.
+ *
+ * Purpose: Reuses a persistent draw-item/command/template stream when the
+ * render-list layout, pass identity and structural state are unchanged.
+ * Parameters: p_render_list - render-list slot; p_params - current parameters;
+ * p_pass_id - current pass identity; p_from_element / p_to_element - call
+ * range; p_signature - layout signature; p_state_generation - global state
+ * generation.
+ * Returns: Cache entry pointer; entry->valid is true on a hit, false when the
+ * caller must rebuild it.
+ * Side effects: May append to the per-list cache vector or reset a stale slot.
+ * Thread safety: Render-thread only.
+ * Performance: Linear scan of at most four entries.
+ * Limitations: Only used for opaque/motion/alpha render lists.
+ */
+RenderForwardClustered::GdrRenderListCacheEntry *RenderForwardClustered::_gdr_get_render_list_cache(int p_render_list, const RenderListParameters *p_params, uint64_t p_pass_id, uint32_t p_from_element, uint32_t p_to_element, uint64_t p_signature, uint64_t p_state_generation) {
+	LocalVector<GdrRenderListCacheEntry> &entries = gdr_render_list_cache[p_render_list];
+	for (uint32_t i = 0; i < entries.size(); i++) {
+		GdrRenderListCacheEntry &entry = entries[i];
+		if (entry.valid &&
+				entry.signature == p_signature &&
+				entry.pass_id == p_pass_id &&
+				entry.state_generation == p_state_generation &&
+				entry.element_offset == p_params->element_offset &&
+				entry.from_element == p_from_element &&
+				entry.to_element == p_to_element &&
+				entry.element_count == uint32_t(p_params->element_count)) {
+			return &entry;
+		}
+	}
+
+	GdrRenderListCacheEntry *slot = nullptr;
+	for (uint32_t i = 0; i < entries.size(); i++) {
+		if (!entries[i].valid) {
+			slot = &entries[i];
+			break;
+		}
+	}
+	if (slot == nullptr) {
+		if (entries.size() < 8) {
+			entries.push_back(GdrRenderListCacheEntry());
+			slot = &entries[entries.size() - 1];
+		} else {
+			const uint32_t next = gdr_render_list_cache_next[p_render_list] % entries.size();
+			gdr_render_list_cache_next[p_render_list] = (next + 1u) % entries.size();
+			slot = &entries[next];
+		}
+	}
+	slot->valid = false;
+	slot->draw_items.clear();
+	slot->indirect_commands.clear();
+	slot->templates.clear();
+	slot->has_indirect = false;
+	slot->requests_redraw = false;
+	slot->templates_uploaded = false;
+	slot->signature = p_signature;
+	slot->pass_id = p_pass_id;
+	slot->state_generation = p_state_generation;
+	slot->element_offset = p_params->element_offset;
+	slot->from_element = p_from_element;
+	slot->to_element = p_to_element;
+	slot->element_count = uint32_t(p_params->element_count);
+	return slot;
+}
+
+/**
+ * See render_forward_clustered.h: frees a cached culling uniform set safely.
+ *
+ * Purpose: Releases a uniform set only when the RenderingDevice still owns
+ * it (dependent sets may already have been auto-freed).
+ * Parameters: r_uniform_set - RID to free and clear.
+ * Returns: Nothing.
+ * Side effects: Calls RenderingDevice::free_rid when valid and clears the RID.
+ * Thread safety: Render-thread only.
+ * Performance: O(1).
+ * Limitations: Only for sets created by _gdr_get_cull_uniform_set().
+ */
+void RenderForwardClustered::_gdr_free_cull_uniform_set(RID &r_uniform_set) {
+	if (r_uniform_set.is_valid() && RD::get_singleton()->uniform_set_is_valid(r_uniform_set)) {
+		RD::get_singleton()->free_rid(r_uniform_set);
+	}
+	r_uniform_set = RID();
+}
+
+/**
+ * See render_forward_clustered.h: ensures a GPU template buffer exists.
+ *
+ * Purpose: Allocates or grows the persistent template buffer for a cached
+ * command stream and invalidates uniform sets that referenced the old one.
+ * Parameters: r_entry - cache entry; p_count - required template count.
+ * Returns: true when the template buffer is valid and large enough.
+ * Side effects: May free/recreate the buffer and invalidate cached uniform
+ * sets; resets templates_uploaded and bumps template_generation.
+ * Thread safety: Render-thread only.
+ * Performance: Early-out when capacity suffices.
+ * Limitations: p_count must be > 0.
+ */
+bool RenderForwardClustered::_gdr_ensure_cull_template_buffer(GdrRenderListCacheEntry &r_entry, uint32_t p_count) {
+	if (p_count == 0u) {
+		return false;
+	}
+	if (r_entry.template_buffer.is_valid() && r_entry.template_capacity >= p_count) {
+		return true;
+	}
+	uint32_t capacity = r_entry.template_capacity == 0u ? 64u : r_entry.template_capacity;
+	while (capacity < p_count) {
+		capacity *= 2u;
+	}
+	if (r_entry.template_buffer.is_valid()) {
+		const RID old_buffer = r_entry.template_buffer;
+		for (GdrCullUniformEntry &entry : gdr_cull_uniform_sets) {
+			if (entry.template_buffer == old_buffer) {
+				_gdr_free_cull_uniform_set(entry.uniform_set);
+				entry.template_buffer = RID();
+			}
+		}
+		RD::get_singleton()->free_rid(old_buffer);
+	}
+	r_entry.template_buffer = RD::get_singleton()->storage_buffer_create(capacity * sizeof(GdrCullCommandTemplate));
+	r_entry.template_capacity = capacity;
+	r_entry.template_generation++;
+	r_entry.templates_uploaded = false;
+	return r_entry.template_buffer.is_valid();
+}
+
+/**
+ * See render_forward_clustered.h: uploads cached command templates.
+ *
+ * Purpose: Pushes CPU-built culling templates into the persistent template
+ * buffer after a cache rebuild.
+ * Parameters: r_entry - cache entry whose templates are populated.
+ * Returns: Nothing.
+ * Side effects: Calls buffer_update and marks templates uploaded.
+ * Thread safety: Render-thread only.
+ * Performance: One upload per cache rebuild.
+ * Limitations: Requires a valid template buffer.
+ */
+void RenderForwardClustered::_gdr_upload_cull_templates(GdrRenderListCacheEntry &r_entry) {
+	if (!r_entry.template_buffer.is_valid() || r_entry.templates.is_empty()) {
+		return;
+	}
+	const uint32_t bytes = r_entry.templates.size() * sizeof(GdrCullCommandTemplate);
+	RD::get_singleton()->buffer_update(r_entry.template_buffer, 0, bytes, r_entry.templates.ptr(), true);
+	r_entry.templates_uploaded = true;
+}
+
+/**
+ * See render_forward_clustered.h: returns a cached culling uniform set.
+ *
+ * Purpose: Binds metadata, element descriptors, templates and the output
+ * command buffer for the culling compute shader, reusing sets across frames.
+ * Parameters: p_render_list - render-list slot; p_template_buffer - template
+ * buffer RID; p_template_generation - template generation; p_output_buffer -
+ * output indirect command buffer RID.
+ * Returns: Valid uniform set RID, or an invalid RID on failure.
+ * Side effects: May create a uniform set and prune stale cache entries.
+ * Thread safety: Render-thread only.
+ * Performance: Linear scan of a small cache; O(1) on hit.
+ * Limitations: Requires prep buffers and the render list's descriptor buffer.
+ */
+RID RenderForwardClustered::_gdr_get_cull_uniform_set(int p_render_list, const RID &p_template_buffer, uint64_t p_template_generation, const RID &p_output_buffer) {
+	for (GdrCullUniformEntry &entry : gdr_cull_uniform_sets) {
+		if (entry.uniform_set.is_valid() &&
+				entry.render_list == uint32_t(p_render_list) &&
+				entry.output_buffer == p_output_buffer &&
+				entry.template_buffer == p_template_buffer &&
+				entry.template_generation == p_template_generation &&
+				entry.prep_generation == gdr_prep_buffer_generation &&
+				RD::get_singleton()->uniform_set_is_valid(entry.uniform_set)) {
+			return entry.uniform_set;
+		}
+	}
+	if (!gdr_instance_meta_buffer.is_valid() || !gdr_element_desc_buffers[p_render_list].is_valid() || !p_template_buffer.is_valid() || !p_output_buffer.is_valid()) {
+		return RID();
+	}
+
+	// Prune stale entries before creating a new set so the cache stays bounded.
+	if (gdr_cull_uniform_sets.size() >= 64u) {
+		for (uint32_t i = 0; i < gdr_cull_uniform_sets.size();) {
+			GdrCullUniformEntry &entry = gdr_cull_uniform_sets[i];
+			if (!entry.uniform_set.is_valid() || !RD::get_singleton()->uniform_set_is_valid(entry.uniform_set) ||
+					entry.template_generation != p_template_generation || entry.prep_generation != gdr_prep_buffer_generation) {
+				_gdr_free_cull_uniform_set(entry.uniform_set);
+				gdr_cull_uniform_sets.remove_at(i);
+				continue;
+			}
+			i++;
+		}
+	}
+
+	Vector<RD::Uniform> uniforms;
+	auto add_uniform = [&](uint32_t p_binding, RID p_rid) {
+		RD::Uniform u;
+		u.binding = p_binding;
+		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+		u.append_id(p_rid);
+		uniforms.push_back(u);
+	};
+	add_uniform(0, gdr_instance_meta_buffer);
+	add_uniform(1, gdr_element_desc_buffers[p_render_list]);
+	add_uniform(2, p_template_buffer);
+	add_uniform(3, p_output_buffer);
+	const RID shader = gdr_cull_shader.version_get_shader(gdr_cull_shader_version, 0);
+	if (!shader.is_valid()) {
+		return RID();
+	}
+	RID uniform_set = RD::get_singleton()->uniform_set_create(uniforms, shader, 0);
+	if (!uniform_set.is_valid()) {
+		return RID();
+	}
+	GdrCullUniformEntry new_entry;
+	new_entry.uniform_set = uniform_set;
+	new_entry.output_buffer = p_output_buffer;
+	new_entry.template_buffer = p_template_buffer;
+	new_entry.template_generation = p_template_generation;
+	new_entry.prep_generation = gdr_prep_buffer_generation;
+	new_entry.render_list = uint32_t(p_render_list);
+	gdr_cull_uniform_sets.push_back(new_entry);
+	return uniform_set;
+}
+
+/**
+ * See render_forward_clustered.h: dispatches the GPU culling compute pass.
+ *
+ * Purpose: Reads persistent instance metadata, element descriptors and command
+ * templates, then writes the output indirect command buffer with culled
+ * instance counts.
+ * Parameters: p_render_list - render-list slot; r_entry - cache entry;
+ * p_params - render-list parameters with frustum planes; p_output_buffer -
+ * destination indirect command buffer.
+ * Returns: true when the compute pass was recorded; false on fallback.
+ * Side effects: Records one compute dispatch.
+ * Thread safety: Render-thread only.
+ * Performance: O(1) CPU work; one dispatch per cached render-list pass.
+ * Limitations: Requires valid frustum planes, templates and uniform set.
+ */
+bool RenderForwardClustered::_gdr_dispatch_cull(int p_render_list, GdrRenderListCacheEntry &r_entry, const RenderListParameters *p_params, const RID &p_output_buffer) {
+	if (!p_params->gdr_frustum_valid || r_entry.templates.is_empty() || !gdr_cull_pipeline.is_valid()) {
+		return false;
+	}
+	const RID uniform_set = _gdr_get_cull_uniform_set(p_render_list, r_entry.template_buffer, r_entry.template_generation, p_output_buffer);
+	if (!uniform_set.is_valid()) {
+		return false;
+	}
+	GdrCullParams params;
+	for (int i = 0; i < 24; i++) {
+		params.planes[i] = p_params->gdr_frustum_planes[i];
+	}
+	params.command_count = r_entry.templates.size();
+	params.flags = 0;
+	params.pad0 = 0;
+	params.pad1 = 0;
+
+	RD::ComputeListID compute_list = RD::get_singleton()->compute_list_begin();
+	RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, gdr_cull_pipeline);
+	RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set, 0);
+	RD::get_singleton()->compute_list_set_push_constant(compute_list, &params, sizeof(params));
+	RD::get_singleton()->compute_list_dispatch_threads(compute_list, params.command_count, 1, 1);
+	RD::get_singleton()->compute_list_end();
+	return true;
+}
+
+/**
  * See render_forward_clustered.h: returns a reusable indirect command
  * storage buffer for a render-list call slot.
  *
@@ -910,6 +1281,7 @@ void RenderForwardClustered::_gdr_store_pipeline_cache_indirect(const GeometryIn
 	shared.hash = p_pipeline_hash;
 	shared.map_version = p_map_version;
 	shared.pipeline_rd = p_pipeline_rd;
+	gdr_render_state_generation++;
 }
 
 /**
@@ -995,13 +1367,26 @@ bool RenderForwardClustered::_gdr_resolve_pipeline_indirect(const GeometryInstan
  * Performance: O(1); compares against the last queued item only.
  * Limitations: Caller must verify element eligibility.
  */
-void RenderForwardClustered::_gdr_append_indirect_item(const RID &p_pipeline_rd, const RID &p_vertex_array_rd, const RID &p_index_array_rd, const RID &p_material_uniform_set, const RID &p_xforms_uniform_set, const SceneState::PushConstant &p_push_constant, uint32_t p_push_constant_size, uint32_t p_base_vertex, uint32_t p_draw_index_count, uint32_t p_instance_count, uint32_t p_first_instance) {
+void RenderForwardClustered::_gdr_append_indirect_item(const RID &p_pipeline_rd, const RID &p_vertex_array_rd, const RID &p_index_array_rd, const RID &p_material_uniform_set, const RID &p_xforms_uniform_set, const SceneState::PushConstant &p_push_constant, uint32_t p_push_constant_size, uint32_t p_base_vertex, uint32_t p_draw_index_count, uint32_t p_instance_count, uint32_t p_first_instance, uint32_t p_element_index, uint32_t p_repeat) {
 	GdrIndirectCommand cmd;
 	cmd.index_count = p_draw_index_count;
 	cmd.instance_count = p_instance_count;
 	cmd.first_index = 0;
 	cmd.vertex_offset = (int32_t)p_base_vertex;
 	cmd.first_instance = p_first_instance;
+
+	GdrCullCommandTemplate tmpl;
+	if (gdr_build_cull_templates) {
+		tmpl.index_count = p_draw_index_count;
+		tmpl.instance_count = p_instance_count;
+		tmpl.first_index = 0;
+		tmpl.vertex_offset = (int32_t)p_base_vertex;
+		tmpl.first_instance = p_first_instance;
+		tmpl.element_index = p_element_index;
+		tmpl.repeat = p_repeat;
+		tmpl.pad = 0;
+		gdr_cull_templates.push_back(tmpl);
+	}
 
 	if (!gdr_draw_items.is_empty()) {
 		GdrDrawItem &last = gdr_draw_items[gdr_draw_items.size() - 1];
@@ -1124,14 +1509,18 @@ void RenderForwardClustered::_gdr_bind_draw_item_state(RenderingDevice::DrawList
  * Performance: One buffer_update per render-list call with commands.
  * Limitations: No-op upload when gdr_indirect_commands is empty.
  */
-void RenderForwardClustered::_gdr_upload_indirect_commands(uint32_t p_buffer_slot, RID &r_indirect_buffer) {
+void RenderForwardClustered::_gdr_upload_command_array(uint32_t p_buffer_slot, const LocalVector<GdrIndirectCommand> &p_commands, RID &r_indirect_buffer) {
 	r_indirect_buffer = RID();
-	if (gdr_indirect_commands.is_empty()) {
+	if (p_commands.is_empty()) {
 		return;
 	}
-	const uint32_t indirect_bytes = gdr_indirect_commands.size() * sizeof(GdrIndirectCommand);
+	const uint32_t indirect_bytes = p_commands.size() * sizeof(GdrIndirectCommand);
 	r_indirect_buffer = _gdr_get_indirect_buffer(p_buffer_slot, indirect_bytes);
-	RD::get_singleton()->buffer_update(r_indirect_buffer, 0, indirect_bytes, gdr_indirect_commands.ptr(), true);
+	RD::get_singleton()->buffer_update(r_indirect_buffer, 0, indirect_bytes, p_commands.ptr(), true);
+}
+
+void RenderForwardClustered::_gdr_upload_indirect_commands(uint32_t p_buffer_slot, RID &r_indirect_buffer) {
+	_gdr_upload_command_array(p_buffer_slot, gdr_indirect_commands, r_indirect_buffer);
 }
 
 /**
@@ -1148,10 +1537,18 @@ void RenderForwardClustered::_gdr_upload_indirect_commands(uint32_t p_buffer_slo
  * Performance: O(1); one draw call or indirect run.
  * Limitations: Bind state must already be set by _gdr_bind_draw_item_state().
  */
-void RenderForwardClustered::_gdr_submit_draw_item(RenderingDevice::DrawListID p_draw_list, const GdrDrawItem &p_item, const RID &p_indirect_buffer) {
+void RenderForwardClustered::_gdr_submit_draw_item(RenderingDevice::DrawListID p_draw_list, const GdrDrawItem &p_item, const RID &p_indirect_buffer, bool p_force_indirect) {
 	// Indirect runs: a merged run uses one multi-draw call; a single command
-	// falls back to draw_base_vertex to avoid indirect dispatch overhead.
+	// falls back to draw_base_vertex to avoid indirect dispatch overhead unless
+	// GPU culling writes instance counts into the command buffer.
 	if (p_item.flags & GDR_ITEM_INDIRECT_RUN) {
+		if (p_force_indirect) {
+			SceneState::PushConstant pc = p_item.push_constant;
+			pc.base_index = 0;
+			RD::get_singleton()->draw_list_set_push_constant(p_draw_list, &pc, p_item.push_constant_size);
+			RD::get_singleton()->draw_list_draw_indirect(p_draw_list, true, p_indirect_buffer, p_item.indirect_first_command * sizeof(GdrIndirectCommand), p_item.indirect_command_count, sizeof(GdrIndirectCommand));
+			return;
+		}
 		if (p_item.indirect_command_count >= 2) {
 			SceneState::PushConstant pc = p_item.push_constant;
 			RD::get_singleton()->draw_list_set_push_constant(p_draw_list, &pc, p_item.push_constant_size);
@@ -1194,6 +1591,21 @@ void RenderForwardClustered::_gdr_submit_draw_item(RenderingDevice::DrawListID p
  * Limitations: Must be called after the element loop and before submission;
  * no-op when no items were queued.
  */
+void RenderForwardClustered::_gdr_submit_draw_items(RenderingDevice::DrawListID p_draw_list, const LocalVector<GdrDrawItem> &p_items, const RID &p_indirect_buffer, bool p_force_indirect) {
+	if (p_items.is_empty()) {
+		return;
+	}
+	RID prev_pipeline_rd;
+	RID prev_vertex_array_rd;
+	RID prev_index_array_rd;
+	RID prev_material_uniform_set;
+	RID prev_xforms_uniform_set;
+	for (const GdrDrawItem &item : p_items) {
+		_gdr_bind_draw_item_state(p_draw_list, item, prev_pipeline_rd, prev_vertex_array_rd, prev_index_array_rd, prev_material_uniform_set, prev_xforms_uniform_set);
+		_gdr_submit_draw_item(p_draw_list, item, p_indirect_buffer, p_force_indirect);
+	}
+}
+
 void RenderForwardClustered::_gdr_upload_and_submit(RenderingDevice::DrawListID p_draw_list, uint32_t p_buffer_slot) {
 	if (gdr_draw_items.is_empty()) {
 		return;
@@ -1201,16 +1613,7 @@ void RenderForwardClustered::_gdr_upload_and_submit(RenderingDevice::DrawListID 
 
 	RID indirect_buffer;
 	_gdr_upload_indirect_commands(p_buffer_slot, indirect_buffer);
-
-	RID prev_pipeline_rd;
-	RID prev_vertex_array_rd;
-	RID prev_index_array_rd;
-	RID prev_material_uniform_set;
-	RID prev_xforms_uniform_set;
-	for (const GdrDrawItem &item : gdr_draw_items) {
-		_gdr_bind_draw_item_state(p_draw_list, item, prev_pipeline_rd, prev_vertex_array_rd, prev_index_array_rd, prev_material_uniform_set, prev_xforms_uniform_set);
-		_gdr_submit_draw_item(p_draw_list, item, indirect_buffer);
-	}
+	_gdr_submit_draw_items(p_draw_list, gdr_draw_items, indirect_buffer, false);
 }
 
 /**
@@ -1629,7 +2032,7 @@ void RenderForwardClustered::_gdr_queue_element_draw(const GeometryInstanceSurfa
 		if (!p_state.resolved_hit) {
 			draw_index_count = mesh_storage->mesh_surface_get_lod_index_count(p_state.mesh_surface, p_element_info.lod_index);
 		}
-		_gdr_append_indirect_item(p_state.resolved_pipeline_rd, p_state.vertex_array_rd, p_state.index_array_rd, p_state.material_uniform_set, p_state.xforms_uniform_set, pc, p_state.push_constant_size, p_state.base_vertex, draw_index_count, p_element_info.repeat, base_index);
+		_gdr_append_indirect_item(p_state.resolved_pipeline_rd, p_state.vertex_array_rd, p_state.index_array_rd, p_state.material_uniform_set, p_state.xforms_uniform_set, pc, p_state.push_constant_size, p_state.base_vertex, draw_index_count, p_element_info.repeat, base_index, p_element_index, p_element_info.repeat);
 	} else {
 		// Exact fallback for ineligible elements (multimesh, particles,
 		// point-size emulation, non-indexed or multi-instance draws).
@@ -1798,42 +2201,24 @@ void RenderForwardClustered::_render_list_direct(RenderingDevice::DrawListID p_d
 }
 
 /**
- * See render_forward_clustered.h: indirect (GDR) render-list implementation.
+ * See render_forward_clustered.h: builds the GDR indirect draw list.
  *
- * Purpose: Resolves per-element draw state (using the GDR resolved-state cache
- * and shared pipeline cache), queues indirect commands or exact fallback
- * items, and submits them in render order with one command upload.
- * Parameters: p_draw_list - target draw list; p_framebuffer_format -
- * framebuffer format; p_params - render-list parameters; p_from_element /
+ * Purpose: Shared per-element resolved-state loop for the cached and
+ * non-cached Stage 1 indirect paths. Fills the scratch draw items, indirect
+ * commands and culling templates in render order.
+ * Parameters: p_framebuffer_format - target framebuffer format; p_params -
+ * render-list parameters; p_pass_id - current pass identity; p_from_element /
  * p_to_element - element range to render.
- * Returns: Nothing.
- * Side effects: Populates scratch vectors, updates caches, uploads indirect
- * commands, records draws and may request a redraw.
+ * Returns: true when any drawn shader uses TIME and a redraw is requested.
+ * Side effects: Populates scratch vectors and may update per-surface resolved
+ * caches/pipeline caches.
  * Thread safety: Render-thread only.
- * Performance: Hot path; benefits from resolved-state and shared pipeline
- * cache hits; falls back to direct draws for ineligible elements.
- * Limitations: Selected only when _gdr_use_indirect_draw() is true; output
- * must match the direct path exactly.
+ * Performance: Hot path; cache hits skip pipeline key construction.
+ * Limitations: Scratch vectors must be cleared by the caller.
  */
 template <RenderForwardClustered::PassMode p_pass_mode, uint32_t p_color_pass_flags>
-void RenderForwardClustered::_render_list_indirect(RenderingDevice::DrawListID p_draw_list, RenderingDevice::FramebufferFormatID p_framebuffer_format, RenderListParameters *p_params, uint32_t p_from_element, uint32_t p_to_element) {
-	GodotProfileZone("RenderForwardClustered::_render_list_indirect");
-	RD::DrawListID draw_list = p_draw_list;
-	_bind_global_render_state(draw_list, p_params);
-
+bool RenderForwardClustered::_gdr_build_indirect_render_list(RenderingDevice::FramebufferFormatID p_framebuffer_format, RenderListParameters *p_params, uint64_t p_pass_id, uint32_t p_from_element, uint32_t p_to_element) {
 	const bool shadow_pass = (p_pass_mode == PASS_MODE_SHADOW) || (p_pass_mode == PASS_MODE_SHADOW_DP);
-
-	// Per-call frame slot (reusable indirect buffer) and pass identity.
-	const uint64_t gdr_frame = RSG::rasterizer->get_frame_number();
-	if (gdr_frame != gdr_indirect_frame) {
-		gdr_indirect_frame = gdr_frame;
-		gdr_indirect_call_index = 0;
-	}
-	const uint32_t gdr_indirect_buffer_slot = gdr_indirect_call_index++;
-	gdr_draw_items.clear();
-	gdr_indirect_commands.clear();
-	const uint64_t gdr_pass_id = _gdr_compute_pass_id<p_pass_mode, p_color_pass_flags>(p_framebuffer_format, p_params);
-
 	bool should_request_redraw = false;
 	_prefetch_render_list_start(p_params, p_from_element, p_to_element);
 
@@ -1859,7 +2244,7 @@ void RenderForwardClustered::_render_list_indirect(RenderingDevice::DrawListID p
 
 		// Resolve element state (resolved-cache hit or full resolution).
 		GdrElementState state;
-		_gdr_prepare_element_state<p_pass_mode, p_color_pass_flags>(surf, element_info, p_params, gdr_pass_id, i, shadow_pass, p_framebuffer_format, state);
+		_gdr_prepare_element_state<p_pass_mode, p_color_pass_flags>(surf, element_info, p_params, p_pass_id, i, shadow_pass, p_framebuffer_format, state);
 		if (!state.mesh_surface) {
 			continue;
 		}
@@ -1867,12 +2252,135 @@ void RenderForwardClustered::_render_list_indirect(RenderingDevice::DrawListID p
 			should_request_redraw = true;
 		}
 		if (state.pipeline_valid) {
-			_gdr_queue_element_draw<p_pass_mode>(surf, element_info, state, i, p_params->element_offset, gdr_pass_id);
+			_gdr_queue_element_draw<p_pass_mode>(surf, element_info, state, i, p_params->element_offset, p_pass_id);
 		}
 
 		i += element_info.repeat - 1; // skip equal elements
 	}
+	return should_request_redraw;
+}
 
+/**
+ * See render_forward_clustered.h: submits a cached GDR render list.
+ *
+ * Purpose: Uploads command templates on rebuild, dispatches GPU culling into
+ * a per-call command buffer and replays cached draw items. Falls back to
+ * uploading cached CPU commands when the GPU cull pass cannot run.
+ * Parameters: p_draw_list - target draw list; p_params - render-list
+ * parameters; r_entry - cache entry holding the stream; p_buffer_slot -
+ * per-call indirect buffer slot; p_gpu_cull - whether to dispatch culling.
+ * Returns: Nothing.
+ * Side effects: Uploads buffers, records compute/draw commands and may request
+ * a redraw.
+ * Thread safety: Render-thread only.
+ * Performance: O(items) replay with no per-element resolution on cache hits.
+ * Limitations: Requires a valid cache entry.
+ */
+void RenderForwardClustered::_gdr_submit_cached_render_list(RenderingDevice::DrawListID p_draw_list, RenderListParameters *p_params, GdrRenderListCacheEntry &r_entry, uint32_t p_buffer_slot, bool p_gpu_cull) {
+	if (r_entry.draw_items.is_empty()) {
+		if (r_entry.requests_redraw) {
+			RenderingServerDefault::redraw_request();
+		}
+		return;
+	}
+
+	RID output_buffer;
+	bool force_indirect = false;
+	const int rl_type = _gdr_find_render_list_type(p_params);
+	if (p_gpu_cull && r_entry.has_indirect && rl_type >= 0) {
+		if (_gdr_ensure_cull_template_buffer(r_entry, r_entry.templates.size())) {
+			if (!r_entry.templates_uploaded) {
+				_gdr_upload_cull_templates(r_entry);
+			}
+			output_buffer = _gdr_get_indirect_buffer(p_buffer_slot, r_entry.templates.size() * sizeof(GdrIndirectCommand));
+			if (output_buffer.is_valid() && _gdr_dispatch_cull(rl_type, r_entry, p_params, output_buffer)) {
+				force_indirect = true;
+			}
+		}
+	}
+
+	// If GPU culling did not run, upload the cached CPU commands into the
+	// per-call buffer and submit them through the indirect path.
+	if (!force_indirect && !r_entry.indirect_commands.is_empty()) {
+		_gdr_upload_command_array(p_buffer_slot, r_entry.indirect_commands, output_buffer);
+		force_indirect = output_buffer.is_valid();
+	}
+
+	_gdr_submit_draw_items(p_draw_list, r_entry.draw_items, output_buffer, force_indirect);
+	if (r_entry.requests_redraw) {
+		RenderingServerDefault::redraw_request();
+	}
+}
+
+/**
+ * See render_forward_clustered.h: indirect (GDR) render-list implementation.
+ *
+ * Purpose: Resolves per-element draw state (using the GDR resolved-state cache
+ * and shared pipeline cache), queues indirect commands or exact fallback
+ * items, and submits them in render order. With GPU culling enabled it reuses
+ * a persistent command stream and dispatches GPU frustum culling.
+ * Parameters: p_draw_list - target draw list; p_framebuffer_format -
+ * framebuffer format; p_params - render-list parameters; p_from_element /
+ * p_to_element - element range to render.
+ * Returns: Nothing.
+ * Side effects: Populates scratch/cache vectors, updates caches, uploads
+ * indirect commands, records draws and may request a redraw.
+ * Thread safety: Render-thread only.
+ * Performance: Hot path; benefits from resolved-state, shared pipeline and
+ * persistent render-list command caches; falls back to direct draws for
+ * ineligible elements.
+ * Limitations: Selected only when _gdr_use_indirect_draw() is true; output
+ * must match the direct path exactly.
+ */
+template <RenderForwardClustered::PassMode p_pass_mode, uint32_t p_color_pass_flags>
+void RenderForwardClustered::_render_list_indirect(RenderingDevice::DrawListID p_draw_list, RenderingDevice::FramebufferFormatID p_framebuffer_format, RenderListParameters *p_params, uint32_t p_from_element, uint32_t p_to_element) {
+	GodotProfileZone("RenderForwardClustered::_render_list_indirect");
+	RD::DrawListID draw_list = p_draw_list;
+	_bind_global_render_state(draw_list, p_params);
+
+	// Per-call frame slot (reusable indirect buffer) and pass identity.
+	const uint64_t gdr_frame = RSG::rasterizer->get_frame_number();
+	if (gdr_frame != gdr_indirect_frame) {
+		gdr_indirect_frame = gdr_frame;
+		gdr_indirect_call_index = 0;
+	}
+	const uint32_t gdr_indirect_buffer_slot = gdr_indirect_call_index++;
+	const uint64_t gdr_pass_id = _gdr_compute_pass_id<p_pass_mode, p_color_pass_flags>(p_framebuffer_format, p_params);
+
+	const uint32_t element_count = p_to_element > p_from_element ? p_to_element - p_from_element : 0;
+	const int rl_type = _gdr_find_render_list_type(p_params);
+	const bool gdr_gpu_cull = _gdr_use_gpu_culling(element_count) &&
+			p_params->gdr_frustum_valid &&
+			rl_type >= 0 && rl_type != RENDER_LIST_SECONDARY &&
+			gdr_render_list_signature_valid[rl_type] &&
+			gdr_render_list_signature_stable[rl_type] &&
+			gdr_render_list_signature_frame[rl_type] == gdr_frame;
+	if (gdr_gpu_cull) {
+		GdrRenderListCacheEntry *entry = _gdr_get_render_list_cache(rl_type, p_params, gdr_pass_id, p_from_element, p_to_element, gdr_render_list_signature[rl_type], gdr_render_state_generation);
+		if (!entry->valid) {
+			gdr_draw_items.clear();
+			gdr_indirect_commands.clear();
+			gdr_cull_templates.clear();
+			gdr_build_cull_templates = true;
+			const bool should_request_redraw = _gdr_build_indirect_render_list<p_pass_mode, p_color_pass_flags>(p_framebuffer_format, p_params, gdr_pass_id, p_from_element, p_to_element);
+			gdr_build_cull_templates = false;
+			entry->draw_items = gdr_draw_items;
+			entry->indirect_commands = gdr_indirect_commands;
+			entry->templates = gdr_cull_templates;
+			entry->requests_redraw = should_request_redraw;
+			entry->has_indirect = !entry->indirect_commands.is_empty();
+			entry->templates_uploaded = false;
+			entry->valid = true;
+		}
+		_gdr_submit_cached_render_list(draw_list, p_params, *entry, gdr_indirect_buffer_slot, true);
+		return;
+	}
+
+	gdr_draw_items.clear();
+	gdr_indirect_commands.clear();
+	gdr_cull_templates.clear();
+	gdr_build_cull_templates = false;
+	const bool should_request_redraw = _gdr_build_indirect_render_list<p_pass_mode, p_color_pass_flags>(p_framebuffer_format, p_params, gdr_pass_id, p_from_element, p_to_element);
 	_gdr_upload_and_submit(draw_list, gdr_indirect_buffer_slot);
 
 	// Make the actual redraw request.
@@ -2140,6 +2648,7 @@ void RenderForwardClustered::_gdr_free_instance_id(uint32_t p_id) {
 	gdr_instance_owners[p_id] = nullptr;
 	gdr_instance_alive[p_id] = 0;
 	gdr_instance_free_ids.push_back(p_id);
+	gdr_render_state_generation++;
 }
 
 /**
@@ -2161,6 +2670,7 @@ void RenderForwardClustered::_gdr_free_surface_id(uint32_t p_id) {
 	gdr_surface_owners[p_id] = nullptr;
 	gdr_surface_alive[p_id] = 0;
 	gdr_surface_free_ids.push_back(p_id);
+	gdr_render_state_generation++;
 }
 
 /**
@@ -2424,6 +2934,9 @@ void RenderForwardClustered::_gdr_build_element_descriptors(RenderListType p_ren
 	GdrElementDesc *descriptors = gdr_element_desc_upload.ptr();
 	uint32_t repeats = 0;
 	GeometryInstanceSurfaceDataCache *prev_surface = nullptr;
+	uint64_t signature = 1469598103934665603ULL ^ gdr_render_state_generation;
+	const uint64_t signature_frame = RSG::rasterizer->get_frame_number();
+	const bool build_signature = p_offset == 0u && p_render_list != RENDER_LIST_SECONDARY && _gdr_culling_stage_ready() && signature_frame >= gdr_signature_backoff_until_frame;
 
 	if (p_element_total > 0) {
 		GODDEM_PREFETCH_T0(elements[p_offset]);
@@ -2484,12 +2997,59 @@ void RenderForwardClustered::_gdr_build_element_descriptors(RenderListType p_ren
 
 		RenderElementInfo &element_info = element_infos[out_index];
 		element_info.value = uint32_t(surface->sort.sort_key1 & 0xFFF) | (uint32_t(surface->uses_lightmap_specular) << 12);
+		if (build_signature) {
+			// Hash the complete per-element draw layout so the persistent
+			// render-list command stream can be reused when unchanged.
+			signature = (signature ^ uint64_t(reinterpret_cast<uintptr_t>(surface))) * 1099511628211ULL;
+			signature = (signature ^ surface->sort.sort_key1) * 1099511628211ULL;
+			signature = (signature ^ surface->sort.sort_key2) * 1099511628211ULL;
+			signature = (signature ^ uint64_t(surface->flags)) * 1099511628211ULL;
+			signature = (signature ^ uint64_t(surface->color_pass_inclusion_mask)) * 1099511628211ULL;
+			signature = (signature ^ uint64_t(surface->uses_lightmap_specular ? 1u : 0u)) * 1099511628211ULL;
+			signature = (signature ^ uint64_t(surface->gdr_desc_flags)) * 1099511628211ULL;
+			signature = (signature ^ uint64_t(surface->gdr_desc_gi_offset)) * 1099511628211ULL;
+			signature = (signature ^ uint64_t((surface->gdr_desc_mirror ? 1u : 0u) | (surface->gdr_desc_cant_repeat ? 2u : 0u))) * 1099511628211ULL;
+			signature = (signature ^ uint64_t(desc.instance_id)) * 1099511628211ULL;
+			signature = (signature ^ uint64_t(desc.surface_id)) * 1099511628211ULL;
+			signature = (signature ^ uint64_t(element_info.value)) * 1099511628211ULL;
+		}
 		prev_surface = cant_repeat ? nullptr : surface;
 	}
 
 	if (repeats > 0) {
 		for (uint32_t j = 1; j <= repeats; j++) {
 			element_infos[p_offset + p_element_total - j].repeat = j;
+		}
+	}
+
+	if (build_signature) {
+		gdr_render_list_signature[p_render_list] = signature;
+		gdr_render_list_signature_frame[p_render_list] = signature_frame;
+		gdr_render_list_signature_valid[p_render_list] = true;
+		const bool stable = gdr_render_list_prev_generation[p_render_list] == gdr_render_state_generation &&
+				gdr_render_list_prev_signature[p_render_list] == signature;
+		gdr_render_list_signature_stable[p_render_list] = stable;
+		gdr_render_list_prev_generation[p_render_list] = gdr_render_state_generation;
+		gdr_render_list_prev_signature[p_render_list] = signature;
+		if (p_render_list == RENDER_LIST_OPAQUE) {
+			if (stable) {
+				gdr_signature_unstable_frames = 0;
+			} else {
+				gdr_signature_unstable_frames++;
+				if (gdr_signature_unstable_frames >= 8u) {
+					// Animated scenes change LOD/depth order every frame; pause
+					// layout hashing instead of paying it without cache reuse.
+					gdr_signature_unstable_frames = 0;
+					gdr_signature_backoff_until_frame = signature_frame + 600u;
+				}
+			}
+			gdr_gpu_culling_scene_active = stable;
+		}
+	} else {
+		gdr_render_list_signature_valid[p_render_list] = false;
+		gdr_render_list_signature_stable[p_render_list] = false;
+		if (p_render_list == RENDER_LIST_OPAQUE) {
+			gdr_gpu_culling_scene_active = false;
 		}
 	}
 }
@@ -2531,6 +3091,17 @@ void RenderForwardClustered::_gdr_collect_dirty_instances() {
 		m.lightmap_uv_scale[2] = lm.size.x;
 		m.lightmap_uv_scale[3] = lm.size.y;
 		m.store_transform_cache = inst->store_transform_cache ? 1u : 0u;
+		const AABB &aabb = inst->transformed_aabb;
+		m.aabb_min[0] = aabb.position.x;
+		m.aabb_min[1] = aabb.position.y;
+		m.aabb_min[2] = aabb.position.z;
+		m.aabb_min[3] = 0.0f;
+		m.aabb_max[0] = aabb.position.x + aabb.size.x;
+		m.aabb_max[1] = aabb.position.y + aabb.size.y;
+		m.aabb_max[2] = aabb.position.z + aabb.size.z;
+		m.aabb_max[3] = 0.0f;
+		m.cull_flags = inst->ignore_all_culling ? 1u : 0u;
+		m.pad = 0u;
 		gdr_dirty_instance_upload.push_back(entry);
 	}
 	gdr_dirty_instance_ids.clear();
@@ -2957,6 +3528,11 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 	float z_max = p_render_data->scene_data->cam_projection.get_z_far() - p_render_data->scene_data->cam_projection.get_z_near();
 
 	RenderList *rl = &render_list[p_render_list];
+	if (p_render_list == RENDER_LIST_OPAQUE && !p_append && _gdr_culling_stage_ready()) {
+		// Recomputed by _gdr_build_element_descriptors once the layout is
+		// known; reset so an empty opaque list cannot keep the guard open.
+		gdr_gpu_culling_scene_active = false;
+	}
 	_update_dirty_geometry_instances();
 
 	if (!p_append) {
@@ -4237,6 +4813,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 
 		bool finish_depth = using_ssao || using_ssil || using_sdfgi || using_voxelgi || ce_pre_opaque_resolved_depth || ce_post_opaque_resolved_depth;
 		RenderListParameters render_list_params(render_list[RENDER_LIST_OPAQUE].elements.ptr(), render_list[RENDER_LIST_OPAQUE].element_info.ptr(), render_list[RENDER_LIST_OPAQUE].elements.size(), reverse_cull, depth_pass_mode, 0, rb_data.is_null(), p_render_data->directional_light_soft_shadows, rp_uniform_set, get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_WIREFRAME, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count, 0, base_specialization, !is_reflection_probe);
+		_gdr_fill_render_list_frustum(&render_list_params, p_render_data->scene_data->cam_projection, p_render_data->scene_data->cam_transform);
 		_render_list_with_draw_list(&render_list_params, depth_framebuffer, RD::DrawFlags(needs_pre_resolve ? RD::DRAW_DEFAULT_ALL : RD::DRAW_CLEAR_ALL), depth_pass_clear, 0.0f, 0u, p_render_data->render_region);
 
 		RD::get_singleton()->draw_command_end_label();
@@ -4328,6 +4905,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			uint32_t opaque_color_pass_flags = using_motion_pass ? (color_pass_flags & ~uint32_t(COLOR_PASS_FLAG_MOTION_VECTORS)) : color_pass_flags;
 			RID opaque_framebuffer = using_motion_pass ? rb_data->get_color_pass_fb(opaque_color_pass_flags) : color_framebuffer;
 			RenderListParameters render_list_params(render_list[RENDER_LIST_OPAQUE].elements.ptr(), render_list[RENDER_LIST_OPAQUE].element_info.ptr(), render_list[RENDER_LIST_OPAQUE].elements.size(), reverse_cull, PASS_MODE_COLOR, opaque_color_pass_flags, rb_data.is_null(), p_render_data->directional_light_soft_shadows, rp_uniform_set, get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_WIREFRAME, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count, 0, base_specialization, !is_reflection_probe);
+			_gdr_fill_render_list_frustum(&render_list_params, p_render_data->scene_data->cam_projection, p_render_data->scene_data->cam_transform);
 			_render_list_with_draw_list(&render_list_params, opaque_framebuffer, RD::DrawFlags(load_color ? RD::DRAW_DEFAULT_ALL : RD::DRAW_CLEAR_COLOR_ALL) | (depth_pre_pass ? RD::DRAW_DEFAULT_ALL : RD::DRAW_CLEAR_DEPTH), c, 0.0f, 0u, p_render_data->render_region);
 		}
 
@@ -4354,6 +4932,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			rp_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_MOTION, p_render_data, is_multiview, radiance_texture, samplers, opaque_pass_uniform_buffer_index, true);
 
 			RenderListParameters render_list_params(render_list[RENDER_LIST_MOTION].elements.ptr(), render_list[RENDER_LIST_MOTION].element_info.ptr(), render_list[RENDER_LIST_MOTION].elements.size(), reverse_cull, PASS_MODE_COLOR, color_pass_flags, rb_data.is_null(), p_render_data->directional_light_soft_shadows, rp_uniform_set, get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_WIREFRAME, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count, 0, base_specialization, !is_reflection_probe);
+			_gdr_fill_render_list_frustum(&render_list_params, p_render_data->scene_data->cam_projection, p_render_data->scene_data->cam_transform);
 			_render_list_with_draw_list(&render_list_params, color_framebuffer);
 
 			RD::get_singleton()->draw_command_end_label();
@@ -4530,6 +5109,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 
 		RID alpha_framebuffer = rb_data.is_valid() ? rb_data->get_color_pass_fb(transparent_color_pass_flags) : color_only_framebuffer;
 		RenderListParameters render_list_params(render_list[RENDER_LIST_ALPHA].elements.ptr(), render_list[RENDER_LIST_ALPHA].element_info.ptr(), render_list[RENDER_LIST_ALPHA].elements.size(), reverse_cull, PASS_MODE_COLOR, transparent_color_pass_flags, rb_data.is_null(), p_render_data->directional_light_soft_shadows, rp_uniform_set, get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_WIREFRAME, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count, 0, base_specialization, !is_reflection_probe);
+		_gdr_fill_render_list_frustum(&render_list_params, p_render_data->scene_data->cam_projection, p_render_data->scene_data->cam_transform);
 		_render_list_with_draw_list(&render_list_params, alpha_framebuffer, RD::DRAW_DEFAULT_ALL, Vector<Color>(), 0.0f, 0u, p_render_data->render_region);
 	}
 
@@ -6515,6 +7095,7 @@ void RenderForwardClustered::_geometry_instance_update(RenderGeometryInstance *p
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 	RendererRD::ParticlesStorage *particles_storage = RendererRD::ParticlesStorage::get_singleton();
 	GeometryInstanceForwardClustered *ginstance = static_cast<GeometryInstanceForwardClustered *>(p_geometry_instance);
+	gdr_render_state_generation++;
 
 	if (ginstance->data->dirty_dependencies) {
 		ginstance->data->dependency_tracker.update_begin();
@@ -7124,6 +7705,13 @@ void RenderForwardClustered::GeometryInstanceForwardClustered::set_use_lightmap(
 	_mark_dirty();
 }
 
+void RenderForwardClustered::GeometryInstanceForwardClustered::set_ignore_all_culling(bool p_enabled) {
+	RenderGeometryInstanceBase::set_ignore_all_culling(p_enabled);
+	if (gdr_instance_id != UINT32_MAX) {
+		RenderForwardClustered::get_singleton()->_gdr_mark_instance_dirty(this);
+	}
+}
+
 void RenderForwardClustered::GeometryInstanceForwardClustered::set_lightmap_capture(const Color *p_sh9) {
 	if (p_sh9) {
 		if (lightmap_sh == nullptr) {
@@ -7361,6 +7949,15 @@ RenderForwardClustered::RenderForwardClustered() {
 		shadow_sampler = RD::get_singleton()->sampler_create(sampler);
 	}
 
+	/* GDR GPU culling compute shader */
+	{
+		Vector<String> modes;
+		modes.push_back("\n");
+		gdr_cull_shader.initialize(modes, "", Vector<RD::PipelineImmutableSampler>(), Vector<uint64_t>());
+		gdr_cull_shader_version = gdr_cull_shader.version_create();
+		gdr_cull_pipeline = RD::get_singleton()->compute_pipeline_create(gdr_cull_shader.version_get_shader(gdr_cull_shader_version, 0));
+	}
+
 	/* GDR instance preparation compute shader */
 	{
 		Vector<String> modes;
@@ -7525,6 +8122,25 @@ RenderForwardClustered::~RenderForwardClustered() {
 	}
 	gdr_indirect_buffers.clear();
 	gdr_indirect_buffer_capacities.clear();
+
+	for (GdrCullUniformEntry &entry : gdr_cull_uniform_sets) {
+		_gdr_free_cull_uniform_set(entry.uniform_set);
+	}
+	gdr_cull_uniform_sets.clear();
+	for (int i = 0; i < RENDER_LIST_MAX; i++) {
+		for (GdrRenderListCacheEntry &entry : gdr_render_list_cache[i]) {
+			if (entry.template_buffer.is_valid()) {
+				RD::get_singleton()->free_rid(entry.template_buffer);
+			}
+		}
+		gdr_render_list_cache[i].clear();
+	}
+	if (gdr_cull_pipeline.is_valid()) {
+		RD::get_singleton()->free_rid(gdr_cull_pipeline);
+	}
+	if (gdr_cull_shader_version.is_valid()) {
+		gdr_cull_shader.version_free(gdr_cull_shader_version);
+	}
 
 	for (int i = 0; i < RENDER_LIST_MAX; i++) {
 		_gdr_free_prep_uniform_set(gdr_prep_uniform_sets[i]);

@@ -32,6 +32,7 @@
 
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
+#include "core/goddem/gdr/gdr.h"
 #include "core/goddem/gpi/gpi.h"
 #include "core/math/geometry_3d.h"
 #include "core/object/callable_mp.h"
@@ -793,6 +794,7 @@ void RendererSceneCull::instance_set_base(RID p_instance, RID p_base) {
 				geom->geometry_instance->set_use_lightmap(RID(), instance->lightmap_uv_scale, instance->lightmap_slice_index);
 				geom->geometry_instance->set_instance_shader_uniforms_offset(instance->instance_uniforms.location());
 				geom->geometry_instance->set_cast_double_sided_shadows(instance->cast_shadows == RSE::SHADOW_CASTING_SETTING_DOUBLE_SIDED);
+				geom->geometry_instance->set_ignore_all_culling(instance->ignore_all_culling);
 				if (instance->lightmap_sh.size() == 9) {
 					geom->geometry_instance->set_lightmap_capture(instance->lightmap_sh.ptr());
 				}
@@ -1210,6 +1212,13 @@ void RendererSceneCull::instance_set_ignore_culling(RID p_instance, bool p_enabl
 	Instance *instance = instance_owner.get_or_null(p_instance);
 	ERR_FAIL_NULL(instance);
 	instance->ignore_all_culling = p_enabled;
+
+	if (((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) && instance->base_data) {
+		InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(instance->base_data);
+		if (geom->geometry_instance) {
+			geom->geometry_instance->set_ignore_all_culling(p_enabled);
+		}
+	}
 
 	if (instance->scenario && instance->array_index >= 0) {
 		InstanceData &idata = instance->scenario->instance_data[instance->array_index];
@@ -3020,6 +3029,10 @@ void RendererSceneCull::_scene_cull_threaded(uint32_t p_thread, CullData *cull_d
 
 void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cull_result, uint64_t p_from, uint64_t p_to) {
 	GodotProfileZone("RendererSceneCull::_scene_cull");
+	// GDR GPU culling takes over the main-view frustum test for geometry
+	// instances; layer, visibility, occlusion and shadow culling stay on the
+	// exact CPU path. Auto mode only bypasses the CPU test for large scenes.
+	const bool gdr_gpu_cull = scene_render->is_gdr_gpu_culling_active() && (GDR::get_mode() != GDR::MODE_AUTO || cull_data.scenario->instance_data.size() >= 4096);
 	uint64_t frame_number = RSG::rasterizer->get_frame_number();
 	float lightmap_probe_update_speed = RSG::light_storage->lightmap_get_probe_capture_update_speed() * RSG::rasterizer->get_frame_delta_time();
 
@@ -3056,7 +3069,11 @@ void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cul
 		shadow_cascade_total += cull_data.cull->shadows[j].cascade_count;
 	}
 	bool shadow_frustums_precomputed = false;
-	{
+	// GPU culling handles the main-view geometry frustum test on the GPU, so
+	// skip the CPU bulk classification when the stage is active. Non-geometry
+	// instances fall back to the scalar test in the loop below and shadow
+	// cascades use the exact scalar path as well.
+	if (!gdr_gpu_cull) {
 		const Frustum &main_frustum = cull_data.cull->frustum;
 		main_frustum_visible.resize((uint32_t)slice_count);
 		const bool use_gpi_main = GPI::is_simd_enabled() && GPI::get_active_backend() != GPI::Backend::SCALAR && main_frustum.plane_count <= 6;
@@ -3151,7 +3168,14 @@ void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cul
 #define OCCLUSION_CULLED (cull_data.occlusion_buffer != nullptr && (cull_data.scenario->instance_data[i].flags & InstanceData::FLAG_IGNORE_OCCLUSION_CULLING) == 0 && cull_data.occlusion_buffer->is_occluded(cull_data.scenario->instance_aabbs[i].bounds, cull_data.cam_transform.origin, inv_cam_transform, *cull_data.camera_matrix, z_near, is_orthogonal, cull_data.scenario->instance_data[i].occlusion_timeout))
 
 		if (!HIDDEN_BY_VISIBILITY_CHECKS) {
-			if ((LAYER_CHECK && main_frustum_visible[(uint32_t)(i - p_from)] && VIS_CHECK && !OCCLUSION_CULLED) || (cull_data.scenario->instance_data[i].flags & InstanceData::FLAG_IGNORE_ALL_CULLING)) {
+			const uint32_t base_type = idata.flags & InstanceData::FLAG_BASE_TYPE_MASK;
+			bool main_frustum_ok;
+			if (gdr_gpu_cull) {
+				main_frustum_ok = ((1 << base_type) & RSE::INSTANCE_GEOMETRY_MASK) ? true : cull_data.scenario->instance_aabbs[i].in_frustum(cull_data.cull->frustum);
+			} else {
+				main_frustum_ok = main_frustum_visible[(uint32_t)(i - p_from)] != 0;
+			}
+			if ((LAYER_CHECK && main_frustum_ok && VIS_CHECK && !OCCLUSION_CULLED) || (cull_data.scenario->instance_data[i].flags & InstanceData::FLAG_IGNORE_ALL_CULLING)) {
 				uint32_t base_type = idata.flags & InstanceData::FLAG_BASE_TYPE_MASK;
 				if (base_type == RSE::INSTANCE_LIGHT) {
 					cull_result.lights.push_back(idata.instance);

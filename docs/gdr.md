@@ -1,8 +1,8 @@
 # GDR — Goddem GPU-Driven Rendering
 
-**Status (2026-12-23):** Stage 1 (`gpu_indirect_draw`) and Stage 2
-(`gpu_instance_prep`) implemented on `feature/gdr`. Master mode default is
-still `Disabled` (pure CPU Forward+).
+**Status (2026-12-23):** Stage 1 (`gpu_indirect_draw`), Stage 2
+(`gpu_instance_prep`) and Stage 3 (`gpu_culling`) implemented on `feature/gdr`.
+Master mode default is still `Disabled` (pure CPU Forward+).
 
 GDR is the opt-in GPU-driven frame-preparation path inside the existing
 Forward+ renderer. It is not a separate renderer and never removes the CPU
@@ -19,7 +19,7 @@ benchmarking.
 | `goddem/gdr/mode` | `Disabled` (0), `Auto` (1), `Enabled` (2) | `Disabled` | Master mode. `Disabled` is the pure CPU path; `Auto` enables supported stages only above a workload threshold; `Enabled` requests supported stages. |
 | `goddem/gdr/gpu_indirect_draw` | `Inherit` (0), `Disabled` (1), `Enabled` (2) | `Inherit` | GPU multi-draw indirect submission for the Forward+ render list. **Implemented.** |
 | `goddem/gdr/gpu_instance_prep` | `Inherit`, `Disabled`, `Enabled` | `Inherit` | GPU instance-data preparation via persistent metadata + compute. **Implemented** (float builds). |
-| `goddem/gdr/gpu_culling` | `Inherit`, `Disabled`, `Enabled` | `Inherit` | GPU frustum culling/visibility compaction (planned). |
+| `goddem/gdr/gpu_culling` | `Inherit`, `Disabled`, `Enabled` | `Inherit` | GPU frustum culling/visibility compaction + persistent command stream. **Implemented** (float builds; requires `gpu_indirect_draw` and `gpu_instance_prep`). |
 | `goddem/gdr/gpu_animation` | `Inherit`, `Disabled`, `Enabled` | `Inherit` | GPU animation/FK + M4 pose integration (planned). |
 | `goddem/gdr/gpu_skinning` | `Inherit`, `Disabled`, `Enabled` | `Inherit` | Reserved; existing M4 `rendering/skinning/skeleton_atlas_mode` remains separate. |
 | `goddem/gdr/gpu_spatial_processing` | `Inherit`, `Disabled`, `Enabled` | `Inherit` | GPU AABB/spatial processing (planned, hybrid BVH). |
@@ -169,10 +169,73 @@ always uses the GPU path when supported.
   `W:\Work\Godot\.tmp\engine-ab-gdr-instprep5-10000\`,
   `W:\Work\Godot\.tmp\engine-ab-gdr-combined-10000\`.
 
+## Stage 3 - `gpu_culling`
+
+Implemented on `feature/gdr` (float builds only; requires Stage 1
+`gpu_indirect_draw` and Stage 2 `gpu_instance_prep` to be active).
+
+### Design
+
+- **GPU bounds metadata:** `GdrInstanceMeta` now carries the instance's
+  world-space AABB (`aabb_min[4]`, `aabb_max[4]`, 164 bytes total) and a
+  `cull_flags` bit (`ignore_all_culling`). `instance_prep.glsl` mirrors the
+  layout and the dirty-instance scatter path uploads bounds with the existing
+  transform/metadata dirty tracking.
+- **Culling compute shader:** new
+  `servers/rendering/renderer_rd/shaders/forward_clustered/cull.glsl` reads the
+  persistent metadata, element descriptors and per-command templates and
+  writes an indirect command buffer with culled `instance_count` values. It
+  uses the same six-plane most-positive-vertex AABB test as
+  `RendererSceneCull::InstanceBounds::in_frustum()` and honours
+  `ignore_all_culling`.
+- **Persistent command stream:** `RenderForwardClustered` caches the Stage 1
+  draw-item/command stream per render list and pass identity, keyed by a
+  render-list layout signature and structural state generation. On a stable
+  layout, cached command templates are uploaded once to a persistent buffer,
+  the culling shader updates the per-frame command buffer, and the CPU skips
+  the per-element Stage 1 loop. A failed cull dispatch falls back to uploading
+  the cached CPU commands.
+- **CPU scene-cull handoff:** when the GPU culling stage is ready and the
+  opaque render-list layout is stable, `RendererSceneCull::_scene_cull` skips
+  the main-view geometry frustum test (layer, visibility-range/parent and
+  occlusion checks remain on the CPU; shadow cascades keep the exact scalar
+  CPU test). `is_gdr_gpu_culling_active()` is the single renderer hook.
+- **Adaptive stability guard:** animated scenes can change LOD/depth order
+  every frame, which invalidates the persistent command stream. After eight
+  consecutive unstable layout frames the stage pauses layout hashing for 600
+  frames and uses the exact Stage 1/2 CPU-culled path, avoiding regression
+  when command reuse is impossible.
+- **Limitations/fallbacks:** repeated elements (`repeat > 1`) stay visible
+  conservatively because they can span different instances; shadow/secondary
+  lists are not GPU-culled; `Auto` mode requires at least 4,096 elements in a
+  render-list call and 4,096 scene instances; double-precision builds report
+  the stage unsupported and keep the CPU path.
+
+### Validation and results (2026-12-23)
+
+Default verification budget (one static 100-avatar parity check + one paired
+10K A/B; full multi-count sweep only on request):
+
+- Static 1280x720 100-avatar parity (`--anim=0 --shadows=0 --hud=0`):
+  `--gdr=disabled` vs `--gdr=enabled` -> `different=0 max_delta=0`, draws 837 /
+  primitives 515150 identical, `counter_ok=true`, no errors. GPU culling was
+  active in the enabled arm (`gpi_simd_calls` 175448 -> 280). Logs/shots:
+  `W:\Work\Godot\.tmp\gdr-cull-final\`.
+- 10K paired A/B (stage-isolated: `--gdr=enabled --gdr_stage=gpu_culling=disabled`
+  vs `--gdr=enabled`, native Forward+/Vulkan, 1280x720, Walk, shadows off,
+  SIMD on): base 5.62 -> enabled 5.62 FPS, **+0.00%**, draws 82,521 identical,
+  VRAM peak 3,804.5 MB unchanged. Logs:
+  `W:\Work\Godot\.tmp\engine-ab-gdr-cull-final-10000\`.
+- Combined stages vs disabled (same 10K workload, one pair): 4.64 -> 5.62 FPS,
+  **+21.12%**, draws identical. Logs:
+  `W:\Work\Godot\.tmp\engine-ab-gdr-cull-final-10000\`.
+- Why neutral at animated 10K: the benchmark keeps all 10K avatars in view and
+  animated bounds change LOD/depth ordering between frames, so the persistent
+  command stream cannot be reused. GPU culling still engages on stable/static
+  layouts (confirmed by the 100-avatar run) and avoids CPU frustum work there.
+
 ## Next stages
 
-1. `gpu_culling` - GPU frustum culling/visibility compaction and GPU draw
-   generation.
-2. `gpu_animation` - GPU animation/FK + M4 pose integration.
-3. `gpu_spatial_processing` - hybrid GPU AABB/dirty-bounds work.
-4. Later: `gpu_occlusion`, `gpu_lod`.
+1. `gpu_animation` - GPU animation/FK + M4 pose integration.
+2. `gpu_spatial_processing` - hybrid GPU AABB/dirty-bounds work.
+3. Later: `gpu_occlusion`, `gpu_lod`.

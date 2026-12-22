@@ -1,7 +1,7 @@
 # Goddem+GPU Pipeline — Preparation and Planning
 
 **Date:** 2026-12-23  
-**Status:** Phase 1 in progress - Stage 1 (`gpu_indirect_draw`) and Stage 2 (`gpu_instance_prep`) implemented on `feature/gdr`; default mode remains `Disabled`.
+**Status:** Phase 1 in progress - Stage 1 (`gpu_indirect_draw`), Stage 2 (`gpu_instance_prep`) and Stage 3 (`gpu_culling`) implemented on `feature/gdr`; default mode remains `Disabled`.
 **Canonical CPU baseline:** code `91c34b52088483` (`skeleton: batch and parallelize deferred FK updates`), benchmark docs `987f608b188138`, planning docs `02d6022fb182a1`.  
 **GDR Stage 1 results:** see `benchmarks.md` "GDR Stage 1 — GPU multi-draw indirect draw (2026-12-23)" and `docs/gdr.md`.  
 **Revision:** incorporates the best ideas from the GDR (GPU-Driven Renderer) second-opinion specification after critical review.
@@ -526,11 +526,25 @@ regression.
   A/B (4 pairs, instance-prep-only) base 4.67 -> 4.87 FPS **+4.18%** (4/4,
   draws identical); combined `--gdr=enabled` vs disabled 10K **+22.96%**
   (2 pairs). Details in `docs/gdr.md` and `benchmarks.md`.
-- **Remaining Phase 1 work (next target):** `gpu_culling` - GPU frustum
-  culling/visibility compaction and GPU-generated draw commands.
-- Note: `gpu_indirect_draw` and `gpu_instance_prep` report `supported=true`
-  (float builds); other stage switches exist but are no-ops until their
-  backends land.
+- **Stage 3 `gpu_culling` landed on `feature/gdr`.** Persistent per-instance
+  world AABB + ignore-culling metadata, `cull.glsl` compute frustum culling
+  writing culled indirect command counts, a persistent per-render-list command
+  stream cache with an adaptive stability guard, and CPU main-view geometry
+  frustum bypass with exact layer/visibility/occlusion/shadow fallbacks.
+  Default verification budget results: static 100-avatar parity `different=0`
+  (GPU culling active, `gpi_simd_calls` 175448 -> 280); 10K stage-isolated
+  paired A/B **+0.00%** (neutral; animated LOD/depth order churn prevents
+  command-stream reuse and the guard falls back to Stage 1/2); combined
+  `--gdr=enabled` vs disabled 10K **+21.12%** (1 pair). Details in
+  `docs/gdr.md` and `benchmarks.md`.
+- **Remaining Phase 1 work (next target):** GPU-generated command streams for
+  animated layouts (handle LOD/order churn) or move to Phase 2 GPU animation/FK.
+  `gpu_culling` is neutral on the animated 10K benchmark because all instances
+  are visible and LOD/depth ordering changes each frame; it is active and
+  parity-exact on stable/static layouts.
+- Note: `gpu_indirect_draw`, `gpu_instance_prep` and `gpu_culling` report
+  `supported=true` (float builds); other stage switches exist but are no-ops
+  until their backends land.
 - **Verification budget:** default verification is one 10K benchmark + one
   static 100-avatar parity check; the full 10K/5K/1K/100 sweep is only run when
   the developer explicitly asks for it.
@@ -628,9 +642,10 @@ projects is explicitly chosen.
    metadata + GPU AABB/culling/indirect draw, most costly 10K stage) with CPU
    fallback and validate/A/B before Phase 2 (GPU animation/FK + M4 integration).
 7. **Done 2026-12-23:** `feature/gdr` created; settings scaffold, Stage 1
-   `gpu_indirect_draw` and Stage 2 `gpu_instance_prep` implemented, validated
-   and coding-standard compliant (`044710657816dc`); headroom check and Gate B
-   passed (see Phase 1 progress and `benchmarks.md`). Next: `gpu_culling`
-   (GPU frustum culling/visibility compaction + GPU-generated draw commands),
-   validated behind its switch using the default 10K + single 100-avatar
-   verification budget (full suite only when explicitly requested).
+   `gpu_indirect_draw`, Stage 2 `gpu_instance_prep` and Stage 3 `gpu_culling`
+   implemented, validated and coding-standard compliant; headroom check and
+   Gate B passed (see Phase 1 progress and `benchmarks.md`). Stage 3 is neutral
+   on animated 10K (all instances visible, LOD/depth order churn) and active on
+   stable/static layouts. Next: handle animated command-stream churn or move to
+   Phase 2 GPU animation/FK, using the default 10K + single 100-avatar
+   verification budget.

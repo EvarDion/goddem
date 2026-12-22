@@ -3227,3 +3227,41 @@ remains `Disabled`.
   default verification budget; earlier development runs showed ~+3-4% at
   5K/1K and neutral/small at 100. Run the full suite only when explicitly
   requested.
+
+### GDR Stage 3 - GPU culling and persistent command stream (2026-12-23)
+
+Branch `feature/gdr`. `gpu_culling` adds world-space AABB + ignore-culling
+flags to the Stage 2 persistent instance metadata, a new compute shader
+`cull.glsl` that tests element commands against the six main-view frustum
+planes and writes culled `instance_count` values into an indirect command
+buffer, and a persistent per-render-list command-stream cache that lets the
+CPU skip the Stage 1 element loop when the render-list layout is stable. The
+CPU scene cull bypasses only the main-view geometry frustum test while the
+stage is ready; layer, visibility, occlusion and shadow cascades remain exact
+CPU paths. An adaptive stability guard pauses hashing/caching for 600 frames
+after eight unstable layout frames so animated scenes with changing LOD/depth
+order stay on the exact Stage 1/2 path. Requires Stages 1 and 2; float builds
+only; default mode remains `Disabled`.
+
+#### Verification (default budget)
+
+- One static 100-avatar screenshot pair (1280x720, Walk, `--anim=0
+  --shadows=0 --hud=0`, in-game `--shot`): `--gdr=disabled` vs
+  `--gdr=enabled` -> PNG `different=0 max_delta=0`; `draws=837`,
+  `primitives=515150`, `counter_ok=true`, no errors. GPU culling was active in
+  the enabled arm (`gpi_simd_calls` 175448 -> 280). Logs/shots:
+  `W:\Work\Godot\.tmp\gdr-cull-final\`.
+- One paired 10K A/B isolating Stage 3 (`--gdr=enabled
+  --gdr_stage=gpu_culling=disabled` vs `--gdr=enabled`, native Forward+/Vulkan,
+  1280x720, Walk, shadows off, SIMD on): base 5.62 -> enabled 5.62 FPS,
+  **+0.00%**, draws 82,521 identical, VRAM peak 3,804.5 MB unchanged. Logs:
+  `W:\Work\Godot\.tmp\engine-ab-gdr-cull-final-10000\`.
+- Combined stages vs disabled (same 10K workload, one pair): base 4.64 ->
+  5.62 FPS, **+21.12%**, draws 82,521 identical, VRAM peak 3,804.5 MB.
+- Why neutral at animated 10K: all 10K avatars are in view and animated bounds
+  change LOD/depth ordering between frames, so the persistent command stream is
+  not reusable; the adaptive guard falls back to the exact Stage 1/2 path.
+  GPU culling engages on stable/static layouts (confirmed by the 100-avatar
+  run) and removes the CPU main-view geometry frustum work there.
+- Full 5K/1K/100 sweep was not run for the final commit per the default
+  verification budget.

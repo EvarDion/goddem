@@ -13,6 +13,10 @@ struct InstanceMeta {
 	uint instance_uniforms_ofs;
 	float lightmap_uv_scale[4];
 	uint store_transform_cache;
+	float aabb_min[4];
+	float aabb_max[4];
+	uint cull_flags;
+	uint pad;
 };
 
 struct SurfaceMeta {

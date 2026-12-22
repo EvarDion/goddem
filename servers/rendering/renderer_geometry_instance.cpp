@@ -139,6 +139,10 @@ void RenderGeometryInstanceBase::set_cast_double_sided_shadows(bool p_enable) {
 	_mark_dirty();
 }
 
+void RenderGeometryInstanceBase::set_ignore_all_culling(bool p_enabled) {
+	ignore_all_culling = p_enabled;
+}
+
 void RenderGeometryInstanceBase::reset_motion_vectors() {
 }
 
