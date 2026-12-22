@@ -563,6 +563,46 @@ private:
 		uint8_t flags = 0; ///< Bitmask of GdrDrawItemFlags.
 	};
 
+	/**
+	 * Resolved per-element state produced by the GDR indirect element helper.
+	 *
+	 * Purpose: Carries everything the queueing step needs from the setup and
+	 * pipeline-resolution step, keeping _render_list_indirect small and
+	 * avoiding a second cache lookup or material resolution.
+	 * Parameters: N/A (plain data record).
+	 * Returns: N/A.
+	 * Side effects: None by itself; filled by _gdr_prepare_element_state().
+	 * Thread safety: Render-thread only; stack-local to the element loop.
+	 * Performance: Stack value with inline RIDs and push constants; no heap
+	 * allocation.
+	 * Limitations: Only valid for the element and render-list call that
+	 * produced it.
+	 */
+	struct GdrElementState {
+		RID pipeline_rd; ///< Resolved pipeline for fallback/ubershader paths.
+		RID resolved_pipeline_rd; ///< Pipeline used for queued draw items.
+		RID vertex_array_rd; ///< Bound vertex array.
+		RID index_array_rd; ///< Bound index array (invalid for non-indexed).
+		RID material_uniform_set; ///< Material uniform set (may be invalid).
+		RID xforms_uniform_set; ///< Instance transforms uniform set.
+		SceneState::PushConstant push_constant = {}; ///< Push constants with base_index set.
+		uint32_t push_constant_size = 0; ///< Push-constant byte size.
+		uint32_t base_vertex = 0; ///< Base vertex offset.
+		uint32_t draw_index_count = 0; ///< Index count for indirect commands.
+		uint32_t owner_flags_key = 0; ///< Cache key owner/flags bits.
+		uint32_t map_version = 0; ///< Pipeline map version for cache validation.
+		uint64_t mesh_cache_generation = 0; ///< Surface cache generation for cache validation.
+		SceneShaderForwardClustered::ShaderData *shader = nullptr; ///< Resolved shader.
+		void *mesh_surface = nullptr; ///< Opaque mesh surface pointer.
+		bool pipeline_valid = false; ///< True when a pipeline was resolved.
+		bool emulate_point_size = false; ///< Point-size emulation active.
+		bool resolved_hit = false; ///< True when served from the surface cache.
+		bool cacheable = false; ///< True when the surface cache may store this element.
+		bool shared_vertex_array = false; ///< True when vertex array is shared/stable.
+		bool ubershader = false; ///< True when the ubershader fallback pipeline was used.
+		bool uses_time = false; ///< True when the shader uses TIME (redraw request).
+	};
+
 	/** Scratch draw items for the current indirect render-list call (render thread only). */
 	LocalVector<GdrDrawItem> gdr_draw_items;
 	/** Scratch indirect commands for the current indirect render-list call (render thread only). */
@@ -1056,6 +1096,310 @@ private:
 	 * array, non-ubershader, single instance).
 	 */
 	_FORCE_INLINE_ void _gdr_store_resolved_cache(GeometryInstanceSurfaceDataCache::GdrResolvedCache &r_cache, uint64_t p_pass_id, const RenderElementInfo &p_element_info, uint32_t p_owner_flags, uint64_t p_mesh_cache_generation, const SceneShaderForwardClustered::ShaderData *p_shader, const RID &p_material_uniform_set, const RID &p_xforms_uniform_set, uint32_t p_map_version, const RID &p_vertex_array_rd, const RID &p_index_array_rd, const RID &p_pipeline_rd, const SceneState::PushConstant &p_push_constant, uint32_t p_push_constant_size, uint32_t p_base_vertex, uint32_t p_index_count) const;
+
+	/**
+	 * Binds the global scene, render-pass and default-transform uniform sets.
+	 *
+	 * Purpose: Shared render-list prologue for the direct and indirect paths so
+	 * both bind identical global state at the start of every call.
+	 * Parameters: p_draw_list - target draw list; p_params - render-list
+	 * parameters supplying the render-pass uniform set.
+	 * Returns: Nothing.
+	 * Side effects: Records three uniform-set bind commands into p_draw_list.
+	 * Thread safety: Render-thread only.
+	 * Performance: Three RenderingDevice calls; called once per render-list
+	 * call.
+	 * Limitations: Must be called before any element bind/draw commands.
+	 */
+	_FORCE_INLINE_ void _bind_global_render_state(RenderingDevice::DrawListID p_draw_list, const RenderListParameters *p_params) const;
+
+	/**
+	 * Determines the polygon cull variant for an element.
+	 *
+	 * Purpose: Shared pass-mode/mirror/double-sided-shadow cull selection for
+	 * direct and indirect pipeline-key construction.
+	 * Parameters: p_surf - surface cache; p_params - render-list parameters
+	 * (reverse_cull).
+	 * Returns: CullVariant for the element.
+	 * Side effects: None.
+	 * Thread safety: Render-thread only.
+	 * Performance: Inline; compile-time pass-mode branches plus one mirror
+	 * check.
+	 * Limitations: Requires p_surf and its owner to be valid.
+	 */
+	template <PassMode p_pass_mode>
+	_FORCE_INLINE_ SceneShaderForwardClustered::ShaderData::CullVariant _resolve_element_cull_variant(const GeometryInstanceSurfaceDataCache *p_surf, const RenderListParameters *p_params) const;
+
+	/**
+	 * Builds the shader specialization for an element.
+	 *
+	 * Purpose: Shared specialization setup (multimesh flags, material feedback,
+	 * color-pass light flags) for direct and indirect paths.
+	 * Parameters: p_surf - surface cache; p_params - render-list parameters;
+	 * p_element_info - per-element light/LOD flags; r_specialization - output
+	 * specialization.
+	 * Returns: Nothing.
+	 * Side effects: Overwrites r_specialization.
+	 * Thread safety: Render-thread only.
+	 * Performance: Inline; scalar copies and flag tests.
+	 * Limitations: Forward-GI/lightmap selection for color passes is completed
+	 * by _build_element_pipeline_key().
+	 */
+	template <PassMode p_pass_mode>
+	_FORCE_INLINE_ void _build_element_specialization(const GeometryInstanceSurfaceDataCache *p_surf, const RenderListParameters *p_params, const RenderElementInfo &p_element_info, SceneShaderForwardClustered::ShaderSpecialization &r_specialization) const;
+
+	/**
+	 * Resolves the pipeline version enum for a pass mode.
+	 *
+	 * Purpose: Keeps the pass-mode-to-version switch in one small helper used
+	 * by direct and indirect pipeline-key construction.
+	 * Parameters: p_params - render-list parameters (view_count).
+	 * Returns: PipelineVersion for the pass.
+	 * Side effects: May raise ERR_FAIL for invalid multiview combinations.
+	 * Thread safety: Render-thread only.
+	 * Performance: Inline; compile-time pass-mode switch.
+	 * Limitations: Invalid view/pass combinations report errors as before.
+	 */
+	template <PassMode p_pass_mode>
+	_FORCE_INLINE_ SceneShaderForwardClustered::PipelineVersion _resolve_pipeline_version(const RenderListParameters *p_params) const;
+
+	/**
+	 * Issues the initial two element-array prefetches before a render loop.
+	 *
+	 * Purpose: Hides cache-miss latency of the first sorted elements; shared by
+	 * direct and indirect paths.
+	 * Parameters: p_params - render-list parameters; p_from_element /
+	 * p_to_element - element range.
+	 * Returns: Nothing.
+	 * Side effects: CPU cache prefetch hints only; no semantic effect.
+	 * Thread safety: Render-thread only.
+	 * Performance: At most two prefetch instructions.
+	 * Limitations: None; out-of-range indices are guarded.
+	 */
+	_FORCE_INLINE_ void _prefetch_render_list_start(const RenderListParameters *p_params, uint32_t p_from_element, uint32_t p_to_element) const;
+
+	/**
+	 * Resolves the direct-path pipeline for an element.
+	 *
+	 * Purpose: Runs the original per-element ubershader fallback loop with the
+	 * per-surface pipeline cache and prev-shader/hash shortcut, keeping the
+	 * direct path independent of GDR cache state.
+	 * Parameters: p_surf - surface cache; p_shader - resolved shader;
+	 * p_pipeline_key - pipeline key (ubershader advanced by fallback);
+	 * p_specialization - shader specialization; p_cull_mode - polygon cull
+	 * mode; p_emulate_point_size - point-size emulation flag; p_mesh_surface -
+	 * opaque surface; p_prev_shader / p_prev_pipeline_hash - previous-pipeline
+	 * shortcut state updated on resolution; r_pipeline_rd - resolved pipeline;
+	 * r_vertex_array_rd - resolved vertex array; r_base_vertex - output base
+	 * vertex; r_shared_vertex_array - output shared-array flag.
+	 * Returns: true when a valid pipeline was resolved.
+	 * Side effects: May update the per-surface pipeline cache and previous
+	 * shader/hash state; may allocate GPU pipelines/vertex arrays.
+	 * Thread safety: Render-thread only.
+	 * Performance: Hot path; two-entry per-surface cache and prev-shader
+	 * shortcut avoid hash-map lookups.
+	 * Limitations: Does not finalize push constants or resolve the index
+	 * array; callers do that after this returns true.
+	 */
+	bool _resolve_pipeline_direct(const GeometryInstanceSurfaceDataCache *p_surf, SceneShaderForwardClustered::ShaderData *p_shader, SceneShaderForwardClustered::ShaderData::PipelineKey &p_pipeline_key, const SceneShaderForwardClustered::ShaderSpecialization &p_specialization, RD::PolygonCullMode p_cull_mode, bool p_emulate_point_size, void *p_mesh_surface, SceneShaderForwardClustered::ShaderData *&p_prev_shader, uint32_t &p_prev_pipeline_hash, RID &r_pipeline_rd, RID &r_vertex_array_rd, uint32_t &r_base_vertex, bool &r_shared_vertex_array);
+
+	/**
+	 * Binds geometry, pipeline and uniform state for a direct draw.
+	 *
+	 * Purpose: Deduplicates vertex/index/material/xforms binds in the direct
+	 * path while keeping its original bind semantics (pipeline bound when
+	 * non-null).
+	 * Parameters: p_draw_list - target draw list; p_pipeline_rd - pipeline
+	 * RID; p_vertex_array_rd / p_index_array_rd - geometry arrays;
+	 * p_material_uniform_set / p_xforms_uniform_set - uniform sets;
+	 * p_prev_vertex_array_rd, p_prev_index_array_rd,
+	 * p_prev_material_uniform_set, p_prev_xforms_uniform_set - last bound
+	 * state updated in place.
+	 * Returns: Nothing.
+	 * Side effects: Records bind commands and updates previous-state trackers.
+	 * Thread safety: Render-thread only.
+	 * Performance: O(1); skips redundant binds.
+	 * Limitations: Material uniform set validity is checked before binding.
+	 */
+	void _bind_direct_draw_state(RenderingDevice::DrawListID p_draw_list, const RID &p_pipeline_rd, const RID &p_vertex_array_rd, const RID &p_index_array_rd, const RID &p_material_uniform_set, const RID &p_xforms_uniform_set, RID &p_prev_vertex_array_rd, RID &p_prev_index_array_rd, RID &p_prev_material_uniform_set, RID &p_prev_xforms_uniform_set);
+
+	/**
+	 * Records one direct draw command with its push constants.
+	 *
+	 * Purpose: Handles point-size emulation, multimesh indirect and indexed/
+	 * non-indexed base-vertex draws exactly as the original direct path.
+	 * Parameters: p_draw_list - target draw list; p_surf - surface cache;
+	 * p_mesh_surface - opaque surface; p_element_info - element repeat count;
+	 * p_index_array_rd - bound index array; p_base_vertex - base vertex;
+	 * p_emulate_point_size - point-size emulation flag; p_push_constant /
+	 * p_push_constant_size - push constants to upload.
+	 * Returns: Nothing.
+	 * Side effects: Records a push-constant update and draw command; may emit
+	 * a warning for indirect draws with emulated point size.
+	 * Thread safety: Render-thread only.
+	 * Performance: O(1); one draw call.
+	 * Limitations: Must be called after pipeline/geometry/uniform binds.
+	 */
+	void _submit_direct_draw(RenderingDevice::DrawListID p_draw_list, const GeometryInstanceSurfaceDataCache *p_surf, void *p_mesh_surface, const RenderElementInfo &p_element_info, const RID &p_index_array_rd, uint32_t p_base_vertex, bool p_emulate_point_size, const SceneState::PushConstant &p_push_constant, size_t p_push_constant_size);
+
+	/**
+	 * Tries the GDR indirect pipeline caches for a resolved key hash.
+	 *
+	 * Purpose: Separates cache probing (shared thread-local cache plus
+	 * per-surface two-entry cache) from the ubershader fallback loop.
+	 * Parameters: p_surf - surface cache; p_shader - shader data;
+	 * p_pipeline_hash - key hash; p_map_version - pipeline map version;
+	 * r_pipeline_rd - output pipeline.
+	 * Returns: true on a cache hit; false on a miss.
+	 * Side effects: Promotes a shared-cache hit into the per-surface cache and
+	 * may swap the two per-surface entries.
+	 * Thread safety: Render-thread only; shared cache is thread_local.
+	 * Performance: O(1); two-to-three entry comparisons.
+	 * Limitations: Does not create pipelines; callers handle misses.
+	 */
+	bool _gdr_try_pipeline_cache_indirect(const GeometryInstanceSurfaceDataCache *p_surf, SceneShaderForwardClustered::ShaderData *p_shader, uint32_t p_pipeline_hash, uint32_t p_map_version, RID &r_pipeline_rd);
+
+	/**
+	 * Stores a newly created pipeline in the GDR indirect caches.
+	 *
+	 * Purpose: Updates both the per-surface two-entry cache and the shared
+	 * thread-local cache after a pipeline hash-map lookup succeeds.
+	 * Parameters: p_surf - surface cache; p_shader - shader data;
+	 * p_pipeline_hash - key hash; p_map_version - map version; p_pipeline_rd -
+	 * resolved pipeline.
+	 * Returns: Nothing.
+	 * Side effects: Overwrites cache entries.
+	 * Thread safety: Render-thread only; shared cache is thread_local.
+	 * Performance: O(1); a few stores.
+	 * Limitations: Call only with a valid pipeline.
+	 */
+	void _gdr_store_pipeline_cache_indirect(const GeometryInstanceSurfaceDataCache *p_surf, SceneShaderForwardClustered::ShaderData *p_shader, uint32_t p_pipeline_hash, uint32_t p_map_version, const RID &p_pipeline_rd);
+
+	/**
+	 * Resolves all draw state for one element on the GDR indirect path.
+	 *
+	 * Purpose: Splits the indirect loop body into a focused per-element setup
+	 * step: material/shader selection, cacheability check, resolved-cache hit
+	 * or uncached pipeline resolution.
+	 * Parameters: p_surf - surface cache; p_element_info - element flags/LOD;
+	 * p_params - render-list parameters; p_pass_id - current pass identity;
+	 * p_element_index - element index in the render list; p_shadow_pass - true
+	 * for shadow passes; p_framebuffer_format - framebuffer format; r_state -
+	 * output state (pipeline_valid indicates success).
+	 * Returns: Nothing.
+	 * Side effects: May query storage singletons, resolve pipelines/vertex
+	 * arrays and update per-surface/shared pipeline caches.
+	 * Thread safety: Render-thread only.
+	 * Performance: Hot path; resolved-cache hits skip pipeline key
+	 * construction and resolution.
+	 * Limitations: Caller must have already filtered inclusion masks and
+	 * zero-instance owners.
+	 */
+	template <PassMode p_pass_mode, uint32_t p_color_pass_flags>
+	void _gdr_prepare_element_state(const GeometryInstanceSurfaceDataCache *p_surf, const RenderElementInfo &p_element_info, const RenderListParameters *p_params, uint64_t p_pass_id, uint32_t p_element_index, bool p_shadow_pass, RenderingDevice::FramebufferFormatID p_framebuffer_format, GdrElementState &r_state);
+
+	/**
+	 * Fills the element state from a matching resolved-cache entry.
+	 *
+	 * Purpose: Fast path for cache hits; copies cached pipeline/vertex/uniform
+	 * state and restores the per-element base_index.
+	 * Parameters: p_cache - matching cache entry; p_base_index - current
+	 * element base_index; r_state - state to populate.
+	 * Returns: Nothing.
+	 * Side effects: Overwrites the output state fields.
+	 * Thread safety: Render-thread only.
+	 * Performance: Inline; a few copies.
+	 * Limitations: Call only after _gdr_resolved_cache_matches() returned true.
+	 */
+	void _gdr_load_cached_element_state(const GeometryInstanceSurfaceDataCache::GdrResolvedCache &p_cache, uint32_t p_base_index, GdrElementState &r_state) const;
+
+	/**
+	 * Resolves draw state for an element that missed the resolved cache.
+	 *
+	 * Purpose: Builds the pipeline key, resolves the pipeline via the shared
+	 * cache/ubershader fallback, finalizes push constants and resolves index
+	 * array and motion-vector offsets.
+	 * Parameters: p_surf - surface cache; p_element_info - element flags/LOD;
+	 * p_params - render-list parameters; p_framebuffer_format - framebuffer
+	 * format; r_state - input material/shader/emulation state, populated with
+	 * resolved pipeline/vertex/uniform/index data on success.
+	 * Returns: Nothing; r_state.pipeline_valid indicates success.
+	 * Side effects: May allocate GPU pipelines/vertex arrays and update caches.
+	 * Thread safety: Render-thread only.
+	 * Performance: Hot path on cache miss; ubershader fallback loop.
+	 * Limitations: Requires r_state material/shader/mesh_surface/emulate flags
+	 * already filled by _gdr_prepare_element_state().
+	 */
+	template <PassMode p_pass_mode, uint32_t p_color_pass_flags>
+	void _gdr_resolve_uncached_element_state(const GeometryInstanceSurfaceDataCache *p_surf, const RenderElementInfo &p_element_info, const RenderListParameters *p_params, RenderingDevice::FramebufferFormatID p_framebuffer_format, GdrElementState &r_state);
+
+	/**
+	 * Queues one resolved element as an indirect run or fallback draw item.
+	 *
+	 * Purpose: Chooses between merged multi-draw indirect submission and exact
+	 * fallback draws, and updates the resolved-state cache after a miss.
+	 * Parameters: p_surf - surface cache; p_element_info - element flags/LOD;
+	 * p_state - resolved element state; p_element_index - element index;
+	 * p_element_offset - render-list element offset; p_pass_id - current pass
+	 * identity.
+	 * Returns: Nothing.
+	 * Side effects: Appends to gdr_indirect_commands/gdr_draw_items and may
+	 * update the surface's GDR cache entry.
+	 * Thread safety: Render-thread only.
+	 * Performance: O(1); merges with the previous item when state matches.
+	 * Limitations: Call only when p_state.pipeline_valid is true.
+	 */
+	template <PassMode p_pass_mode>
+	void _gdr_queue_element_draw(const GeometryInstanceSurfaceDataCache *p_surf, const RenderElementInfo &p_element_info, const GdrElementState &p_state, uint32_t p_element_index, uint32_t p_element_offset, uint64_t p_pass_id);
+
+	/**
+	 * Updates the surface's GDR resolved cache from a resolved element state.
+	 *
+	 * Purpose: Stores reusable state for cacheable elements or invalidates a
+	 * previously valid entry when the element is no longer cacheable.
+	 * Parameters: r_cache - surface cache entry for the current pass mode;
+	 * p_element_info - element flags/LOD; p_state - resolved element state;
+	 * p_pass_id - current pass identity; p_index_count - draw index count.
+	 * Returns: Nothing.
+	 * Side effects: Writes or invalidates r_cache.
+	 * Thread safety: Render-thread only.
+	 * Performance: O(1); a few stores.
+	 * Limitations: Must be called only after a cache miss (p_state.resolved_hit
+	 * false) so hits are not rewritten needlessly.
+	 */
+	void _gdr_update_resolved_cache(GeometryInstanceSurfaceDataCache::GdrResolvedCache &r_cache, const RenderElementInfo &p_element_info, const GdrElementState &p_state, uint64_t p_pass_id, uint32_t p_index_count) const;
+
+	/**
+	 * Uploads queued indirect commands to the reusable slot buffer.
+	 *
+	 * Purpose: Separates the single command-buffer upload from draw replay.
+	 * Parameters: p_buffer_slot - reusable buffer slot; r_indirect_buffer -
+	 * output valid buffer RID (invalid when there are no commands).
+	 * Returns: Nothing.
+	 * Side effects: May grow/recreate the slot buffer and uploads
+	 * gdr_indirect_commands.
+	 * Thread safety: Render-thread only.
+	 * Performance: One buffer_update per render-list call with commands.
+	 * Limitations: No-op upload when gdr_indirect_commands is empty.
+	 */
+	void _gdr_upload_indirect_commands(uint32_t p_buffer_slot, RID &r_indirect_buffer);
+
+	/**
+	 * Replays one queued GDR draw item.
+	 *
+	 * Purpose: Splits per-item draw submission (merged multi-draw indirect,
+	 * single indirect or fallback) from the replay loop.
+	 * Parameters: p_draw_list - target draw list; p_item - queued item;
+	 * p_indirect_buffer - uploaded indirect command buffer (valid when the
+	 * item is an indirect run).
+	 * Returns: Nothing.
+	 * Side effects: Records push-constant and draw commands into p_draw_list.
+	 * Thread safety: Render-thread only.
+	 * Performance: O(1); one draw call or indirect run.
+	 * Limitations: Bind state must already be set by
+	 * _gdr_bind_draw_item_state().
+	 */
+	void _gdr_submit_draw_item(RenderingDevice::DrawListID p_draw_list, const GdrDrawItem &p_item, const RID &p_indirect_buffer);
 
 	class GeometryInstanceForwardClustered : public RenderGeometryInstanceBase {
 	public:

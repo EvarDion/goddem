@@ -481,31 +481,51 @@ _FORCE_INLINE_ void RenderForwardClustered::_resolve_element_material(const Geom
  * Limitations: Does not resolve the pipeline; callers run the ubershader
  * fallback loop.
  */
-template <RenderForwardClustered::PassMode p_pass_mode, uint32_t p_color_pass_flags>
-_FORCE_INLINE_ void RenderForwardClustered::_build_element_pipeline_key(const GeometryInstanceSurfaceDataCache *p_surf, SceneShaderForwardClustered::ShaderData *p_shader, const RenderListParameters *p_params, const RenderElementInfo &p_element_info, RenderingDevice::FramebufferFormatID p_framebuffer_format, SceneShaderForwardClustered::ShaderData::PipelineKey &r_pipeline_key, SceneShaderForwardClustered::ShaderSpecialization &r_specialization, RD::PolygonCullMode &r_cull_mode) const {
-	// Determine the cull variant.
-	SceneShaderForwardClustered::ShaderData::CullVariant cull_variant = SceneShaderForwardClustered::ShaderData::CULL_VARIANT_MAX;
+/**
+ * See render_forward_clustered.h: determines the polygon cull variant for an
+ * element.
+ *
+ * Purpose: Shared pass-mode/mirror/double-sided-shadow cull selection for
+ * direct and indirect pipeline-key construction.
+ * Parameters: p_surf - surface cache; p_params - render-list parameters.
+ * Returns: CullVariant for the element.
+ * Side effects: None.
+ * Thread safety: Render-thread only.
+ * Performance: Inline; compile-time pass-mode branches plus one mirror test.
+ * Limitations: Requires p_surf and its owner to be valid.
+ */
+template <RenderForwardClustered::PassMode p_pass_mode>
+_FORCE_INLINE_ SceneShaderForwardClustered::ShaderData::CullVariant RenderForwardClustered::_resolve_element_cull_variant(const GeometryInstanceSurfaceDataCache *p_surf, const RenderListParameters *p_params) const {
+	// Material/SDF passes are always double sided; shadow passes may opt in.
 	if constexpr (p_pass_mode == PASS_MODE_DEPTH_MATERIAL || p_pass_mode == PASS_MODE_SDF) {
-		cull_variant = SceneShaderForwardClustered::ShaderData::CULL_VARIANT_DOUBLE_SIDED;
-	} else {
-		if constexpr (p_pass_mode == PASS_MODE_SHADOW || p_pass_mode == PASS_MODE_SHADOW_DP) {
-			if (p_surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_DOUBLE_SIDED_SHADOWS) {
-				cull_variant = SceneShaderForwardClustered::ShaderData::CULL_VARIANT_DOUBLE_SIDED;
-			}
-		}
-
-		if (cull_variant == SceneShaderForwardClustered::ShaderData::CULL_VARIANT_MAX) {
-			bool mirror = p_surf->owner->mirror;
-			if (p_params->reverse_cull) {
-				mirror = !mirror;
-			}
-
-			cull_variant = mirror ? SceneShaderForwardClustered::ShaderData::CULL_VARIANT_REVERSED : SceneShaderForwardClustered::ShaderData::CULL_VARIANT_NORMAL;
+		return SceneShaderForwardClustered::ShaderData::CULL_VARIANT_DOUBLE_SIDED;
+	}
+	if constexpr (p_pass_mode == PASS_MODE_SHADOW || p_pass_mode == PASS_MODE_SHADOW_DP) {
+		if (p_surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_DOUBLE_SIDED_SHADOWS) {
+			return SceneShaderForwardClustered::ShaderData::CULL_VARIANT_DOUBLE_SIDED;
 		}
 	}
+	const bool mirror = p_surf->owner->mirror != p_params->reverse_cull;
+	return mirror ? SceneShaderForwardClustered::ShaderData::CULL_VARIANT_REVERSED : SceneShaderForwardClustered::ShaderData::CULL_VARIANT_NORMAL;
+}
 
-	r_pipeline_key.primitive_type = p_surf->primitive;
-
+/**
+ * See render_forward_clustered.h: builds the shader specialization for an
+ * element.
+ *
+ * Purpose: Shared specialization setup for direct and indirect paths.
+ * Parameters: p_surf - surface cache; p_params - render-list parameters;
+ * p_element_info - per-element light/LOD flags; r_specialization - output
+ * specialization.
+ * Returns: Nothing.
+ * Side effects: Overwrites r_specialization.
+ * Thread safety: Render-thread only.
+ * Performance: Inline; scalar copies and flag tests.
+ * Limitations: Forward-GI/lightmap selection for color passes is completed by
+ * _build_element_pipeline_key().
+ */
+template <RenderForwardClustered::PassMode p_pass_mode>
+_FORCE_INLINE_ void RenderForwardClustered::_build_element_specialization(const GeometryInstanceSurfaceDataCache *p_surf, const RenderListParameters *p_params, const RenderElementInfo &p_element_info, SceneShaderForwardClustered::ShaderSpecialization &r_specialization) const {
 	r_specialization = p_params->base_specialization;
 	r_specialization.multimesh = bool(p_surf->owner->base_flags & INSTANCE_DATA_FLAG_MULTIMESH);
 	r_specialization.multimesh_format_2d = bool(p_surf->owner->base_flags & INSTANCE_DATA_FLAG_MULTIMESH_FORMAT_2D);
@@ -519,60 +539,93 @@ _FORCE_INLINE_ void RenderForwardClustered::_build_element_pipeline_key(const Ge
 		r_specialization.use_directional_soft_shadows = p_params->use_directional_soft_shadow;
 		r_specialization.use_lightmap_specular = p_element_info.uses_lightmap_specular;
 	}
+}
 
+/**
+ * See render_forward_clustered.h: resolves the pipeline version enum for a
+ * pass mode.
+ *
+ * Purpose: Keeps the pass-mode-to-version switch in one small helper used by
+ * direct and indirect pipeline-key construction.
+ * Parameters: p_params - render-list parameters (view_count).
+ * Returns: PipelineVersion for the pass.
+ * Side effects: May raise ERR_FAIL for invalid multiview combinations.
+ * Thread safety: Render-thread only.
+ * Performance: Inline; compile-time pass-mode switch.
+ * Limitations: Invalid view/pass combinations report errors as before.
+ */
+template <RenderForwardClustered::PassMode p_pass_mode>
+_FORCE_INLINE_ SceneShaderForwardClustered::PipelineVersion RenderForwardClustered::_resolve_pipeline_version(const RenderListParameters *p_params) const {
+	if constexpr (p_pass_mode == PASS_MODE_COLOR) {
+		return SceneShaderForwardClustered::PIPELINE_VERSION_COLOR_PASS;
+	} else if constexpr (p_pass_mode == PASS_MODE_SHADOW || p_pass_mode == PASS_MODE_DEPTH) {
+		return p_params->view_count > 1 ? SceneShaderForwardClustered::PIPELINE_VERSION_DEPTH_PASS_MULTIVIEW : SceneShaderForwardClustered::PIPELINE_VERSION_DEPTH_PASS;
+	} else if constexpr (p_pass_mode == PASS_MODE_SHADOW_DP) {
+		ERR_FAIL_COND_V_MSG(p_params->view_count > 1, SceneShaderForwardClustered::PIPELINE_VERSION_MAX, "Multiview not supported for shadow DP pass");
+		return SceneShaderForwardClustered::PIPELINE_VERSION_DEPTH_PASS_DP;
+	} else if constexpr (p_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS) {
+		return p_params->view_count > 1 ? SceneShaderForwardClustered::PIPELINE_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_MULTIVIEW : SceneShaderForwardClustered::PIPELINE_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS;
+	} else if constexpr (p_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS_VOXEL_GI) {
+		return p_params->view_count > 1 ? SceneShaderForwardClustered::PIPELINE_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VOXEL_GI_MULTIVIEW : SceneShaderForwardClustered::PIPELINE_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VOXEL_GI;
+	} else if constexpr (p_pass_mode == PASS_MODE_DEPTH_MATERIAL) {
+		ERR_FAIL_COND_V_MSG(p_params->view_count > 1, SceneShaderForwardClustered::PIPELINE_VERSION_MAX, "Multiview not supported for material pass");
+		return SceneShaderForwardClustered::PIPELINE_VERSION_DEPTH_PASS_WITH_MATERIAL;
+	} else if constexpr (p_pass_mode == PASS_MODE_SDF) {
+		// Note, SDF is prepared in world space, this shouldn't be a multiview buffer even when stereoscopic rendering is used.
+		ERR_FAIL_COND_V_MSG(p_params->view_count > 1, SceneShaderForwardClustered::PIPELINE_VERSION_MAX, "Multiview not supported for SDF pass");
+		return SceneShaderForwardClustered::PIPELINE_VERSION_DEPTH_PASS_WITH_SDF;
+	}
+	return SceneShaderForwardClustered::PIPELINE_VERSION_MAX;
+}
+
+/**
+ * See render_forward_clustered.h: builds the pipeline key, specialization and
+ * cull mode for an element.
+ *
+ * Purpose: Combines the shared cull/specialization/version helpers and the
+ * color-pass flags into a complete pipeline key for direct and indirect paths.
+ * Parameters: p_surf - surface cache; p_shader - resolved shader;
+ * p_params - render-list parameters; p_element_info - element flags/LOD;
+ * p_framebuffer_format - target framebuffer format; r_pipeline_key - output
+ * key; r_specialization - output shader specialization; r_cull_mode - output
+ * polygon cull mode.
+ * Returns: Nothing.
+ * Side effects: May raise ERR_FAIL for invalid pass/view combinations.
+ * Thread safety: Render-thread only.
+ * Performance: Inline; called once per non-cached element.
+ * Limitations: Does not resolve the pipeline; callers run the ubershader
+ * fallback loop.
+ */
+template <RenderForwardClustered::PassMode p_pass_mode, uint32_t p_color_pass_flags>
+_FORCE_INLINE_ void RenderForwardClustered::_build_element_pipeline_key(const GeometryInstanceSurfaceDataCache *p_surf, SceneShaderForwardClustered::ShaderData *p_shader, const RenderListParameters *p_params, const RenderElementInfo &p_element_info, RenderingDevice::FramebufferFormatID p_framebuffer_format, SceneShaderForwardClustered::ShaderData::PipelineKey &r_pipeline_key, SceneShaderForwardClustered::ShaderSpecialization &r_specialization, RD::PolygonCullMode &r_cull_mode) const {
+	const SceneShaderForwardClustered::ShaderData::CullVariant cull_variant = _resolve_element_cull_variant<p_pass_mode>(p_surf, p_params);
+	r_pipeline_key.primitive_type = p_surf->primitive;
+	_build_element_specialization<p_pass_mode>(p_surf, p_params, p_element_info, r_specialization);
+
+	// Color passes combine per-element lightmap/forward-GI flags with the
+	// compile-time pass flags; other passes use no color-pass flags.
 	r_pipeline_key.color_pass_flags = 0;
-
-	switch (p_pass_mode) {
-		case PASS_MODE_COLOR: {
-			if (p_element_info.uses_lightmap) {
-				r_pipeline_key.color_pass_flags |= SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_LIGHTMAP;
-			} else {
-				r_specialization.use_forward_gi = p_element_info.uses_forward_gi;
-			}
-
-			if constexpr ((p_color_pass_flags & COLOR_PASS_FLAG_SEPARATE_SPECULAR) != 0) {
-				r_pipeline_key.color_pass_flags |= SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_SEPARATE_SPECULAR;
-			}
-
-			if constexpr ((p_color_pass_flags & COLOR_PASS_FLAG_MOTION_VECTORS) != 0) {
-				r_pipeline_key.color_pass_flags |= SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_MOTION_VECTORS;
-			}
-
-			if constexpr ((p_color_pass_flags & COLOR_PASS_FLAG_TRANSPARENT) != 0) {
-				r_pipeline_key.color_pass_flags |= SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_TRANSPARENT;
-			}
-
-			if constexpr ((p_color_pass_flags & COLOR_PASS_FLAG_MULTIVIEW) != 0) {
-				r_pipeline_key.color_pass_flags |= SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_MULTIVIEW;
-			}
-
-			r_pipeline_key.version = SceneShaderForwardClustered::PIPELINE_VERSION_COLOR_PASS;
-		} break;
-		case PASS_MODE_SHADOW:
-		case PASS_MODE_DEPTH: {
-			r_pipeline_key.version = p_params->view_count > 1 ? SceneShaderForwardClustered::PIPELINE_VERSION_DEPTH_PASS_MULTIVIEW : SceneShaderForwardClustered::PIPELINE_VERSION_DEPTH_PASS;
-		} break;
-		case PASS_MODE_SHADOW_DP: {
-			ERR_FAIL_COND_MSG(p_params->view_count > 1, "Multiview not supported for shadow DP pass");
-			r_pipeline_key.version = SceneShaderForwardClustered::PIPELINE_VERSION_DEPTH_PASS_DP;
-		} break;
-		case PASS_MODE_DEPTH_NORMAL_ROUGHNESS: {
-			r_pipeline_key.version = p_params->view_count > 1 ? SceneShaderForwardClustered::PIPELINE_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_MULTIVIEW : SceneShaderForwardClustered::PIPELINE_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS;
-		} break;
-		case PASS_MODE_DEPTH_NORMAL_ROUGHNESS_VOXEL_GI: {
-			r_pipeline_key.version = p_params->view_count > 1 ? SceneShaderForwardClustered::PIPELINE_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VOXEL_GI_MULTIVIEW : SceneShaderForwardClustered::PIPELINE_VERSION_DEPTH_PASS_WITH_NORMAL_AND_ROUGHNESS_AND_VOXEL_GI;
-		} break;
-		case PASS_MODE_DEPTH_MATERIAL: {
-			ERR_FAIL_COND_MSG(p_params->view_count > 1, "Multiview not supported for material pass");
-			r_pipeline_key.version = SceneShaderForwardClustered::PIPELINE_VERSION_DEPTH_PASS_WITH_MATERIAL;
-		} break;
-		case PASS_MODE_SDF: {
-			// Note, SDF is prepared in world space, this shouldn't be a multiview buffer even when stereoscopic rendering is used.
-			ERR_FAIL_COND_MSG(p_params->view_count > 1, "Multiview not supported for SDF pass");
-			r_pipeline_key.version = SceneShaderForwardClustered::PIPELINE_VERSION_DEPTH_PASS_WITH_SDF;
-		} break;
+	if constexpr (p_pass_mode == PASS_MODE_COLOR) {
+		if (p_element_info.uses_lightmap) {
+			r_pipeline_key.color_pass_flags |= SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_LIGHTMAP;
+		} else {
+			r_specialization.use_forward_gi = p_element_info.uses_forward_gi;
+		}
+		if constexpr ((p_color_pass_flags & COLOR_PASS_FLAG_SEPARATE_SPECULAR) != 0) {
+			r_pipeline_key.color_pass_flags |= SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_SEPARATE_SPECULAR;
+		}
+		if constexpr ((p_color_pass_flags & COLOR_PASS_FLAG_MOTION_VECTORS) != 0) {
+			r_pipeline_key.color_pass_flags |= SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_MOTION_VECTORS;
+		}
+		if constexpr ((p_color_pass_flags & COLOR_PASS_FLAG_TRANSPARENT) != 0) {
+			r_pipeline_key.color_pass_flags |= SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_TRANSPARENT;
+		}
+		if constexpr ((p_color_pass_flags & COLOR_PASS_FLAG_MULTIVIEW) != 0) {
+			r_pipeline_key.color_pass_flags |= SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_MULTIVIEW;
+		}
 	}
 
+	r_pipeline_key.version = _resolve_pipeline_version<p_pass_mode>(p_params);
 	r_pipeline_key.framebuffer_format_id = p_framebuffer_format;
 	r_pipeline_key.wireframe = p_params->force_wireframe;
 	r_pipeline_key.ubershader = 0;
@@ -781,6 +834,85 @@ _FORCE_INLINE_ void RenderForwardClustered::_gdr_store_resolved_cache(GeometryIn
 }
 
 /**
+ * See render_forward_clustered.h: tries the GDR indirect pipeline caches for a
+ * resolved key hash.
+ *
+ * Purpose: Separates cache probing (shared thread-local cache plus per-surface
+ * two-entry cache) from the ubershader fallback loop.
+ * Parameters: p_surf - surface cache; p_shader - shader data; p_pipeline_hash
+ * - key hash; p_map_version - pipeline map version; r_pipeline_rd - output
+ * pipeline.
+ * Returns: true on a cache hit; false on a miss.
+ * Side effects: Promotes a shared-cache hit into the per-surface cache and may
+ * swap the two per-surface entries.
+ * Thread safety: Render-thread only; shared cache is thread_local.
+ * Performance: O(1); two-to-three entry comparisons.
+ * Limitations: Does not create pipelines; callers handle misses.
+ */
+bool RenderForwardClustered::_gdr_try_pipeline_cache_indirect(const GeometryInstanceSurfaceDataCache *p_surf, SceneShaderForwardClustered::ShaderData *p_shader, uint32_t p_pipeline_hash, uint32_t p_map_version, RID &r_pipeline_rd) {
+	GeometryInstanceSurfaceDataCache::PipelineCacheEntry *cache_entries = p_surf->pipeline_cache;
+
+	// Shared direct-mapped cache: thousands of instances of the same surface
+	// resolve to the same pipeline. The per-surface cache would miss once per
+	// instance on the first pass.
+	const uint32_t shared_slot = (p_pipeline_hash ^ uint32_t(reinterpret_cast<uintptr_t>(p_shader) >> 4)) & 255u;
+	GdrSharedPipelineCacheEntry &shared = gdr_shared_pipeline_cache[shared_slot];
+	if (shared.hash == p_pipeline_hash && shared.shader == p_shader && shared.map_version == p_map_version && shared.pipeline_rd.is_valid()) {
+		r_pipeline_rd = shared.pipeline_rd;
+		cache_entries[1] = cache_entries[0];
+		cache_entries[0].shader = p_shader;
+		cache_entries[0].hash = p_pipeline_hash;
+		cache_entries[0].map_version = p_map_version;
+		cache_entries[0].pipeline_rd = r_pipeline_rd;
+		return true;
+	}
+
+	// Per-surface two-entry cache (most recent and previous pass configs).
+	if (cache_entries[0].hash == p_pipeline_hash && cache_entries[0].shader == p_shader && cache_entries[0].map_version == p_map_version && cache_entries[0].pipeline_rd.is_valid()) {
+		r_pipeline_rd = cache_entries[0].pipeline_rd;
+		return true;
+	}
+	if (cache_entries[1].hash == p_pipeline_hash && cache_entries[1].shader == p_shader && cache_entries[1].map_version == p_map_version && cache_entries[1].pipeline_rd.is_valid()) {
+		r_pipeline_rd = cache_entries[1].pipeline_rd;
+		const GeometryInstanceSurfaceDataCache::PipelineCacheEntry tmp = cache_entries[1];
+		cache_entries[1] = cache_entries[0];
+		cache_entries[0] = tmp;
+		return true;
+	}
+	return false;
+}
+
+/**
+ * See render_forward_clustered.h: stores a newly created pipeline in the GDR
+ * indirect caches.
+ *
+ * Purpose: Updates both the per-surface two-entry cache and the shared
+ * thread-local cache after a pipeline hash-map lookup succeeds.
+ * Parameters: p_surf - surface cache; p_shader - shader data; p_pipeline_hash
+ * - key hash; p_map_version - map version; p_pipeline_rd - resolved pipeline.
+ * Returns: Nothing.
+ * Side effects: Overwrites cache entries.
+ * Thread safety: Render-thread only; shared cache is thread_local.
+ * Performance: O(1); a few stores.
+ * Limitations: Call only with a valid pipeline.
+ */
+void RenderForwardClustered::_gdr_store_pipeline_cache_indirect(const GeometryInstanceSurfaceDataCache *p_surf, SceneShaderForwardClustered::ShaderData *p_shader, uint32_t p_pipeline_hash, uint32_t p_map_version, const RID &p_pipeline_rd) {
+	GeometryInstanceSurfaceDataCache::PipelineCacheEntry *cache_entries = p_surf->pipeline_cache;
+	cache_entries[1] = cache_entries[0];
+	cache_entries[0].shader = p_shader;
+	cache_entries[0].hash = p_pipeline_hash;
+	cache_entries[0].map_version = p_map_version;
+	cache_entries[0].pipeline_rd = p_pipeline_rd;
+
+	const uint32_t shared_slot = (p_pipeline_hash ^ uint32_t(reinterpret_cast<uintptr_t>(p_shader) >> 4)) & 255u;
+	GdrSharedPipelineCacheEntry &shared = gdr_shared_pipeline_cache[shared_slot];
+	shared.shader = p_shader;
+	shared.hash = p_pipeline_hash;
+	shared.map_version = p_map_version;
+	shared.pipeline_rd = p_pipeline_rd;
+}
+
+/**
  * See render_forward_clustered.h: resolves the GDR indirect pipeline using the
  * shared thread-local cache and per-surface two-entry cache.
  *
@@ -790,10 +922,10 @@ _FORCE_INLINE_ void RenderForwardClustered::_gdr_store_resolved_cache(GeometryIn
  * - key to resolve (ubershader advanced by fallback); p_specialization -
  * shader specialization; p_cull_mode - polygon cull mode;
  * p_emulate_point_size - emulation flag; p_mesh_surface - opaque surface;
- * r_pipeline_rd - resolved pipeline; r_resolved_pipeline_rd - pipeline for
- * the resolved key; r_vertex_array_rd - output array; r_base_vertex - output
- * base vertex; r_shared_vertex_array - output shared flag; r_ubershader -
- * output fallback flag.
+ * r_pipeline_rd - resolved pipeline; r_resolved_pipeline_rd - pipeline for the
+ * resolved key; r_vertex_array_rd - output array; r_base_vertex - output base
+ * vertex; r_shared_vertex_array - output shared flag; r_ubershader - output
+ * fallback flag.
  * Returns: true when a valid pipeline resolved.
  * Side effects: May update per-surface and thread-local shared caches and
  * allocate GPU pipelines/vertex arrays.
@@ -807,12 +939,14 @@ bool RenderForwardClustered::_gdr_resolve_pipeline_indirect(const GeometryInstan
 	const uint32_t ubershader_iterations = 2;
 	bool pipeline_valid = false;
 	while (p_pipeline_key.ubershader < ubershader_iterations) {
+		// 1. Resolve the vertex input layout and vertex array for this level.
 		RD::VertexFormatID vertex_format = -1;
 		const bool pipeline_motion_vectors = p_pipeline_key.color_pass_flags & SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_MOTION_VECTORS;
 		const uint64_t input_mask = p_shader->get_vertex_input_mask(p_pipeline_key.version, p_pipeline_key.color_pass_flags, p_pipeline_key.ubershader);
 		_resolve_element_vertex_arrays(p_surf, p_mesh_surface, input_mask, pipeline_motion_vectors, p_emulate_point_size, r_vertex_array_rd, vertex_format, r_base_vertex, r_shared_vertex_array);
 		p_pipeline_key.vertex_format_id = vertex_format;
 
+		// 2. Specialize the key for normal or ubershader fallback pipelines.
 		if (p_pipeline_key.ubershader) {
 			p_pipeline_key.shader_specialization = {};
 			p_pipeline_key.cull_mode = RD::POLYGON_CULL_DISABLED;
@@ -820,66 +954,25 @@ bool RenderForwardClustered::_gdr_resolve_pipeline_indirect(const GeometryInstan
 			p_pipeline_key.shader_specialization = p_specialization;
 			p_pipeline_key.cull_mode = p_cull_mode;
 		}
-
 		const uint32_t pipeline_hash = p_pipeline_key.hash();
 		const uint32_t map_version = p_shader->pipeline_hash_map.get_map_version();
-		GeometryInstanceSurfaceDataCache::PipelineCacheEntry *cache_entries = p_surf->pipeline_cache;
-		bool cache_hit = false;
 
-		// Shared direct-mapped cache: thousands of instances of the same
-		// surface resolve to the same pipeline. The per-instance cache would
-		// miss once per instance on the first pass.
-		const uint32_t shared_slot = (pipeline_hash ^ uint32_t(reinterpret_cast<uintptr_t>(p_shader) >> 4)) & 255u;
-		GdrSharedPipelineCacheEntry &shared = gdr_shared_pipeline_cache[shared_slot];
-		if (shared.hash == pipeline_hash && shared.shader == p_shader && shared.map_version == map_version && shared.pipeline_rd.is_valid()) {
-			r_pipeline_rd = shared.pipeline_rd;
+		// 3. Probe the GDR caches, then create the pipeline on a miss.
+		if (_gdr_try_pipeline_cache_indirect(p_surf, p_shader, pipeline_hash, map_version, r_pipeline_rd)) {
 			r_resolved_pipeline_rd = r_pipeline_rd;
-			cache_hit = true;
-			cache_entries[1] = cache_entries[0];
-			cache_entries[0].shader = p_shader;
-			cache_entries[0].hash = pipeline_hash;
-			cache_entries[0].map_version = map_version;
-			cache_entries[0].pipeline_rd = r_pipeline_rd;
-		}
-
-		if (!cache_hit && cache_entries[0].hash == pipeline_hash && cache_entries[0].shader == p_shader && cache_entries[0].map_version == map_version && cache_entries[0].pipeline_rd.is_valid()) {
-			r_pipeline_rd = cache_entries[0].pipeline_rd;
-			r_resolved_pipeline_rd = r_pipeline_rd;
-			cache_hit = true;
-		} else if (!cache_hit && cache_entries[1].hash == pipeline_hash && cache_entries[1].shader == p_shader && cache_entries[1].map_version == map_version && cache_entries[1].pipeline_rd.is_valid()) {
-			r_pipeline_rd = cache_entries[1].pipeline_rd;
-			const GeometryInstanceSurfaceDataCache::PipelineCacheEntry tmp = cache_entries[1];
-			cache_entries[1] = cache_entries[0];
-			cache_entries[0] = tmp;
-			r_resolved_pipeline_rd = r_pipeline_rd;
-			cache_hit = true;
-		}
-
-		if (cache_hit) {
 			pipeline_valid = true;
 			break;
 		}
-
 		RSE::PipelineSource pipeline_source = p_pipeline_key.ubershader ? RSE::PIPELINE_SOURCE_DRAW : RSE::PIPELINE_SOURCE_SPECIALIZATION;
 		r_pipeline_rd = p_shader->pipeline_hash_map.get_pipeline(p_pipeline_key, pipeline_hash, p_pipeline_key.ubershader, pipeline_source);
 		if (r_pipeline_rd.is_valid()) {
-			// Keep the two most recent pass configurations for this surface.
-			cache_entries[1] = cache_entries[0];
-			cache_entries[0].shader = p_shader;
-			cache_entries[0].hash = pipeline_hash;
-			cache_entries[0].map_version = map_version;
-			cache_entries[0].pipeline_rd = r_pipeline_rd;
-			shared.shader = p_shader;
-			shared.hash = pipeline_hash;
-			shared.map_version = map_version;
-			shared.pipeline_rd = r_pipeline_rd;
+			_gdr_store_pipeline_cache_indirect(p_surf, p_shader, pipeline_hash, map_version, r_pipeline_rd);
 			r_resolved_pipeline_rd = r_pipeline_rd;
 			pipeline_valid = true;
 			break;
 		}
 		p_pipeline_key.ubershader++;
 	}
-
 	r_ubershader = p_pipeline_key.ubershader != 0;
 	return pipeline_valid;
 }
@@ -1018,6 +1111,74 @@ void RenderForwardClustered::_gdr_bind_draw_item_state(RenderingDevice::DrawList
 }
 
 /**
+ * See render_forward_clustered.h: uploads queued indirect commands to the
+ * reusable slot buffer.
+ *
+ * Purpose: Separates the single command-buffer upload from draw replay.
+ * Parameters: p_buffer_slot - reusable buffer slot; r_indirect_buffer - output
+ * valid buffer RID (invalid when there are no commands).
+ * Returns: Nothing.
+ * Side effects: May grow/recreate the slot buffer and uploads
+ * gdr_indirect_commands.
+ * Thread safety: Render-thread only.
+ * Performance: One buffer_update per render-list call with commands.
+ * Limitations: No-op upload when gdr_indirect_commands is empty.
+ */
+void RenderForwardClustered::_gdr_upload_indirect_commands(uint32_t p_buffer_slot, RID &r_indirect_buffer) {
+	r_indirect_buffer = RID();
+	if (gdr_indirect_commands.is_empty()) {
+		return;
+	}
+	const uint32_t indirect_bytes = gdr_indirect_commands.size() * sizeof(GdrIndirectCommand);
+	r_indirect_buffer = _gdr_get_indirect_buffer(p_buffer_slot, indirect_bytes);
+	RD::get_singleton()->buffer_update(r_indirect_buffer, 0, indirect_bytes, gdr_indirect_commands.ptr(), true);
+}
+
+/**
+ * See render_forward_clustered.h: replays one queued GDR draw item.
+ *
+ * Purpose: Splits per-item draw submission (merged multi-draw indirect, single
+ * indirect or fallback) from the replay loop.
+ * Parameters: p_draw_list - target draw list; p_item - queued item;
+ * p_indirect_buffer - uploaded indirect command buffer (valid when the item
+ * is an indirect run).
+ * Returns: Nothing.
+ * Side effects: Records push-constant and draw commands into p_draw_list.
+ * Thread safety: Render-thread only.
+ * Performance: O(1); one draw call or indirect run.
+ * Limitations: Bind state must already be set by _gdr_bind_draw_item_state().
+ */
+void RenderForwardClustered::_gdr_submit_draw_item(RenderingDevice::DrawListID p_draw_list, const GdrDrawItem &p_item, const RID &p_indirect_buffer) {
+	// Indirect runs: a merged run uses one multi-draw call; a single command
+	// falls back to draw_base_vertex to avoid indirect dispatch overhead.
+	if (p_item.flags & GDR_ITEM_INDIRECT_RUN) {
+		if (p_item.indirect_command_count >= 2) {
+			SceneState::PushConstant pc = p_item.push_constant;
+			RD::get_singleton()->draw_list_set_push_constant(p_draw_list, &pc, p_item.push_constant_size);
+			RD::get_singleton()->draw_list_draw_indirect(p_draw_list, true, p_indirect_buffer, p_item.indirect_first_command * sizeof(GdrIndirectCommand), p_item.indirect_command_count, sizeof(GdrIndirectCommand));
+		} else {
+			const GdrIndirectCommand &cmd = gdr_indirect_commands[p_item.indirect_first_command];
+			SceneState::PushConstant pc = p_item.push_constant;
+			pc.base_index = cmd.first_instance;
+			RD::get_singleton()->draw_list_set_push_constant(p_draw_list, &pc, p_item.push_constant_size);
+			RD::get_singleton()->draw_list_draw_base_vertex(p_draw_list, true, cmd.instance_count, 0, 0, cmd.vertex_offset);
+		}
+		return;
+	}
+
+	// Exact fallbacks for ineligible elements.
+	SceneState::PushConstant pc = p_item.push_constant;
+	RD::get_singleton()->draw_list_set_push_constant(p_draw_list, &pc, p_item.push_constant_size);
+	if (p_item.flags & GDR_ITEM_EMULATE_POINT_SIZE) {
+		RD::get_singleton()->draw_list_draw(p_draw_list, false, p_item.vertex_count, p_item.instance_count * 6);
+	} else if (p_item.flags & GDR_ITEM_MULTIMESH_INDIRECT) {
+		RD::get_singleton()->draw_list_draw_indirect(p_draw_list, p_item.index_array_rd.is_valid(), p_item.multimesh_indirect_buffer, p_item.indirect_offset, 1, 0);
+	} else {
+		RD::get_singleton()->draw_list_draw_base_vertex(p_draw_list, p_item.index_array_rd.is_valid(), p_item.instance_count, 0, 0, (int32_t)p_item.base_vertex);
+	}
+}
+
+/**
  * See render_forward_clustered.h: uploads queued indirect commands and replays
  * all queued GDR draw items.
  *
@@ -1039,11 +1200,7 @@ void RenderForwardClustered::_gdr_upload_and_submit(RenderingDevice::DrawListID 
 	}
 
 	RID indirect_buffer;
-	if (!gdr_indirect_commands.is_empty()) {
-		const uint32_t indirect_bytes = gdr_indirect_commands.size() * sizeof(GdrIndirectCommand);
-		indirect_buffer = _gdr_get_indirect_buffer(p_buffer_slot, indirect_bytes);
-		RD::get_singleton()->buffer_update(indirect_buffer, 0, indirect_bytes, gdr_indirect_commands.ptr(), true);
-	}
+	_gdr_upload_indirect_commands(p_buffer_slot, indirect_buffer);
 
 	RID prev_pipeline_rd;
 	RID prev_vertex_array_rd;
@@ -1052,31 +1209,450 @@ void RenderForwardClustered::_gdr_upload_and_submit(RenderingDevice::DrawListID 
 	RID prev_xforms_uniform_set;
 	for (const GdrDrawItem &item : gdr_draw_items) {
 		_gdr_bind_draw_item_state(p_draw_list, item, prev_pipeline_rd, prev_vertex_array_rd, prev_index_array_rd, prev_material_uniform_set, prev_xforms_uniform_set);
+		_gdr_submit_draw_item(p_draw_list, item, indirect_buffer);
+	}
+}
 
-		if (item.flags & GDR_ITEM_INDIRECT_RUN) {
-			if (item.indirect_command_count >= 2) {
-				SceneState::PushConstant pc = item.push_constant;
-				RD::get_singleton()->draw_list_set_push_constant(p_draw_list, &pc, item.push_constant_size);
-				RD::get_singleton()->draw_list_draw_indirect(p_draw_list, true, indirect_buffer, item.indirect_first_command * sizeof(GdrIndirectCommand), item.indirect_command_count, sizeof(GdrIndirectCommand));
-			} else {
-				const GdrIndirectCommand &cmd = gdr_indirect_commands[item.indirect_first_command];
-				SceneState::PushConstant pc = item.push_constant;
-				pc.base_index = cmd.first_instance;
-				RD::get_singleton()->draw_list_set_push_constant(p_draw_list, &pc, item.push_constant_size);
-				RD::get_singleton()->draw_list_draw_base_vertex(p_draw_list, true, cmd.instance_count, 0, 0, cmd.vertex_offset);
-			}
-			continue;
-		}
+/**
+ * See render_forward_clustered.h: binds the global scene, render-pass and
+ * default-transform uniform sets.
+ *
+ * Purpose: Shared render-list prologue for direct and indirect paths.
+ * Parameters: p_draw_list - target draw list; p_params - render-list
+ * parameters supplying the render-pass uniform set.
+ * Returns: Nothing.
+ * Side effects: Records three uniform-set bind commands into p_draw_list.
+ * Thread safety: Render-thread only.
+ * Performance: Three RenderingDevice calls per render-list call.
+ * Limitations: Must run before any element bind/draw commands.
+ */
+_FORCE_INLINE_ void RenderForwardClustered::_bind_global_render_state(RenderingDevice::DrawListID p_draw_list, const RenderListParameters *p_params) const {
+	RD::get_singleton()->draw_list_bind_uniform_set(p_draw_list, render_base_uniform_set, SCENE_UNIFORM_SET);
+	RD::get_singleton()->draw_list_bind_uniform_set(p_draw_list, p_params->render_pass_uniform_set, RENDER_PASS_UNIFORM_SET);
+	RD::get_singleton()->draw_list_bind_uniform_set(p_draw_list, scene_shader.default_vec4_xform_uniform_set, TRANSFORMS_UNIFORM_SET);
+}
 
-		SceneState::PushConstant pc = item.push_constant;
-		RD::get_singleton()->draw_list_set_push_constant(p_draw_list, &pc, item.push_constant_size);
-		if (item.flags & GDR_ITEM_EMULATE_POINT_SIZE) {
-			RD::get_singleton()->draw_list_draw(p_draw_list, false, item.vertex_count, item.instance_count * 6);
-		} else if (item.flags & GDR_ITEM_MULTIMESH_INDIRECT) {
-			RD::get_singleton()->draw_list_draw_indirect(p_draw_list, item.index_array_rd.is_valid(), item.multimesh_indirect_buffer, item.indirect_offset, 1, 0);
+/**
+ * See render_forward_clustered.h: issues the initial two element prefetches
+ * before a render loop.
+ *
+ * Purpose: Hides cache-miss latency of the first sorted elements; shared by
+ * direct and indirect paths.
+ * Parameters: p_params - render-list parameters; p_from_element /
+ * p_to_element - element range.
+ * Returns: Nothing.
+ * Side effects: CPU cache prefetch hints only.
+ * Thread safety: Render-thread only.
+ * Performance: At most two prefetch instructions.
+ * Limitations: None; out-of-range indices are guarded.
+ */
+_FORCE_INLINE_ void RenderForwardClustered::_prefetch_render_list_start(const RenderListParameters *p_params, uint32_t p_from_element, uint32_t p_to_element) const {
+	// Sorted elements point at unrelated surface/geometry-instance objects; a
+	// two-step prefetch pipeline hides their cache-miss latency across setup and
+	// lookup. Repeats simply prefetch the same/adjacent entries (harmless).
+	if (p_from_element < p_to_element) {
+		GODDEM_PREFETCH_T0(p_params->elements[p_from_element]);
+	}
+	if (p_from_element + 1 < p_to_element) {
+		GODDEM_PREFETCH_T0(p_params->elements[p_from_element + 1]);
+	}
+}
+
+/**
+ * See render_forward_clustered.h: resolves the direct-path pipeline for an
+ * element.
+ *
+ * Purpose: Runs the original per-element ubershader fallback loop with the
+ * per-surface pipeline cache and prev-shader/hash shortcut, keeping the direct
+ * path independent of GDR cache state.
+ * Parameters: p_surf - surface cache; p_shader - resolved shader;
+ * p_pipeline_key - pipeline key (ubershader advanced by fallback);
+ * p_specialization - shader specialization; p_cull_mode - polygon cull mode;
+ * p_emulate_point_size - point-size emulation flag; p_mesh_surface - opaque
+ * surface; p_prev_shader / p_prev_pipeline_hash - previous-pipeline shortcut
+ * state updated on resolution; r_pipeline_rd - resolved pipeline;
+ * r_vertex_array_rd - resolved vertex array; r_base_vertex - output base
+ * vertex; r_shared_vertex_array - output shared-array flag.
+ * Returns: true when a valid pipeline was resolved.
+ * Side effects: May update the per-surface pipeline cache and previous
+ * shader/hash state; may allocate GPU pipelines/vertex arrays.
+ * Thread safety: Render-thread only.
+ * Performance: Hot path; two-entry per-surface cache and prev-shader shortcut
+ * avoid hash-map lookups.
+ * Limitations: Does not finalize push constants or resolve the index array.
+ */
+bool RenderForwardClustered::_resolve_pipeline_direct(const GeometryInstanceSurfaceDataCache *p_surf, SceneShaderForwardClustered::ShaderData *p_shader, SceneShaderForwardClustered::ShaderData::PipelineKey &p_pipeline_key, const SceneShaderForwardClustered::ShaderSpecialization &p_specialization, RD::PolygonCullMode p_cull_mode, bool p_emulate_point_size, void *p_mesh_surface, SceneShaderForwardClustered::ShaderData *&p_prev_shader, uint32_t &p_prev_pipeline_hash, RID &r_pipeline_rd, RID &r_vertex_array_rd, uint32_t &r_base_vertex, bool &r_shared_vertex_array) {
+	const uint32_t ubershader_iterations = 2;
+	while (p_pipeline_key.ubershader < ubershader_iterations) {
+		// 1. Resolve the vertex input layout and vertex array for this level.
+		RD::VertexFormatID vertex_format = -1;
+		const bool pipeline_motion_vectors = p_pipeline_key.color_pass_flags & SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_MOTION_VECTORS;
+		const uint64_t input_mask = p_shader->get_vertex_input_mask(p_pipeline_key.version, p_pipeline_key.color_pass_flags, p_pipeline_key.ubershader);
+		GodotProfileZone("render_list::lookup_vertex");
+		_resolve_element_vertex_arrays(p_surf, p_mesh_surface, input_mask, pipeline_motion_vectors, p_emulate_point_size, r_vertex_array_rd, vertex_format, r_base_vertex, r_shared_vertex_array);
+		p_pipeline_key.vertex_format_id = vertex_format;
+
+		// 2. Specialize the key for normal or ubershader fallback pipelines.
+		if (p_pipeline_key.ubershader) {
+			p_pipeline_key.shader_specialization = {};
+			p_pipeline_key.cull_mode = RD::POLYGON_CULL_DISABLED;
 		} else {
-			RD::get_singleton()->draw_list_draw_base_vertex(p_draw_list, item.index_array_rd.is_valid(), item.instance_count, 0, 0, (int32_t)item.base_vertex);
+			p_pipeline_key.shader_specialization = p_specialization;
+			p_pipeline_key.cull_mode = p_cull_mode;
 		}
+		const uint32_t pipeline_hash = p_pipeline_key.hash();
+
+		// 3. Same shader and key as the previous element: pipeline is bound.
+		if (p_shader == p_prev_shader && pipeline_hash == p_prev_pipeline_hash) {
+			return true;
+		}
+
+		// 4. Per-surface two-entry pipeline cache.
+		const uint32_t map_version = p_shader->pipeline_hash_map.get_map_version();
+		GeometryInstanceSurfaceDataCache::PipelineCacheEntry *cache_entries = p_surf->pipeline_cache;
+		if (cache_entries[0].hash == pipeline_hash && cache_entries[0].shader == p_shader && cache_entries[0].map_version == map_version && cache_entries[0].pipeline_rd.is_valid()) {
+			r_pipeline_rd = cache_entries[0].pipeline_rd;
+			p_prev_shader = p_shader;
+			p_prev_pipeline_hash = pipeline_hash;
+			return true;
+		}
+		if (cache_entries[1].hash == pipeline_hash && cache_entries[1].shader == p_shader && cache_entries[1].map_version == map_version && cache_entries[1].pipeline_rd.is_valid()) {
+			r_pipeline_rd = cache_entries[1].pipeline_rd;
+			const GeometryInstanceSurfaceDataCache::PipelineCacheEntry tmp = cache_entries[1];
+			cache_entries[1] = cache_entries[0];
+			cache_entries[0] = tmp;
+			p_prev_shader = p_shader;
+			p_prev_pipeline_hash = pipeline_hash;
+			return true;
+		}
+
+		// 5. Hash-map lookup; may create the pipeline on first use.
+		RSE::PipelineSource pipeline_source = p_pipeline_key.ubershader ? RSE::PIPELINE_SOURCE_DRAW : RSE::PIPELINE_SOURCE_SPECIALIZATION;
+		r_pipeline_rd = p_shader->pipeline_hash_map.get_pipeline(p_pipeline_key, pipeline_hash, p_pipeline_key.ubershader, pipeline_source);
+		if (r_pipeline_rd.is_valid()) {
+			cache_entries[1] = cache_entries[0];
+			cache_entries[0].shader = p_shader;
+			cache_entries[0].hash = pipeline_hash;
+			cache_entries[0].map_version = map_version;
+			cache_entries[0].pipeline_rd = r_pipeline_rd;
+			p_prev_shader = p_shader;
+			p_prev_pipeline_hash = pipeline_hash;
+			return true;
+		}
+		p_pipeline_key.ubershader++;
+	}
+	return false;
+}
+
+/**
+ * See render_forward_clustered.h: binds geometry, pipeline and uniform state
+ * for a direct draw.
+ *
+ * Purpose: Deduplicates binds in the direct path while preserving its original
+ * semantics (pipeline bound whenever non-null).
+ * Parameters: p_draw_list - target draw list; p_pipeline_rd - pipeline RID;
+ * p_vertex_array_rd / p_index_array_rd - geometry arrays;
+ * p_material_uniform_set / p_xforms_uniform_set - uniform sets;
+ * p_prev_vertex_array_rd, p_prev_index_array_rd,
+ * p_prev_material_uniform_set, p_prev_xforms_uniform_set - last bound state
+ * updated in place.
+ * Returns: Nothing.
+ * Side effects: Records bind commands and updates trackers.
+ * Thread safety: Render-thread only.
+ * Performance: O(1); skips redundant binds.
+ * Limitations: Material uniform set validity is checked before binding.
+ */
+void RenderForwardClustered::_bind_direct_draw_state(RenderingDevice::DrawListID p_draw_list, const RID &p_pipeline_rd, const RID &p_vertex_array_rd, const RID &p_index_array_rd, const RID &p_material_uniform_set, const RID &p_xforms_uniform_set, RID &p_prev_vertex_array_rd, RID &p_prev_index_array_rd, RID &p_prev_material_uniform_set, RID &p_prev_xforms_uniform_set) {
+	if (p_prev_vertex_array_rd != p_vertex_array_rd) {
+		RD::get_singleton()->draw_list_bind_vertex_array(p_draw_list, p_vertex_array_rd);
+		p_prev_vertex_array_rd = p_vertex_array_rd;
+	}
+	if (p_prev_index_array_rd != p_index_array_rd) {
+		if (p_index_array_rd.is_valid()) {
+			RD::get_singleton()->draw_list_bind_index_array(p_draw_list, p_index_array_rd);
+		}
+		p_prev_index_array_rd = p_index_array_rd;
+	}
+	if (!p_pipeline_rd.is_null()) {
+		RD::get_singleton()->draw_list_bind_render_pipeline(p_draw_list, p_pipeline_rd);
+	}
+	if (p_xforms_uniform_set.is_valid() && p_prev_xforms_uniform_set != p_xforms_uniform_set) {
+		RD::get_singleton()->draw_list_bind_uniform_set(p_draw_list, p_xforms_uniform_set, TRANSFORMS_UNIFORM_SET);
+		p_prev_xforms_uniform_set = p_xforms_uniform_set;
+	}
+	if (p_material_uniform_set != p_prev_material_uniform_set) {
+		// Material may not have a uniform set.
+		if (p_material_uniform_set.is_valid() && RD::get_singleton()->uniform_set_is_valid(p_material_uniform_set)) {
+			RD::get_singleton()->draw_list_bind_uniform_set(p_draw_list, p_material_uniform_set, MATERIAL_UNIFORM_SET);
+		}
+		p_prev_material_uniform_set = p_material_uniform_set;
+	}
+}
+
+/**
+ * See render_forward_clustered.h: records one direct draw command with its push
+ * constants.
+ *
+ * Purpose: Handles point-size emulation, multimesh indirect and indexed/
+ * non-indexed base-vertex draws exactly as the original direct path.
+ * Parameters: p_draw_list - target draw list; p_surf - surface cache;
+ * p_mesh_surface - opaque surface; p_element_info - element repeat count;
+ * p_index_array_rd - bound index array; p_base_vertex - base vertex;
+ * p_emulate_point_size - point-size emulation flag; p_push_constant /
+ * p_push_constant_size - push constants to upload.
+ * Returns: Nothing.
+ * Side effects: Records a push-constant update and draw command; may emit a
+ * warning for indirect draws with emulated point size.
+ * Thread safety: Render-thread only.
+ * Performance: O(1); one draw call.
+ * Limitations: Must be called after pipeline/geometry/uniform binds.
+ */
+void RenderForwardClustered::_submit_direct_draw(RenderingDevice::DrawListID p_draw_list, const GeometryInstanceSurfaceDataCache *p_surf, void *p_mesh_surface, const RenderElementInfo &p_element_info, const RID &p_index_array_rd, uint32_t p_base_vertex, bool p_emulate_point_size, const SceneState::PushConstant &p_push_constant, size_t p_push_constant_size) {
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	SceneState::PushConstant push_constant = p_push_constant;
+	RD::get_singleton()->draw_list_set_push_constant(p_draw_list, &push_constant, p_push_constant_size);
+
+	const uint32_t instance_count = _compute_draw_instance_count(p_surf, p_element_info);
+	const bool indirect = bool(p_surf->owner->base_flags & INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT);
+
+	if (p_emulate_point_size) {
+		if (indirect) {
+			WARN_PRINT("Indirect draws are not supported when emulating point size.");
+		}
+		RD::get_singleton()->draw_list_draw(p_draw_list, false, mesh_storage->mesh_surface_get_vertex_count(p_mesh_surface), instance_count * 6);
+	} else if (indirect) {
+		RD::get_singleton()->draw_list_draw_indirect(p_draw_list, p_index_array_rd.is_valid(), mesh_storage->_multimesh_get_command_buffer_rd_rid(p_surf->owner->data->base), p_surf->surface_index * sizeof(uint32_t) * mesh_storage->INDIRECT_MULTIMESH_COMMAND_STRIDE, 1, 0);
+	} else {
+		RD::get_singleton()->draw_list_draw_base_vertex(p_draw_list, p_index_array_rd.is_valid(), instance_count, 0, 0, (int32_t)p_base_vertex);
+	}
+}
+
+/**
+ * See render_forward_clustered.h: resolves all draw state for one element on
+ * the GDR indirect path.
+ *
+ * Purpose: Splits the indirect loop body into a focused per-element setup
+ * step: material/shader selection, cacheability check, resolved-cache hit or
+ * uncached pipeline resolution.
+ * Parameters: p_surf - surface cache; p_element_info - element flags/LOD;
+ * p_params - render-list parameters; p_pass_id - current pass identity;
+ * p_element_index - element index in the render list; p_shadow_pass - true for
+ * shadow passes; p_framebuffer_format - framebuffer format; r_state - output
+ * state.
+ * Returns: Nothing.
+ * Side effects: May query storage singletons, resolve pipelines/vertex arrays
+ * and update per-surface/shared pipeline caches.
+ * Thread safety: Render-thread only.
+ * Performance: Hot path; resolved-cache hits skip pipeline key construction
+ * and resolution.
+ * Limitations: Caller must have already filtered inclusion masks and
+ * zero-instance owners.
+ */
+template <RenderForwardClustered::PassMode p_pass_mode, uint32_t p_color_pass_flags>
+void RenderForwardClustered::_gdr_prepare_element_state(const GeometryInstanceSurfaceDataCache *p_surf, const RenderElementInfo &p_element_info, const RenderListParameters *p_params, uint64_t p_pass_id, uint32_t p_element_index, bool p_shadow_pass, RenderingDevice::FramebufferFormatID p_framebuffer_format, GdrElementState &r_state) {
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	r_state = GdrElementState();
+
+	// 1. Seed push constants and resolve material/shader/surface.
+	if constexpr (p_pass_mode == PASS_MODE_DEPTH_MATERIAL) {
+		r_state.push_constant.uv_offset = Math::make_half_float(p_params->uv_offset.y) << 16;
+		r_state.push_constant.uv_offset |= Math::make_half_float(p_params->uv_offset.x);
+	}
+	const uint32_t base_index = p_element_index + p_params->element_offset;
+	r_state.push_constant.base_index = base_index;
+
+	_resolve_element_material<p_pass_mode>(p_surf, p_shadow_pass, r_state.material_uniform_set, r_state.shader, r_state.mesh_surface);
+	if (!r_state.mesh_surface) {
+		return;
+	}
+	r_state.uses_time = r_state.shader->uses_time;
+
+	// 2. Build the resolved-cache key and test for a cache hit.
+	r_state.emulate_point_size = r_state.shader->uses_point_size && scene_shader.emulate_point_size;
+	r_state.xforms_uniform_set = p_surf->owner->transforms_uniform_set;
+	r_state.owner_flags_key =
+			(p_surf->owner->mirror ? 1u : 0u) |
+			(p_surf->owner->base_flags & (INSTANCE_DATA_FLAG_MULTIMESH | INSTANCE_DATA_FLAG_MULTIMESH_FORMAT_2D | INSTANCE_DATA_FLAG_MULTIMESH_HAS_COLOR | INSTANCE_DATA_FLAG_MULTIMESH_HAS_CUSTOM_DATA | INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT | INSTANCE_DATA_FLAG_PARTICLES)) |
+			((p_surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_DOUBLE_SIDED_SHADOWS) ? (1u << 16) : 0u) |
+			((p_params->use_material_feedback && p_surf->material->material_feedback_rid.is_valid()) ? (1u << 17) : 0u);
+	r_state.mesh_cache_generation = mesh_storage->mesh_surface_get_cache_generation(r_state.mesh_surface);
+	r_state.map_version = r_state.shader->pipeline_hash_map.get_map_version();
+	r_state.cacheable = !r_state.emulate_point_size &&
+			!(p_surf->owner->base_flags & (INSTANCE_DATA_FLAG_MULTIMESH | INSTANCE_DATA_FLAG_PARTICLES | INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT)) &&
+			p_surf->owner->instance_count <= 1;
+	GeometryInstanceSurfaceDataCache::GdrResolvedCache &gdr_cache = p_surf->gdr_cache[p_pass_mode == PASS_MODE_COLOR ? 0 : 1];
+	r_state.resolved_hit = r_state.cacheable && _gdr_resolved_cache_matches(gdr_cache, p_pass_id, p_element_info, r_state.owner_flags_key, r_state.mesh_cache_generation, r_state.shader, r_state.material_uniform_set, r_state.xforms_uniform_set, r_state.map_version);
+
+	// 3. Cache hit fast path or full uncached resolution.
+	if (r_state.resolved_hit) {
+		_gdr_load_cached_element_state(gdr_cache, base_index, r_state);
+		return;
+	}
+	_gdr_resolve_uncached_element_state<p_pass_mode, p_color_pass_flags>(p_surf, p_element_info, p_params, p_framebuffer_format, r_state);
+}
+
+/**
+ * See render_forward_clustered.h: fills the element state from a matching
+ * resolved-cache entry.
+ *
+ * Purpose: Fast path for cache hits; copies cached state and restores the
+ * per-element base_index.
+ * Parameters: p_cache - matching cache entry; p_base_index - current element
+ * base_index; r_state - state to populate.
+ * Returns: Nothing.
+ * Side effects: Overwrites the output state fields.
+ * Thread safety: Render-thread only.
+ * Performance: Inline; a few copies.
+ * Limitations: Call only after _gdr_resolved_cache_matches() returned true.
+ */
+void RenderForwardClustered::_gdr_load_cached_element_state(const GeometryInstanceSurfaceDataCache::GdrResolvedCache &p_cache, uint32_t p_base_index, GdrElementState &r_state) const {
+	r_state.resolved_pipeline_rd = p_cache.pipeline_rd;
+	r_state.vertex_array_rd = p_cache.vertex_array_rd;
+	r_state.index_array_rd = p_cache.index_array_rd;
+	r_state.base_vertex = p_cache.base_vertex;
+	r_state.push_constant_size = p_cache.push_constant_size;
+	r_state.push_constant = p_cache.push_constant;
+	r_state.push_constant.base_index = p_base_index;
+	r_state.pipeline_valid = true;
+	r_state.shared_vertex_array = p_cache.shared_vertex_array;
+	r_state.draw_index_count = p_cache.index_count;
+}
+
+/**
+ * See render_forward_clustered.h: resolves draw state for an element that
+ * missed the resolved cache.
+ *
+ * Purpose: Builds the pipeline key, resolves the pipeline via the shared
+ * cache/ubershader fallback, finalizes push constants and resolves the index
+ * array and motion-vector offsets.
+ * Parameters: p_surf - surface cache; p_element_info - element flags/LOD;
+ * p_params - render-list parameters; p_framebuffer_format - framebuffer
+ * format; r_state - input material/shader/emulation state, populated with
+ * resolved data on success.
+ * Returns: Nothing; r_state.pipeline_valid indicates success.
+ * Side effects: May allocate GPU pipelines/vertex arrays and update caches.
+ * Thread safety: Render-thread only.
+ * Performance: Hot path on cache miss; ubershader fallback loop.
+ * Limitations: Requires material/shader/mesh_surface/emulate flags already
+ * filled by _gdr_prepare_element_state().
+ */
+template <RenderForwardClustered::PassMode p_pass_mode, uint32_t p_color_pass_flags>
+void RenderForwardClustered::_gdr_resolve_uncached_element_state(const GeometryInstanceSurfaceDataCache *p_surf, const RenderElementInfo &p_element_info, const RenderListParameters *p_params, RenderingDevice::FramebufferFormatID p_framebuffer_format, GdrElementState &r_state) {
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+
+	// 1. Build the pipeline key and resolve the pipeline (with fallback).
+	SceneShaderForwardClustered::ShaderData::PipelineKey pipeline_key;
+	SceneShaderForwardClustered::ShaderSpecialization pipeline_specialization;
+	RD::PolygonCullMode cull_mode = RD::POLYGON_CULL_DISABLED;
+	_build_element_pipeline_key<p_pass_mode, p_color_pass_flags>(p_surf, r_state.shader, p_params, p_element_info, p_framebuffer_format, pipeline_key, pipeline_specialization, cull_mode);
+	r_state.pipeline_valid = _gdr_resolve_pipeline_indirect(p_surf, r_state.shader, pipeline_key, pipeline_specialization, cull_mode, r_state.emulate_point_size, r_state.mesh_surface, r_state.pipeline_rd, r_state.resolved_pipeline_rd, r_state.vertex_array_rd, r_state.base_vertex, r_state.shared_vertex_array, r_state.ubershader);
+	if (!r_state.pipeline_valid) {
+		return;
+	}
+
+	// 2. Finalize push constants and resolve per-element index/motion data.
+	size_t push_constant_size = 0;
+	_finalize_push_constant(pipeline_key, pipeline_specialization, cull_mode, r_state.push_constant, push_constant_size);
+	r_state.push_constant_size = (uint32_t)push_constant_size;
+	if (!r_state.emulate_point_size) {
+		r_state.index_array_rd = mesh_storage->mesh_surface_get_index_array(r_state.mesh_surface, p_element_info.lod_index);
+	} else {
+		r_state.index_array_rd = RID();
+	}
+	_update_motion_vector_offsets(p_surf, r_state.push_constant);
+}
+
+/**
+ * See render_forward_clustered.h: updates the surface's GDR resolved cache from
+ * a resolved element state.
+ *
+ * Purpose: Stores reusable state for cacheable elements or invalidates a
+ * previously valid entry when the element is no longer cacheable.
+ * Parameters: r_cache - surface cache entry for the current pass mode;
+ * p_element_info - element flags/LOD; p_state - resolved element state;
+ * p_pass_id - current pass identity; p_index_count - draw index count.
+ * Returns: Nothing.
+ * Side effects: Writes or invalidates r_cache.
+ * Thread safety: Render-thread only.
+ * Performance: O(1); a few stores.
+ * Limitations: Call only after a cache miss so hits are not rewritten.
+ */
+void RenderForwardClustered::_gdr_update_resolved_cache(GeometryInstanceSurfaceDataCache::GdrResolvedCache &r_cache, const RenderElementInfo &p_element_info, const GdrElementState &p_state, uint64_t p_pass_id, uint32_t p_index_count) const {
+	if (p_state.cacheable && p_state.shared_vertex_array && !p_state.ubershader) {
+		SceneState::PushConstant cache_pc = p_state.push_constant;
+		cache_pc.base_index = 0;
+		cache_pc.multimesh_motion_vectors_current_offset = 0;
+		cache_pc.multimesh_motion_vectors_previous_offset = 0;
+		cache_pc.ubershader = {};
+		_gdr_store_resolved_cache(r_cache, p_pass_id, p_element_info, p_state.owner_flags_key, p_state.mesh_cache_generation, p_state.shader, p_state.material_uniform_set, p_state.xforms_uniform_set, p_state.map_version, p_state.vertex_array_rd, p_state.index_array_rd, p_state.resolved_pipeline_rd, cache_pc, p_state.push_constant_size, p_state.base_vertex, p_index_count);
+		return;
+	}
+	if (p_state.cacheable) {
+		r_cache.valid = false;
+	}
+}
+
+/**
+ * See render_forward_clustered.h: queues one resolved element as an indirect
+ * run or fallback draw item.
+ *
+ * Purpose: Chooses between merged multi-draw indirect submission and exact
+ * fallback draws, and updates the resolved-state cache after a miss.
+ * Parameters: p_surf - surface cache; p_element_info - element flags/LOD;
+ * p_state - resolved element state; p_element_index - element index;
+ * p_element_offset - render-list element offset; p_pass_id - current pass
+ * identity.
+ * Returns: Nothing.
+ * Side effects: Appends to gdr_indirect_commands/gdr_draw_items and may update
+ * the surface's GDR cache entry.
+ * Thread safety: Render-thread only.
+ * Performance: O(1); merges with the previous item when state matches.
+ * Limitations: Call only when p_state.pipeline_valid is true.
+ */
+template <RenderForwardClustered::PassMode p_pass_mode>
+void RenderForwardClustered::_gdr_queue_element_draw(const GeometryInstanceSurfaceDataCache *p_surf, const RenderElementInfo &p_element_info, const GdrElementState &p_state, uint32_t p_element_index, uint32_t p_element_offset, uint64_t p_pass_id) {
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	const uint32_t base_index = p_element_index + p_element_offset;
+	const bool owner_multimesh = (p_surf->owner->base_flags & INSTANCE_DATA_FLAG_MULTIMESH) != 0;
+	const bool owner_particles = (p_surf->owner->base_flags & INSTANCE_DATA_FLAG_PARTICLES) != 0;
+	const bool owner_multimesh_indirect = (p_surf->owner->base_flags & INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT) != 0;
+	const bool eligible = p_state.index_array_rd.is_valid() && !p_state.emulate_point_size && !owner_multimesh && !owner_particles && !owner_multimesh_indirect && p_surf->owner->instance_count <= 1;
+
+	uint32_t draw_index_count = p_state.draw_index_count;
+	if (eligible) {
+		// Indirect run: clear per-element fields so consecutive compatible
+		// elements merge into one multi-draw indirect call.
+		SceneState::PushConstant pc = p_state.push_constant;
+		pc.base_index = 0;
+		pc.multimesh_motion_vectors_current_offset = 0;
+		pc.multimesh_motion_vectors_previous_offset = 0;
+		if (!p_state.resolved_hit) {
+			draw_index_count = mesh_storage->mesh_surface_get_lod_index_count(p_state.mesh_surface, p_element_info.lod_index);
+		}
+		_gdr_append_indirect_item(p_state.resolved_pipeline_rd, p_state.vertex_array_rd, p_state.index_array_rd, p_state.material_uniform_set, p_state.xforms_uniform_set, pc, p_state.push_constant_size, p_state.base_vertex, draw_index_count, p_element_info.repeat, base_index);
+	} else {
+		// Exact fallback for ineligible elements (multimesh, particles,
+		// point-size emulation, non-indexed or multi-instance draws).
+		uint8_t flags = 0;
+		RID multimesh_indirect_buffer;
+		uint32_t indirect_offset = 0;
+		if (p_state.emulate_point_size) {
+			flags |= GDR_ITEM_EMULATE_POINT_SIZE;
+			if (owner_multimesh_indirect) {
+				WARN_PRINT("Indirect draws are not supported when emulating point size.");
+			}
+		}
+		if (owner_multimesh_indirect) {
+			flags |= GDR_ITEM_MULTIMESH_INDIRECT;
+			multimesh_indirect_buffer = mesh_storage->_multimesh_get_command_buffer_rd_rid(p_surf->owner->data->base);
+			indirect_offset = p_surf->surface_index * sizeof(uint32_t) * mesh_storage->INDIRECT_MULTIMESH_COMMAND_STRIDE;
+		}
+		_gdr_append_fallback_item(p_state.resolved_pipeline_rd, p_state.vertex_array_rd, p_state.index_array_rd, p_state.material_uniform_set, p_state.xforms_uniform_set, p_state.push_constant, p_state.push_constant_size, p_state.base_vertex, mesh_storage->mesh_surface_get_vertex_count(p_state.mesh_surface), _compute_draw_instance_count(p_surf, p_element_info), flags, multimesh_indirect_buffer, indirect_offset);
+	}
+
+	if (!p_state.resolved_hit) {
+		GeometryInstanceSurfaceDataCache::GdrResolvedCache &gdr_cache = p_surf->gdr_cache[p_pass_mode == PASS_MODE_COLOR ? 0 : 1];
+		_gdr_update_resolved_cache(gdr_cache, p_element_info, p_state, p_pass_id, draw_index_count);
 	}
 }
 
@@ -1109,8 +1685,8 @@ _FORCE_INLINE_ void RenderForwardClustered::_render_list_template(RenderingDevic
  * See render_forward_clustered.h: direct (original Forward+) render-list
  * implementation.
  *
- * Purpose: Preserves Godot's direct per-element draw submission path when
- * GDR indirect rendering is disabled or ineligible.
+ * Purpose: Preserves Godot's direct per-element draw submission path when GDR
+ * indirect rendering is disabled or ineligible.
  * Parameters: p_draw_list - target draw list; p_framebuffer_format -
  * framebuffer format; p_params - render-list parameters; p_from_element /
  * p_to_element - element range to render.
@@ -1126,29 +1702,18 @@ void RenderForwardClustered::_render_list_direct(RenderingDevice::DrawListID p_d
 	GodotProfileZone("RenderForwardClustered::_render_list_direct");
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 	RD::DrawListID draw_list = p_draw_list;
-	RD::FramebufferFormatID framebuffer_format = p_framebuffer_format;
 
-	//global scope bindings
-	RD::get_singleton()->draw_list_bind_uniform_set(draw_list, render_base_uniform_set, SCENE_UNIFORM_SET);
-	RD::get_singleton()->draw_list_bind_uniform_set(draw_list, p_params->render_pass_uniform_set, RENDER_PASS_UNIFORM_SET);
-	RD::get_singleton()->draw_list_bind_uniform_set(draw_list, scene_shader.default_vec4_xform_uniform_set, TRANSFORMS_UNIFORM_SET);
+	_bind_global_render_state(draw_list, p_params);
 
 	RID prev_material_uniform_set;
-
 	RID prev_vertex_array_rd;
 	RID prev_index_array_rd;
 	RID prev_xforms_uniform_set;
-
-	SceneShaderForwardClustered::ShaderData *shader = nullptr;
 	SceneShaderForwardClustered::ShaderData *prev_shader = nullptr;
-	SceneShaderForwardClustered::ShaderData::PipelineKey pipeline_key;
-	uint32_t pipeline_hash = 0;
 	uint32_t prev_pipeline_hash = 0;
-
-	bool shadow_pass = (p_pass_mode == PASS_MODE_SHADOW) || (p_pass_mode == PASS_MODE_SHADOW_DP);
+	const bool shadow_pass = (p_pass_mode == PASS_MODE_SHADOW) || (p_pass_mode == PASS_MODE_SHADOW_DP);
 
 	SceneState::PushConstant push_constant;
-
 	if constexpr (p_pass_mode == PASS_MODE_DEPTH_MATERIAL) {
 		push_constant.uv_offset = Math::make_half_float(p_params->uv_offset.y) << 16;
 		push_constant.uv_offset |= Math::make_half_float(p_params->uv_offset.x);
@@ -1157,18 +1722,10 @@ void RenderForwardClustered::_render_list_direct(RenderingDevice::DrawListID p_d
 	}
 
 	bool should_request_redraw = false;
-
-	// Sorted elements point at unrelated surface/geometry-instance objects; a
-	// two-step prefetch pipeline hides their cache-miss latency across setup and
-	// lookup. Repeats simply prefetch the same/adjacent entries (harmless).
-	if (p_from_element < p_to_element) {
-		GODDEM_PREFETCH_T0(p_params->elements[p_from_element]);
-	}
-	if (p_from_element + 1 < p_to_element) {
-		GODDEM_PREFETCH_T0(p_params->elements[p_from_element + 1]);
-	}
+	_prefetch_render_list_start(p_params, p_from_element, p_to_element);
 
 	for (uint32_t i = p_from_element; i < p_to_element; i++) {
+		// Prefetch the next sorted elements to hide cache-miss latency.
 		if (i + 2 < p_to_element) {
 			GODDEM_PREFETCH_T0(p_params->elements[i + 2]);
 		}
@@ -1179,180 +1736,62 @@ void RenderForwardClustered::_render_list_direct(RenderingDevice::DrawListID p_d
 		const GeometryInstanceSurfaceDataCache *surf = p_params->elements[i];
 		const RenderElementInfo &element_info = p_params->element_info[i];
 
+		// Skip surfaces excluded from this color pass or with no instances.
 		if (p_pass_mode == PASS_MODE_COLOR && surf->color_pass_inclusion_mask && (p_color_pass_flags & surf->color_pass_inclusion_mask) == 0) {
-			// Some surfaces can be repeated in multiple render lists. We exclude them from being rendered on the color pass based on the
-			// features supported by the pass compared to the exclusion mask.
 			continue;
 		}
-
 		if (surf->owner->instance_count == 0) {
 			continue;
 		}
 
 		push_constant.base_index = i + p_params->element_offset;
 
+		// Resolve material, shader and mesh surface for this element.
 		RID material_uniform_set;
-		void *mesh_surface;
+		SceneShaderForwardClustered::ShaderData *shader = nullptr;
+		void *mesh_surface = nullptr;
 		_resolve_element_material<p_pass_mode>(surf, shadow_pass, material_uniform_set, shader, mesh_surface);
-
 		if (!mesh_surface) {
 			continue;
 		}
-
-		//request a redraw if one of the shaders uses TIME
 		if (shader->uses_time) {
 			should_request_redraw = true;
 		}
 
+		// Build the pipeline key and resolve the pipeline.
+		const bool emulate_point_size = shader->uses_point_size && scene_shader.emulate_point_size;
+		SceneShaderForwardClustered::ShaderData::PipelineKey pipeline_key;
 		SceneShaderForwardClustered::ShaderSpecialization pipeline_specialization;
 		RD::PolygonCullMode cull_mode = RD::POLYGON_CULL_DISABLED;
-		_build_element_pipeline_key<p_pass_mode, p_color_pass_flags>(surf, shader, p_params, element_info, framebuffer_format, pipeline_key, pipeline_specialization, cull_mode);
+		_build_element_pipeline_key<p_pass_mode, p_color_pass_flags>(surf, shader, p_params, element_info, p_framebuffer_format, pipeline_key, pipeline_specialization, cull_mode);
 
-		bool emulate_point_size = shader->uses_point_size && scene_shader.emulate_point_size;
-
-		RID vertex_array_rd;
-		RID index_array_rd;
 		RID pipeline_rd;
+		RID vertex_array_rd;
 		uint32_t base_vertex = 0;
 		bool shared_vertex_array = false;
 		GodotProfileZoneGrouped(_render_element_zone, "render_list::lookup");
-		const uint32_t ubershader_iterations = 2;
-		bool pipeline_valid = false;
-		while (pipeline_key.ubershader < ubershader_iterations) {
-			// Skeleton and blend shape.
-			RD::VertexFormatID vertex_format = -1;
-			bool pipeline_motion_vectors = pipeline_key.color_pass_flags & SceneShaderForwardClustered::PIPELINE_COLOR_PASS_FLAG_MOTION_VECTORS;
-			uint64_t input_mask = shader->get_vertex_input_mask(pipeline_key.version, pipeline_key.color_pass_flags, pipeline_key.ubershader);
-			{
-				GodotProfileZone("render_list::lookup_vertex");
-				_resolve_element_vertex_arrays(surf, mesh_surface, input_mask, pipeline_motion_vectors, emulate_point_size, vertex_array_rd, vertex_format, base_vertex, shared_vertex_array);
-				pipeline_key.vertex_format_id = vertex_format;
-			}
-
-			{
-				GodotProfileZone("render_list::lookup_pipeline");
-				if (pipeline_key.ubershader) {
-					pipeline_key.shader_specialization = {};
-					pipeline_key.cull_mode = RD::POLYGON_CULL_DISABLED;
-				} else {
-					pipeline_key.shader_specialization = pipeline_specialization;
-					pipeline_key.cull_mode = cull_mode;
-				}
-
-				pipeline_hash = pipeline_key.hash();
-
-				if (shader != prev_shader || pipeline_hash != prev_pipeline_hash) {
-					const uint32_t map_version = shader->pipeline_hash_map.get_map_version();
-					GeometryInstanceSurfaceDataCache::PipelineCacheEntry *cache_entries = surf->pipeline_cache;
-					bool cache_hit = false;
-					if (cache_entries[0].hash == pipeline_hash && cache_entries[0].shader == shader && cache_entries[0].map_version == map_version && cache_entries[0].pipeline_rd.is_valid()) {
-						pipeline_rd = cache_entries[0].pipeline_rd;
-						cache_hit = true;
-					} else if (cache_entries[1].hash == pipeline_hash && cache_entries[1].shader == shader && cache_entries[1].map_version == map_version && cache_entries[1].pipeline_rd.is_valid()) {
-						pipeline_rd = cache_entries[1].pipeline_rd;
-						const GeometryInstanceSurfaceDataCache::PipelineCacheEntry tmp = cache_entries[1];
-						cache_entries[1] = cache_entries[0];
-						cache_entries[0] = tmp;
-						cache_hit = true;
-					}
-					if (cache_hit) {
-						pipeline_valid = true;
-						prev_shader = shader;
-						prev_pipeline_hash = pipeline_hash;
-						break;
-					}
-					RSE::PipelineSource pipeline_source = pipeline_key.ubershader ? RSE::PIPELINE_SOURCE_DRAW : RSE::PIPELINE_SOURCE_SPECIALIZATION;
-					pipeline_rd = shader->pipeline_hash_map.get_pipeline(pipeline_key, pipeline_hash, pipeline_key.ubershader, pipeline_source);
-
-					if (pipeline_rd.is_valid()) {
-						// Keep the two most recent pass configurations for this surface.
-						cache_entries[1] = cache_entries[0];
-						cache_entries[0].shader = shader;
-						cache_entries[0].hash = pipeline_hash;
-						cache_entries[0].map_version = map_version;
-						cache_entries[0].pipeline_rd = pipeline_rd;
-						pipeline_valid = true;
-						prev_shader = shader;
-						prev_pipeline_hash = pipeline_hash;
-						break;
-					} else {
-						pipeline_key.ubershader++;
-					}
-				} else {
-					// The same pipeline is bound already.
-					pipeline_valid = true;
-					break;
-				}
-			}
-		}
-
-		if (pipeline_valid) {
+		if (_resolve_pipeline_direct(surf, shader, pipeline_key, pipeline_specialization, cull_mode, emulate_point_size, mesh_surface, prev_shader, prev_pipeline_hash, pipeline_rd, vertex_array_rd, base_vertex, shared_vertex_array)) {
 			GodotProfileZoneGrouped(_render_element_zone, "render_list::bind");
+
+			// Resolve the index array for this LOD (unless emulating point size).
+			RID index_array_rd;
 			if (!emulate_point_size) {
 				index_array_rd = mesh_storage->mesh_surface_get_index_array(mesh_surface, element_info.lod_index);
-			} else {
-				index_array_rd = RID();
 			}
-
-			if (prev_vertex_array_rd != vertex_array_rd) {
-				RD::get_singleton()->draw_list_bind_vertex_array(draw_list, vertex_array_rd);
-				prev_vertex_array_rd = vertex_array_rd;
-			}
-
-			if (prev_index_array_rd != index_array_rd) {
-				if (index_array_rd.is_valid()) {
-					RD::get_singleton()->draw_list_bind_index_array(draw_list, index_array_rd);
-				}
-				prev_index_array_rd = index_array_rd;
-			}
-
-			if (!pipeline_rd.is_null()) {
-				RD::get_singleton()->draw_list_bind_render_pipeline(draw_list, pipeline_rd);
-			}
-
-			RID xforms_uniform_set = surf->owner->transforms_uniform_set;
-			if (xforms_uniform_set.is_valid() && prev_xforms_uniform_set != xforms_uniform_set) {
-				RD::get_singleton()->draw_list_bind_uniform_set(draw_list, xforms_uniform_set, TRANSFORMS_UNIFORM_SET);
-				prev_xforms_uniform_set = xforms_uniform_set;
-			}
-
-			if (material_uniform_set != prev_material_uniform_set) {
-				// Update uniform set.
-				if (material_uniform_set.is_valid() && RD::get_singleton()->uniform_set_is_valid(material_uniform_set)) { // Material may not have a uniform set.
-					RD::get_singleton()->draw_list_bind_uniform_set(draw_list, material_uniform_set, MATERIAL_UNIFORM_SET);
-				}
-
-				prev_material_uniform_set = material_uniform_set;
-			}
+			_bind_direct_draw_state(draw_list, pipeline_rd, vertex_array_rd, index_array_rd, material_uniform_set, surf->owner->transforms_uniform_set, prev_vertex_array_rd, prev_index_array_rd, prev_material_uniform_set, prev_xforms_uniform_set);
 
 			_update_motion_vector_offsets(surf, push_constant);
-
 			size_t push_constant_size = 0;
 			_finalize_push_constant(pipeline_key, pipeline_specialization, cull_mode, push_constant, push_constant_size);
 
 			GodotProfileZoneGrouped(_render_element_zone, "render_list::draw");
-			RD::get_singleton()->draw_list_set_push_constant(draw_list, &push_constant, push_constant_size);
-
-			uint32_t instance_count = _compute_draw_instance_count(surf, element_info);
-
-			bool indirect = bool(surf->owner->base_flags & INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT);
-
-			if (emulate_point_size) {
-				if (indirect) {
-					WARN_PRINT("Indirect draws are not supported when emulating point size.");
-				}
-				RD::get_singleton()->draw_list_draw(draw_list, false, mesh_storage->mesh_surface_get_vertex_count(mesh_surface), instance_count * 6);
-			} else if (indirect) {
-				RD::get_singleton()->draw_list_draw_indirect(draw_list, index_array_rd.is_valid(), mesh_storage->_multimesh_get_command_buffer_rd_rid(surf->owner->data->base), surf->surface_index * sizeof(uint32_t) * mesh_storage->INDIRECT_MULTIMESH_COMMAND_STRIDE, 1, 0);
-			} else {
-				RD::get_singleton()->draw_list_draw_base_vertex(draw_list, index_array_rd.is_valid(), instance_count, 0, 0, (int32_t)base_vertex);
-			}
+			_submit_direct_draw(draw_list, surf, mesh_surface, element_info, index_array_rd, base_vertex, emulate_point_size, push_constant, push_constant_size);
 		}
 
-		i += element_info.repeat - 1; //skip equal elements
+		i += element_info.repeat - 1; // skip equal elements
 	}
 
-	// Make the actual redraw request
+	// Make the actual redraw request.
 	if (should_request_redraw) {
 		RenderingServerDefault::redraw_request();
 	}
@@ -1361,9 +1800,9 @@ void RenderForwardClustered::_render_list_direct(RenderingDevice::DrawListID p_d
 /**
  * See render_forward_clustered.h: indirect (GDR) render-list implementation.
  *
- * Purpose: Resolves per-element draw state (using the GDR resolved-state
- * cache and shared pipeline cache), queues indirect commands or exact
- * fallback items, and submits them in render order with one command upload.
+ * Purpose: Resolves per-element draw state (using the GDR resolved-state cache
+ * and shared pipeline cache), queues indirect commands or exact fallback
+ * items, and submits them in render order with one command upload.
  * Parameters: p_draw_list - target draw list; p_framebuffer_format -
  * framebuffer format; p_params - render-list parameters; p_from_element /
  * p_to_element - element range to render.
@@ -1379,17 +1818,12 @@ void RenderForwardClustered::_render_list_direct(RenderingDevice::DrawListID p_d
 template <RenderForwardClustered::PassMode p_pass_mode, uint32_t p_color_pass_flags>
 void RenderForwardClustered::_render_list_indirect(RenderingDevice::DrawListID p_draw_list, RenderingDevice::FramebufferFormatID p_framebuffer_format, RenderListParameters *p_params, uint32_t p_from_element, uint32_t p_to_element) {
 	GodotProfileZone("RenderForwardClustered::_render_list_indirect");
-	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 	RD::DrawListID draw_list = p_draw_list;
-	RD::FramebufferFormatID framebuffer_format = p_framebuffer_format;
-
-	//global scope bindings
-	RD::get_singleton()->draw_list_bind_uniform_set(draw_list, render_base_uniform_set, SCENE_UNIFORM_SET);
-	RD::get_singleton()->draw_list_bind_uniform_set(draw_list, p_params->render_pass_uniform_set, RENDER_PASS_UNIFORM_SET);
-	RD::get_singleton()->draw_list_bind_uniform_set(draw_list, scene_shader.default_vec4_xform_uniform_set, TRANSFORMS_UNIFORM_SET);
+	_bind_global_render_state(draw_list, p_params);
 
 	const bool shadow_pass = (p_pass_mode == PASS_MODE_SHADOW) || (p_pass_mode == PASS_MODE_SHADOW_DP);
 
+	// Per-call frame slot (reusable indirect buffer) and pass identity.
 	const uint64_t gdr_frame = RSG::rasterizer->get_frame_number();
 	if (gdr_frame != gdr_indirect_frame) {
 		gdr_indirect_frame = gdr_frame;
@@ -1398,175 +1832,54 @@ void RenderForwardClustered::_render_list_indirect(RenderingDevice::DrawListID p
 	const uint32_t gdr_indirect_buffer_slot = gdr_indirect_call_index++;
 	gdr_draw_items.clear();
 	gdr_indirect_commands.clear();
-	const uint64_t gdr_pass_id = _gdr_compute_pass_id<p_pass_mode, p_color_pass_flags>(framebuffer_format, p_params);
+	const uint64_t gdr_pass_id = _gdr_compute_pass_id<p_pass_mode, p_color_pass_flags>(p_framebuffer_format, p_params);
 
 	bool should_request_redraw = false;
-
-	// Sorted elements point at unrelated surface/geometry-instance objects; a
-	// two-step prefetch pipeline hides their cache-miss latency across setup and
-	// lookup. Repeats simply prefetch the same/adjacent entries (harmless).
-	if (p_from_element < p_to_element) {
-		GODDEM_PREFETCH_T0(p_params->elements[p_from_element]);
-	}
-	if (p_from_element + 1 < p_to_element) {
-		GODDEM_PREFETCH_T0(p_params->elements[p_from_element + 1]);
-	}
+	_prefetch_render_list_start(p_params, p_from_element, p_to_element);
 
 	for (uint32_t i = p_from_element; i < p_to_element; i++) {
+		// Prefetch the next sorted elements to hide cache-miss latency.
 		if (i + 2 < p_to_element) {
 			GODDEM_PREFETCH_T0(p_params->elements[i + 2]);
 		}
 		if (i + 1 < p_to_element) {
 			GODDEM_PREFETCH_T0(p_params->elements[i + 1]->owner);
 		}
+
 		const GeometryInstanceSurfaceDataCache *surf = p_params->elements[i];
 		const RenderElementInfo &element_info = p_params->element_info[i];
 
+		// Skip surfaces excluded from this color pass or with no instances.
 		if (p_pass_mode == PASS_MODE_COLOR && surf->color_pass_inclusion_mask && (p_color_pass_flags & surf->color_pass_inclusion_mask) == 0) {
-			// Some surfaces can be repeated in multiple render lists. We exclude them from being rendered on the color pass based on the
-			// features supported by the pass compared to the exclusion mask.
 			continue;
 		}
-
 		if (surf->owner->instance_count == 0) {
 			continue;
 		}
 
-		SceneState::PushConstant push_constant = {};
-		if constexpr (p_pass_mode == PASS_MODE_DEPTH_MATERIAL) {
-			push_constant.uv_offset = Math::make_half_float(p_params->uv_offset.y) << 16;
-			push_constant.uv_offset |= Math::make_half_float(p_params->uv_offset.x);
-		}
-		push_constant.base_index = i + p_params->element_offset;
-
-		RID material_uniform_set;
-		SceneShaderForwardClustered::ShaderData *shader = nullptr;
-		void *mesh_surface = nullptr;
-		_resolve_element_material<p_pass_mode>(surf, shadow_pass, material_uniform_set, shader, mesh_surface);
-		if (!mesh_surface) {
+		// Resolve element state (resolved-cache hit or full resolution).
+		GdrElementState state;
+		_gdr_prepare_element_state<p_pass_mode, p_color_pass_flags>(surf, element_info, p_params, gdr_pass_id, i, shadow_pass, p_framebuffer_format, state);
+		if (!state.mesh_surface) {
 			continue;
 		}
-
-		//request a redraw if one of the shaders uses TIME
-		if (shader->uses_time) {
+		if (state.uses_time) {
 			should_request_redraw = true;
 		}
-
-		const bool emulate_point_size = shader->uses_point_size && scene_shader.emulate_point_size;
-		const RID xforms_uniform_set = surf->owner->transforms_uniform_set;
-		const uint32_t owner_flags_key =
-				(surf->owner->mirror ? 1u : 0u) |
-				(surf->owner->base_flags & (INSTANCE_DATA_FLAG_MULTIMESH | INSTANCE_DATA_FLAG_MULTIMESH_FORMAT_2D | INSTANCE_DATA_FLAG_MULTIMESH_HAS_COLOR | INSTANCE_DATA_FLAG_MULTIMESH_HAS_CUSTOM_DATA | INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT | INSTANCE_DATA_FLAG_PARTICLES)) |
-				((surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_DOUBLE_SIDED_SHADOWS) ? (1u << 16) : 0u) |
-				((p_params->use_material_feedback && surf->material->material_feedback_rid.is_valid()) ? (1u << 17) : 0u);
-		const uint64_t mesh_cache_generation = mesh_storage->mesh_surface_get_cache_generation(mesh_surface);
-		const uint32_t map_version = shader->pipeline_hash_map.get_map_version();
-		const bool gdr_cacheable = !emulate_point_size &&
-				!(surf->owner->base_flags & (INSTANCE_DATA_FLAG_MULTIMESH | INSTANCE_DATA_FLAG_PARTICLES | INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT)) &&
-				surf->owner->instance_count <= 1;
-		GeometryInstanceSurfaceDataCache::GdrResolvedCache &gdr_rc = surf->gdr_cache[p_pass_mode == PASS_MODE_COLOR ? 0 : 1];
-		const bool gdr_resolved_hit = gdr_cacheable && _gdr_resolved_cache_matches(gdr_rc, gdr_pass_id, element_info, owner_flags_key, mesh_cache_generation, shader, material_uniform_set, xforms_uniform_set, map_version);
-
-		RID vertex_array_rd;
-		RID index_array_rd;
-		RID pipeline_rd;
-		RID resolved_pipeline_rd;
-		uint32_t base_vertex = 0;
-		size_t push_constant_size = 0;
-		bool pipeline_valid = false;
-		bool shared_vertex_array = false;
-		bool ubershader = false;
-		uint32_t draw_index_count = 0;
-
-		if (gdr_resolved_hit) {
-			resolved_pipeline_rd = gdr_rc.pipeline_rd;
-			vertex_array_rd = gdr_rc.vertex_array_rd;
-			index_array_rd = gdr_rc.index_array_rd;
-			base_vertex = gdr_rc.base_vertex;
-			push_constant_size = gdr_rc.push_constant_size;
-			push_constant = gdr_rc.push_constant;
-			push_constant.base_index = i + p_params->element_offset;
-			pipeline_valid = true;
-			shared_vertex_array = gdr_rc.shared_vertex_array;
-			draw_index_count = gdr_rc.index_count;
-		} else {
-			SceneShaderForwardClustered::ShaderData::PipelineKey pipeline_key;
-			SceneShaderForwardClustered::ShaderSpecialization pipeline_specialization;
-			RD::PolygonCullMode cull_mode = RD::POLYGON_CULL_DISABLED;
-			_build_element_pipeline_key<p_pass_mode, p_color_pass_flags>(surf, shader, p_params, element_info, framebuffer_format, pipeline_key, pipeline_specialization, cull_mode);
-			pipeline_valid = _gdr_resolve_pipeline_indirect(surf, shader, pipeline_key, pipeline_specialization, cull_mode, emulate_point_size, mesh_surface, pipeline_rd, resolved_pipeline_rd, vertex_array_rd, base_vertex, shared_vertex_array, ubershader);
-			if (pipeline_valid) {
-				_finalize_push_constant(pipeline_key, pipeline_specialization, cull_mode, push_constant, push_constant_size);
-				if (!emulate_point_size) {
-					index_array_rd = mesh_storage->mesh_surface_get_index_array(mesh_surface, element_info.lod_index);
-				} else {
-					index_array_rd = RID();
-				}
-				_update_motion_vector_offsets(surf, push_constant);
-			}
+		if (state.pipeline_valid) {
+			_gdr_queue_element_draw<p_pass_mode>(surf, element_info, state, i, p_params->element_offset, gdr_pass_id);
 		}
 
-		if (pipeline_valid) {
-			const uint32_t base_index = i + p_params->element_offset;
-			const bool is_indexed = index_array_rd.is_valid();
-			const bool owner_multimesh = (surf->owner->base_flags & INSTANCE_DATA_FLAG_MULTIMESH) != 0;
-			const bool owner_particles = (surf->owner->base_flags & INSTANCE_DATA_FLAG_PARTICLES) != 0;
-			const bool owner_multimesh_indirect = (surf->owner->base_flags & INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT) != 0;
-			const bool eligible = is_indexed && !emulate_point_size && !owner_multimesh && !owner_particles && !owner_multimesh_indirect && surf->owner->instance_count <= 1;
-
-			if (eligible) {
-				SceneState::PushConstant pc = push_constant;
-				pc.base_index = 0;
-				pc.multimesh_motion_vectors_current_offset = 0;
-				pc.multimesh_motion_vectors_previous_offset = 0;
-				if (!gdr_resolved_hit) {
-					draw_index_count = mesh_storage->mesh_surface_get_lod_index_count(mesh_surface, element_info.lod_index);
-				}
-				_gdr_append_indirect_item(resolved_pipeline_rd, vertex_array_rd, index_array_rd, material_uniform_set, xforms_uniform_set, pc, (uint32_t)push_constant_size, base_vertex, draw_index_count, element_info.repeat, base_index);
-			} else {
-				uint32_t instance_count = _compute_draw_instance_count(surf, element_info);
-				uint8_t flags = 0;
-				RID multimesh_indirect_buffer;
-				uint32_t indirect_offset = 0;
-				if (emulate_point_size) {
-					flags |= GDR_ITEM_EMULATE_POINT_SIZE;
-					if (owner_multimesh_indirect) {
-						WARN_PRINT("Indirect draws are not supported when emulating point size.");
-					}
-				}
-				if (owner_multimesh_indirect) {
-					flags |= GDR_ITEM_MULTIMESH_INDIRECT;
-					multimesh_indirect_buffer = mesh_storage->_multimesh_get_command_buffer_rd_rid(surf->owner->data->base);
-					indirect_offset = surf->surface_index * sizeof(uint32_t) * mesh_storage->INDIRECT_MULTIMESH_COMMAND_STRIDE;
-				}
-				_gdr_append_fallback_item(resolved_pipeline_rd, vertex_array_rd, index_array_rd, material_uniform_set, xforms_uniform_set, push_constant, (uint32_t)push_constant_size, base_vertex, mesh_storage->mesh_surface_get_vertex_count(mesh_surface), instance_count, flags, multimesh_indirect_buffer, indirect_offset);
-			}
-
-			if (!gdr_resolved_hit) {
-				if (gdr_cacheable && shared_vertex_array && !ubershader) {
-					SceneState::PushConstant cache_pc = push_constant;
-					cache_pc.base_index = 0;
-					cache_pc.multimesh_motion_vectors_current_offset = 0;
-					cache_pc.multimesh_motion_vectors_previous_offset = 0;
-					cache_pc.ubershader = {};
-					_gdr_store_resolved_cache(gdr_rc, gdr_pass_id, element_info, owner_flags_key, mesh_cache_generation, shader, material_uniform_set, xforms_uniform_set, map_version, vertex_array_rd, index_array_rd, resolved_pipeline_rd, cache_pc, (uint32_t)push_constant_size, base_vertex, draw_index_count);
-				} else if (gdr_cacheable) {
-					gdr_rc.valid = false;
-				}
-			}
-		}
-
-		i += element_info.repeat - 1; //skip equal elements
+		i += element_info.repeat - 1; // skip equal elements
 	}
 
 	_gdr_upload_and_submit(draw_list, gdr_indirect_buffer_slot);
 
-	// Make the actual redraw request
+	// Make the actual redraw request.
 	if (should_request_redraw) {
 		RenderingServerDefault::redraw_request();
 	}
 }
-
 
 void RenderForwardClustered::_render_list(RenderingDevice::DrawListID p_draw_list, RenderingDevice::FramebufferFormatID p_framebuffer_Format, RenderListParameters *p_params, uint32_t p_from_element, uint32_t p_to_element) {
 	GodotProfileZone("RenderForwardClustered::_render_list");
