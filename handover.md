@@ -12,12 +12,29 @@ of the older 2026-12-19 handover below.
   (`experimental/prototype-renderer`) is separate and untouched by GPI.
 - GPI = **Goddem Platform Intrinsics**. Project Goddem = *Godot Optimised Dynamic
   Data Execution Model* (colloquial: Godot Extreme Multithreading).
-- Current HEAD: `caac49dbf34ef5` ("animation: compact single-skeleton sample-to-pose
-  fast path"), branch `feature/gpi`, working tree clean (after restoring
-  `build_number.txt`). Recent commits: `81eec179105291` (docs),
-  `f0fe7f83655426` (scene-cull: deeper dirty-instance prefetch through geometry
-  data), `36d7204cf2ffd6` (direct BoneAttachment updates + single-clip animation
-  fast path), `b6628d8d89847c` (thread-local batched vertex lookup cache).
+- Current HEAD: `77df2988478453` (docs) on top of `caac49dbf34ef5`
+  ("animation: compact single-skeleton sample-to-pose fast path"), branch
+  `feature/gpi`, working tree clean (after restoring `build_number.txt`).
+  Recent commits: `81eec179105291` (docs), `f0fe7f83655426` (scene-cull: deeper
+  dirty-instance prefetch through geometry data), `36d7204cf2ffd6` (direct
+  BoneAttachment updates + single-clip animation fast path), `b6628d8d89847c`
+  (thread-local batched vertex lookup cache).
+- Full stock-vs-fork Forward+ sweep (2026-12-23): fork 100 858.8 vs stock 227.4
+  FPS (+278%), 1K 65.44 vs 16.20 FPS (+303%), 5K 9.65 vs 2.73 FPS (+255%), 10K
+  fork 4.53 FPS median; stock 10K animated crashes reproducibly above ~65.5K
+  skinned meshes (7,900 avatars works at 1.69 FPS, 8,000 crashes; static 10K
+  works at 3.27 FPS). Harness guards + HUD version/FPS line added in
+  `animation-bench-webgpu/main.gd`, sweep script
+  `W:\Work\Godot\.tmp\full-sweep-ab.ps1`.
+- Memory accounting added to `animation-bench-webgpu/main.gd` (2026-12-23):
+  `ANIM_BENCH_MEM` + `ANIM_BENCH_RESULT` fields for system RAM start/peak/delta,
+  engine VRAM start/peak/delta, texture/buffer peaks and static memory; HUD
+  shows RAM/VRAM peaks. 5K comparison (`W:\Work\Godot\.tmp\measure-5k-memory.ps1`,
+  logs in `.tmp\mem-5k-2026-12-23`): stock 2.67 FPS, sysRAM +1,446 MB, engine
+  VRAM 1,514 MB, actual GPU VRAM delta +1,677 MB; fork 9.43 FPS, sysRAM
+  +891 MB, engine VRAM 5,773 MB, actual GPU VRAM delta +5,891 MB, process
+  working set 1,318 vs 1,887 MB. Trade-off: faster and less system RAM/working
+  set, but substantially more VRAM/private commit; see `benchmarks.md`.
 - No new pin was created; `pinned\godot-mt-webgpu` is untouched. Native b57/b59
   editor builds were used for measurements. Restore/avoid committing
   `build_number.txt` build noise.

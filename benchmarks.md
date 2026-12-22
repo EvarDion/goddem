@@ -2922,3 +2922,44 @@ Current steady-state 10K attribution after `caac49d`:
   non-render/SceneTree cluster (~30 ms combined); `_blend_process` sampling
   (~18 ms, 220k slerps/frame due to per-avatar phase offsets) and
   `Skeleton3D::global_pose` (~16 ms) are next on the scene side.
+
+### Native Forward+ memory footprint: stock 4.8-rc3 vs optimised fork, 5,000 avatars (2026-12-23)
+
+Added start/peak/delta memory accounting to `animation-bench-webgpu/main.gd`:
+- `ANIM_BENCH_MEM` line with raw bytes and `ANIM_BENCH_RESULT` fields
+  `sys_ram_start_mb / sys_ram_peak_mb / sys_ram_delta_mb` (OS used physical RAM
+  = `physical - free`), `vram_start_mb / vram_peak_mb / vram_delta_mb` (engine
+  `RENDERING_INFO_VIDEO_MEM_USED`), `tex_peak_mb`, `buf_peak_mb`, and
+  `static_start_mb / static_peak_mb / static_delta_mb` (Godot static memory).
+  HUD also shows sys RAM peak/delta and engine VRAM peak/delta.
+- Engine VRAM start is 0 at `_ready` (RD memory cache is first populated after
+  the first draw), so `vram_peak_mb` is the total engine RD allocation peak.
+  Actual driver VRAM was also sampled externally with `nvidia-smi` around each
+  run in `W:\Work\Godot\.tmp\measure-5k-memory.ps1`; logs/CSV in
+  `W:\Work\Godot\.tmp\mem-5k-2026-12-23\`.
+
+5,000-avatar Forward+ Vulkan comparison (2 pairs, HUD on, same settings as the
+full sweep; stock 4.8-rc3 official vs fork `caac49d` build):
+
+| Metric (5,000 avatars) | Stock 4.8-rc3 | Optimised fork | Difference |
+|---|---:|---:|---:|
+| FPS (median) | 2.67 | 9.43 | **+253% (3.53x)** |
+| Frame time | 373.9 ms | 106.1 ms | **-71.6%** |
+| System RAM used: start -> peak (delta) | 13,572 -> 15,018 MB (**+1,446 MB**) | 13,553 -> 14,444 MB (**+891 MB**) | fork **-555 MB** |
+| Engine VRAM peak (RD total) | 1,514 MB | 5,773 MB | fork **+4,259 MB** |
+| Actual GPU VRAM used: start -> peak (delta) | 986 -> 2,663 MB (**+1,677 MB**) | 986 -> 6,877 MB (**+5,891 MB**) | fork **+4,214 MB** |
+| Process working set peak | 1,887 MB | 1,318 MB | fork **-569 MB** |
+| Process private commit peak | 3,699 MB | 10,990 MB | fork **+7,291 MB** |
+| Engine buffer / texture VRAM peak | 1,460 / 22 MB | 5,652 / 22 MB | fork buffers **+4,192 MB** |
+| Godot static memory delta | 819 MB | 563 MB | fork **-256 MB** |
+
+- Trade-off recorded: the fork is ~3.5x faster and uses ~0.55 GB less system
+  RAM / working set at 5K, but its skeleton-atlas/GPU path reserves substantially
+  more VRAM (~5.8 GB engine / ~5.9 GB actual delta vs ~1.5 / ~1.7 GB for stock)
+  and more private commit. At 10K the fork's VRAM trend would approach the
+  RTX 3060's 12 GB limit; stock's 5K VRAM usage is far lower, so the stock 10K
+  animated crash is unlikely to be simple VRAM exhaustion (threshold remains
+  between 7,900 and 8,000 avatars / 65,175-66,000 skinned meshes).
+- Future runs: the benchmark now records memory start/peak/delta automatically;
+  use `measure-5k-memory.ps1` when external actual-GPU VRAM and process RAM
+  sampling is also needed.
