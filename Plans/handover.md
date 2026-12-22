@@ -81,6 +81,11 @@ Read this first, then `Plans/GoddemPlusGpuPipeline.md` and `benchmarks.md`.
     -> enabled 67.31 FPS (**+10.43%**, 2/2, draws 8262 identical). Logs:
     `W:\Work\Godot\.tmp\engine-ab-gdr-kiss-{10000,1000}\`. No regression vs
     Stage 1 (+18.07% 10K, +9.31% 1K).
+- **Default verification budget (2026-12-23, owner request):** for GDR and
+  renderer optimisation changes, run only **one 10K benchmark** (one paired A/B
+  where practical) and **one static 100-avatar pixel-parity run** (disabled vs
+  enabled). Do **not** run the full 10K/5K/1K/100 sweep after every change; the
+  full suite is only for explicit developer requests. See `W:\Work\Godot\AGENTS.md`.
 - `feature/gpi` includes all `integration/webgpu` history (`integration/webgpu`
   is an ancestor at `fb2a17e3c5b6ff`) plus the GPI/Forward+ workstream.
   - Includes engine-side WebGPU/WebGL and 2Dog `libgodot` host-port integration
@@ -201,8 +206,9 @@ Rejected/reverted experiments to avoid repeating:
   VRAM peak ~5.26 GB -> **Go**.
 - **Branch plan:** `feature/gdr` created from canonical `feature/gpi`; settings
   scaffold + Stage 1 `gpu_indirect_draw` + Stage 2 `gpu_instance_prep`
-  implemented, validated and coding-standard compliant (`044710657816dc`).
-  Default remains `Disabled`; `gpu_indirect_draw` and `gpu_instance_prep`
+  implemented, validated and coding-standard compliant (code `044710657816dc`,
+  docs `6da703bceb30d6`). Default remains `Disabled`; `gpu_indirect_draw` and
+  `gpu_instance_prep`
   report supported on `feature/gdr` (float builds). Other stage switches exist
   as no-ops until their backends land.
 - **Next target:** `gpu_culling` - GPU frustum culling/visibility compaction +
@@ -260,26 +266,58 @@ GPU-generated draw commands. Keep default `Disabled`, CPU fallback, and run
 only the default 10K + single 100-avatar verification unless the developer
 explicitly asks for the full suite.
 
+### `gpu_culling` starting context for the next agent
+
+- Current path: `RendererSceneCull::_scene_cull` (CPU, `renderer_scene_cull.cpp`)
+  builds the visible `p_instances` list; `RenderForwardClustered::_fill_render_list`
+  (CPU, ~6.8 ms at 10K) iterates those instances/surfaces to build render lists;
+  `_fill_instance_data` is now GPU-capable via Stage 2 (`gpu_instance_prep`);
+  `_render_list_direct` / `_render_list_indirect` submit draws.
+- Stage 2 already gives persistent `GdrInstanceMeta` (transforms, layer mask,
+  lightmap UV scale, store-transform) and `GdrSurfaceMeta` (compressed AABB/UV
+  scale, material feedback), plus GPU element descriptors and instance-data
+  compute. It does **not** yet store per-instance world AABB/bounds or visibility
+  flags, nor camera frustum planes or visible-element compaction.
+- Planned approach from `Plans/GoddemPlusGpuPipeline.md` (Module A/D, Phase 1):
+  keep CPU BVH/resource ownership authoritative initially; extend persistent
+  metadata with per-instance AABB/visibility data, compute GPU frustum culling
+  from transforms/bounds and camera frustum planes, compact visible elements /
+  generate indirect draw commands on GPU, and preserve the exact CPU-visible
+  set/semantics. Need an exact CPU fallback (`gpu_culling` disabled or Auto
+  small-workload threshold) and parity validation.
+- Key parity risks: culling must match CPU frustum/visibility/LOD/mirror rules;
+  shadow passes use `RENDER_LIST_SECONDARY` with append ranges; multimesh,
+  particles, multimesh-indirect and per-instance AABB cases need exact
+  fallbacks; GPU->CPU readbacks must be avoided in steady state.
+- First steps: inspect `RendererSceneCull::_scene_cull`/`_cull_instances` and
+  `RenderForwardClustered::_fill_render_list` (where `p_render_data->instances`
+  comes from and which culling is already done on CPU), define compact GPU
+  visibility/bounds data layout, add a compute shader for frustum culling +
+  visible element compaction, then feed the compacted visible element list into
+  the existing render-list/indirect-draw path. Do not change benchmark workload.
+- Default verification remains one 10K paired A/B + one static 100-avatar
+  screenshot parity check; full 5K/1K/100 sweep only when explicitly requested.
+
 ## Immediate next steps for the new agent
 
 1. Read `W:\Work\Godot\AGENTS.md` (including the **Goddem Renderer Coding
    Standard**), `Plans/handover.md`, `Plans/GoddemPlusGpuPipeline.md`,
    `docs/gdr.md`, and `benchmarks.md`.
-2. Check `git status` / branch; active branch is `feature/gdr` clean at the
-   Stage 2 commit `044710657816dc` (from `feature/gpi` at `759a1466b4fac2`).
-   Old WIP `wip/gdr-instance-prep` (`3bcfb66dbbceab`) is superseded. Push only
-   if the owner asks.
+2. Check `git status` / branch; active branch is `feature/gdr` clean at
+   `6da703bceb30d6` (Stage 2 code `044710657816dc` + docs; from `feature/gpi`
+   at `759a1466b4fac2`). Old WIP `wip/gdr-instance-prep` (`3bcfb66dbbceab`) and
+   `wip/gdr-instance-prep-v2` are superseded/merged. Push only if the owner asks.
 3. Ask the owner to confirm the GPU is free before any benchmark/capture; close
    unrelated Godot/browser/GPU processes. The other agent's stock
    `Godot_v4.8-rc3_mono_win64` Test Runner processes can appear and contaminate
    benchmarks; the owner previously authorized closing them during measurement
    windows.
 4. GDR Stage 1 and Stage 2 (`gpu_indirect_draw`, `gpu_instance_prep`) are
-   complete, validated and coding-standard compliant (`044710657816dc`). Next:
-   `gpu_culling` behind its switch with CPU fallback, then remaining stages.
-   Default verification budget: one 10K benchmark + one static 100-avatar
-   parity check; full 10K/5K/1K/100 suite only when the developer explicitly
-   asks.
+   complete, validated and coding-standard compliant (code `044710657816dc`,
+   docs `6da703bceb30d6`). Next: `gpu_culling` behind its switch with CPU
+   fallback, then remaining stages. Default verification budget: one 10K
+   benchmark + one static 100-avatar parity check; full 10K/5K/1K/100 suite only
+   when the developer explicitly asks.
 5. Keep `feature/gpi` as the frozen canonical CPU baseline; do not mix routine
    CPU micro-optimisations into `feature/gdr` unless needed for correctness or
    the GDR pipeline.
