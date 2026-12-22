@@ -1698,6 +1698,26 @@ void MeshStorage::_skinning_pool_ensure_task_capacity(Mesh::Surface *p_surface, 
 	}
 }
 
+void MeshStorage::_skinning_pool_ensure_capacity(Mesh *p_mesh, uint32_t p_surface_index, Mesh::Surface *p_surface, uint32_t p_required_capacity) {
+	if (p_required_capacity <= p_surface->batch_pool_capacity) {
+		return;
+	}
+	// Scene construction usually adds all instances before the first skinning
+	// update, so the initial allocation is exact (no power-of-two slack and no
+	// repeated resize/transient peaks). Runtime growth uses a modest increment
+	// to avoid frequent reallocations/invalidations for dynamic scenes.
+	uint32_t new_capacity = p_surface->batch_pool_capacity;
+	if (new_capacity == 0) {
+		new_capacity = p_required_capacity;
+	} else {
+		new_capacity += MAX(32u, new_capacity / 8u);
+		if (new_capacity < p_required_capacity) {
+			new_capacity = p_required_capacity;
+		}
+	}
+	_skinning_pool_resize(p_mesh, p_surface_index, p_surface, new_capacity);
+}
+
 uint32_t MeshStorage::_skinning_pool_alloc_slot(Mesh *p_mesh, uint32_t p_surface_index, Mesh::Surface *p_surface) {
 	uint32_t slot;
 	if (!p_surface->batch_free_slots.is_empty()) {
@@ -1705,13 +1725,14 @@ uint32_t MeshStorage::_skinning_pool_alloc_slot(Mesh *p_mesh, uint32_t p_surface
 		p_surface->batch_free_slots.resize(p_surface->batch_free_slots.size() - 1);
 	} else {
 		slot = p_surface->batch_next_slot++;
-		if (slot >= p_surface->batch_pool_capacity) {
-			uint32_t new_capacity = MAX(1u, p_surface->batch_pool_capacity);
-			while (new_capacity <= slot) {
-				new_capacity *= 2;
-			}
-			_skinning_pool_resize(p_mesh, p_surface_index, p_surface, new_capacity);
-		}
+	}
+	if (p_surface->batch_next_slot > p_surface->batch_pool_capacity && !p_surface->batch_pool_grow_pending) {
+		p_surface->batch_pool_grow_pending = true;
+		PendingPoolGrow pending;
+		pending.mesh = p_mesh;
+		pending.surface_index = p_surface_index;
+		pending.surface = p_surface;
+		pending_pool_grows.push_back(pending);
 	}
 	if (p_surface->batch_params_buffer.is_null()) {
 		Vector<uint8_t> zeros;
@@ -1727,6 +1748,16 @@ uint32_t MeshStorage::_skinning_pool_alloc_slot(Mesh *p_mesh, uint32_t p_surface
 }
 
 void MeshStorage::_skinning_pool_free_buffers(Mesh::Surface *p_surface) {
+	if (p_surface->batch_pool_grow_pending) {
+		for (uint32_t i = 0; i < pending_pool_grows.size(); i++) {
+			if (pending_pool_grows[i].surface == p_surface) {
+				pending_pool_grows[i] = pending_pool_grows[pending_pool_grows.size() - 1];
+				pending_pool_grows.resize(pending_pool_grows.size() - 1);
+				break;
+			}
+		}
+		p_surface->batch_pool_grow_pending = false;
+	}
 	_mesh_surface_release_batch_versions(p_surface);
 	if (p_surface->batch_attribute_buffer.is_valid()) {
 		RD::get_singleton()->free_rid(p_surface->batch_attribute_buffer);
@@ -1839,6 +1870,10 @@ void MeshStorage::_skinning_convert_all_batched_to_legacy() {
 			}
 		}
 	}
+	for (PendingPoolGrow &request : pending_pool_grows) {
+		request.surface->batch_pool_grow_pending = false;
+	}
+	pending_pool_grows.clear();
 }
 
 void MeshStorage::_mesh_instance_remove_surface(MeshInstance *mi, int p_surface) {
@@ -1951,6 +1986,25 @@ void MeshStorage::update_mesh_instances() {
 	}
 	const uint64_t batch_frame = ++skinning_batch_frame_stamp;
 	skinning_batched_surfaces.clear();
+
+	// Deferred M4 pool allocation: slot IDs are assigned when mesh instances are
+	// added, but the GPU pool buffer is allocated here once the instances that
+	// will actually be skinned are known. This keeps scene construction to one
+	// exact-size allocation per surface instead of a doubling chain with old/new
+	// buffers coexisting, and costs nothing in steady state (only surfaces with
+	// a pending growth are visited).
+	if (use_batched_skinning && !pending_pool_grows.is_empty()) {
+		const uint32_t pending_count = pending_pool_grows.size();
+		for (uint32_t i = 0; i < pending_count; i++) {
+			const PendingPoolGrow request = pending_pool_grows[i];
+			request.surface->batch_pool_grow_pending = false;
+			if (request.surface_index >= request.mesh->surface_count || request.mesh->surfaces[request.surface_index] != request.surface) {
+				continue;
+			}
+			_skinning_pool_ensure_capacity(request.mesh, request.surface_index, request.surface, request.surface->batch_next_slot);
+		}
+		pending_pool_grows.clear();
+	}
 
 	while (dirty_mesh_instance_arrays.first()) {
 		MeshInstance *mi = dirty_mesh_instance_arrays.first()->self();

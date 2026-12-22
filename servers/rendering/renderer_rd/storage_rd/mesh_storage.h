@@ -203,6 +203,7 @@ private:
 			RID batch_pool_buffer;
 			uint32_t batch_pool_capacity = 0;
 			uint32_t batch_next_slot = 0;
+			bool batch_pool_grow_pending = false;
 			LocalVector<uint32_t> batch_free_slots;
 			RID batch_task_buffer;
 			uint32_t batch_task_capacity = 0; // task slots (each 2 uints)
@@ -413,9 +414,16 @@ private:
 	// M4 batched compute skinning scratch (per frame).
 	uint64_t skinning_batch_frame_stamp = 0;
 	LocalVector<Mesh::Surface *> skinning_batched_surfaces;
+	struct PendingPoolGrow {
+		Mesh *mesh = nullptr;
+		uint32_t surface_index = 0;
+		Mesh::Surface *surface = nullptr;
+	};
+	LocalVector<PendingPoolGrow> pending_pool_grows;
 
 	bool _skinning_pool_surface_eligible(const Mesh *p_mesh, const Mesh::Surface *p_surface) const;
 	uint32_t _skinning_pool_alloc_slot(Mesh *p_mesh, uint32_t p_surface_index, Mesh::Surface *p_surface);
+	void _skinning_pool_ensure_capacity(Mesh *p_mesh, uint32_t p_surface_index, Mesh::Surface *p_surface, uint32_t p_required_capacity);
 	void _skinning_pool_rebuild_uniform_set(Mesh::Surface *p_surface);
 	void _skinning_pool_resize(Mesh *p_mesh, uint32_t p_surface_index, Mesh::Surface *p_surface, uint32_t p_new_capacity);
 	void _skinning_pool_ensure_task_capacity(Mesh::Surface *p_surface, uint32_t p_task_count);
