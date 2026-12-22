@@ -1098,6 +1098,25 @@ direct bone-major skin RS API (-1.1/-1.4% A/B, 0/8 despite profiled zone win)
 and FK scale-1 micro-optimization (neutral) were reverted. Remaining P3:
 cross-skeleton batched FK for compatible rigs (would cut `global_pose` ~18
 ms/frame) and feeding SoA transforms to `ParallelMeshAABB`. Full original notes:
+
+Progress 2026-12-23 (`91c34b52088483`): deferred FK batch/parallel pass landed.
+`Skeleton3D::_update_deferred` queues eligible POSE-only, modifier-free,
+main-thread skeletons in a thread-local batch; `SceneTree::_process_group`
+flushes them via `Skeleton3D::flush_pending_pose_updates()` before flushing the
+call queue, running pure FK across skeletons in a `WorkerThreadPool` group task
+(serial below 32 skeletons). Deferred `update_skeleton` skips recomputation when
+`pose_precomputed` and only finalizes signals/emit/skin writes; any later
+pose/rest/skin change clears the flag and falls back to normal FK. Clean paired
+A/B: 100 neutral (+0.6% median, 6 pairs), 1K **+5.5%** (4/4), 5K **+2.08%**
+(4/4), 10K **+2.04%** (4/4; earlier 6-pair run +2.92%, 6/6). RuntimeProfiler
+10K median frame 251.4 vs 261.3 ms; `skeleton_global_pose` incl 9.13 vs 18.48
+ms; Tracy wall `flush_pending_pose_updates` 7.87 ms/frame with 27.39 ms worker
+FK summed across workers. Deterministic pose/skin/animation tests exact; static
+screenshots pixel-identical. Rejected/reverted this session: per-surface packed
+instance attrs (-0.34..-1.5% FPS), 4-entry per-surface pipeline cache (-0.8%),
+FK local-affine register forwarding (neutral). Remaining P3: feeding SoA
+transforms to `ParallelMeshAABB`; cross-skeleton SIMD kernel (parallel batch is
+now in place; a SIMD kernel could still reduce worker time). Full original notes:
 - `Skeleton3D::update_skeleton` 66.2 ms/frame; `global_pose` 24.7 ms,
   `skin_write` 18.8 ms, `emit_updated` 21.7 ms; 10k skeleton updates/frame.
 - Make SoA local/global pose arrays authoritative (local affine components,

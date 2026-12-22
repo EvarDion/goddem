@@ -3074,3 +3074,56 @@ paired/interleaved, 8/6/4 pairs at 100/1K/5K):
   pre-existing M4 batched skinning + Atlas VRAM optimization (neutral/+ FPS,
   -67% VRAM) + the other fork optimizations (~1.1-1.5x / ~2x order). This Atlas
   VRAM workstream is now closed/put to bed.
+
+### Skeleton deferred FK batch/parallel pass landed (2026-12-23, commit `91c34b52088483`)
+
+`skeleton: batch and parallelize deferred FK updates`:
+- `Skeleton3D::_update_deferred` registers eligible POSE-only skeletons (no
+  modifiers, no modifier update flag, main thread) in a thread-local pending
+  batch. `SceneTree::_process_group` calls
+  `Skeleton3D::flush_pending_pose_updates()` before flushing its call queue.
+- The flush runs the pure FK pass (`_compute_all_bone_transforms`) for all
+  eligible skeletons in one pass: `WorkerThreadPool` native group task for
+  batches >= 32 skeletons (chunks spread over workers), serial fallback below
+  that. Each skeleton is marked `pose_precomputed`; its deferred
+  `update_skeleton` skips recomputation and only finalizes signals, emits
+  `skeleton_updated`, and writes skins.
+- Any later pose/rest/skin change clears `pose_precomputed` via
+  `_make_dirty` / `_make_bone_global_pose*_dirty`, so the normal per-skeleton
+  FK path recomputes when needed. SoA storage and GPI math are unchanged;
+  results are bit-exact.
+- Correctness: deterministic `pose_compare`, `skin_compare`, `anim_compare2`,
+  `anim_cache_test`, `anim_step_test` exact (diff=0); static 1280x720
+  200-avatar screenshots shadows off/on pixel-identical (`different=0`).
+- Paired A/B (`ab1` = HEAD `2c614e065491e7`, `ab2` = `91c34b52088483`;
+  fixed-path binaries, stock Godot test-runner processes excluded):
+
+| Avatars | Pairs | Base FPS | Candidate FPS | Median FPS delta | Positive |
+|---:|---:|---:|---:|---:|---:|
+| 100 | 6 | 767.72 | 771.57 | +0.60% (noise) | 4/6 |
+| 1,000 | 4 | 56.67 | 59.30 | **+5.5%** | 4/4 |
+| 5,000 | 4 | 9.14 | 9.30 | **+2.08%** | 4/4 |
+| 10,000 | 4 | 4.43 | 4.50 | **+2.04%** | 4/4 |
+
+An earlier 6-pair 10K run of the same algorithm (before the main-thread guard)
+measured +2.92% median (6/6 positive).
+- RuntimeProfiler 10K median (3x `profile=1`, candidate vs previous fresh
+  baseline): frame **251.4 ms vs 261.3 ms**; `skeleton_global_pose` incl
+  **9.13 ms vs 18.48 ms**; `scene_tree_skeleton_update` **31.5 ms vs 47.3 ms**;
+  `worker_tasks` 11.6 ms + `worker_wait` 9.8 ms.
+- Tracy 10K (`fkbatch-2026-12-23-simd1`, SIMD on): wall
+  `Skeleton3D::flush_pending_pose_updates` **7.87 ms/frame**;
+  `_force_update_bone_children_transforms` **27.39 ms/frame summed across
+  workers** (parallel work, not wall time); per-skeleton `global_pose` zone
+  2.96 ms/frame. Profiled frame total is higher due to worker-zone overhead.
+- Neutral/negative experiments tried before this landing and reverted:
+  - Pre-packed per-surface `InstanceData` attribute template in
+    `GeometryInstanceSurfaceDataCache` (48-byte copy): **-1.5% median**
+    (6 pairs, 0/6 positive) with unconditional copy; **-0.34% median** with
+    an uncompressed-surface branch (6 pairs, 1/6 positive).
+  - 4-entry per-surface pipeline cache (replacing 2-entry): **-0.8% median**
+    (6 pairs, 0/6 positive).
+  - FK full-dirty fast path keeping computed local-affine components in
+    registers instead of reloading `local_affine_soa`: **-0.11% median**
+    (6 pairs, 3/6 positive, neutral).
+  All reverted; the batch/parallel FK change is the only one kept.
