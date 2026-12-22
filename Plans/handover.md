@@ -50,6 +50,20 @@ Read this first, then `Plans/GoddemPlusGpuPipeline.md` and `benchmarks.md`.
   and `benchmarks.md` "GDR Stage 2 - GPU instance preparation (2026-12-23)".
   Old WIP branch `wip/gdr-instance-prep` (`3bcfb66dbbceab`) is superseded and
   should not be merged.
+- **GDR Stage 3 `gpu_culling` landed on `feature/gdr` (commit `502701f7a1e9a5`):**
+  persistent per-instance world AABB + `ignore_all_culling` metadata, new
+  `cull.glsl` compute pass writing culled indirect command counts, a persistent
+  per-render-list command-stream cache with an adaptive stability guard, and a
+  CPU main-view geometry frustum bypass (layer/visibility/occlusion/shadow stay
+  exact CPU paths). Requires Stages 1 and 2; float builds only; default remains
+  `Disabled`. Verified with default budget: static 100-avatar parity
+  `different=0 max_delta=0` with GPU culling active (`gpi_simd_calls`
+  175448 -> 280); 10K stage-isolated paired A/B **+0.00%** (neutral: animated
+  LOD/depth order churn prevents command-stream reuse and the guard falls back
+  to Stage 1/2); combined `--gdr=enabled` vs disabled 10K **+21.12%** (1 pair,
+  draws 82,521 identical, VRAM 3,804.5 MB). Details: `docs/gdr.md` and
+  `benchmarks.md` "GDR Stage 3 - GPU culling and persistent command stream
+  (2026-12-23)".
 - **Coding standards + Stage 1 compliance refactors (2026-12-23):**
   `W:\Work\Godot\AGENTS.md` now includes the full **Goddem Renderer Coding
   Standard** (sections 1-13), **section 14 Complete Function Documentation
@@ -205,15 +219,15 @@ Rejected/reverted experiments to avoid repeating:
   **Done 2026-12-23:** 10K GPU pass sum ~74 ms vs CPU frame ~258 ms (~29%),
   VRAM peak ~5.26 GB -> **Go**.
 - **Branch plan:** `feature/gdr` created from canonical `feature/gpi`; settings
-  scaffold + Stage 1 `gpu_indirect_draw` + Stage 2 `gpu_instance_prep`
-  implemented, validated and coding-standard compliant (code `044710657816dc`,
-  docs `6da703bceb30d6`). Default remains `Disabled`; `gpu_indirect_draw` and
-  `gpu_instance_prep`
-  report supported on `feature/gdr` (float builds). Other stage switches exist
-  as no-ops until their backends land.
-- **Next target:** `gpu_culling` - GPU frustum culling/visibility compaction +
-  GPU-generated draw commands. Validate/A/B behind its switch with the default
-  verification budget.
+  scaffold + Stage 1 `gpu_indirect_draw` + Stage 2 `gpu_instance_prep` +
+  Stage 3 `gpu_culling` implemented, validated and coding-standard compliant
+  (code `502701f7a1e9a5`). Default remains `Disabled`; `gpu_indirect_draw`,
+  `gpu_instance_prep` and `gpu_culling` report supported on `feature/gdr`
+  (float builds; culling requires the first two stages). Other stage switches
+  exist as no-ops until their backends land.
+- **Next target:** handle animated-layout command-stream churn for GPU culling
+  or move to Phase 2 `gpu_animation` (GPU animation/FK + M4 pose integration).
+  Validate/A/B behind its switch with the default verification budget.
 - Keep `experimental/prototype-renderer` separate; do not merge the whole branch.
 
 ## GDR Stage 2 - `gpu_instance_prep` (landed `044710657816dc`)
@@ -261,40 +275,74 @@ reported only in float builds.
   verification budget; earlier development runs showed ~+3-4% at 5K/1K and
   neutral/small at 100. Run the full suite only when explicitly requested.
 
-**Next target:** `gpu_culling` - GPU frustum culling/visibility compaction and
-GPU-generated draw commands. Keep default `Disabled`, CPU fallback, and run
-only the default 10K + single 100-avatar verification unless the developer
-explicitly asks for the full suite.
+## GDR Stage 3 - `gpu_culling` (landed `502701f7a1e9a5`)
 
-### `gpu_culling` starting context for the next agent
+**State:** implemented, validated and committed on `feature/gdr`. Default
+remains `Disabled`; capability is reported only in float builds and requires
+`gpu_indirect_draw` + `gpu_instance_prep` to be active.
 
-- Current path: `RendererSceneCull::_scene_cull` (CPU, `renderer_scene_cull.cpp`)
-  builds the visible `p_instances` list; `RenderForwardClustered::_fill_render_list`
-  (CPU, ~6.8 ms at 10K) iterates those instances/surfaces to build render lists;
-  `_fill_instance_data` is now GPU-capable via Stage 2 (`gpu_instance_prep`);
-  `_render_list_direct` / `_render_list_indirect` submit draws.
-- Stage 2 already gives persistent `GdrInstanceMeta` (transforms, layer mask,
-  lightmap UV scale, store-transform) and `GdrSurfaceMeta` (compressed AABB/UV
-  scale, material feedback), plus GPU element descriptors and instance-data
-  compute. It does **not** yet store per-instance world AABB/bounds or visibility
-  flags, nor camera frustum planes or visible-element compaction.
-- Planned approach from `Plans/GoddemPlusGpuPipeline.md` (Module A/D, Phase 1):
-  keep CPU BVH/resource ownership authoritative initially; extend persistent
-  metadata with per-instance AABB/visibility data, compute GPU frustum culling
-  from transforms/bounds and camera frustum planes, compact visible elements /
-  generate indirect draw commands on GPU, and preserve the exact CPU-visible
-  set/semantics. Need an exact CPU fallback (`gpu_culling` disabled or Auto
-  small-workload threshold) and parity validation.
-- Key parity risks: culling must match CPU frustum/visibility/LOD/mirror rules;
-  shadow passes use `RENDER_LIST_SECONDARY` with append ranges; multimesh,
-  particles, multimesh-indirect and per-instance AABB cases need exact
-  fallbacks; GPU->CPU readbacks must be avoided in steady state.
-- First steps: inspect `RendererSceneCull::_scene_cull`/`_cull_instances` and
-  `RenderForwardClustered::_fill_render_list` (where `p_render_data->instances`
-  comes from and which culling is already done on CPU), define compact GPU
-  visibility/bounds data layout, add a compute shader for frustum culling +
-  visible element compaction, then feed the compacted visible element list into
-  the existing render-list/indirect-draw path. Do not change benchmark workload.
+**Design:**
+- `GdrInstanceMeta` extended to 164 bytes with world-space AABB
+  (`aabb_min[4]`, `aabb_max[4]`) and `cull_flags` (bit 0 = ignore all culling);
+  `instance_prep.glsl` mirrors the layout and dirty-instance scatter uploads
+  the bounds. `RenderGeometryInstanceBase` carries `ignore_all_culling`, set
+  from `RendererSceneCull::instance_set_ignore_culling` and instance creation.
+- New compute shader
+  `servers/rendering/renderer_rd/shaders/forward_clustered/cull.glsl` tests
+  command AABBs against six main-view frustum planes using the same
+  most-positive-vertex rule as `InstanceBounds::in_frustum()` (plane distance
+  is `dot(normal, p) - d`) and writes culled `instance_count` values into the
+  output indirect command buffer. Repeated groups (`repeat > 1`) stay visible
+  conservatively.
+- `RenderForwardClustered` caches the Stage 1 draw-item/command stream per
+  render list and pass identity using a render-list layout signature and
+  `gdr_render_state_generation`. On a stable layout it uploads persistent
+  command templates once, dispatches `cull.glsl` into a per-call command
+  buffer and replays cached draw items. `_gdr_build_indirect_render_list`,
+  `_gdr_submit_cached_render_list`, `_gdr_dispatch_cull`,
+  `_gdr_get_cull_uniform_set` and template helpers are documented and small.
+- `RendererSceneCull::_scene_cull` skips only the main-view geometry frustum
+  classification when `RendererSceneRender::is_gdr_gpu_culling_active()` is
+  true; layer, visibility-range/parent, occlusion and shadow cascades remain on
+  the exact CPU path (shadow cascades use scalar CPU frustum tests while the
+  bypass is active).
+- Adaptive stability guard: after eight consecutive unstable opaque-layout
+  frames, layout hashing/caching pauses for 600 frames and the exact Stage 1/2
+  CPU-culled path runs, avoiding regression when animated LOD/depth ordering
+  changes every frame. Stage 3 still runs and is parity-exact on stable/static
+  layouts.
+
+**Verification (default budget - see `W:\Work\Godot\AGENTS.md`):**
+- Static 100-avatar screenshot parity (1280x720, Walk, `--anim=0 --shadows=0
+  --hud=0`): disabled vs `--gdr=enabled` -> `different=0 max_delta=0`, draws 837
+  / primitives 515150 identical, `counter_ok=true`, no errors. Enabled arm
+  exercised GPU culling (`gpi_simd_calls` 175448 -> 280). Logs/shots:
+  `W:\Work\Godot\.tmp\gdr-cull-final\`.
+- One paired 10K A/B isolating Stage 3 (`--gdr=enabled
+  --gdr_stage=gpu_culling=disabled` vs `--gdr=enabled`): base 5.62 -> 5.62 FPS,
+  **+0.00%**, draws 82,521 identical, VRAM peak 3,804.5 MB unchanged. Logs:
+  `W:\Work\Godot\.tmp\engine-ab-gdr-cull-final-10000\`.
+- Combined stages vs disabled (same 10K workload, one pair): base 4.64 ->
+  5.62 FPS, **+21.12%**, draws identical. Logs:
+  `W:\Work\Godot\.tmp\engine-ab-gdr-cull-final-10000\`.
+- Why neutral at animated 10K: all 10K avatars are visible and animated bounds
+  change LOD/depth ordering between frames, so the persistent command stream
+  cannot be reused; the adaptive guard falls back to the exact Stage 1/2 path.
+  GPU culling engages on stable/static layouts and removes CPU main-view
+  frustum work there.
+- Full 5K/1K/100 sweep was not run for the final commit per the default
+  verification budget.
+
+### Next-target context for the next agent
+
+- High-value remaining CPU costs at 10K: `AnimationMixer` + `Skeleton3D`
+  (~70 ms in scene tree), `dirty_instances` scene update (~62 ms), and the
+  two opaque render-list passes (~14 ms each) where animated LOD/depth order
+  prevents full command-stream reuse. `gpu_animation` (Phase 2 GPU animation/FK
+  + M4 pose integration) is the next planned phase; alternatively improve
+  animated-layout command reuse (e.g. handle LOD/order churn or per-LOD bins).
+- Keep CPU BVH/resource ownership authoritative; avoid steady-state GPU->CPU
+  readbacks; preserve exact CPU fallbacks and the adaptive stability guard.
 - Default verification remains one 10K paired A/B + one static 100-avatar
   screenshot parity check; full 5K/1K/100 sweep only when explicitly requested.
 
@@ -304,20 +352,21 @@ explicitly asks for the full suite.
    Standard**), `Plans/handover.md`, `Plans/GoddemPlusGpuPipeline.md`,
    `docs/gdr.md`, and `benchmarks.md`.
 2. Check `git status` / branch; active branch is `feature/gdr` clean at
-   `6da703bceb30d6` (Stage 2 code `044710657816dc` + docs; from `feature/gpi`
-   at `759a1466b4fac2`). Old WIP `wip/gdr-instance-prep` (`3bcfb66dbbceab`) and
+   `502701f7a1e9a5` (Stage 3 code + docs; from `feature/gpi` at
+   `759a1466b4fac2`). Old WIP `wip/gdr-instance-prep` (`3bcfb66dbbceab`) and
    `wip/gdr-instance-prep-v2` are superseded/merged. Push only if the owner asks.
 3. Ask the owner to confirm the GPU is free before any benchmark/capture; close
    unrelated Godot/browser/GPU processes. The other agent's stock
    `Godot_v4.8-rc3_mono_win64` Test Runner processes can appear and contaminate
    benchmarks; the owner previously authorized closing them during measurement
    windows.
-4. GDR Stage 1 and Stage 2 (`gpu_indirect_draw`, `gpu_instance_prep`) are
-   complete, validated and coding-standard compliant (code `044710657816dc`,
-   docs `6da703bceb30d6`). Next: `gpu_culling` behind its switch with CPU
-   fallback, then remaining stages. Default verification budget: one 10K
-   benchmark + one static 100-avatar parity check; full 10K/5K/1K/100 suite only
-   when the developer explicitly asks.
+4. GDR Stages 1-3 (`gpu_indirect_draw`, `gpu_instance_prep`, `gpu_culling`)
+   are complete, validated and coding-standard compliant (code
+   `502701f7a1e9a5`). Stage 3 is neutral on animated 10K (all visible, LOD/order
+   churn) and active/parity-exact on stable layouts. Next: animated-layout
+   command reuse or Phase 2 `gpu_animation`. Default verification budget: one
+   10K benchmark + one static 100-avatar parity check; full 10K/5K/1K/100 suite
+   only when the developer explicitly asks.
 5. Keep `feature/gpi` as the frozen canonical CPU baseline; do not mix routine
    CPU micro-optimisations into `feature/gdr` unless needed for correctness or
    the GDR pipeline.
