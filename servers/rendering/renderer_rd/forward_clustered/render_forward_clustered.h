@@ -40,6 +40,7 @@
 #include "servers/rendering/renderer_rd/forward_clustered/scene_shader_forward_clustered.h"
 #include "servers/rendering/renderer_rd/renderer_scene_render_rd.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/best_fit_normal.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/forward_clustered/instance_prep.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/integrate_dfg.glsl.gen.h"
 
 #ifdef METAL_ENABLED
@@ -507,7 +508,47 @@ private:
 	void _render_list(RenderingDevice::DrawListID p_draw_list, RenderingDevice::FramebufferFormatID p_framebuffer_Format, RenderListParameters *p_params, uint32_t p_from_element, uint32_t p_to_element);
 	void _render_list_with_draw_list(RenderListParameters *p_params, RID p_framebuffer, BitField<RD::DrawFlags> p_draw_flags = RD::DRAW_DEFAULT_ALL, const Vector<Color> &p_clear_color_values = Vector<Color>(), float p_clear_depth_value = 0.0, uint32_t p_clear_stencil_value = 0, const Rect2 &p_region = Rect2());
 
+	/**
+	 * Fills per-element instance data for a render list.
+	 *
+	 * Purpose: Single boundary that selects the GPU GDR instance-preparation
+	 * path or the original CPU path based on the stage switch, so the CPU
+	 * implementation stays independent of GDR state.
+	 * Parameters: p_render_list - target render list; p_render_info - optional
+	 * render info counters to update; p_offset - first element offset for
+	 * append fills (shadow passes); p_max_elements - number of elements to
+	 * fill, or -1 for the whole list; p_update_buffer - whether the CPU path
+	 * must flush the instance buffer after writing.
+	 * Returns: Nothing.
+	 * Side effects: Dispatches to the selected implementation, which writes
+	 * instance data, element info/repeat counts and render-info counters.
+	 * Thread safety: Render-thread only.
+	 * Performance: O(1) dispatch check; the selected path does the work.
+	 * Limitations: The GPU path requires float `InstanceData` layouts and
+	 * falls back to the CPU path in double-precision builds.
+	 */
 	void _fill_instance_data(RenderListType p_render_list, int *p_render_info = nullptr, uint32_t p_offset = 0, int32_t p_max_elements = -1, bool p_update_buffer = true);
+
+	/**
+	 * CPU implementation of per-element instance-data filling.
+	 *
+	 * Purpose: Preserves Godot's original per-element packing path as the
+	 * exact reference and fallback when `gpu_instance_prep` is disabled.
+	 * Parameters: p_render_list - target render list; p_render_info - optional
+	 * render info counters; p_offset - first element offset for append fills;
+	 * p_max_elements - element count or -1 for the whole list; p_update_buffer
+	 * - whether to flush the dynamic instance buffer after writing.
+	 * Returns: Nothing.
+	 * Side effects: Writes instance data to the mapped dynamic buffer, updates
+	 * element repeat counts/info and render info counters, may flush the buffer.
+	 * Thread safety: Render-thread only.
+	 * Performance: Original hot path; prefetches sorted elements and writes
+	 * one packed InstanceData per element.
+	 * Limitations: Requires `curr_gpu_ptr` mapping provided by
+	 * `grow_instance_buffer()`; must not be used concurrently with GPU path on
+	 * the same buffer without re-mapping.
+	 */
+	void _fill_instance_data_cpu(RenderListType p_render_list, int *p_render_info = nullptr, uint32_t p_offset = 0, int32_t p_max_elements = -1, bool p_update_buffer = true);
 	void _fill_render_list(RenderListType p_render_list, const RenderDataRD *p_render_data, PassMode p_pass_mode, bool p_using_sdfgi = false, bool p_using_opaque_gi = false, bool p_using_motion_pass = false, bool p_append = false);
 
 	// GDR (Goddem GPU-Driven Rendering) indirect-draw batching. Items are built
@@ -1043,6 +1084,13 @@ private:
 			uint32_t index_count = 0;
 		};
 		mutable GdrResolvedCache gdr_cache[2];
+		uint32_t gdr_surface_id = UINT32_MAX; ///< Persistent GDR surface metadata id (or UINT32_MAX).
+		bool gdr_surface_dirty = false; ///< True when the surface is queued for GPU metadata upload.
+		uint32_t gdr_desc_instance_id = UINT32_MAX; ///< Cached owner GDR id for descriptor building.
+		uint32_t gdr_desc_flags = 0; ///< Cached instance flags for descriptor building.
+		uint32_t gdr_desc_gi_offset = 0; ///< Cached GI offset for descriptor building.
+		bool gdr_desc_cant_repeat = false; ///< Cached repeat eligibility flag.
+		bool gdr_desc_mirror = false; ///< Cached instance mirror flag.
 
 		void *surface_shadow = nullptr;
 		RID material_uniform_set_shadow;
@@ -1431,6 +1479,8 @@ private:
 		RID voxel_gi_instances[MAX_VOXEL_GI_INSTANCESS_PER_INSTANCE];
 		GeometryInstanceSurfaceDataCache *surface_caches = nullptr;
 		SelfList<GeometryInstanceForwardClustered> dirty_list_element;
+		uint32_t gdr_instance_id = UINT32_MAX; ///< Persistent GDR instance metadata id (or UINT32_MAX).
+		bool gdr_instance_dirty = false; ///< True when the instance is queued for GPU metadata upload.
 
 		GeometryInstanceForwardClustered() :
 				dirty_list_element(this) {}
@@ -1438,6 +1488,8 @@ private:
 		virtual void _mark_dirty() override;
 
 		virtual void set_transform(const Transform3D &p_transform, const AABB &p_aabb, const AABB &p_transformed_aabb) override;
+		virtual void set_layer_mask(uint32_t p_layer_mask) override;
+		virtual void set_instance_shader_uniforms_offset(int32_t p_offset) override;
 		virtual void reset_motion_vectors() override;
 		virtual void set_use_lightmap(RID p_lightmap_instance, const Rect2 &p_lightmap_uv_scale, int p_lightmap_slice_index) override;
 		virtual void set_lightmap_capture(const Color *p_sh9) override;
@@ -1450,6 +1502,357 @@ private:
 
 		virtual void set_softshadow_projector_pairing(bool p_softshadow, bool p_projector) override;
 	};
+
+	// GDR GPU instance preparation (gpu_instance_prep). CPU keeps persistent
+	// per-instance and per-surface metadata mirrors; dirty entries are uploaded
+	// as compact lists and scattered by compute before the per-element pass
+	// expands them into SceneState::InstanceData.
+
+	/** Persistent per-instance metadata mirrored on the GPU (124 bytes). */
+	struct GdrInstanceMeta {
+		float transform[12]; ///< Transposed 3x4 model transform.
+		float prev_transform[12]; ///< Transposed 3x4 previous transform.
+		uint32_t layer_mask; ///< Instance layer mask.
+		uint32_t instance_uniforms_ofs; ///< Instance shader uniforms base offset.
+		float lightmap_uv_scale[4]; ///< Lightmap UV rect (position.xy, size.xy).
+		uint32_t store_transform_cache; ///< 1 when transform is stored, 0 for identity.
+	};
+
+	/** Persistent per-surface metadata mirrored on the GPU (48 bytes). */
+	struct GdrSurfaceMeta {
+		float compressed_aabb_position[4]; ///< Compressed AABB position (w unused).
+		float compressed_aabb_size[3]; ///< Compressed AABB size.
+		uint32_t material_feedback_index; ///< Texture-streaming feedback index or UINT32_MAX.
+		float uv_scale[4]; ///< Compressed UV scale.
+	};
+
+	/** Per-element descriptor expanded into SceneState::InstanceData (16 bytes). */
+	struct GdrElementDesc {
+		uint32_t instance_id; ///< Index into the persistent instance metadata buffer.
+		uint32_t surface_id; ///< Index into the persistent surface metadata buffer.
+		uint32_t flags; ///< Instance render flags.
+		uint32_t gi_offset; ///< GI/lightmap offset.
+	};
+
+	/** One dirty instance metadata entry uploaded to the compute scatter pass (128 bytes). */
+	struct GdrDirtyInstance {
+		uint32_t id; ///< Target metadata slot.
+		GdrInstanceMeta meta; ///< New metadata contents.
+	};
+
+	/** One dirty surface metadata entry uploaded to the compute scatter pass (52 bytes). */
+	struct GdrDirtySurface {
+		uint32_t id; ///< Target metadata slot.
+		GdrSurfaceMeta meta; ///< New metadata contents.
+	};
+
+	/** Push constants for the instance-prep compute shader (16 bytes). */
+	struct GdrPrepParams {
+		uint32_t mode; ///< 0 = scatter instances, 1 = scatter surfaces, 2 = build InstanceData.
+		uint32_t count; ///< Number of invocations.
+		uint32_t base_index; ///< Output/descriptor base index for mode 2.
+		uint32_t pad; ///< Padding to 16 bytes.
+	};
+
+	static_assert(sizeof(GdrInstanceMeta) == 124);
+	static_assert(sizeof(GdrSurfaceMeta) == 48);
+	static_assert(sizeof(GdrElementDesc) == 16);
+	static_assert(sizeof(GdrDirtyInstance) == 128);
+	static_assert(sizeof(GdrDirtySurface) == 52);
+
+	InstancePrepShaderRD gdr_prep_shader;
+	RID gdr_prep_shader_version;
+	RID gdr_prep_pipeline;
+	RID gdr_instance_meta_buffer;
+	RID gdr_surface_meta_buffer;
+	RID gdr_element_desc_buffers[RENDER_LIST_MAX];
+	RID gdr_dirty_instance_buffer;
+	RID gdr_dirty_surface_buffer;
+	uint32_t gdr_instance_meta_capacity = 0;
+	uint32_t gdr_surface_meta_capacity = 0;
+	uint32_t gdr_element_desc_capacity = 0;
+	uint32_t gdr_dirty_instance_capacity = 0;
+	uint32_t gdr_dirty_surface_capacity = 0;
+	uint64_t gdr_prep_buffer_generation = 0;
+	RID gdr_prep_uniform_sets[RENDER_LIST_MAX];
+	RID gdr_prep_uniform_set_outputs[RENDER_LIST_MAX];
+	uint64_t gdr_prep_uniform_set_generations[RENDER_LIST_MAX] = {};
+	LocalVector<uint32_t> gdr_instance_free_ids;
+	LocalVector<uint32_t> gdr_surface_free_ids;
+	LocalVector<GeometryInstanceForwardClustered *> gdr_instance_owners;
+	LocalVector<GeometryInstanceSurfaceDataCache *> gdr_surface_owners;
+	LocalVector<uint8_t> gdr_instance_alive;
+	LocalVector<uint32_t> gdr_dirty_instance_ids;
+	LocalVector<uint32_t> gdr_dirty_surface_ids;
+	LocalVector<uint8_t> gdr_surface_alive;
+	LocalVector<GdrDirtyInstance> gdr_dirty_instance_upload;
+	LocalVector<GdrDirtySurface> gdr_dirty_surface_upload;
+	LocalVector<GdrElementDesc> gdr_element_desc_upload;
+	LocalVector<GdrElementDesc> gdr_element_desc_gpu_shadows[RENDER_LIST_MAX]; ///< Last uploaded descriptors per render list.
+	bool gdr_element_desc_gpu_valid[RENDER_LIST_MAX] = {}; ///< True when each list's GPU descriptor buffer matches its shadow copy.
+
+	/**
+	 * Allocates a persistent instance metadata id and marks the instance dirty.
+	 *
+	 * Purpose: Assigns a stable GPU metadata slot to a geometry instance,
+	 * reusing freed ids first.
+	 * Parameters: p_instance - instance to register; must be non-null and have
+	 * gdr_instance_id == UINT32_MAX.
+	 * Returns: The allocated id.
+	 * Side effects: Updates the owner/alive tables, writes p_instance's id and
+	 * dirty flag, and queues the instance for metadata upload.
+	 * Thread safety: Render-thread only.
+	 * Performance: O(1) fast path; appends to vectors when the id table grows.
+	 * Limitations: Do not call for an instance that already has an id.
+	 */
+	uint32_t _gdr_alloc_instance_id(GeometryInstanceForwardClustered *p_instance);
+
+	/**
+	 * Allocates a persistent surface metadata id.
+	 *
+	 * Purpose: Assigns a stable GPU metadata slot to a surface cache, reusing
+	 * freed ids first.
+	 * Parameters: None.
+	 * Returns: The allocated id (initially not alive/owned; caller registers).
+	 * Side effects: Appends to the owner/alive tables when the id table grows.
+	 * Thread safety: Render-thread only.
+	 * Performance: O(1) fast path.
+	 * Limitations: Caller must set the surface id, owner and alive state and
+	 * mark it dirty.
+	 */
+	uint32_t _gdr_alloc_surface_id();
+
+	/**
+	 * Releases an instance metadata id for reuse.
+	 *
+	 * Purpose: Recycles GPU metadata slots when a geometry instance is freed.
+	 * Parameters: p_id - id to release; UINT32_MAX or out-of-range is ignored.
+	 * Returns: Nothing.
+	 * Side effects: Clears owner/alive state and pushes the id onto the free
+	 * list.
+	 * Thread safety: Render-thread only.
+	 * Performance: O(1).
+	 * Limitations: Stale dirty-list entries for the id are skipped by the
+	 * alive check during upload collection.
+	 */
+	void _gdr_free_instance_id(uint32_t p_id);
+
+	/**
+	 * Releases a surface metadata id for reuse.
+	 *
+	 * Purpose: Recycles GPU metadata slots when a surface cache is freed.
+	 * Parameters: p_id - id to release; UINT32_MAX or out-of-range is ignored.
+	 * Returns: Nothing.
+	 * Side effects: Clears owner/alive state and pushes the id onto the free
+	 * list.
+	 * Thread safety: Render-thread only.
+	 * Performance: O(1).
+	 * Limitations: Stale dirty-list entries are skipped by the alive check.
+	 */
+	void _gdr_free_surface_id(uint32_t p_id);
+
+	/**
+	 * Marks an instance as needing a metadata upload.
+	 *
+	 * Purpose: Deduplicates dirty tracking so each changed instance is uploaded
+	 * at most once per frame.
+	 * Parameters: p_instance - instance to mark; null or unregistered
+	 * instances are ignored.
+	 * Returns: Nothing.
+	 * Side effects: Sets gdr_instance_dirty and appends its id to
+	 * gdr_dirty_instance_ids when it was not already dirty.
+	 * Thread safety: Render-thread only.
+	 * Performance: O(1) branch.
+	 * Limitations: No-op until the instance has a GDR id.
+	 */
+	void _gdr_mark_instance_dirty(GeometryInstanceForwardClustered *p_instance);
+
+	/**
+	 * Marks a surface as needing a metadata upload.
+	 *
+	 * Purpose: Deduplicates dirty tracking for surface metadata.
+	 * Parameters: p_surface - surface cache to mark; null or unregistered
+	 * surfaces are ignored.
+	 * Returns: Nothing.
+	 * Side effects: Sets gdr_surface_dirty and appends its id to
+	 * gdr_dirty_surface_ids when it was not already dirty.
+	 * Thread safety: Render-thread only.
+	 * Performance: O(1) branch.
+	 * Limitations: No-op until the surface has a GDR id.
+	 */
+	void _gdr_mark_surface_dirty(GeometryInstanceSurfaceDataCache *p_surface);
+
+	/**
+	 * Returns the surface's GDR id, allocating and registering one on first use.
+	 *
+	 * Purpose: Ensures every element's surface has a metadata slot before
+	 * building descriptors.
+	 * Parameters: p_surface - surface cache to ensure; must be non-null.
+	 * Returns: Existing or newly allocated surface id.
+	 * Side effects: May allocate an id, register owner/alive state and queue
+	 * the surface as dirty.
+	 * Thread safety: Render-thread only.
+	 * Performance: O(1) branch on the fast path.
+	 * Limitations: None.
+	 */
+	uint32_t _gdr_ensure_surface_id(GeometryInstanceSurfaceDataCache *p_surface);
+
+	/**
+	 * Ensures all GPU prep buffers are large enough for the requested counts.
+	 *
+	 * Purpose: Grows persistent metadata/descriptor/dirty storage buffers as
+	 * needed and invalidates dependent uniform sets; newly allocated metadata
+	 * buffers are repopulated by marking all live entries dirty.
+	 * Parameters: p_instances - required instance meta slots; p_surfaces -
+	 * required surface meta slots; p_elements - required element descriptors;
+	 * p_dirty_instances - required dirty-instance entries; p_dirty_surfaces -
+	 * required dirty-surface entries.
+	 * Returns: Nothing.
+	 * Side effects: May free/recreate storage buffers, invalidate per-list
+	 * uniform sets, bump gdr_prep_buffer_generation and mark live metadata
+	 * dirty.
+	 * Thread safety: Render-thread only.
+	 * Performance: Early-out when capacities suffice; grows powers of two.
+	 * Limitations: Must be called before collecting dirty uploads so the
+	 * reallocation marking is included.
+	 */
+	void _gdr_ensure_prep_buffers(uint32_t p_instances, uint32_t p_surfaces, uint32_t p_elements, uint32_t p_dirty_instances, uint32_t p_dirty_surfaces);
+
+	/**
+	 * Frees a cached prep uniform set if it is still valid.
+	 *
+	 * Purpose: Safely releases cached uniform sets whose RID may already have
+	 * been freed automatically as a dependency of a freed storage buffer.
+	 * Parameters: r_uniform_set - uniform set RID to release and clear.
+	 * Returns: Nothing.
+	 * Side effects: Calls RenderingDevice::free_rid when the set is still owned
+	 * and always clears the RID to null.
+	 * Thread safety: Render-thread only.
+	 * Performance: O(1) ownership check.
+	 * Limitations: Only for uniform sets created by
+	 * _gdr_get_prep_uniform_set().
+	 */
+	void _gdr_free_prep_uniform_set(RID &r_uniform_set);
+
+	/**
+	 * Returns a uniform set binding the prep buffers and output instance buffer.
+	 *
+	 * Purpose: Caches one compute uniform set per render list, rebuilding it
+	 * when the output buffer or any prep buffer generation changes.
+	 * Parameters: p_render_list - render list selecting the cache slot;
+	 * p_output_buffer - current dynamic instance buffer RID for that list.
+	 * Returns: A valid uniform set RID (or invalid if creation failed).
+	 * Side effects: May free and recreate the cached uniform set.
+	 * Thread safety: Render-thread only.
+	 * Performance: O(1) on cache hit; one uniform_set_create on change.
+	 * Limitations: Requires all prep buffers to exist (see
+	 * _gdr_ensure_prep_buffers()).
+	 */
+	RID _gdr_get_prep_uniform_set(RenderListType p_render_list, RID p_output_buffer);
+
+	/**
+	 * Builds per-element descriptors and repeat counts for a render-list range.
+	 *
+	 * Purpose: Scans the element range, assigns GDR ids, fills the descriptor
+	 * upload array and computes identical element_info/repeat grouping to the
+	 * CPU path.
+	 * Parameters: p_render_list - render list being prepared; p_offset - first
+	 * element offset; p_element_total - number of elements in this fill;
+	 * p_render_info - optional render-info counters to update.
+	 * Returns: Nothing.
+	 * Side effects: Allocates ids, appends dirty ids, writes element_info and
+	 * gdr_element_desc_upload.
+	 * Thread safety: Render-thread only.
+	 * Performance: Hot path; two-step prefetch pipeline over sorted elements.
+	 * Limitations: Caller must have resized rl->element_info and
+	 * gdr_element_desc_upload to cover p_offset + p_element_total.
+	 */
+	void _gdr_build_element_descriptors(RenderListType p_render_list, uint32_t p_offset, uint32_t p_element_total, int *p_render_info);
+
+	/**
+	 * Collects dirty instance metadata into the upload array.
+	 *
+	 * Purpose: Packs changed instance state into GdrDirtyInstance entries and
+	 * clears dirty flags/lists.
+	 * Parameters: None (reads gdr_dirty_instance_ids and owner tables).
+	 * Returns: Nothing.
+	 * Side effects: Clears gdr_dirty_instance_ids, clears instance dirty flags,
+	 * fills gdr_dirty_instance_upload.
+	 * Thread safety: Render-thread only.
+	 * Performance: Linear in dirty instance count; skips stale/freed ids.
+	 * Limitations: Caller must have ensured dirty buffer capacity first.
+	 */
+	void _gdr_collect_dirty_instances();
+
+	/**
+	 * Collects dirty surface metadata into the upload array.
+	 *
+	 * Purpose: Packs changed surface state into GdrDirtySurface entries and
+	 * clears dirty flags/lists.
+	 * Parameters: None (reads gdr_dirty_surface_ids and owner tables).
+	 * Returns: Nothing.
+	 * Side effects: Clears gdr_dirty_surface_ids, clears surface dirty flags,
+	 * fills gdr_dirty_surface_upload.
+	 * Thread safety: Render-thread only.
+	 * Performance: Linear in dirty surface count; skips stale/freed ids.
+	 * Limitations: Caller must have ensured dirty buffer capacity first.
+	 */
+	void _gdr_collect_dirty_surfaces();
+
+	/**
+	 * Uploads collected dirty metadata and element descriptors to the GPU.
+	 *
+	 * Purpose: Performs the host-to-GPU buffer updates before compute dispatch,
+	 * skipping the descriptor upload when the descriptors are unchanged from the
+	 * previous frame (common in static scenes).
+	 * Parameters: p_render_list - render list whose descriptor buffer is
+	 * updated; p_descriptor_count - number of element descriptors to upload.
+	 * Returns: Nothing.
+	 * Side effects: Calls buffer_update on dirty and descriptor buffers when
+	 * non-empty/changed.
+	 * Thread safety: Render-thread only.
+	 * Performance: Dirty updates skipped when empty; descriptor upload is one
+	 * memcmp against the previous frame's copy on the fast path.
+	 * Limitations: Requires upload arrays/buffers to be sized and populated.
+	 */
+	void _gdr_upload_prep_inputs(RenderListType p_render_list, uint32_t p_descriptor_count);
+
+	/**
+	 * Dispatches the instance-prep compute passes for a render-list fill.
+	 *
+	 * Purpose: Runs dirty scatter passes (modes 0/1) and the InstanceData build
+	 * pass (mode 2) using the cached compute pipeline/uniform set.
+	 * Parameters: p_render_list - render list; p_offset - output/descriptor base
+	 * index for mode 2; p_element_total - number of elements to expand.
+	 * Returns: Nothing.
+	 * Side effects: Records compute dispatches writing metadata and output
+	 * instance buffers.
+	 * Thread safety: Render-thread only.
+	 * Performance: Up to three dispatches per fill; zero when nothing to do.
+	 * Limitations: Requires prep buffers, pipeline and uniform set valid.
+	 */
+	void _gdr_dispatch_prep_compute(RenderListType p_render_list, uint32_t p_offset, uint32_t p_element_total);
+
+	/**
+	 * GPU implementation of per-element instance-data filling.
+	 *
+	 * Purpose: Replaces the CPU packing loop with descriptor generation,
+	 * dirty-metadata uploads and compute expansion into the dynamic instance
+	 * buffer, preserving CPU-path element_info/repeat semantics.
+	 * Parameters: p_render_list - target render list; p_render_info - optional
+	 * render info counters; p_offset - first element offset for append fills;
+	 * p_max_elements - element count or -1 for the whole list.
+	 * Returns: Nothing.
+	 * Side effects: Writes element_info/repeats, updates GDR ids/dirty lists,
+	 * uploads metadata/descriptors and dispatches compute into the instance
+	 * buffer.
+	 * Thread safety: Render-thread only.
+	 * Performance: Removes per-element CPU InstanceData packing; adds buffer
+	 * uploads and compute dispatches.
+	 * Limitations: Float builds only; requires the dynamic instance buffer
+	 * mapping lifecycle from grow_instance_buffer().
+	 */
+	void _gdr_instance_prep_fill(RenderListType p_render_list, int *p_render_info, uint32_t p_offset, int32_t p_max_elements);
 
 	// These are not used in the Forward+ path, it has different light clustering tech.
 	virtual uint32_t get_max_lights_total() override { return 0; }

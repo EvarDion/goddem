@@ -2064,9 +2064,734 @@ void RenderForwardClustered::SceneState::grow_instance_buffer(RenderListType p_r
 	}
 }
 
+/**
+ * Allocates a persistent instance metadata id and marks the instance dirty.
+ *
+ * Purpose: Assigns a stable GPU metadata slot to a geometry instance, reusing
+ * freed ids first.
+ * Parameters: p_instance - instance to register; must be non-null and have
+ * gdr_instance_id == UINT32_MAX.
+ * Returns: The allocated id.
+ * Side effects: Updates owner/alive tables, writes the instance's id and dirty
+ * flag, and queues it for metadata upload.
+ * Thread safety: Render-thread only.
+ * Performance: O(1) fast path; appends to vectors when the id table grows.
+ * Limitations: Do not call for an instance that already has an id.
+ */
+uint32_t RenderForwardClustered::_gdr_alloc_instance_id(GeometryInstanceForwardClustered *p_instance) {
+	uint32_t id;
+	if (!gdr_instance_free_ids.is_empty()) {
+		id = gdr_instance_free_ids[gdr_instance_free_ids.size() - 1];
+		gdr_instance_free_ids.resize(gdr_instance_free_ids.size() - 1);
+		gdr_instance_owners[id] = p_instance;
+		gdr_instance_alive[id] = 1;
+	} else {
+		id = gdr_instance_owners.size();
+		gdr_instance_owners.push_back(p_instance);
+		gdr_instance_alive.push_back(1);
+	}
+	p_instance->gdr_instance_id = id;
+	p_instance->gdr_instance_dirty = false;
+	_gdr_mark_instance_dirty(p_instance);
+	return id;
+}
+
+/**
+ * Allocates a persistent surface metadata id.
+ *
+ * Purpose: Assigns a stable GPU metadata slot to a surface cache, reusing freed
+ * ids first.
+ * Parameters: None.
+ * Returns: The allocated id (caller registers owner/alive and marks dirty).
+ * Side effects: Appends to the owner/alive tables when the id table grows.
+ * Thread safety: Render-thread only.
+ * Performance: O(1) fast path.
+ * Limitations: Returned id is not yet alive until the caller registers it.
+ */
+uint32_t RenderForwardClustered::_gdr_alloc_surface_id() {
+	uint32_t id;
+	if (!gdr_surface_free_ids.is_empty()) {
+		id = gdr_surface_free_ids[gdr_surface_free_ids.size() - 1];
+		gdr_surface_free_ids.resize(gdr_surface_free_ids.size() - 1);
+	} else {
+		id = gdr_surface_owners.size();
+		gdr_surface_owners.push_back(nullptr);
+		gdr_surface_alive.push_back(0);
+	}
+	return id;
+}
+
+/**
+ * Releases an instance metadata id for reuse.
+ *
+ * Purpose: Recycles GPU metadata slots when a geometry instance is freed.
+ * Parameters: p_id - id to release; UINT32_MAX or out-of-range is ignored.
+ * Returns: Nothing.
+ * Side effects: Clears owner/alive state and pushes the id onto the free list.
+ * Thread safety: Render-thread only.
+ * Performance: O(1).
+ * Limitations: Stale dirty-list entries are skipped by the alive check during
+ * upload collection.
+ */
+void RenderForwardClustered::_gdr_free_instance_id(uint32_t p_id) {
+	if (p_id == UINT32_MAX || p_id >= gdr_instance_alive.size()) {
+		return;
+	}
+	gdr_instance_owners[p_id] = nullptr;
+	gdr_instance_alive[p_id] = 0;
+	gdr_instance_free_ids.push_back(p_id);
+}
+
+/**
+ * Releases a surface metadata id for reuse.
+ *
+ * Purpose: Recycles GPU metadata slots when a surface cache is freed.
+ * Parameters: p_id - id to release; UINT32_MAX or out-of-range is ignored.
+ * Returns: Nothing.
+ * Side effects: Clears owner/alive state and pushes the id onto the free list.
+ * Thread safety: Render-thread only.
+ * Performance: O(1).
+ * Limitations: Stale dirty-list entries are skipped by the alive check during
+ * upload collection.
+ */
+void RenderForwardClustered::_gdr_free_surface_id(uint32_t p_id) {
+	if (p_id == UINT32_MAX || p_id >= gdr_surface_alive.size()) {
+		return;
+	}
+	gdr_surface_owners[p_id] = nullptr;
+	gdr_surface_alive[p_id] = 0;
+	gdr_surface_free_ids.push_back(p_id);
+}
+
+/**
+ * Marks an instance as needing a metadata upload.
+ *
+ * Purpose: Deduplicates dirty tracking so each changed instance is uploaded at
+ * most once per frame.
+ * Parameters: p_instance - instance to mark; null or unregistered instances
+ * are ignored.
+ * Returns: Nothing.
+ * Side effects: Sets gdr_instance_dirty and appends its id when not already
+ * dirty.
+ * Thread safety: Render-thread only.
+ * Performance: O(1) branch.
+ * Limitations: No-op until the instance has a GDR id.
+ */
+void RenderForwardClustered::_gdr_mark_instance_dirty(GeometryInstanceForwardClustered *p_instance) {
+	if (p_instance == nullptr || p_instance->gdr_instance_id == UINT32_MAX) {
+		return;
+	}
+	if (!p_instance->gdr_instance_dirty) {
+		p_instance->gdr_instance_dirty = true;
+		gdr_dirty_instance_ids.push_back(p_instance->gdr_instance_id);
+	}
+}
+
+/**
+ * Marks a surface as needing a metadata upload.
+ *
+ * Purpose: Deduplicates dirty tracking for surface metadata.
+ * Parameters: p_surface - surface cache to mark; null or unregistered surfaces
+ * are ignored.
+ * Returns: Nothing.
+ * Side effects: Sets gdr_surface_dirty and appends its id when not already
+ * dirty.
+ * Thread safety: Render-thread only.
+ * Performance: O(1) branch.
+ * Limitations: No-op until the surface has a GDR id.
+ */
+void RenderForwardClustered::_gdr_mark_surface_dirty(GeometryInstanceSurfaceDataCache *p_surface) {
+	if (p_surface == nullptr || p_surface->gdr_surface_id == UINT32_MAX) {
+		return;
+	}
+	if (!p_surface->gdr_surface_dirty) {
+		p_surface->gdr_surface_dirty = true;
+		gdr_dirty_surface_ids.push_back(p_surface->gdr_surface_id);
+	}
+}
+
+/**
+ * Returns the surface's GDR id, allocating and registering one on first use.
+ *
+ * Purpose: Ensures every element's surface has a metadata slot before building
+ * descriptors.
+ * Parameters: p_surface - surface cache to ensure; must be non-null.
+ * Returns: Existing or newly allocated surface id.
+ * Side effects: May allocate an id, register owner/alive state and queue the
+ * surface as dirty.
+ * Thread safety: Render-thread only.
+ * Performance: O(1) branch on the fast path.
+ * Limitations: None.
+ */
+uint32_t RenderForwardClustered::_gdr_ensure_surface_id(GeometryInstanceSurfaceDataCache *p_surface) {
+	if (p_surface->gdr_surface_id != UINT32_MAX) {
+		return p_surface->gdr_surface_id;
+	}
+	const uint32_t id = _gdr_alloc_surface_id();
+	p_surface->gdr_surface_id = id;
+	p_surface->gdr_surface_dirty = false;
+	gdr_surface_owners[id] = p_surface;
+	gdr_surface_alive[id] = 1;
+	_gdr_mark_surface_dirty(p_surface);
+	return id;
+}
+
+/**
+ * Ensures all GPU prep buffers are large enough for the requested counts.
+ *
+ * Purpose: Grows persistent metadata/descriptor/dirty storage buffers as needed
+ * and invalidates dependent uniform sets; newly allocated metadata buffers are
+ * repopulated by marking all live entries dirty.
+ * Parameters: p_instances - required instance meta slots; p_surfaces - required
+ * surface meta slots; p_elements - required element descriptors;
+ * p_dirty_instances - required dirty-instance entries; p_dirty_surfaces -
+ * required dirty-surface entries.
+ * Returns: Nothing.
+ * Side effects: May free/recreate storage buffers, invalidate per-list uniform
+ * sets, bump gdr_prep_buffer_generation and mark live metadata dirty.
+ * Thread safety: Render-thread only.
+ * Performance: Early-out when capacities suffice; grows powers of two.
+ * Limitations: Must be called before collecting dirty uploads so reallocation
+ * marking is included.
+ */
+void RenderForwardClustered::_gdr_ensure_prep_buffers(uint32_t p_instances, uint32_t p_surfaces, uint32_t p_elements, uint32_t p_dirty_instances, uint32_t p_dirty_surfaces) {
+	auto grow_cap = [](uint32_t p_required, uint32_t p_current) {
+		uint32_t n = p_current ? p_current : 256u;
+		while (n < p_required) {
+			n *= 2u;
+		}
+		return n;
+	};
+	const uint32_t new_instance_cap = grow_cap(p_instances, gdr_instance_meta_capacity);
+	const uint32_t new_surface_cap = grow_cap(p_surfaces, gdr_surface_meta_capacity);
+	const uint32_t new_desc_cap = grow_cap(p_elements, gdr_element_desc_capacity);
+	const uint32_t new_dirty_instance_cap = grow_cap(p_dirty_instances, gdr_dirty_instance_capacity);
+	const uint32_t new_dirty_surface_cap = grow_cap(p_dirty_surfaces, gdr_dirty_surface_capacity);
+	const bool changed = new_instance_cap != gdr_instance_meta_capacity ||
+			new_surface_cap != gdr_surface_meta_capacity ||
+			new_desc_cap != gdr_element_desc_capacity ||
+			new_dirty_instance_cap != gdr_dirty_instance_capacity ||
+			new_dirty_surface_cap != gdr_dirty_surface_capacity;
+	if (!changed) {
+		return;
+	}
+
+	// Uniform sets reference the old buffer RIDs; invalidate them before free.
+	for (int i = 0; i < RENDER_LIST_MAX; i++) {
+		_gdr_free_prep_uniform_set(gdr_prep_uniform_sets[i]);
+		gdr_prep_uniform_set_outputs[i] = RID();
+		gdr_prep_uniform_set_generations[i] = 0;
+	}
+
+	if (new_instance_cap != gdr_instance_meta_capacity) {
+		if (gdr_instance_meta_buffer.is_valid()) {
+			RD::get_singleton()->free_rid(gdr_instance_meta_buffer);
+		}
+		gdr_instance_meta_buffer = RD::get_singleton()->storage_buffer_create(new_instance_cap * sizeof(GdrInstanceMeta));
+		gdr_instance_meta_capacity = new_instance_cap;
+		// New buffer is uninitialized: queue every live instance for upload.
+		for (uint32_t i = 0; i < gdr_instance_alive.size(); i++) {
+			if (gdr_instance_alive[i] && gdr_instance_owners[i] != nullptr) {
+				_gdr_mark_instance_dirty(gdr_instance_owners[i]);
+			}
+		}
+	}
+	if (new_surface_cap != gdr_surface_meta_capacity) {
+		if (gdr_surface_meta_buffer.is_valid()) {
+			RD::get_singleton()->free_rid(gdr_surface_meta_buffer);
+		}
+		gdr_surface_meta_buffer = RD::get_singleton()->storage_buffer_create(new_surface_cap * sizeof(GdrSurfaceMeta));
+		gdr_surface_meta_capacity = new_surface_cap;
+		// New buffer is uninitialized: queue every live surface for upload.
+		for (uint32_t i = 0; i < gdr_surface_alive.size(); i++) {
+			if (gdr_surface_alive[i] && gdr_surface_owners[i] != nullptr) {
+				_gdr_mark_surface_dirty(gdr_surface_owners[i]);
+			}
+		}
+	}
+	if (new_desc_cap != gdr_element_desc_capacity) {
+		for (int i = 0; i < RENDER_LIST_MAX; i++) {
+			if (gdr_element_desc_buffers[i].is_valid()) {
+				RD::get_singleton()->free_rid(gdr_element_desc_buffers[i]);
+			}
+			gdr_element_desc_buffers[i] = RD::get_singleton()->storage_buffer_create(new_desc_cap * sizeof(GdrElementDesc));
+			// New buffers are uninitialized: force the next descriptor upload.
+			gdr_element_desc_gpu_valid[i] = false;
+		}
+		gdr_element_desc_capacity = new_desc_cap;
+	}
+	if (new_dirty_instance_cap != gdr_dirty_instance_capacity) {
+		if (gdr_dirty_instance_buffer.is_valid()) {
+			RD::get_singleton()->free_rid(gdr_dirty_instance_buffer);
+		}
+		gdr_dirty_instance_buffer = RD::get_singleton()->storage_buffer_create(new_dirty_instance_cap * sizeof(GdrDirtyInstance));
+		gdr_dirty_instance_capacity = new_dirty_instance_cap;
+	}
+	if (new_dirty_surface_cap != gdr_dirty_surface_capacity) {
+		if (gdr_dirty_surface_buffer.is_valid()) {
+			RD::get_singleton()->free_rid(gdr_dirty_surface_buffer);
+		}
+		gdr_dirty_surface_buffer = RD::get_singleton()->storage_buffer_create(new_dirty_surface_cap * sizeof(GdrDirtySurface));
+		gdr_dirty_surface_capacity = new_dirty_surface_cap;
+	}
+	gdr_prep_buffer_generation++;
+}
+
+/**
+ * Frees a cached prep uniform set if it is still valid.
+ *
+ * Purpose: Safely releases cached uniform sets whose RID may already have been
+ * freed automatically as a dependency of a freed storage buffer.
+ * Parameters: r_uniform_set - uniform set RID to release and clear.
+ * Returns: Nothing.
+ * Side effects: Calls RenderingDevice::free_rid when the set is still owned
+ * and always clears the RID to null.
+ * Thread safety: Render-thread only.
+ * Performance: O(1) ownership check.
+ * Limitations: Only for uniform sets created by _gdr_get_prep_uniform_set().
+ */
+void RenderForwardClustered::_gdr_free_prep_uniform_set(RID &r_uniform_set) {
+	if (r_uniform_set.is_valid() && RD::get_singleton()->uniform_set_is_valid(r_uniform_set)) {
+		RD::get_singleton()->free_rid(r_uniform_set);
+	}
+	r_uniform_set = RID();
+}
+
+/**
+ * Returns a uniform set binding the prep buffers and output instance buffer.
+ *
+ * Purpose: Caches one compute uniform set per render list, rebuilding it when
+ * the output buffer or any prep buffer generation changes.
+ * Parameters: p_render_list - render list selecting the cache slot;
+ * p_output_buffer - current dynamic instance buffer RID for that list.
+ * Returns: A valid uniform set RID (or invalid if creation failed).
+ * Side effects: May free and recreate the cached uniform set.
+ * Thread safety: Render-thread only.
+ * Performance: O(1) on cache hit; one uniform_set_create on change.
+ * Limitations: Requires all prep buffers to exist.
+ */
+RID RenderForwardClustered::_gdr_get_prep_uniform_set(RenderListType p_render_list, RID p_output_buffer) {
+	if (gdr_prep_uniform_sets[p_render_list].is_valid() &&
+			gdr_prep_uniform_set_outputs[p_render_list] == p_output_buffer &&
+			gdr_prep_uniform_set_generations[p_render_list] == gdr_prep_buffer_generation) {
+		return gdr_prep_uniform_sets[p_render_list];
+	}
+	_gdr_free_prep_uniform_set(gdr_prep_uniform_sets[p_render_list]);
+
+	Vector<RD::Uniform> uniforms;
+	auto add_uniform = [&](uint32_t p_binding, RD::UniformType p_type, RID p_rid) {
+		RD::Uniform u;
+		u.binding = p_binding;
+		u.uniform_type = p_type;
+		u.append_id(p_rid);
+		uniforms.push_back(u);
+	};
+	add_uniform(0, RD::UNIFORM_TYPE_STORAGE_BUFFER, gdr_instance_meta_buffer);
+	add_uniform(1, RD::UNIFORM_TYPE_STORAGE_BUFFER, gdr_surface_meta_buffer);
+	add_uniform(2, RD::UNIFORM_TYPE_STORAGE_BUFFER, gdr_element_desc_buffers[p_render_list]);
+	add_uniform(3, RD::UNIFORM_TYPE_STORAGE_BUFFER_DYNAMIC, p_output_buffer);
+	add_uniform(4, RD::UNIFORM_TYPE_STORAGE_BUFFER, gdr_dirty_instance_buffer);
+	add_uniform(5, RD::UNIFORM_TYPE_STORAGE_BUFFER, gdr_dirty_surface_buffer);
+
+	const RID shader = gdr_prep_shader.version_get_shader(gdr_prep_shader_version, 0);
+	gdr_prep_uniform_sets[p_render_list] = RD::get_singleton()->uniform_set_create(uniforms, shader, 0);
+	gdr_prep_uniform_set_outputs[p_render_list] = p_output_buffer;
+	gdr_prep_uniform_set_generations[p_render_list] = gdr_prep_buffer_generation;
+	return gdr_prep_uniform_sets[p_render_list];
+}
+
+/**
+ * Builds per-element descriptors and repeat counts for a render-list range.
+ *
+ * Purpose: Scans the element range, assigns GDR ids, fills the descriptor
+ * upload array and computes identical element_info/repeat grouping to the CPU
+ * path.
+ * Parameters: p_render_list - render list being prepared; p_offset - first
+ * element offset; p_element_total - number of elements in this fill;
+ * p_render_info - optional render-info counters to update.
+ * Returns: Nothing.
+ * Side effects: Allocates ids, appends dirty ids, writes element_info and
+ * gdr_element_desc_upload.
+ * Thread safety: Render-thread only.
+ * Performance: Hot path; two-step prefetch pipeline over sorted elements.
+ * Limitations: Caller must have resized rl->element_info and
+ * gdr_element_desc_upload to cover p_offset + p_element_total.
+ */
+void RenderForwardClustered::_gdr_build_element_descriptors(RenderListType p_render_list, uint32_t p_offset, uint32_t p_element_total, int *p_render_info) {
+	RenderList *rl = &render_list[p_render_list];
+	GeometryInstanceSurfaceDataCache **elements = rl->elements.ptr();
+	RenderElementInfo *element_infos = rl->element_info.ptr();
+	GdrElementDesc *descriptors = gdr_element_desc_upload.ptr();
+	uint32_t repeats = 0;
+	GeometryInstanceSurfaceDataCache *prev_surface = nullptr;
+
+	if (p_element_total > 0) {
+		GODDEM_PREFETCH_T0(elements[p_offset]);
+	}
+	if (p_element_total > 1) {
+		GODDEM_PREFETCH_T0(elements[p_offset + 1]);
+	}
+
+	for (uint32_t i = 0; i < p_element_total; i++) {
+		if (i + 2 < p_element_total) {
+			GODDEM_PREFETCH_T0(elements[i + p_offset + 2]);
+		}
+		GeometryInstanceSurfaceDataCache *surface = elements[i + p_offset];
+		const uint32_t out_index = p_offset + i;
+
+		// 1. Assign persistent metadata ids on first use and fill the descriptor.
+		// The cached surface fields avoid touching the owner on the hot path.
+		uint32_t instance_id = surface->gdr_desc_instance_id;
+		if (unlikely(instance_id == UINT32_MAX)) {
+			GeometryInstanceForwardClustered *inst = surface->owner;
+			instance_id = inst->gdr_instance_id;
+			if (instance_id == UINT32_MAX) {
+				instance_id = _gdr_alloc_instance_id(inst);
+			}
+			surface->gdr_desc_instance_id = instance_id;
+		}
+		uint32_t surface_id = surface->gdr_surface_id;
+		if (unlikely(surface_id == UINT32_MAX)) {
+			surface_id = _gdr_ensure_surface_id(surface);
+		}
+		GdrElementDesc &desc = descriptors[out_index];
+		desc.instance_id = instance_id;
+		desc.surface_id = surface_id;
+		desc.flags = surface->gdr_desc_flags;
+		desc.gi_offset = surface->gdr_desc_gi_offset;
+
+		// 2. Group consecutive identical elements into repeat counts.
+		const bool cant_repeat = surface->gdr_desc_cant_repeat;
+		const bool same_as_prev = prev_surface != nullptr && !cant_repeat &&
+				prev_surface->sort.sort_key1 == surface->sort.sort_key1 &&
+				prev_surface->sort.sort_key2 == surface->sort.sort_key2 &&
+				prev_surface->uses_lightmap_specular == surface->uses_lightmap_specular &&
+				surface->gdr_desc_mirror == prev_surface->gdr_desc_mirror &&
+				repeats < RenderElementInfo::MAX_REPEATS;
+		if (same_as_prev) {
+			repeats++;
+		} else {
+			if (repeats > 0) {
+				for (uint32_t j = 1; j <= repeats; j++) {
+					element_infos[out_index - j].repeat = j;
+				}
+			}
+			repeats = 1;
+			if (p_render_info) {
+				p_render_info[RSE::VIEWPORT_RENDER_INFO_DRAW_CALLS_IN_FRAME]++;
+			}
+		}
+
+		RenderElementInfo &element_info = element_infos[out_index];
+		element_info.value = uint32_t(surface->sort.sort_key1 & 0xFFF) | (uint32_t(surface->uses_lightmap_specular) << 12);
+		prev_surface = cant_repeat ? nullptr : surface;
+	}
+
+	if (repeats > 0) {
+		for (uint32_t j = 1; j <= repeats; j++) {
+			element_infos[p_offset + p_element_total - j].repeat = j;
+		}
+	}
+}
+
+/**
+ * Collects dirty instance metadata into the upload array.
+ *
+ * Purpose: Packs changed instance state into GdrDirtyInstance entries and
+ * clears dirty flags/lists.
+ * Parameters: None.
+ * Returns: Nothing.
+ * Side effects: Clears gdr_dirty_instance_ids, clears instance dirty flags and
+ * fills gdr_dirty_instance_upload.
+ * Thread safety: Render-thread only.
+ * Performance: Linear in dirty instance count; skips stale/freed ids.
+ * Limitations: Caller must have ensured dirty buffer capacity first.
+ */
+void RenderForwardClustered::_gdr_collect_dirty_instances() {
+	gdr_dirty_instance_upload.clear();
+	for (uint32_t id : gdr_dirty_instance_ids) {
+		if (id >= gdr_instance_alive.size() || !gdr_instance_alive[id]) {
+			continue;
+		}
+		GeometryInstanceForwardClustered *inst = gdr_instance_owners[id];
+		if (inst == nullptr) {
+			continue;
+		}
+		inst->gdr_instance_dirty = false;
+		GdrDirtyInstance entry;
+		entry.id = id;
+		GdrInstanceMeta &m = entry.meta;
+		RendererRD::MaterialStorage::store_transform_transposed_3x4(inst->transform, m.transform);
+		RendererRD::MaterialStorage::store_transform_transposed_3x4(inst->prev_transform, m.prev_transform);
+		m.layer_mask = inst->layer_mask;
+		m.instance_uniforms_ofs = uint32_t(inst->shader_uniforms_offset);
+		const Rect2 &lm = inst->lightmap_uv_scale;
+		m.lightmap_uv_scale[0] = lm.position.x;
+		m.lightmap_uv_scale[1] = lm.position.y;
+		m.lightmap_uv_scale[2] = lm.size.x;
+		m.lightmap_uv_scale[3] = lm.size.y;
+		m.store_transform_cache = inst->store_transform_cache ? 1u : 0u;
+		gdr_dirty_instance_upload.push_back(entry);
+	}
+	gdr_dirty_instance_ids.clear();
+}
+
+/**
+ * Collects dirty surface metadata into the upload array.
+ *
+ * Purpose: Packs changed surface state into GdrDirtySurface entries and clears
+ * dirty flags/lists.
+ * Parameters: None.
+ * Returns: Nothing.
+ * Side effects: Clears gdr_dirty_surface_ids, clears surface dirty flags and
+ * fills gdr_dirty_surface_upload.
+ * Thread safety: Render-thread only.
+ * Performance: Linear in dirty surface count; skips stale/freed ids.
+ * Limitations: Caller must have ensured dirty buffer capacity first.
+ */
+void RenderForwardClustered::_gdr_collect_dirty_surfaces() {
+	gdr_dirty_surface_upload.clear();
+	for (uint32_t id : gdr_dirty_surface_ids) {
+		if (id >= gdr_surface_alive.size() || !gdr_surface_alive[id]) {
+			continue;
+		}
+		GeometryInstanceSurfaceDataCache *surface = gdr_surface_owners[id];
+		if (surface == nullptr) {
+			continue;
+		}
+		surface->gdr_surface_dirty = false;
+		GdrDirtySurface entry;
+		entry.id = id;
+		GdrSurfaceMeta &m = entry.meta;
+		if (surface->uses_compressed_attributes) {
+			m.compressed_aabb_position[0] = surface->compressed_aabb.position.x;
+			m.compressed_aabb_position[1] = surface->compressed_aabb.position.y;
+			m.compressed_aabb_position[2] = surface->compressed_aabb.position.z;
+			m.compressed_aabb_position[3] = 0.0f;
+			m.compressed_aabb_size[0] = surface->compressed_aabb.size.x;
+			m.compressed_aabb_size[1] = surface->compressed_aabb.size.y;
+			m.compressed_aabb_size[2] = surface->compressed_aabb.size.z;
+			m.uv_scale[0] = surface->compressed_uv_scale.x;
+			m.uv_scale[1] = surface->compressed_uv_scale.y;
+			m.uv_scale[2] = surface->compressed_uv_scale.z;
+			m.uv_scale[3] = surface->compressed_uv_scale.w;
+		} else {
+			m.compressed_aabb_position[0] = 0.0f;
+			m.compressed_aabb_position[1] = 0.0f;
+			m.compressed_aabb_position[2] = 0.0f;
+			m.compressed_aabb_position[3] = 0.0f;
+			m.compressed_aabb_size[0] = 1.0f;
+			m.compressed_aabb_size[1] = 1.0f;
+			m.compressed_aabb_size[2] = 1.0f;
+			m.uv_scale[0] = 0.0f;
+			m.uv_scale[1] = 0.0f;
+			m.uv_scale[2] = 0.0f;
+			m.uv_scale[3] = 0.0f;
+		}
+		m.material_feedback_index = UINT32_MAX;
+#ifdef MODULE_TEXTURE_STREAMING_ENABLED
+		if (surface->material->material_feedback_rid.is_valid()) {
+			m.material_feedback_index = TextureStreaming::get_singleton()->feedback_buffer_material_index(surface->material->material_feedback_rid);
+		}
+#endif
+		gdr_dirty_surface_upload.push_back(entry);
+	}
+	gdr_dirty_surface_ids.clear();
+}
+
+/**
+ * Uploads collected dirty metadata and element descriptors to the GPU.
+ *
+ * Purpose: Performs the host-to-GPU buffer updates before compute dispatch,
+ * skipping the descriptor upload when the descriptors are unchanged from the
+ * previous frame (common in static scenes).
+ * Parameters: p_descriptor_count - number of element descriptors to upload.
+ * Returns: Nothing.
+ * Side effects: Calls buffer_update on dirty and descriptor buffers when
+ * non-empty/changed.
+ * Thread safety: Render-thread only.
+ * Performance: Dirty updates skipped when empty; descriptor upload is one
+ * memcmp against the previous frame's copy on the fast path.
+ * Limitations: Requires upload arrays/buffers to be sized and populated.
+ */
+void RenderForwardClustered::_gdr_upload_prep_inputs(RenderListType p_render_list, uint32_t p_descriptor_count) {
+	if (!gdr_dirty_instance_upload.is_empty()) {
+		RD::get_singleton()->buffer_update(gdr_dirty_instance_buffer, 0, gdr_dirty_instance_upload.size() * sizeof(GdrDirtyInstance), gdr_dirty_instance_upload.ptr());
+	}
+	if (!gdr_dirty_surface_upload.is_empty()) {
+		RD::get_singleton()->buffer_update(gdr_dirty_surface_buffer, 0, gdr_dirty_surface_upload.size() * sizeof(GdrDirtySurface), gdr_dirty_surface_upload.ptr());
+	}
+	if (p_descriptor_count > 0) {
+		const uint32_t descriptor_bytes = p_descriptor_count * sizeof(GdrElementDesc);
+		LocalVector<GdrElementDesc> &shadow = gdr_element_desc_gpu_shadows[p_render_list];
+		const bool descriptors_changed = !gdr_element_desc_gpu_valid[p_render_list] ||
+				shadow.size() != p_descriptor_count ||
+				memcmp(shadow.ptr(), gdr_element_desc_upload.ptr(), descriptor_bytes) != 0;
+		if (descriptors_changed) {
+			RD::get_singleton()->buffer_update(gdr_element_desc_buffers[p_render_list], 0, descriptor_bytes, gdr_element_desc_upload.ptr());
+			shadow.resize(p_descriptor_count);
+			memcpy(shadow.ptr(), gdr_element_desc_upload.ptr(), descriptor_bytes);
+			gdr_element_desc_gpu_valid[p_render_list] = true;
+		}
+	}
+}
+
+/**
+ * Dispatches the instance-prep compute passes for a render-list fill.
+ *
+ * Purpose: Runs dirty scatter passes (modes 0/1) and the InstanceData build
+ * pass (mode 2) using the cached compute pipeline and uniform set.
+ * Parameters: p_render_list - render list; p_offset - output/descriptor base
+ * index for mode 2; p_element_total - number of elements to expand.
+ * Returns: Nothing.
+ * Side effects: Records compute dispatches writing metadata and output
+ * instance buffers.
+ * Thread safety: Render-thread only.
+ * Performance: Up to three dispatches per fill; zero when nothing to do.
+ * Limitations: Requires prep buffers, pipeline and uniform set valid.
+ */
+void RenderForwardClustered::_gdr_dispatch_prep_compute(RenderListType p_render_list, uint32_t p_offset, uint32_t p_element_total) {
+	const bool has_dirty_instances = !gdr_dirty_instance_upload.is_empty();
+	const bool has_dirty_surfaces = !gdr_dirty_surface_upload.is_empty();
+	if (!has_dirty_instances && !has_dirty_surfaces && p_element_total == 0) {
+		return;
+	}
+
+	const RID output_buffer = scene_state.instance_buffer[p_render_list]._get(0u);
+	const RID uniform_set = _gdr_get_prep_uniform_set(p_render_list, output_buffer);
+	if (!uniform_set.is_valid()) {
+		return;
+	}
+
+	// 1. Scatter dirty metadata first so the build pass sees the latest values.
+	if (has_dirty_instances || has_dirty_surfaces) {
+		RD::ComputeListID compute_list = RD::get_singleton()->compute_list_begin();
+		RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, gdr_prep_pipeline);
+		RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set, 0);
+		if (has_dirty_instances) {
+			GdrPrepParams params = { 0u, uint32_t(gdr_dirty_instance_upload.size()), 0u, 0u };
+			RD::get_singleton()->compute_list_set_push_constant(compute_list, &params, sizeof(params));
+			RD::get_singleton()->compute_list_dispatch_threads(compute_list, params.count, 1, 1);
+		}
+		if (has_dirty_surfaces) {
+			GdrPrepParams params = { 1u, uint32_t(gdr_dirty_surface_upload.size()), 0u, 0u };
+			RD::get_singleton()->compute_list_set_push_constant(compute_list, &params, sizeof(params));
+			RD::get_singleton()->compute_list_dispatch_threads(compute_list, params.count, 1, 1);
+		}
+		RD::get_singleton()->compute_list_end();
+	}
+
+	// 2. Expand element descriptors into the dynamic instance buffer.
+	if (p_element_total > 0) {
+		RD::ComputeListID compute_list = RD::get_singleton()->compute_list_begin();
+		RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, gdr_prep_pipeline);
+		RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set, 0);
+		GdrPrepParams params = { 2u, p_element_total, p_offset, 0u };
+		RD::get_singleton()->compute_list_set_push_constant(compute_list, &params, sizeof(params));
+		RD::get_singleton()->compute_list_dispatch_threads(compute_list, params.count, 1, 1);
+		RD::get_singleton()->compute_list_end();
+	}
+}
+
+/**
+ * GPU implementation of per-element instance-data filling.
+ *
+ * Purpose: Replaces the CPU packing loop with descriptor generation,
+ * dirty-metadata uploads and compute expansion into the dynamic instance
+ * buffer, preserving CPU-path element_info/repeat semantics.
+ * Parameters: p_render_list - target render list; p_render_info - optional
+ * render info counters; p_offset - first element offset for append fills;
+ * p_max_elements - element count or -1 for the whole list.
+ * Returns: Nothing.
+ * Side effects: Writes element_info/repeats, updates GDR ids/dirty lists,
+ * uploads metadata/descriptors and dispatches compute into the instance buffer.
+ * Thread safety: Render-thread only.
+ * Performance: Removes per-element CPU InstanceData packing; adds buffer
+ * uploads and compute dispatches.
+ * Limitations: Float builds only; requires the dynamic instance buffer mapping
+ * lifecycle from grow_instance_buffer().
+ */
+void RenderForwardClustered::_gdr_instance_prep_fill(RenderListType p_render_list, int *p_render_info, uint32_t p_offset, int32_t p_max_elements) {
+	GodotProfileZone("RenderForwardClustered::_gdr_instance_prep_fill");
+	RenderList *rl = &render_list[p_render_list];
+	uint32_t element_total = p_max_elements >= 0 ? uint32_t(p_max_elements) : rl->elements.size();
+
+	rl->element_info.resize(p_offset + element_total);
+	scene_state.grow_instance_buffer(p_render_list, p_offset + element_total, p_offset != 0u);
+
+	// If the buffer was replaced or this is the first fill this frame, restart
+	// packing from the beginning and advance the dynamic buffer's ring slice.
+	if (!scene_state.curr_gpu_ptr[p_render_list] && element_total > 0u) {
+		element_total += p_offset;
+		p_offset = 0u;
+		scene_state.curr_gpu_ptr[p_render_list] = reinterpret_cast<SceneState::InstanceData *>(scene_state.instance_buffer[p_render_list].map_raw_for_upload(0u));
+	}
+
+	if (p_render_info) {
+		p_render_info[RSE::VIEWPORT_RENDER_INFO_OBJECTS_IN_FRAME] += element_total;
+	}
+
+	// No elements to pack: leave pending dirty metadata for a later fill.
+	if (element_total == 0u) {
+		return;
+	}
+
+	if (gdr_element_desc_upload.size() < p_offset + element_total) {
+		gdr_element_desc_upload.resize(p_offset + element_total);
+	}
+	_gdr_build_element_descriptors(p_render_list, p_offset, element_total, p_render_info);
+
+	// Grow persistent buffers before collecting dirty metadata so reallocation
+	// re-marking is included in this frame's upload lists.
+	_gdr_ensure_prep_buffers(
+			gdr_instance_owners.size(),
+			gdr_surface_owners.size(),
+			MAX(gdr_element_desc_upload.size(), p_offset + element_total),
+			MAX(gdr_dirty_instance_ids.size(), gdr_instance_alive.size()),
+			MAX(gdr_dirty_surface_ids.size(), gdr_surface_alive.size()));
+
+	_gdr_collect_dirty_instances();
+	_gdr_collect_dirty_surfaces();
+	_gdr_upload_prep_inputs(p_render_list, p_offset + element_total);
+	_gdr_dispatch_prep_compute(p_render_list, p_offset, element_total);
+}
+
+/**
+ * Fills per-element instance data for a render list.
+ *
+ * Purpose: Single boundary that selects the GPU GDR instance-preparation path
+ * or the original CPU path based on the stage switch.
+ * Parameters: p_render_list - target render list; p_render_info - optional
+ * render info counters; p_offset - first element offset for append fills;
+ * p_max_elements - element count or -1 for the whole list; p_update_buffer -
+ * whether the CPU path must flush the instance buffer.
+ * Returns: Nothing.
+ * Side effects: Delegates to the selected path, which writes instance data,
+ * element info/repeats and render-info counters.
+ * Thread safety: Render-thread only.
+ * Performance: O(1) dispatch check.
+ * Limitations: GPU path requires float InstanceData layouts; double builds
+ * use the CPU path.
+ */
 void RenderForwardClustered::_fill_instance_data(RenderListType p_render_list, int *p_render_info, uint32_t p_offset, int32_t p_max_elements, bool p_update_buffer) {
 	GodotProfileZone("RenderForwardClustered::_fill_instance_data");
 	RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_FILL_INSTANCE_DATA);
+#ifndef REAL_T_IS_DOUBLE
+	if (GDR::is_stage_enabled(GDR::STAGE_GPU_INSTANCE_PREP)) {
+		// Auto mode avoids compute/upload overhead for small render lists; the
+		// whole list uses the same path so the dynamic buffer lifecycle stays
+		// consistent across fills.
+		const uint32_t list_size = render_list[p_render_list].elements.size();
+		if (!(GDR::get_mode() == GDR::MODE_AUTO && list_size < 1024)) {
+			_gdr_instance_prep_fill(p_render_list, p_render_info, p_offset, p_max_elements);
+			return;
+		}
+	}
+#endif
+	_fill_instance_data_cpu(p_render_list, p_render_info, p_offset, p_max_elements, p_update_buffer);
+}
+
+void RenderForwardClustered::_fill_instance_data_cpu(RenderListType p_render_list, int *p_render_info, uint32_t p_offset, int32_t p_max_elements, bool p_update_buffer) {
 	RenderList *rl = &render_list[p_render_list];
 	uint32_t element_total = p_max_elements >= 0 ? uint32_t(p_max_elements) : rl->elements.size();
 
@@ -2393,9 +3118,23 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 		if (unlikely(inst->transform_status != GeometryInstanceForwardClustered::TransformStatus::NONE && frame > inst->prev_transform_change_frame && inst->prev_transform_change_frame)) {
 			inst->prev_transform = inst->transform;
 			inst->transform_status = GeometryInstanceForwardClustered::TransformStatus::NONE;
+			if (inst->gdr_instance_id != UINT32_MAX) {
+				_gdr_mark_instance_dirty(inst);
+			}
 		}
 
+		// Cache per-instance descriptor fields on each surface so the GPU prep
+		// descriptor pass only touches the surface cache line, not the owner.
+		const uint32_t gdr_desc_flags = inst->flags_cache;
+		const uint32_t gdr_desc_gi_offset = inst->gi_offset_cache;
+		const bool gdr_desc_cant_repeat = (gdr_desc_flags & INSTANCE_DATA_FLAG_MULTIMESH) || inst->mesh_instance.is_valid();
+		const bool gdr_desc_mirror = inst->mirror;
+
 		while (surf) {
+			surf->gdr_desc_flags = gdr_desc_flags;
+			surf->gdr_desc_gi_offset = gdr_desc_gi_offset;
+			surf->gdr_desc_cant_repeat = gdr_desc_cant_repeat;
+			surf->gdr_desc_mirror = gdr_desc_mirror;
 			surf->sort.uses_forward_gi = 0;
 			surf->sort.uses_lightmap = 0;
 			surf->uses_lightmap_specular = false;
@@ -5545,6 +6284,7 @@ void RenderForwardClustered::GeometryInstanceForwardClustered::_mark_dirty() {
 
 	while (surf) {
 		GeometryInstanceSurfaceDataCache *next = surf->next;
+		RenderForwardClustered::get_singleton()->_gdr_free_surface_id(surf->gdr_surface_id);
 		RenderForwardClustered::get_singleton()->geometry_instance_surface_alloc.free(surf);
 		surf = next;
 	}
@@ -5929,6 +6669,9 @@ void RenderForwardClustered::_geometry_instance_update(RenderGeometryInstance *p
 	}
 
 	ginstance->dirty_list_element.remove_from_list();
+	if (ginstance->gdr_instance_id != UINT32_MAX) {
+		_gdr_mark_instance_dirty(ginstance);
+	}
 }
 
 static RD::FramebufferFormatID _get_color_framebuffer_format_for_pipeline(RD::DataFormat p_color_format, bool p_can_be_storage, RD::TextureSamples p_samples, bool p_specular, bool p_velocity, uint32_t p_view_count) {
@@ -6343,17 +7086,40 @@ void RenderForwardClustered::GeometryInstanceForwardClustered::set_transform(con
 	}
 
 	RenderGeometryInstanceBase::set_transform(p_transform, p_aabb, p_transformed_aabb);
+	if (gdr_instance_id != UINT32_MAX) {
+		RenderForwardClustered::get_singleton()->_gdr_mark_instance_dirty(this);
+	}
+}
+
+void RenderForwardClustered::GeometryInstanceForwardClustered::set_layer_mask(uint32_t p_layer_mask) {
+	RenderGeometryInstanceBase::set_layer_mask(p_layer_mask);
+	if (gdr_instance_id != UINT32_MAX) {
+		RenderForwardClustered::get_singleton()->_gdr_mark_instance_dirty(this);
+	}
+}
+
+void RenderForwardClustered::GeometryInstanceForwardClustered::set_instance_shader_uniforms_offset(int32_t p_offset) {
+	RenderGeometryInstanceBase::set_instance_shader_uniforms_offset(p_offset);
+	if (gdr_instance_id != UINT32_MAX) {
+		RenderForwardClustered::get_singleton()->_gdr_mark_instance_dirty(this);
+	}
 }
 
 void RenderForwardClustered::GeometryInstanceForwardClustered::reset_motion_vectors() {
 	prev_transform = transform;
 	transform_status = TransformStatus::TELEPORTED;
+	if (gdr_instance_id != UINT32_MAX) {
+		RenderForwardClustered::get_singleton()->_gdr_mark_instance_dirty(this);
+	}
 }
 
 void RenderForwardClustered::GeometryInstanceForwardClustered::set_use_lightmap(RID p_lightmap_instance, const Rect2 &p_lightmap_uv_scale, int p_lightmap_slice_index) {
 	lightmap_instance = p_lightmap_instance;
 	lightmap_uv_scale = p_lightmap_uv_scale;
 	lightmap_slice_index = p_lightmap_slice_index;
+	if (gdr_instance_id != UINT32_MAX) {
+		RenderForwardClustered::get_singleton()->_gdr_mark_instance_dirty(this);
+	}
 
 	_mark_dirty();
 }
@@ -6383,9 +7149,12 @@ void RenderForwardClustered::geometry_instance_free(RenderGeometryInstance *p_ge
 	GeometryInstanceSurfaceDataCache *surf = ginstance->surface_caches;
 	while (surf) {
 		GeometryInstanceSurfaceDataCache *next = surf->next;
+		_gdr_free_surface_id(surf->gdr_surface_id);
 		geometry_instance_surface_alloc.free(surf);
 		surf = next;
 	}
+	_gdr_free_instance_id(ginstance->gdr_instance_id);
+	ginstance->gdr_instance_id = UINT32_MAX;
 	memdelete(ginstance->data);
 	geometry_instance_alloc.free(ginstance);
 }
@@ -6592,6 +7361,17 @@ RenderForwardClustered::RenderForwardClustered() {
 		shadow_sampler = RD::get_singleton()->sampler_create(sampler);
 	}
 
+	/* GDR instance preparation compute shader */
+	{
+		Vector<String> modes;
+		modes.push_back("\n");
+		Vector<uint64_t> dynamic_buffers;
+		dynamic_buffers.push_back(ShaderRD::DynamicBuffer::encode(0, 3));
+		gdr_prep_shader.initialize(modes, "", Vector<RD::PipelineImmutableSampler>(), dynamic_buffers);
+		gdr_prep_shader_version = gdr_prep_shader.version_create();
+		gdr_prep_pipeline = RD::get_singleton()->compute_pipeline_create(gdr_prep_shader.version_get_shader(gdr_prep_shader_version, 0));
+	}
+
 	{
 		Vector<String> modes;
 		modes.push_back("\n");
@@ -6745,6 +7525,33 @@ RenderForwardClustered::~RenderForwardClustered() {
 	}
 	gdr_indirect_buffers.clear();
 	gdr_indirect_buffer_capacities.clear();
+
+	for (int i = 0; i < RENDER_LIST_MAX; i++) {
+		_gdr_free_prep_uniform_set(gdr_prep_uniform_sets[i]);
+	}
+	if (gdr_instance_meta_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(gdr_instance_meta_buffer);
+	}
+	if (gdr_surface_meta_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(gdr_surface_meta_buffer);
+	}
+	for (int i = 0; i < RENDER_LIST_MAX; i++) {
+		if (gdr_element_desc_buffers[i].is_valid()) {
+			RD::get_singleton()->free_rid(gdr_element_desc_buffers[i]);
+		}
+	}
+	if (gdr_dirty_instance_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(gdr_dirty_instance_buffer);
+	}
+	if (gdr_dirty_surface_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(gdr_dirty_surface_buffer);
+	}
+	if (gdr_prep_pipeline.is_valid()) {
+		RD::get_singleton()->free_rid(gdr_prep_pipeline);
+	}
+	if (gdr_prep_shader_version.is_valid()) {
+		gdr_prep_shader.version_free(gdr_prep_shader_version);
+	}
 
 	while (sdfgi_framebuffer_size_cache.begin()) {
 		RD::get_singleton()->free_rid(sdfgi_framebuffer_size_cache.begin()->value);
