@@ -665,6 +665,24 @@ public:
 		}
 	}
 
+	/**
+	 * Returns the index count of a mesh surface at a given LOD.
+	 *
+	 * Purpose: Gives the renderer the draw index count without locking or
+	 * touching RenderingDevice resources, used to build indirect commands and
+	 * to validate cached resolved state.
+	 * Parameters: p_surface - opaque Mesh::Surface pointer from a surface
+	 * cache; must be non-null. p_lod - LOD index (0 is the base surface, >0
+	 * selects the matching entry in Surface::lods).
+	 * Returns: Number of indices for that LOD.
+	 * Side effects: None.
+	 * Thread safety: Read-only; callers must hold whatever lock protects the
+	 * surface (the render list runs on the render thread while the surface is
+	 * alive).
+	 * Performance: O(1), inline, branch on LOD 0; safe in hot paths.
+	 * Limitations: No bounds check on p_lod; callers must pass a valid LOD
+	 * index already validated by mesh LOD selection.
+	 */
 	_FORCE_INLINE_ uint32_t mesh_surface_get_lod_index_count(void *p_surface, uint32_t p_lod) const {
 		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
 
@@ -675,6 +693,22 @@ public:
 		}
 	}
 
+	/**
+	 * Returns the cache generation of a mesh surface.
+	 *
+	 * Purpose: Lets the GDR resolved-state cache detect when a surface's
+	 * vertex arrays or cached versions were invalidated (batch conversion,
+	 * version release) and must be re-resolved.
+	 * Parameters: p_surface - opaque Mesh::Surface pointer; must be non-null.
+	 * Returns: Monotonic generation value bumped whenever the surface's
+	 * vertex/index cache state is invalidated.
+	 * Side effects: None.
+	 * Thread safety: Read-only; the generation is updated under the surface
+	 * version lock or during single-threaded mesh updates.
+	 * Performance: O(1), inline; safe in hot paths.
+	 * Limitations: No lock is taken here; callers rely on the render-thread
+	 * lifetime guarantees for the surface.
+	 */
 	_FORCE_INLINE_ uint64_t mesh_surface_get_cache_generation(void *p_surface) const {
 		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
 		return s->cache_generation;
@@ -712,6 +746,32 @@ public:
 		s->version_lock.unlock();
 	}
 
+	/**
+	 * Resolves the vertex array, vertex format and base vertex for a mesh
+	 * instance surface.
+	 *
+	 * Purpose: Selects the shared M4 batched vertex pool when eligible and
+	 * falls back to the per-instance legacy versions otherwise, hiding the
+	 * batched/legacy split from render-list code.
+	 * Parameters: p_mesh_instance - RID of the MeshInstance. p_surface_index
+	 * - surface index within its mesh. p_input_mask - vertex attribute mask
+	 * required by the shader. p_input_motion_vectors - whether the pass needs
+	 * previous-frame data. p_point_size_emulated - whether point size is
+	 * emulated by the shader. r_vertex_array_rd - output vertex array RID.
+	 * r_vertex_format - output vertex format id. r_base_vertex - optional
+	 * output base vertex offset into a shared pool. r_shared_batch_vao -
+	 * optional output set to true when the returned array is the shared
+	 * batched pool (stable across frames), false otherwise.
+	 * Returns: Nothing; results are written through the output parameters.
+	 * Side effects: May populate the per-surface version cache or the batched
+	 * shared VAO cache (thread-local), and may allocate GPU vertex arrays.
+	 * Thread safety: Caller must be on the render thread with the mesh
+	 * instance alive; internal surface version updates are lock-protected.
+	 * Performance: Hot path; one thread-local direct-mapped lookup for batched
+	 * instances, otherwise a short scan over cached surface versions.
+	 * Limitations: Errors out on invalid mesh instance or surface index;
+	 * motion-vector passes cannot use the shared batched pool.
+	 */
 	_FORCE_INLINE_ void mesh_instance_surface_get_vertex_arrays_and_format(RID p_mesh_instance, uint64_t p_surface_index, uint64_t p_input_mask, bool p_input_motion_vectors, bool p_point_size_emulated, RID &r_vertex_array_rd, RD::VertexFormatID &r_vertex_format, uint32_t *r_base_vertex = nullptr, bool *r_shared_batch_vao = nullptr) {
 		if (r_shared_batch_vao != nullptr) {
 			*r_shared_batch_vao = false;

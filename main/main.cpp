@@ -1227,6 +1227,43 @@ int Main::test_entrypoint(int argc, char *argv[], bool &tests_need_run) {
  *   in help, it's a bit messy and should be globalized with the setup() parsing somehow.
  */
 
+/**
+ * Applies --goddem-gdr and --goddem-gdr-stage command-line overrides.
+ *
+ * Purpose: Lets benchmark and debugging runs override the project-configured
+ * GDR mode and per-stage switches without editing project settings.
+ * Parameters: None (reads OS::get_singleton()->get_cmdline_args()).
+ * Returns: Nothing.
+ * Side effects: Calls GDR::set_mode() / GDR::set_stage_override() for each
+ * recognised argument, recomputing the cached stage mask. Unknown or
+ * malformed arguments are ignored.
+ * Thread safety: Startup-only; must run on the main thread before rendering
+ * or worker threads query GDR state.
+ * Performance: Linear scan over command-line arguments once per process.
+ * Limitations: Only the forms --goddem-gdr=<mode> and
+ * --goddem-gdr-stage=<stage>=<inherit|disabled|enabled> are recognised;
+ * later duplicate arguments win.
+ */
+static void _apply_gdr_cmdline_overrides() {
+	const List<String> args = OS::get_singleton()->get_cmdline_args();
+	for (const String &arg : args) {
+		if (arg.begins_with("--goddem-gdr=")) {
+			GDR::Mode mode = GDR::MODE_DISABLED;
+			if (GDR::parse_mode(arg.get_slice("=", 1), mode)) {
+				GDR::set_mode(mode);
+			}
+		} else if (arg.begins_with("--goddem-gdr-stage=")) {
+			// --goddem-gdr-stage=<stage>=<inherit|disabled|enabled>
+			const String spec = arg.get_slice("=", 1);
+			GDR::Stage stage = GDR::STAGE_GPU_CULLING;
+			GDR::StageOverride override_value = GDR::STAGE_INHERIT;
+			if (spec.contains("=") && GDR::find_stage(spec.get_slice("=", 0), stage) && GDR::parse_stage_override(spec.get_slice("=", 1), override_value)) {
+				GDR::set_stage_override(stage, override_value);
+			}
+		}
+	}
+}
+
 Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_phase) {
 	GodotProfileZone("setup");
 	Thread::make_main_thread();
@@ -2404,26 +2441,7 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 		GPI::set_simd_enabled(GLOBAL_GET("goddem/gpi/simd"));
 		// Project Goddem: GDR stage switches (default Disabled / pure CPU path).
 		GDR::initialize();
-		// Optional benchmark/testing override: --goddem-gdr=disabled|auto|enabled
-		{
-			const List<String> args = OS::get_singleton()->get_cmdline_args();
-			for (const String &arg : args) {
-				if (arg.begins_with("--goddem-gdr=")) {
-					GDR::Mode mode = GDR::MODE_DISABLED;
-					if (GDR::parse_mode(arg.get_slice("=", 1), mode)) {
-						GDR::set_mode(mode);
-					}
-				} else if (arg.begins_with("--goddem-gdr-stage=")) {
-					// --goddem-gdr-stage=<stage>=<inherit|disabled|enabled>
-					const String spec = arg.get_slice("=", 1);
-					GDR::Stage stage = GDR::STAGE_GPU_CULLING;
-					GDR::StageOverride override_value = GDR::STAGE_INHERIT;
-					if (spec.contains("=") && GDR::find_stage(spec.get_slice("=", 0), stage) && GDR::parse_stage_override(spec.get_slice("=", 1), override_value)) {
-						GDR::set_stage_override(stage, override_value);
-					}
-				}
-			}
-		}
+		_apply_gdr_cmdline_overrides();
 #ifdef TOOLS_ENABLED
 		found_project = true;
 #endif

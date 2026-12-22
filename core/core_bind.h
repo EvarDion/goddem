@@ -598,13 +598,107 @@ public:
 	String get_gpi_active_backend() const;
 	void reset_gpi_dispatch_stats();
 
+	/**
+	 * Sets the master GDR mode from a string.
+	 * Purpose: GDScript-facing setter for the opt-in GDR pipeline switch.
+	 * Parameters: p_mode - "disabled", "auto" or "enabled" (case-insensitive).
+	 * Returns: Nothing; invalid values are reported with ERR_PRINT and ignored.
+	 * Side effects: Updates GDR runtime state and recomputes the stage mask.
+	 * Thread safety: Call at a frame boundary; not safe during active render.
+	 * Performance: O(STAGE_MAX); not for per-frame use.
+	 * Limitations: Does not check renderer support; unsupported stages stay
+	 * on their CPU fallback.
+	 */
 	void set_gdr_mode(const String &p_mode);
+
+	/**
+	 * Returns the current master GDR mode name.
+	 * Purpose: GDScript-facing getter for diagnostics and benchmark logs.
+	 * Parameters: None.
+	 * Returns: "Disabled", "Auto" or "Enabled".
+	 * Side effects: None.
+	 * Thread safety: Safe from any thread (atomic relaxed load).
+	 * Performance: O(1).
+	 * Limitations: None.
+	 */
 	String get_gdr_mode() const;
+
+	/**
+	 * Sets one stage's Inherit/Disabled/Enabled override from strings.
+	 * Purpose: GDScript-facing per-stage switch for A/B testing/debugging.
+	 * Parameters: p_stage - stage key ("gpu_indirect_draw", etc.);
+	 * p_override - "inherit", "disabled" or "enabled".
+	 * Returns: true on success; false (with ERR_PRINT) on unknown stage or
+	 * override.
+	 * Side effects: Updates the stage override and recomputes the stage mask.
+	 * Thread safety: Call at a frame boundary; not safe during active render.
+	 * Performance: O(STAGE_MAX) mask recompute; not for per-frame use.
+	 * Limitations: Overrides are subject to backend capability checks.
+	 */
 	bool set_gdr_stage_override(const String &p_stage, const String &p_override);
+
+	/**
+	 * Returns the configured override name for a stage.
+	 * Purpose: GDScript-facing diagnostic getter for the explicit override.
+	 * Parameters: p_stage - stage key.
+	 * Returns: "Inherit", "Disabled", "Enabled" or "Unknown" for bad keys.
+	 * Side effects: None.
+	 * Thread safety: Safe from any thread (atomic relaxed load).
+	 * Performance: Linear stage lookup; not for hot paths.
+	 * Limitations: Reports the override, not the effective enabled state.
+	 */
 	String get_gdr_stage_override(const String &p_stage) const;
+
+	/**
+	 * Reports whether a stage is effectively enabled right now.
+	 * Purpose: GDScript-facing query combining mode, override and capability.
+	 * Parameters: p_stage - stage key.
+	 * Returns: true when the stage's GPU backend is active; false for
+	 * disabled/unsupported/unknown stages.
+	 * Side effects: None.
+	 * Thread safety: Safe from any thread (atomic mask load).
+	 * Performance: Linear stage lookup plus O(1) mask test.
+	 * Limitations: Does not evaluate Auto-mode workload thresholds.
+	 */
 	bool is_gdr_stage_enabled(const String &p_stage) const;
+
+	/**
+	 * Returns a diagnostic snapshot of all GDR stages.
+	 * Purpose: GDScript-facing dump of mode, overrides, support and effective
+	 * state for HUD/benchmark logging.
+	 * Parameters: None.
+	 * Returns: Dictionary with "mode", per-stage dictionaries and
+	 * "debug_validation".
+	 * Side effects: Allocates nested Dictionaries/Variants.
+	 * Thread safety: Safe from any thread; best-effort snapshot.
+	 * Performance: Allocates; not for hot paths.
+	 * Limitations: Display names only, no raw enum values.
+	 */
 	Dictionary get_gdr_effective_stages() const;
+
+	/**
+	 * Sets whether optional GDR debug validation is enabled.
+	 * Purpose: GDScript-facing toggle for extra validation checks in GPU
+	 * stage backends.
+	 * Parameters: p_enabled - requested validation state.
+	 * Returns: Nothing.
+	 * Side effects: Updates the global GDR debug-validation flag.
+	 * Thread safety: Atomic store; readers see the change on next check.
+	 * Performance: O(1).
+	 * Limitations: Backends without validation support ignore the flag.
+	 */
 	void set_gdr_debug_validation(bool p_enabled);
+
+	/**
+	 * Returns whether GDR debug validation is enabled.
+	 * Purpose: GDScript-facing getter for the validation flag.
+	 * Parameters: None.
+	 * Returns: true when optional validation is enabled.
+	 * Side effects: None.
+	 * Thread safety: Safe from any thread (atomic relaxed load).
+	 * Performance: O(1).
+	 * Limitations: None.
+	 */
 	bool is_gdr_debug_validation_enabled() const;
 
 	double get_frames_per_second() const;

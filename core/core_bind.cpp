@@ -1990,6 +1990,16 @@ void Engine::reset_gpi_dispatch_stats() {
 	GPI::reset_dispatch_stats();
 }
 
+/**
+ * See core_bind.h: sets the master GDR mode from a string.
+ * Purpose: GDScript-facing setter for the opt-in GDR pipeline switch.
+ * Parameters: p_mode - "disabled", "auto" or "enabled" (case-insensitive).
+ * Returns: Nothing; invalid values are reported and ignored.
+ * Side effects: Updates GDR state and recomputes the stage mask.
+ * Thread safety: Call at a frame boundary; not safe during active render.
+ * Performance: O(STAGE_MAX); not for per-frame use.
+ * Limitations: Does not check renderer support.
+ */
 void Engine::set_gdr_mode(const String &p_mode) {
 	GDR::Mode mode = GDR::MODE_DISABLED;
 	if (GDR::parse_mode(p_mode, mode)) {
@@ -1999,10 +2009,30 @@ void Engine::set_gdr_mode(const String &p_mode) {
 	}
 }
 
+/**
+ * See core_bind.h: returns the current master GDR mode name.
+ * Purpose: GDScript-facing getter for diagnostics and logs.
+ * Parameters: None.
+ * Returns: "Disabled", "Auto" or "Enabled".
+ * Side effects: None.
+ * Thread safety: Any thread (atomic relaxed load).
+ * Performance: O(1).
+ * Limitations: None.
+ */
 String Engine::get_gdr_mode() const {
 	return String(GDR::get_mode_name(GDR::get_mode()));
 }
 
+/**
+ * See core_bind.h: sets one stage's Inherit/Disabled/Enabled override.
+ * Purpose: GDScript-facing per-stage switch for A/B testing/debugging.
+ * Parameters: p_stage - stage key; p_override - "inherit"/"disabled"/"enabled".
+ * Returns: true on success; false with ERR_PRINT on unknown stage/override.
+ * Side effects: Updates the override and recomputes the stage mask.
+ * Thread safety: Call at a frame boundary; not safe during active render.
+ * Performance: O(STAGE_MAX) recompute; not for per-frame use.
+ * Limitations: Subject to backend capability checks.
+ */
 bool Engine::set_gdr_stage_override(const String &p_stage, const String &p_override) {
 	GDR::Stage stage = GDR::STAGE_GPU_CULLING;
 	if (!GDR::find_stage(p_stage, stage)) {
@@ -2018,6 +2048,16 @@ bool Engine::set_gdr_stage_override(const String &p_stage, const String &p_overr
 	return true;
 }
 
+/**
+ * See core_bind.h: returns the configured override name for a stage.
+ * Purpose: GDScript-facing diagnostic getter for the explicit override.
+ * Parameters: p_stage - stage key.
+ * Returns: "Inherit", "Disabled", "Enabled" or "Unknown".
+ * Side effects: None.
+ * Thread safety: Any thread (atomic relaxed load).
+ * Performance: Linear stage lookup; not for hot paths.
+ * Limitations: Reports the override, not the effective state.
+ */
 String Engine::get_gdr_stage_override(const String &p_stage) const {
 	GDR::Stage stage = GDR::STAGE_GPU_CULLING;
 	if (!GDR::find_stage(p_stage, stage)) {
@@ -2026,6 +2066,16 @@ String Engine::get_gdr_stage_override(const String &p_stage) const {
 	return String(GDR::get_stage_override_name(GDR::get_stage_override(stage)));
 }
 
+/**
+ * See core_bind.h: reports whether a stage is effectively enabled.
+ * Purpose: GDScript-facing query combining mode, override and capability.
+ * Parameters: p_stage - stage key.
+ * Returns: true when the stage GPU backend is active; false otherwise.
+ * Side effects: None.
+ * Thread safety: Any thread (atomic mask load).
+ * Performance: Linear stage lookup plus O(1) mask test.
+ * Limitations: Does not evaluate Auto-mode workload thresholds.
+ */
 bool Engine::is_gdr_stage_enabled(const String &p_stage) const {
 	GDR::Stage stage = GDR::STAGE_GPU_CULLING;
 	if (!GDR::find_stage(p_stage, stage)) {
@@ -2034,14 +2084,44 @@ bool Engine::is_gdr_stage_enabled(const String &p_stage) const {
 	return GDR::is_stage_enabled(stage);
 }
 
+/**
+ * See core_bind.h: returns a diagnostic snapshot of all GDR stages.
+ * Purpose: GDScript-facing dump for HUD/benchmark logging.
+ * Parameters: None.
+ * Returns: Dictionary with mode, per-stage info and debug_validation.
+ * Side effects: Allocates nested Dictionaries/Variants.
+ * Thread safety: Any thread; best-effort snapshot.
+ * Performance: Allocates; not for hot paths.
+ * Limitations: Display names only.
+ */
 Dictionary Engine::get_gdr_effective_stages() const {
 	return GDR::get_effective_stages();
 }
 
+/**
+ * See core_bind.h: sets whether optional GDR debug validation is enabled.
+ * Purpose: GDScript-facing toggle for extra validation checks.
+ * Parameters: p_enabled - requested validation state.
+ * Returns: Nothing.
+ * Side effects: Updates the global GDR debug-validation flag.
+ * Thread safety: Atomic store; readers see the change on next check.
+ * Performance: O(1).
+ * Limitations: Backends without validation ignore the flag.
+ */
 void Engine::set_gdr_debug_validation(bool p_enabled) {
 	GDR::set_debug_validation_enabled(p_enabled);
 }
 
+/**
+ * See core_bind.h: returns whether GDR debug validation is enabled.
+ * Purpose: GDScript-facing getter for the validation flag.
+ * Parameters: None.
+ * Returns: true when optional validation is enabled.
+ * Side effects: None.
+ * Thread safety: Any thread (atomic relaxed load).
+ * Performance: O(1).
+ * Limitations: None.
+ */
 bool Engine::is_gdr_debug_validation_enabled() const {
 	return GDR::is_debug_validation_enabled();
 }
