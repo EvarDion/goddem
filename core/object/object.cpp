@@ -1692,6 +1692,30 @@ bool Object::has_connections(const StringName &p_signal) const {
 	return !s->slot_map.is_empty();
 }
 
+/**
+ * Returns whether a signal has connected slots without validating the signal
+ * name against class/script metadata.
+ *
+ * Purpose: Fast query for engine hot paths (e.g. per-skeleton update signals)
+ * where the signal is known to exist and only connected slots matter.
+ * Parameters: p_signal - known signal name to test.
+ * Returns: true when the signal has at least one connected slot.
+ * Side effects: None.
+ * Thread safety: Uses the object's signal mutex when present (Nodes do not
+ * allocate one).
+ * Performance: One hash lookup; early-out when no signals are connected.
+ * Limitations: Unlike has_connections(), does not report an error for an
+ * unknown signal name.
+ */
+bool Object::has_connections_fast(const StringName &p_signal) const {
+	if (signal_map.is_empty()) {
+		return false;
+	}
+	ObjectSignalLock signal_lock(this);
+	const SignalData *s = signal_map.getptr(p_signal);
+	return s != nullptr && !s->slot_map.is_empty();
+}
+
 void Object::disconnect(const StringName &p_signal, const Callable &p_callable) {
 	_disconnect(p_signal, p_callable);
 }

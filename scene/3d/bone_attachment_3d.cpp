@@ -328,7 +328,7 @@ void BoneAttachment3D::on_skeleton_update() {
 	}
 	updating = true;
 	if (bone_idx >= 0) {
-		Skeleton3D *sk = get_skeleton();
+		Skeleton3D *sk = bound_skeleton ? bound_skeleton : get_skeleton();
 		if (sk) {
 			if (!override_pose) {
 				if (use_external_skeleton) {

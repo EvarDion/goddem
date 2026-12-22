@@ -106,7 +106,7 @@ void Skeleton3D::_emit_skeleton_updated() {
 	for (uint32_t i = 0; i < bone_attachments.size(); i++) {
 		bone_attachments[i]->on_skeleton_update();
 	}
-	if (has_connections(SceneStringName(skeleton_updated))) {
+	if (has_connections_fast(SceneStringName(skeleton_updated))) {
 		emit_signal(SceneStringName(skeleton_updated));
 	}
 }

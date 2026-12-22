@@ -1157,7 +1157,7 @@ uint64_t RenderForwardClustered::_gdr_compute_pass_id(RenderingDevice::Framebuff
 _FORCE_INLINE_ bool RenderForwardClustered::_gdr_resolved_cache_matches(const GeometryInstanceSurfaceDataCache::GdrResolvedCache &p_cache, uint64_t p_pass_id, const RenderElementInfo &p_element_info, uint32_t p_owner_flags, uint64_t p_mesh_cache_generation, const SceneShaderForwardClustered::ShaderData *p_shader, const RID &p_material_uniform_set, const RID &p_xforms_uniform_set, uint32_t p_map_version) const {
 	return p_cache.valid &&
 			p_cache.pass_id == p_pass_id &&
-			p_cache.element_info_value == p_element_info.value &&
+			p_cache.element_info_value == (p_element_info.value & ~0xFFu) &&
 			p_cache.owner_flags == p_owner_flags &&
 			p_cache.mesh_cache_generation == p_mesh_cache_generation &&
 			p_cache.shader == p_shader &&
@@ -1184,15 +1184,17 @@ _FORCE_INLINE_ bool RenderForwardClustered::_gdr_resolved_cache_matches(const Ge
  * Limitations: Only for cacheable elements (shared vertex array,
  * non-ubershader, single instance).
  */
-_FORCE_INLINE_ void RenderForwardClustered::_gdr_store_resolved_cache(GeometryInstanceSurfaceDataCache::GdrResolvedCache &r_cache, uint64_t p_pass_id, const RenderElementInfo &p_element_info, uint32_t p_owner_flags, uint64_t p_mesh_cache_generation, const SceneShaderForwardClustered::ShaderData *p_shader, const RID &p_material_uniform_set, const RID &p_xforms_uniform_set, uint32_t p_map_version, const RID &p_vertex_array_rd, const RID &p_index_array_rd, const RID &p_pipeline_rd, const SceneState::PushConstant &p_push_constant, uint32_t p_push_constant_size, uint32_t p_base_vertex, uint32_t p_index_count) const {
+_FORCE_INLINE_ void RenderForwardClustered::_gdr_store_resolved_cache(GeometryInstanceSurfaceDataCache::GdrResolvedCache &r_cache, uint64_t p_pass_id, const RenderElementInfo &p_element_info, uint32_t p_owner_flags, uint64_t p_mesh_cache_generation, const SceneShaderForwardClustered::ShaderData *p_shader, void *p_mesh_surface, const RID &p_material_uniform_set, const RID &p_xforms_uniform_set, uint32_t p_map_version, const RID &p_vertex_array_rd, const RID &p_index_array_rd, const RID &p_pipeline_rd, const SceneState::PushConstant &p_push_constant, uint32_t p_push_constant_size, uint32_t p_base_vertex, uint32_t p_index_count, bool p_uses_time) const {
 	r_cache.valid = true;
 	r_cache.shared_vertex_array = true;
+	r_cache.uses_time = p_uses_time;
 	r_cache.pass_id = p_pass_id;
 	r_cache.mesh_cache_generation = p_mesh_cache_generation;
-	r_cache.element_info_value = p_element_info.value;
+	r_cache.element_info_value = p_element_info.value & ~0xFFu;
 	r_cache.owner_flags = p_owner_flags;
 	r_cache.map_version = p_map_version;
 	r_cache.shader = const_cast<SceneShaderForwardClustered::ShaderData *>(p_shader);
+	r_cache.mesh_surface = p_mesh_surface;
 	r_cache.material_uniform_set = p_material_uniform_set;
 	r_cache.xforms_uniform_set = p_xforms_uniform_set;
 	r_cache.vertex_array_rd = p_vertex_array_rd;
@@ -1202,6 +1204,80 @@ _FORCE_INLINE_ void RenderForwardClustered::_gdr_store_resolved_cache(GeometryIn
 	r_cache.push_constant_size = p_push_constant_size;
 	r_cache.base_vertex = p_base_vertex;
 	r_cache.index_count = p_index_count;
+}
+
+/**
+ * See render_forward_clustered.h: tries the fast resolved-cache path.
+ *
+ * Purpose: Validates a cached eligible element and appends its indirect
+ * command directly, avoiding the generic GdrElementState setup and material
+ * resolution path. This keeps animated render lists fast when LOD changes
+ * invalidate the persistent full-list command stream but per-surface state
+ * remains cached.
+ * Parameters: p_surf - surface cache; p_element_info - element flags/LOD;
+ * p_params - render-list parameters; p_pass_id - current pass identity;
+ * p_element_index - element index; p_element_offset - render-list element
+ * offset; p_shadow_pass - true for shadow passes; r_uses_time - output TIME
+ * shader flag.
+ * Returns: true when the element was appended via the fast path.
+ * Side effects: Marks the material used and appends to scratch command/draw
+ * vectors on a hit.
+ * Thread safety: Render-thread only.
+ * Performance: Inline; skips struct initialization and material resolution.
+ * Limitations: Normal debug draw mode only; cacheable shared-vertex-array
+ * non-ubershader elements only.
+ */
+template <RenderForwardClustered::PassMode p_pass_mode>
+_FORCE_INLINE_ bool RenderForwardClustered::_gdr_try_fast_cached_element(const GeometryInstanceSurfaceDataCache *p_surf, const RenderElementInfo &p_element_info, const RenderListParameters *p_params, uint64_t p_pass_id, uint32_t p_element_index, uint32_t p_element_offset, bool p_shadow_pass, bool &r_uses_time) {
+#ifdef DEBUG_ENABLED
+	if (unlikely(get_debug_draw_mode() != RSE::VIEWPORT_DEBUG_DRAW_DISABLED)) {
+		return false;
+	}
+#endif
+	GeometryInstanceSurfaceDataCache::GdrResolvedCache &cache = p_surf->gdr_cache[p_pass_mode == PASS_MODE_COLOR ? 0 : 1];
+	if (!cache.valid || cache.pass_id != p_pass_id || cache.element_info_value != (p_element_info.value & ~0xFFu)) {
+		return false;
+	}
+	const bool use_shadow_material = p_shadow_pass || p_pass_mode == PASS_MODE_DEPTH;
+	if (use_shadow_material) {
+		if (cache.shader != p_surf->shader_shadow || cache.mesh_surface != p_surf->surface_shadow || cache.material_uniform_set != p_surf->material_uniform_set_shadow) {
+			return false;
+		}
+	} else {
+		if (cache.shader != p_surf->shader || cache.mesh_surface != p_surf->surface || cache.material_uniform_set != p_surf->material_uniform_set) {
+			return false;
+		}
+	}
+	if (cache.xforms_uniform_set != p_surf->gdr_desc_xforms_uniform_set) {
+		return false;
+	}
+	const uint32_t owner_flags_key = p_surf->gdr_desc_owner_flags |
+			((p_params->use_material_feedback && p_surf->gdr_desc_material_feedback_valid) ? (1u << 17) : 0u);
+	if (cache.owner_flags != owner_flags_key) {
+		return false;
+	}
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	if (cache.mesh_cache_generation != mesh_storage->mesh_surface_get_cache_generation(cache.mesh_surface)) {
+		return false;
+	}
+	if (cache.map_version != cache.shader->pipeline_hash_map.get_map_version()) {
+		return false;
+	}
+
+	// Cache hit: mirror _resolve_element_material's usage mark and append the
+	// indirect command with the cached per-element fields. Index array/count
+	// are LOD-dependent and resolved for the current element LOD.
+	p_surf->material->set_as_used();
+	r_uses_time = cache.uses_time;
+	SceneState::PushConstant pc = cache.push_constant;
+	pc.base_index = 0;
+	pc.multimesh_motion_vectors_current_offset = 0;
+	pc.multimesh_motion_vectors_previous_offset = 0;
+	const RID index_array_rd = mesh_storage->mesh_surface_get_index_array(cache.mesh_surface, p_element_info.lod_index);
+	const uint32_t draw_index_count = mesh_storage->mesh_surface_get_lod_index_count(cache.mesh_surface, p_element_info.lod_index);
+	const uint32_t base_index = p_element_index + p_element_offset;
+	_gdr_append_indirect_item(cache.pipeline_rd, cache.vertex_array_rd, index_array_rd, cache.material_uniform_set, cache.xforms_uniform_set, pc, cache.push_constant_size, cache.base_vertex, draw_index_count, p_element_info.repeat, base_index, p_element_index, p_element_info.repeat);
+	return true;
 }
 
 /**
@@ -1889,6 +1965,12 @@ void RenderForwardClustered::_gdr_prepare_element_state(const GeometryInstanceSu
 	// 3. Cache hit fast path or full uncached resolution.
 	if (r_state.resolved_hit) {
 		_gdr_load_cached_element_state(gdr_cache, base_index, r_state);
+		// LOD is not part of the cache key: resolve the current LOD's index
+		// array and index count on the hit path so animated LOD changes hit.
+		if (!r_state.emulate_point_size) {
+			r_state.index_array_rd = mesh_storage->mesh_surface_get_index_array(gdr_cache.mesh_surface, p_element_info.lod_index);
+			r_state.draw_index_count = mesh_storage->mesh_surface_get_lod_index_count(gdr_cache.mesh_surface, p_element_info.lod_index);
+		}
 		return;
 	}
 	_gdr_resolve_uncached_element_state<p_pass_mode, p_color_pass_flags>(p_surf, p_element_info, p_params, p_framebuffer_format, r_state);
@@ -1987,7 +2069,7 @@ void RenderForwardClustered::_gdr_update_resolved_cache(GeometryInstanceSurfaceD
 		cache_pc.multimesh_motion_vectors_current_offset = 0;
 		cache_pc.multimesh_motion_vectors_previous_offset = 0;
 		cache_pc.ubershader = {};
-		_gdr_store_resolved_cache(r_cache, p_pass_id, p_element_info, p_state.owner_flags_key, p_state.mesh_cache_generation, p_state.shader, p_state.material_uniform_set, p_state.xforms_uniform_set, p_state.map_version, p_state.vertex_array_rd, p_state.index_array_rd, p_state.resolved_pipeline_rd, cache_pc, p_state.push_constant_size, p_state.base_vertex, p_index_count);
+		_gdr_store_resolved_cache(r_cache, p_pass_id, p_element_info, p_state.owner_flags_key, p_state.mesh_cache_generation, p_state.shader, p_state.mesh_surface, p_state.material_uniform_set, p_state.xforms_uniform_set, p_state.map_version, p_state.vertex_array_rd, p_state.index_array_rd, p_state.resolved_pipeline_rd, cache_pc, p_state.push_constant_size, p_state.base_vertex, p_index_count, p_state.uses_time);
 		return;
 	}
 	if (p_state.cacheable) {
@@ -2238,7 +2320,18 @@ bool RenderForwardClustered::_gdr_build_indirect_render_list(RenderingDevice::Fr
 		if (p_pass_mode == PASS_MODE_COLOR && surf->color_pass_inclusion_mask && (p_color_pass_flags & surf->color_pass_inclusion_mask) == 0) {
 			continue;
 		}
-		if (surf->owner->instance_count == 0) {
+		if (surf->gdr_desc_instance_empty) {
+			continue;
+		}
+
+		// Fast path for resolved-cache hits: append the indirect command
+		// directly without the generic element-state setup.
+		bool fast_uses_time = false;
+		if (_gdr_try_fast_cached_element<p_pass_mode>(surf, element_info, p_params, p_pass_id, i, p_params->element_offset, shadow_pass, fast_uses_time)) {
+			if (fast_uses_time) {
+				should_request_redraw = true;
+			}
+			i += element_info.repeat - 1;
 			continue;
 		}
 
@@ -3165,6 +3258,7 @@ void RenderForwardClustered::_gdr_collect_dirty_surfaces() {
 			m.material_feedback_index = TextureStreaming::get_singleton()->feedback_buffer_material_index(surface->material->material_feedback_rid);
 		}
 #endif
+		surface->gdr_desc_material_feedback_valid = m.material_feedback_index != UINT32_MAX;
 		gdr_dirty_surface_upload.push_back(entry);
 	}
 	gdr_dirty_surface_ids.clear();
@@ -3705,12 +3799,20 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 		const uint32_t gdr_desc_gi_offset = inst->gi_offset_cache;
 		const bool gdr_desc_cant_repeat = (gdr_desc_flags & INSTANCE_DATA_FLAG_MULTIMESH) || inst->mesh_instance.is_valid();
 		const bool gdr_desc_mirror = inst->mirror;
+		const uint32_t gdr_desc_owner_flags_base =
+				(inst->mirror ? 1u : 0u) |
+				(inst->base_flags & (INSTANCE_DATA_FLAG_MULTIMESH | INSTANCE_DATA_FLAG_MULTIMESH_FORMAT_2D | INSTANCE_DATA_FLAG_MULTIMESH_HAS_COLOR | INSTANCE_DATA_FLAG_MULTIMESH_HAS_CUSTOM_DATA | INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT | INSTANCE_DATA_FLAG_PARTICLES));
+		const bool gdr_desc_instance_empty = inst->instance_count == 0;
+		const RID gdr_desc_xforms_uniform_set = inst->transforms_uniform_set;
 
 		while (surf) {
 			surf->gdr_desc_flags = gdr_desc_flags;
 			surf->gdr_desc_gi_offset = gdr_desc_gi_offset;
 			surf->gdr_desc_cant_repeat = gdr_desc_cant_repeat;
 			surf->gdr_desc_mirror = gdr_desc_mirror;
+			surf->gdr_desc_owner_flags = gdr_desc_owner_flags_base | ((surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_DOUBLE_SIDED_SHADOWS) ? (1u << 16) : 0u);
+			surf->gdr_desc_xforms_uniform_set = gdr_desc_xforms_uniform_set;
+			surf->gdr_desc_instance_empty = gdr_desc_instance_empty;
 			surf->sort.uses_forward_gi = 0;
 			surf->sort.uses_lightmap = 0;
 			surf->uses_lightmap_specular = false;

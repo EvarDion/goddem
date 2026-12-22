@@ -1316,12 +1316,14 @@ private:
 		struct GdrResolvedCache {
 			bool valid = false;
 			bool shared_vertex_array = false;
+			bool uses_time = false;
 			uint64_t pass_id = 0;
 			uint64_t mesh_cache_generation = 0;
 			uint32_t element_info_value = 0;
 			uint32_t owner_flags = 0;
 			uint32_t map_version = 0;
 			SceneShaderForwardClustered::ShaderData *shader = nullptr;
+			void *mesh_surface = nullptr;
 			RID material_uniform_set;
 			RID xforms_uniform_set;
 			RID vertex_array_rd;
@@ -1335,6 +1337,10 @@ private:
 		mutable GdrResolvedCache gdr_cache[2];
 		uint32_t gdr_surface_id = UINT32_MAX; ///< Persistent GDR surface metadata id (or UINT32_MAX).
 		bool gdr_surface_dirty = false; ///< True when the surface is queued for GPU metadata upload.
+		uint32_t gdr_desc_owner_flags = 0; ///< Cached owner flags bits (0-16) for fast element validation.
+		RID gdr_desc_xforms_uniform_set; ///< Cached owner transforms uniform set.
+		bool gdr_desc_instance_empty = false; ///< Cached owner instance_count == 0.
+		bool gdr_desc_material_feedback_valid = false; ///< Cached material feedback RID validity.
 		uint32_t gdr_desc_instance_id = UINT32_MAX; ///< Cached owner GDR id for descriptor building.
 		uint32_t gdr_desc_flags = 0; ///< Cached instance flags for descriptor building.
 		uint32_t gdr_desc_gi_offset = 0; ///< Cached GI offset for descriptor building.
@@ -1392,7 +1398,7 @@ private:
 	 * Limitations: Must only be called for cacheable elements (shared vertex
 	 * array, non-ubershader, single instance).
 	 */
-	_FORCE_INLINE_ void _gdr_store_resolved_cache(GeometryInstanceSurfaceDataCache::GdrResolvedCache &r_cache, uint64_t p_pass_id, const RenderElementInfo &p_element_info, uint32_t p_owner_flags, uint64_t p_mesh_cache_generation, const SceneShaderForwardClustered::ShaderData *p_shader, const RID &p_material_uniform_set, const RID &p_xforms_uniform_set, uint32_t p_map_version, const RID &p_vertex_array_rd, const RID &p_index_array_rd, const RID &p_pipeline_rd, const SceneState::PushConstant &p_push_constant, uint32_t p_push_constant_size, uint32_t p_base_vertex, uint32_t p_index_count) const;
+	_FORCE_INLINE_ void _gdr_store_resolved_cache(GeometryInstanceSurfaceDataCache::GdrResolvedCache &r_cache, uint64_t p_pass_id, const RenderElementInfo &p_element_info, uint32_t p_owner_flags, uint64_t p_mesh_cache_generation, const SceneShaderForwardClustered::ShaderData *p_shader, void *p_mesh_surface, const RID &p_material_uniform_set, const RID &p_xforms_uniform_set, uint32_t p_map_version, const RID &p_vertex_array_rd, const RID &p_index_array_rd, const RID &p_pipeline_rd, const SceneState::PushConstant &p_push_constant, uint32_t p_push_constant_size, uint32_t p_base_vertex, uint32_t p_index_count, bool p_uses_time) const;
 
 	/**
 	 * Binds the global scene, render-pass and default-transform uniform sets.
@@ -1538,6 +1544,30 @@ private:
 	 * Limitations: Must be called after pipeline/geometry/uniform binds.
 	 */
 	void _submit_direct_draw(RenderingDevice::DrawListID p_draw_list, const GeometryInstanceSurfaceDataCache *p_surf, void *p_mesh_surface, const RenderElementInfo &p_element_info, const RID &p_index_array_rd, uint32_t p_base_vertex, bool p_emulate_point_size, const SceneState::PushConstant &p_push_constant, size_t p_push_constant_size);
+
+	/**
+	 * Tries the fast resolved-cache path for one element.
+	 *
+	 * Purpose: On a stable resolved-cache hit, validates the cached surface
+	 * state and appends the indirect command directly, avoiding the full
+	 * GdrElementState initialization, material/shader resolution and cache
+	 * copy performed by the generic path.
+	 * Parameters: p_surf - surface cache; p_element_info - element flags/LOD;
+	 * p_params - render-list parameters; p_pass_id - current pass identity;
+	 * p_element_index - element index in the render list; p_element_offset -
+	 * render-list element offset; p_shadow_pass - true for shadow passes;
+	 * r_uses_time - output true when the cached shader uses TIME.
+	 * Returns: true when the fast path appended the draw; false to run the
+	 * generic element-resolution path.
+	 * Side effects: Calls material->set_as_used() on a hit and appends to the
+	 * current indirect command/draw-item scratch vectors.
+	 * Thread safety: Render-thread only.
+	 * Performance: Inline; a short series of cached comparisons on hit.
+	 * Limitations: Only handles cacheable, shared-vertex-array, non-ubershader
+	 * elements with normal debug draw mode.
+	 */
+	template <PassMode p_pass_mode>
+	_FORCE_INLINE_ bool _gdr_try_fast_cached_element(const GeometryInstanceSurfaceDataCache *p_surf, const RenderElementInfo &p_element_info, const RenderListParameters *p_params, uint64_t p_pass_id, uint32_t p_element_index, uint32_t p_element_offset, bool p_shadow_pass, bool &r_uses_time);
 
 	/**
 	 * Tries the GDR indirect pipeline caches for a resolved key hash.

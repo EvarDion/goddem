@@ -234,6 +234,41 @@ Default verification budget (one static 100-avatar parity check + one paired
   command stream cannot be reused. GPU culling still engages on stable/static
   layouts (confirmed by the 100-avatar run) and avoids CPU frustum work there.
 
+### Animated-layout fast path (2026-12-23)
+
+Stage 1's per-surface resolved cache is now used through a direct fast path
+when the full-list GPU culling command stream cannot be reused:
+
+- LOD index is excluded from the resolved-cache key; index array and index
+  count are resolved for the current element LOD on cache hits. Pipeline,
+  vertex array, uniform sets and push constants stay cached across LOD
+  changes, so animated LOD churn no longer forces full per-element pipeline
+  resolution.
+- `_gdr_try_fast_cached_element()` validates the cached surface state and
+  appends the indirect command directly, avoiding `GdrElementState`
+  initialization, material/shader resolution and cache-copy overhead.
+- Per-surface cached owner flags, transforms uniform set and empty-instance
+  flag are refreshed in `_fill_render_list` so the fast path avoids owner
+  dereferences.
+- Small CPU follow-ups: `Object::has_connections_fast()` avoids class-member
+  validation on known signals, `AnimationMixer` guards the per-frame
+  `mixer_applied` emission, and `BoneAttachment3D::on_skeleton_update()` uses
+  the cached bound skeleton.
+
+Verification (default budget):
+
+- Static 100-avatar parity (`--anim=0`), shadows off and on: disabled vs
+  `--gdr=enabled` -> `different=0 max_delta=0`, draws/primitives identical,
+  `counter_ok=true`, no errors. Logs/shots:
+  `W:\Work\Godot\.tmp\gdr-stage4-final\`.
+- 10K paired A/B against the Stage 3 commit (`502701f7a1e9a5`):
+  +3.34% and +4.08% FPS across two pairs (`--gdr=enabled`, draws 82,521
+  identical). Logs: `W:\Work\Godot\.tmp\engine-ab-gdr-stage4-10000\`.
+- Combined stages vs disabled (10K, one pair): 4.61 -> 5.77 FPS, **+25.16%**,
+  draws identical, VRAM peak 3,804.5 MB. Logs:
+  `W:\Work\Godot\.tmp\engine-ab-gdr-stage4-final-10000\`.
+- Full 5K/1K/100 sweep not run for the final commit per the default budget.
+
 ## Next stages
 
 1. `gpu_animation` - GPU animation/FK + M4 pose integration.

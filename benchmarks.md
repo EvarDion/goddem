@@ -3265,3 +3265,39 @@ only; default mode remains `Disabled`.
   run) and removes the CPU main-view geometry frustum work there.
 - Full 5K/1K/100 sweep was not run for the final commit per the default
   verification budget.
+
+### GDR animated-layout fast path and small CPU follow-ups (2026-12-23)
+
+Branch `feature/gdr`. Animated 10K layouts change LOD/depth ordering every
+frame, so the Stage 3 persistent command stream cannot be reused. This change
+optimises the Stage 1 path used in that case:
+
+- Resolved-cache key excludes LOD index; index array/index count are resolved
+  for the current LOD on hit, keeping pipeline/VAO/uniform/push-constant state
+  cached across LOD changes.
+- New `_gdr_try_fast_cached_element()` validates cached surface state and
+  appends the indirect command directly, avoiding `GdrElementState` setup,
+  material resolution and cache copies. Owner flags, xforms set and empty
+  flag are cached on surfaces in `_fill_render_list`.
+- `Object::has_connections_fast()` fast path for known signals;
+  `AnimationMixer` guards `mixer_applied` emission; `BoneAttachment3D` uses the
+  cached bound skeleton.
+
+#### Verification (default budget)
+
+- Static 100-avatar screenshot parity (`--anim=0`, shadows off and on):
+  `--gdr=disabled` vs `--gdr=enabled` -> `different=0 max_delta=0`, draws and
+  primitives identical (837/515150 off, 2966/1814469 on), `counter_ok=true`,
+  no errors. Logs/shots: `W:\Work\Godot\.tmp\gdr-stage4-final\`.
+- 10K paired A/B against Stage 3 commit `502701f7a1e9a5` (2 pairs,
+  `--gdr=enabled`, native Forward+/Vulkan, 1280x720, Walk, shadows off, SIMD
+  on): base 5.69 -> 5.88 FPS (**+3.34%**) and 5.64 -> 5.87 FPS (**+4.08%**),
+  draws 82,521 identical. Logs:
+  `W:\Work\Godot\.tmp\engine-ab-gdr-stage4-10000\`.
+- Combined stages vs disabled (10K, one pair): base 4.61 -> 5.77 FPS,
+  **+25.16%**, draws 82,521 identical, VRAM peak 3,804.5 MB. Logs:
+  `W:\Work\Godot\.tmp\engine-ab-gdr-stage4-final-10000\`.
+- 10K RuntimeProfiler (one frame): `rendering_render_list` 28.8 -> 22.4 ms;
+  `Render Depth Pre-Pass` CPU 13.7 -> 11.5 ms; `Render Opaque Pass` CPU 14.0
+  -> 11.6 ms; `skeleton_emit_updated` 18.3 -> 17.6 ms.
+- Full 5K/1K/100 sweep not run for the final commit per the default budget.

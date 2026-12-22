@@ -1189,7 +1189,9 @@ void AnimationMixer::_process_animation(double p_delta, bool p_update_only) {
 					RuntimeProfileZone(RuntimeProfiler::SUB_ANIMATION_BLEND_POST_PROCESS);
 					_blend_post_process();
 				}
-				emit_signal(SNAME("mixer_applied"));
+				if (has_connections_fast(SNAME("mixer_applied"))) {
+					emit_signal(SNAME("mixer_applied"));
+				}
 				return;
 			}
 		}
@@ -1220,7 +1222,9 @@ void AnimationMixer::_process_animation(double p_delta, bool p_update_only) {
 			RuntimeProfileZone(RuntimeProfiler::SUB_ANIMATION_BLEND_POST_PROCESS);
 			_blend_post_process();
 		}
-		emit_signal(SNAME("mixer_applied"));
+		if (has_connections_fast(SNAME("mixer_applied"))) {
+			emit_signal(SNAME("mixer_applied"));
+		}
 	} else {
 		// Preserve the track-reset side effects of the original pre-process order.
 		_blend_init();
