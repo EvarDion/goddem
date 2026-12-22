@@ -2832,12 +2832,93 @@ Rejected / reverted experiments (all measured with paired 10K A/B):
 - `dirty_instances` `instance_aabbs` write-target prefetch: **-1.08% median
   (0/4)**; reverted.
 
-Current steady-state 10K attribution after `f0fe7f8` (profiled capture
-`p3pf2-simd1`, ~274 ms): `_render_list` ~77 ms (`lookup_vertex` ~3.6 ms,
-`lookup_pipeline` ~36 ms incl profiler zone overhead, setup ~5 ms, bind ~2 ms,
-draw ~6.5 ms); `dirty_instances` ~52.5 ms (`_update_dirty_instance` ~36 ms:
-quantize ~6.3, dirty AABB ~4.9, BVH ~4.3; `update_mesh_instances` ~5.8;
-`skeleton_dirty_range` ~6.4; parallel AABBs ~4.2); SceneTree process ~114 ms
-(`Skeleton3D::update_skeleton` ~46: emit_updated ~18 incl BoneAttachment
-callback ~17.7, global_pose ~18, skin_write ~8.7; `AnimationMixer` ~46);
-`_fill_instance_data` ~19.5 ms; `flush_transform_notifications` ~16.7 ms.
+### 2026-12-22 continuation 2: fresh trace/profiler and compact animation fast path (`caac49dbf34ef5`)
+
+Fresh pre-change profile at `81eec179`:
+- RuntimeProfiler median of 3 `--profile=1` 10K runs: frame 253.5 ms,
+  `process_us` 253.4 ms. Top modules: `rendering_draw_submit` 142.3 ms
+  (`rendering_viewport_draw` 76.6 = `rendering_render_list` 45.8 +
+  `fill_instance_data` 11.4 + `fill_render_list` 6.8 + 6.7 excl;
+  `rendering_scene_update` 60.9 = `dirty_instances` 60.9 incl
+  `update_instance` 26.9, `skeleton_upload` 6.5, `skinning` 5.3,
+  `skeleton_mirror` 5.1, geometry 5.2, dirty flags 3.6, bvh 3.4, aabb 3.1,
+  quantize 3.0, remove 2.9; `rasterizer_end` 4.6). `scene_tree_process` 111.1
+  ms (`animation_mixer` 45.5: blend_process 19.1, blend_apply 8.9, blend_init
+  6.5, pre_process 4.4, total_weight 2.8; `skeleton_update` 41.3: emit 16.1,
+  global_pose 16.0, skin_write 8.0; flush transforms ~15.2). worker_tasks 20.5
+  summed across threads. Counters: 33 skinning dispatches, 82,521 draws,
+  105,001 objects, 22.0M primitives.
+- Tracy capture `p3cur-simd1` (13 frames, 288 ms under Tracy): `_render_list`
+  80.6 ms/frame (`render_list::lookup` 56.6 = lookup_pipeline 40.0 +
+  lookup_vertex 3.9 + remainder; setup 5.3, bind 2.1, draw 6.4),
+  `_fill_instance_data` 23.7 (attrs 13.1, transform 2.7, write 2.8),
+  `dirty_instances` 66.2 (`_update_dirty_instance` 44.0 incl quantize 8.4,
+  dirty AABB 6.1, BVH 4.5, geometry 2.4; `update_mesh_instances` 7.1;
+  `skeleton_dirty_range` 8.3; `ParallelMeshAABB` 7.2), SceneTree process 112.6
+  (`_process_animation` 46.9: `_blend_process` 22.9, `_blend_apply` 9.3,
+  `_blend_init` 5.6; `update_skeleton` 44.1: emit 17.8 incl
+  `BoneAttachment3D::on_skeleton_update` 17.1 for 15k callbacks/frame (1.5 per
+  skeleton, each with a 3-level Node3D chain), `global_pose` 17.9, `skin_write`
+  7.0; `flush_transform_notifications` 15.8; `get_bone_global_pose` 2.6).
+  `BoneAttachment` callbacks visit ~67.5k Node3D nodes/frame; `get_global`
+  ~11.4 ms and `set_transform` propagation ~11.9 ms (Tracy zones).
+
+Change landed (`caac49dbf34ef5`): compact single-skeleton sample-to-pose fast
+path in `AnimationMixer`.
+- At cache build, per-animation `FastTransformEntry` array (bone index, track
+  indices for position/rotation/scale, component mask, init pose) is built when
+  the animation targets one Skeleton3D and covers every mixer track-cache entry
+  with transform tracks.
+- In `_process_animation`, after pre-process/capture, if the single
+  weight-1/track-weight-free/root-motion-free transform animation has
+  `fast_single_skeleton` and deterministic mode is off,
+  `_try_fast_single_animation()` samples tracks directly with per-track key
+  hints (`fast_key_hints`) and calls one `Skeleton3D::apply_bone_pose_updates()`
+  batch, skipping `_blend_init`, `_blend_process` track-cache traffic and
+  `_blend_apply`. Exact arithmetic matches the existing fast path (normalized
+  slerp, init-relative position/scale, motion-scale/GDVIRTUAL post-process).
+  Deterministic mode, blends, root motion, disabled/all-disabled tracks, mixed
+  targets or missing skeletons fall back to the existing path.
+- Correctness: `pose_compare`, `skin_compare`, `anim_compare2`, `anim_cache_test`
+  and `anim_step_test` (walk/blend/disabled track/backwards/deterministic) exact
+  vs previous binary; static 1280x720 200-avatar screenshots shadows off/on
+  pixel-identical (`different=0`).
+- RuntimeProfiler 10K: `animation_mixer` **45.47 -> 37.13 ms** (`_blend_init`
+  6.46 -> 0, `_blend_apply` 8.87 -> 6.73, `_blend_process` 19.09 -> 18.35,
+  `_blend_pre_process` 4.43 -> 4.65), `scene_tree_process` 111.09 -> 104.7 ms.
+  Tracy `p3fastanim`: `_process_animation` 46.88 -> 38.75 ms, SceneTree process
+  112.59 -> 102.88 ms (fast helper uses RuntimeProfiler zones only).
+- Paired 10K A/B (fixed-path binaries `ab1`/`ab2`, 4 pairs): **+1.84 / +2.08 /
+  +2.31 / +2.78% FPS**, median **+2.2% (4.33 -> 4.43 FPS, 230-232 ->
+  225.6-226.1 ms)**, **4/4 positive**.
+- Rejected/reverted this continuation (all paired-A/B or stable-zone neutral/
+  negative): thread-local shared-clip `Animation` sample cache (per-avatar phase
+  offsets prevent time reuse), `CommandQueueMT` yield-notify coalescing,
+  BoneAttachment child prefetch + iterative `Node3D::get_global_transform`
+  (Tracy -1.4 ms callback but 5K paired 7/8 negative), shadow-casting light
+  count skip in geometry update, render-list `PipelineKey::same_fields`
+  shortcut, and `RenderGeometryInstanceBase`/`GeometryInstanceForwardClustered`
+  field reordering (Tracy fill/anim ratio -24% but 10K paired A/B -2.4% median,
+  3/4 negative). Measurement caveat: external CPU load/frequency variance can
+  make identical binaries differ by 2-7% over a few pairs; use fixed-path
+  binaries (`bin\ab1.*`, `bin\ab2.*`) and require consistent multi-pair results.
+
+Current steady-state 10K attribution after `caac49d`:
+- RuntimeProfiler (profile=1, frame ~250 ms): `rendering_draw_submit` ~142 ms
+  (`render_list` ~47-49, `fill_instance_data` ~11, `fill_render_list` ~7,
+  `dirty_instances` ~62, `rasterizer_end` ~4.5); `scene_tree_process` ~103-105
+  ms (`animation_mixer` ~37: blend_process 18.4, blend_apply 6.7, pre_process
+  4.6, excl ~6.8; `skeleton_update` ~41-43: emit 16-17, global_pose 16,
+  skin_write 8; flush transforms ~15); worker_tasks ~20 summed.
+- Tracy `p3fastanim` (14 frames, 284 ms under Tracy): `_render_list` 75.5
+  (`lookup` 52.5 incl lookup_pipeline ~39, lookup_vertex 4.1, setup 5.3,
+  bind 1.9, draw 6.2), `_fill_instance_data` 21.0, `dirty_instances` ~62-66
+  (`_update_dirty_instance` 40-44, quantize 7.5-8.4, dirty AABB 6.1, BVH 4.5,
+  `update_mesh_instances` 6.6-7.1, `skeleton_dirty_range` 7.9-8.3,
+  `ParallelMeshAABB` 7.2), SceneTree process 102.9 (`_process_animation` 38.8,
+  `update_skeleton` 44.4 incl emit 17.5, global_pose 17.8, skin_write 7-8,
+  flush transforms ~16). `BoneAttachment3D` callbacks (15k/frame, 3-level
+  Node3D chains) and `Node3D::get_global_transform` remain the largest
+  non-render/SceneTree cluster (~30 ms combined); `_blend_process` sampling
+  (~18 ms, 220k slerps/frame due to per-avatar phase offsets) and
+  `Skeleton3D::global_pose` (~16 ms) are next on the scene side.

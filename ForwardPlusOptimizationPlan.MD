@@ -1132,11 +1132,26 @@ ms/frame), single-animation weight-1 transform-only blend fast path skipping the
 redundant total-weight pass and unused component resets (`_blend_process` ~23.5
 -> ~20 ms; `_process_animation` ~50.7 -> ~46 ms). A/B vs previous HEAD: **4.18
 -> 4.35 FPS (+4.19% median, 3/4, one external hitch)**; deterministic animation
-(advance/blend/reverse) and pose/skin comparisons exact. Remaining: compact hot
-per-track cache storage for `_blend_process` (~20 ms/frame), BoneAttachment
-callback + `flush_transform_notifications` (~17.7 + ~16.7 ms; inline rotation
-interpolation and Node3D identity-fast-path experiments regressed and were
-reverted), and emission overhead for external listeners. Original notes:
+(advance/blend/reverse) and pose/skin comparisons exact.
+Follow-up `caac49dbf34ef5`: compact single-skeleton sample-to-pose fast path.
+Per-animation `FastTransformEntry` descriptors (bone index, pos/rot/scale track
+indices, component mask, init pose) are built with mixer caches when an
+animation targets one Skeleton3D and covers every track-cache entry; for a
+single weight-1 transform-only animation in non-deterministic mode the mixer
+samples tracks directly with compact per-track key hints and applies one
+`apply_bone_pose_updates()` batch, skipping `_blend_init`, `_blend_process`
+track-cache traffic and `_blend_apply` (deterministic/blends/root-motion/mixed
+targets fall back). RuntimeProfiler `animation_mixer` **45.47 -> 37.13 ms**
+(`_blend_init` 6.46 -> 0, `_blend_apply` 8.87 -> 6.73, `_blend_process` 19.09
+-> 18.35), SceneTree process 111.09 -> 104.7 ms; paired 10K A/B **+1.84/+2.08/
++2.31/+2.78%, median +2.2% (4.33 -> 4.43 FPS)**, 4/4 positive; exact
+pose/skin/animation-step comparisons and static screenshot parity.
+Remaining: `_blend_process` sampling (~18.4 ms, 220k slerps/frame due to
+per-avatar phase offsets), BoneAttachment callback +
+`flush_transform_notifications` (~17.7 + ~16.7 ms; inline rotation
+interpolation, Node3D identity-fast-path, prefetch and iterative
+get_global_transform experiments regressed/reverted), and emission overhead for
+external listeners. Original notes:
 - `Skeleton3D::emit_updated` 21.7 ms (10k emits): check whether avatars have
   `skeleton_updated` connections (none found in project scripts; verify
   `BoneAttachment3D`/embedded scenes). Under `DEBUG_ENABLED`,

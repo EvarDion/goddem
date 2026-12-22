@@ -12,12 +12,12 @@ of the older 2026-12-19 handover below.
   (`experimental/prototype-renderer`) is separate and untouched by GPI.
 - GPI = **Goddem Platform Intrinsics**. Project Goddem = *Godot Optimised Dynamic
   Data Execution Model* (colloquial: Godot Extreme Multithreading).
-- Current HEAD: `f0fe7f83655426` ("scene-cull: deeper dirty-instance prefetch
-  through geometry data"), branch `feature/gpi`, working tree clean (after
-  restoring `build_number.txt`). Recent commits: `36d7204cf2ffd6` (direct
-  BoneAttachment updates + single-clip animation fast path), `b6628d8d89847c`
-  (thread-local batched vertex lookup cache), `f0fe7f83655426` (deep
-  dirty-instance prefetch through geometry data).
+- Current HEAD: `caac49dbf34ef5` ("animation: compact single-skeleton sample-to-pose
+  fast path"), branch `feature/gpi`, working tree clean (after restoring
+  `build_number.txt`). Recent commits: `81eec179105291` (docs),
+  `f0fe7f83655426` (scene-cull: deeper dirty-instance prefetch through geometry
+  data), `36d7204cf2ffd6` (direct BoneAttachment updates + single-clip animation
+  fast path), `b6628d8d89847c` (thread-local batched vertex lookup cache).
 - No new pin was created; `pinned\godot-mt-webgpu` is untouched. Native b57/b59
   editor builds were used for measurements. Restore/avoid committing
   `build_number.txt` build noise.
@@ -148,6 +148,53 @@ of the older 2026-12-19 handover below.
     BoneAttachment callback ~17.7, global_pose ~18, skin_write ~8.7;
     `AnimationMixer` ~46), `_fill_instance_data` ~19.5 ms,
     `flush_transform_notifications` ~16.7 ms.
+
+  - `caac49dbf34ef5`: compact single-skeleton sample-to-pose fast path in
+    `AnimationMixer`. Builds per-animation compact `FastTransformEntry`
+    descriptors (bone index, pos/rot/scale track indices, component mask,
+    init pose) when mixer caches are built; for a single weight-1
+    transform-only animation targeting one Skeleton3D and covering every track
+    cache entry (non-deterministic mode), `_try_fast_single_animation()` samples
+    the animation tracks directly with compact per-track key hints and applies
+    one `Skeleton3D::apply_bone_pose_updates()` batch, skipping `_blend_init`
+    track resets, `_blend_process` track-cache traffic and `_blend_apply`.
+    Deterministic mode, multi-track weights, root motion, missing skeleton or
+    mixed targets fall back to the existing generic/fast-cache path. Correctness:
+    `pose_compare`, `skin_compare`, `anim_compare2`, `anim_cache_test` and
+    `anim_step_test` (walk/blend/disabled track/backwards/deterministic) exact;
+    static 1280x720 200-avatar screenshots shadows off/on pixel-identical.
+    RuntimeProfiler median run: `animation_mixer` 45.47 -> 37.13 ms
+    (`_blend_init` 6.46 -> 0, `_blend_apply` 8.87 -> 6.73, `_blend_process`
+    19.09 -> 18.35), `scene_tree_process` 111.09 -> 104.7 ms; Tracy
+    `_process_animation` 46.88 -> 38.75 ms. Paired 10K A/B vs pre-change HEAD
+    (fixed-path binaries): **+1.84 / +2.08 / +2.31 / +2.78%**, median **+2.2%
+    FPS (4.33 -> 4.43 FPS, 230-232 -> 225.6-226.1 ms)**, 4/4 positive.
+  - Fresh 10K measurements at `81eec179` (pre-`caac49d`): Tracy capture
+    `p3cur-simd1` (302.6 ms under Tracy) and 3-run RuntimeProfiler median
+    (frame 253.5 ms). RuntimeProfiler breakdown: `rendering_draw_submit` 142.3
+    ms (`rendering_viewport_draw` 76.6: `rendering_render_list` 45.8,
+    `fill_instance_data` 11.4, `fill_render_list` 6.8; `scene_update` 60.9:
+    `dirty_instances` 60.9 incl update_instance 26.9, skeleton_upload 6.5,
+    skinning/update_mesh_instances 5.3, dirty_range 5.1, geometry 5.2, dirty
+    flags 3.6, bvh 3.4, aabb 3.1, quantize 3.0, remove 2.9; rasterizer_end
+    4.6); `scene_tree_process` 111.1 (`animation_mixer` 45.5: blend_process
+    19.1, blend_apply 8.9, blend_init 6.5, pre_process 4.4, total_weight 2.8;
+    `skeleton_update` 41.3: emit 16.1, global_pose 16.0, skin_write 8.0;
+    flush transforms ~15.2); worker_tasks 20.5 summed. Tracy showed
+    `lookup_pipeline` ~40 ms/frame (169k calls) and `BoneAttachment3D` 17.1 ms
+    for 15k callbacks (1.5/skeleton; 3-level Node3D chains under each).
+  - Tried and reverted in this continuation (paired 10K A/B or stable-zone
+    evidence): thread-local shared-clip `Animation` sample cache (avatars have
+    per-index phase offsets so no time reuse; exact but neutral); `CommandQueueMT`
+    yield-notify coalescing (neutral/slightly negative); BoneAttachment child
+    prefetch + iterative `Node3D::get_global_transform` (Tracy gain not
+    reproduced in paired A/B; 5K 7/8 negative); shadow-casting light count skip
+    (neutral); render-list `PipelineKey::same_fields` shortcut (neutral/negative);
+    `RenderGeometryInstanceBase`/`GeometryInstanceForwardClustered` field
+    reordering (Tracy `_fill_instance_data` ratio improved ~24% but paired 10K
+    A/B -2.4% median, 3/4 negative; reverted). Measurement caveat: external CPU
+    load/boost can swing even identical binaries by 2-7%; use fixed-path binaries
+    (`ab1`/`ab2`) and require consistent multi-pair results.
 
 **Next targets (see `benchmarks.md` and `ForwardPlusOptimizationPlan.MD`):**
 1. `SceneTree::flush_transform_notifications` ~16.7 ms + `BoneAttachment3D`
