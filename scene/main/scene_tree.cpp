@@ -63,6 +63,7 @@ STATIC_ASSERT_INCOMPLETE_TYPE(class, RenderingServer);
 
 #ifndef _3D_DISABLED
 #include "scene/3d/node_3d.h"
+#include "scene/3d/skeleton_3d.h"
 #include "scene/resources/3d/world_3d.h"
 #endif // _3D_DISABLED
 
@@ -1216,6 +1217,9 @@ void SceneTree::_process_group(ProcessGroup *p_group, bool p_physics) {
 	// When reading this function, keep in mind that this code must work in a way where
 	// if any node is removed, this needs to continue working.
 
+#ifndef _3D_DISABLED
+	Skeleton3D::flush_pending_pose_updates();
+#endif // _3D_DISABLED
 	p_group->call_queue.flush(); // Flush messages before processing.
 
 	Vector<Node *> &nodes = p_physics ? p_group->physics_nodes : p_group->nodes;
@@ -1274,6 +1278,9 @@ void SceneTree::_process_group(ProcessGroup *p_group, bool p_physics) {
 		}
 	}
 
+#ifndef _3D_DISABLED
+	Skeleton3D::flush_pending_pose_updates();
+#endif // _3D_DISABLED
 	p_group->call_queue.flush(); // Flush messages also after processing (for potential deferred calls).
 }
 

@@ -35,6 +35,8 @@
 #include "core/goddem/gpi/gpi.h"
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
+#include "core/object/worker_thread_pool.h"
+#include "core/os/thread.h"
 #include "core/profiling/profiling.h"
 #include "main/runtime_profiler.h"
 #include "scene/3d/bone_attachment_3d.h"
@@ -65,6 +67,17 @@ Transform3D r;
 	r.origin.z = ((p_a.basis.rows[2][0] * p_b.origin.x + p_a.basis.rows[2][1] * p_b.origin.y) + p_a.basis.rows[2][2] * p_b.origin.z) + p_a.origin.z;
 	return r;
 }
+
+// Skeletons whose deferred NOTIFICATION_UPDATE_SKELETON is queued in the
+// current thread's process-group call queue. Their pure FK pass can be run in
+// one batched pre-pass (parallel across skeletons) before the queue flushes.
+static thread_local LocalVector<ObjectID> _pending_skeleton_fk_batch;
+
+struct PendingFKChunkData {
+	Skeleton3D **items = nullptr;
+	uint32_t count = 0;
+	uint32_t chunk_count = 0;
+};
 
 void SkinReference::_skin_changed() {
 	if (skeleton_node) {
@@ -902,12 +915,14 @@ int Skeleton3D::_update_bone_nested_set(int p_bone, int p_offset) const {
 }
 
 void Skeleton3D::_make_bone_global_poses_dirty() const {
+	pose_precomputed = false;
 	for (uint32_t i = 0; i < bone_global_pose_dirty.size(); i++) {
 		bone_global_pose_dirty[i] = true;
 	}
 }
 
 void Skeleton3D::_make_bone_global_pose_subtree_dirty(int p_bone) const {
+	pose_precomputed = false;
 	if (process_order_dirty) {
 		return;
 	}
@@ -1492,6 +1507,8 @@ Transform3D Skeleton3D::get_bone_pose(int p_bone) const {
 }
 
 void Skeleton3D::_make_dirty() {
+	// Any later pose/rest/skin change invalidates a precomputed batch FK pass.
+	pose_precomputed = false;
 	if (dirty) {
 		return;
 	}
@@ -1512,6 +1529,10 @@ void Skeleton3D::_update_deferred(UpdateFlag p_update_flag) {
 			notify_deferred_thread_group(NOTIFICATION_UPDATE_SKELETON); // It must never be called more than once in a single frame.
 		}
 		update_flags |= p_update_flag;
+		if (!pending_fk_batch && p_update_flag == UPDATE_FLAG_POSE && (update_flags & UPDATE_FLAG_MODIFIER) == 0 && modifiers.is_empty() && !modifiers_dirty && !updating && !pose_precomputed && Thread::is_main_thread()) {
+			pending_fk_batch = true;
+			_pending_skeleton_fk_batch.push_back(get_instance_id());
+		}
 	}
 }
 
@@ -1618,6 +1639,11 @@ void Skeleton3D::_force_update_all_dirty_bones() const {
 		return;
 	}
 	GodotProfileZone("Skeleton3D::_force_update_all_dirty_bones");
+	if (pose_precomputed) {
+		pose_precomputed = false;
+		_finalize_bone_transforms();
+		return;
+	}
 	_force_update_all_bone_transforms();
 }
 
@@ -1627,10 +1653,18 @@ void Skeleton3D::force_update_all_bone_transforms() {
 
 void Skeleton3D::_force_update_all_bone_transforms() const {
 	GodotProfileZone("Skeleton3D::_force_update_all_bone_transforms");
+	_compute_all_bone_transforms();
+	_finalize_bone_transforms();
+}
+
+void Skeleton3D::_compute_all_bone_transforms() const {
 	_update_process_order();
 	for (int i = 0; i < parentless_bones.size(); i++) {
 		_force_update_bone_children_transforms(parentless_bones[i]);
 	}
+}
+
+void Skeleton3D::_finalize_bone_transforms() const {
 	if (rest_dirty) {
 		rest_dirty = false;
 		const_cast<Skeleton3D *>(this)->emit_signal(SNAME("rest_updated"));
@@ -1642,6 +1676,69 @@ void Skeleton3D::_force_update_all_bone_transforms() const {
 		return;
 	}
 	const_cast<Skeleton3D *>(this)->emit_signal(SceneStringName(pose_updated));
+}
+
+void Skeleton3D::_compute_all_bone_transforms_for_batch() const {
+	_compute_all_bone_transforms();
+	pose_precomputed = true;
+}
+
+void Skeleton3D::_compute_pending_fk_chunk(void *p_userdata, uint32_t p_chunk_index) {
+	PendingFKChunkData *data = static_cast<PendingFKChunkData *>(p_userdata);
+	const uint32_t begin = uint32_t((uint64_t)p_chunk_index * data->count / data->chunk_count);
+	const uint32_t end = uint32_t((uint64_t)(p_chunk_index + 1) * data->count / data->chunk_count);
+	for (uint32_t i = begin; i < end; i++) {
+		data->items[i]->_compute_all_bone_transforms_for_batch();
+	}
+}
+
+void Skeleton3D::flush_pending_pose_updates() {
+	if (_pending_skeleton_fk_batch.is_empty()) {
+		return;
+	}
+	GodotProfileZone("Skeleton3D::flush_pending_pose_updates");
+	RuntimeProfileZone(RuntimeProfiler::SUB_SKELETON_GLOBAL_POSE);
+
+	LocalVector<Skeleton3D *> eligible;
+	eligible.reserve(_pending_skeleton_fk_batch.size());
+	for (const ObjectID &id : _pending_skeleton_fk_batch) {
+		Skeleton3D *sk = ObjectDB::get_instance<Skeleton3D>(id);
+		if (!sk) {
+			continue;
+		}
+		sk->pending_fk_batch = false;
+		if (!sk->dirty || sk->updating || sk->pose_precomputed || !sk->is_inside_tree()) {
+			continue;
+		}
+		if (sk->modifiers_dirty || !sk->modifiers.is_empty() || (sk->update_flags & UPDATE_FLAG_MODIFIER) != 0) {
+			continue;
+		}
+		eligible.push_back(sk);
+	}
+	_pending_skeleton_fk_batch.clear();
+
+	const uint32_t count = eligible.size();
+	if (count == 0) {
+		return;
+	}
+#ifdef THREADS_ENABLED
+	WorkerThreadPool *pool = WorkerThreadPool::get_singleton();
+	if (count >= 32 && pool != nullptr && pool->get_thread_count() > 1) {
+		const uint32_t workers = uint32_t(pool->get_thread_count());
+		const uint32_t chunk_count = MIN(count, MAX(workers * 2u, 1u));
+		const uint32_t task_count = MIN(chunk_count, MAX(workers, 1u));
+		PendingFKChunkData data;
+		data.items = eligible.ptr();
+		data.count = count;
+		data.chunk_count = chunk_count;
+		WorkerThreadPool::GroupID id = pool->add_native_group_task(&Skeleton3D::_compute_pending_fk_chunk, &data, int(chunk_count), int(task_count), true, "Skeleton3DFK");
+		pool->wait_for_group_task_completion(id);
+		return;
+	}
+#endif
+	for (uint32_t i = 0; i < count; i++) {
+		eligible[i]->_compute_all_bone_transforms_for_batch();
+	}
 }
 
 void Skeleton3D::force_update_bone_children_transforms(int p_bone_idx) {

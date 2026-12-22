@@ -102,6 +102,10 @@ private:
 	void _update_deferred(UpdateFlag p_update_flag = UPDATE_FLAG_POSE);
 	uint8_t update_flags = UPDATE_FLAG_NONE;
 	bool updating = false; // Is updating now?
+	// True when a batched pre-pass already computed this skeleton's global
+	// poses; update_skeleton() then only finalizes signals and writes skins.
+	mutable bool pose_precomputed = false;
+	bool pending_fk_batch = false;
 	double update_delta = 0.0;
 
 	// Authoritative pose storage lives in component-major SoA arrays on
@@ -257,6 +261,10 @@ private:
 	void _make_bone_global_poses_dirty() const;
 	void _make_bone_global_pose_subtree_dirty(int p_bone) const;
 	void _update_bone_global_pose(int p_bone) const;
+	void _compute_all_bone_transforms() const;
+	void _finalize_bone_transforms() const;
+	void _compute_all_bone_transforms_for_batch() const;
+	static void _compute_pending_fk_chunk(void *p_userdata, uint32_t p_chunk_index);
 
 #ifndef DISABLE_DEPRECATED
 	void _add_bone_bind_compat_88791(const String &p_name);
@@ -368,6 +376,7 @@ public:
 	void force_update_all_bone_transforms();
 	void _emit_skeleton_updated();
 	void _force_update_all_bone_transforms() const;
+	static void flush_pending_pose_updates();
 	void force_update_bone_children_transforms(int bone_idx);
 	void _force_update_bone_children_transforms(int bone_idx) const;
 	void force_update_deferred();
