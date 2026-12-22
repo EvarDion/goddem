@@ -25,7 +25,7 @@ Read this first, then `Plans/GoddemPlusGpuPipeline.md` and `benchmarks.md`.
 - Main worktree: `W:\Work\Godot\goddem` on `feature/gdr`, created from
   `feature/gpi` at `759a1466b4fac2`. `feature/gpi` is the frozen canonical CPU
   branch and is unchanged by the GDR work.
-- **GDR Stage 1 landed on `feature/gdr` (commit `198d10ecae2bb8`):** opt-in
+- **GDR Stage 1 landed on `feature/gdr` (commit `93172238800fb1`):** opt-in
   `goddem/gdr/*` settings scaffold (default `Disabled`) + `gpu_indirect_draw`
   Forward+ multi-draw indirect submission. Results: 10K **+18.07%** (4/4),
   5K **+20.15%** (4/4), 1K **+9.31%** (4/4), 100 **+6.54%** (4/4); draw counts
