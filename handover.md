@@ -91,11 +91,19 @@ of the older 2026-12-19 handover below.
   changes):** current CPU tree is frozen as the canonical optimised baseline
   (`91c34b52088483`). Next direction is a GPU-resident pipeline after a GPU
   headroom measurement. Full preparation/planning document:
-  `GoddemPlusGpuPipeline.md` — covers canonical freeze rules, Stage 1 GPU
-  headroom measurement/go-no-go criteria, Stage 2 target GPU pipeline and data
-  layout (GPU animation/FK, AABB/culling, instance-data generation), memory
-  budget, validation gates, remaining structural CPU candidates, and open
-  questions for the owner. No engine/benchmark code changes were made.
+  `GoddemPlusGpuPipeline.md` — covers canonical freeze rules, benchmark
+  integrity, Stage 1 GPU headroom measurement/go-no-go criteria, Stage 2 GDR
+  module architecture (GPU animation/FK + M4 integration, persistent instance
+  buffers/dirty tracking, GPU AABB/culling/indirect draw, instance preparation,
+  CPU pipeline/submission bins, scheduling), data layout, execution-mode
+  switches/capability detection, profiling/validation/performance rules, memory
+  budget, phased roadmap and gates, remaining structural CPU candidates, and
+  open questions for the owner. The document also records a critical review of
+  the GDR second-opinion specification and incorporates its best ideas
+  (benchmark-integrity rules, persistent buffers/dirty tracking, GPU culling/
+  indirect submission, independent module switches, GPU timestamp profiling,
+  CPU-vs-GPU validation, phased platform scope). No engine/benchmark code
+  changes were made.
 - No new pin was created; `pinned\godot-mt-webgpu` is untouched. Native b57/b59
   editor builds were used for measurements. Restore/avoid committing
   `build_number.txt` build noise.

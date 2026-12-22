@@ -2,76 +2,172 @@
 
 **Date:** 2026-12-23  
 **Status:** Planning / preparation only — no code changes in this stage.  
-**Canonical CPU baseline:** code `91c34b52088483` (`skeleton: batch and parallelize deferred FK updates`) on docs `987f608b188138`, branch `feature/gpi`.
+**Canonical CPU baseline:** code `91c34b52088483` (`skeleton: batch and parallelize deferred FK updates`), benchmark docs `987f608b188138`, planning docs `02d6022fb182a1`.  
+**Revision:** incorporates the best ideas from the GDR (GPU-Driven Renderer) second-opinion specification after critical review.
 
-## 1. Purpose and scope
+## 1. Purpose, scope and critical review
 
-This document is the preparation and planning stage for **Goddem+GPU**, the next
-major optimisation direction after the CPU/GPI pass. It covers three things:
+This document prepares **Goddem+GPU** (GDR-style GPU-driven preparation) as the next
+major direction after the CPU/GPI pass. It covers:
 
-1. Freeze the current CPU-optimised build as the canonical baseline.
-2. Measure GPU headroom before committing to GPU-stage migration.
-3. Define the target GPU-resident pipeline, data layout, phasing, validation,
-   memory budget and go/no-go gates.
+1. Freezing the current CPU-optimised build as the canonical baseline.
+2. Measuring GPU headroom before committing to GPU-stage migration.
+3. Defining the target GPU-resident pipeline, module split, data layout,
+   validation, memory budget and phased roadmap.
 
 Non-goals for this stage:
 - No engine or benchmark code changes.
 - No speculative GPU work before the GPU headroom measurement.
-- No removal of the CPU path: every GPU stage must keep an exact CPU fallback.
+- No removal of the CPU path: every GPU stage keeps an exact CPU fallback.
+- No benchmark changes: the workload is the adversarial workload and must remain
+  identical (see §2).
 
-## 2. Canonical CPU baseline freeze
+### 1.1 Critical review of the GDR second opinion
+
+**Strong ideas adopted**
+- **Benchmark integrity as non-negotiable:** explicit list of prohibited
+  workload modifications and a verification checklist; keep an unchanged
+  reference copy/hash of the benchmark scene/config.
+- **Persistent GPU buffers + explicit dirty tracking:** move away from rebuilding
+  full instance data every frame; version counters / dirty bits / dirty ranges
+  are primary, buffer hashing is optional and never a mandatory per-frame cost.
+- **GPU-driven culling and indirect submission:** GPU frustum culling, visibility
+  compaction, GPU indirect draw generation, GPU LOD as a later module; CPU keeps
+  pipeline creation/resource ownership.
+- **GPU instance preparation:** generate render-ready instance data on GPU and
+  feed the same buffers into visibility and rendering.
+- **GPU animation/skeleton as an optional backend:** sampling, blending, FK,
+  skinning integration and BoneAttachment optimisation while retaining
+  `AnimationPlayer`/`Skeleton3D` and the CPU path.
+- **GPU spatial processing as hybrid first:** GPU transformed bounds/AABB and
+  classification; do not immediately replace the CPU BVH.
+- **CPU pipeline/submission work remains important:** persistent pipeline caches,
+  precomputed pipeline IDs, material/mesh bins, fewer hash lookups, reduced
+  sorting and multi-draw indirect.
+- **Independent execution-mode switches** for every module, for A/B, debugging,
+  regression isolation and hardware fallback.
+- **GPU timestamp profiling**, separate CPU/GPU cost reporting, and never using
+  CPU timing around async submissions as GPU time.
+- **CPU-vs-GPU validation paths**, tolerances, missing-object/race/lifetime
+  checks, and no hidden secondary-stage regressions.
+- **Architecture rules:** eliminate work before parallelising it, persistent
+  buffers, data-oriented processing, no steady-state readbacks, modular stages,
+  vendor-independent interfaces, no benchmark-specific shortcuts.
+
+**Points adjusted or rejected for our current scope**
+- **Baseline numbers are stale.** The second opinion uses `81eec179` (pre
+  animation fast path, pre exact Atlas pool, pre FK batch/parallel). Use the
+  canonical baseline in §3 instead.
+- **"100,000+ objects" is not the exact workload description.** The current 10K
+  benchmark is 10,000 avatars, 10,000 skeletons, 82,500 skinned meshes, 102,500
+  meshes, ~82,521 draws/frame, ~22M primitives, 33 skinning dispatches. Keep the
+  actual workload unchanged and state it accurately.
+- **GPU culling as P0 is not automatically the best first implementation.**
+  Culling needs persistent instance metadata, GPU bounds, indirect draw support
+  and renderer integration. Our profile shows the largest CPU cluster is
+  animation + skeleton/transform + render preparation. We keep GPU culling as a
+  major module, but make Phase 1 the GPU animation/FK + M4 integration fast path
+  (largest CPU cluster, existing M4 GPU skinning), then Phase 2 persistent
+  instance metadata + GPU AABB/culling/indirect draw. This order can be swapped
+  after the Stage 1 measurement if culling shows a clearer path.
+- **Pipeline lookup is already partially optimised.** We have per-surface
+  pipeline caches, thread-local vertex-array lookup caches and prefetch
+  pipelines; 4-entry pipeline cache and packed-attribute copies were tried and
+  regressed. Module E must target structural pipeline/material-bin and
+  submission changes, not repeat failed local cache/field tweaks.
+- **Full platform matrix is long-term, not initial scope.** Primary target is
+  native Forward+/Vulkan on Windows (RTX 3060 test machine). Keep RenderingDevice
+  abstractions API-clean, treat WebGPU parity as a requirement/open question,
+  and schedule D3D12/mobile/console/Apple/ARM validation as later phases rather
+  than promising immediate support.
+- **GPU occlusion culling and GPU LOD are later research modules.** They carry
+  temporal-stability and culling-parity risk and must preserve existing LOD
+  behaviour; do not start them before frustum culling and persistent buffers are
+  proven.
+- **GPU animation blending/generalisation is phased after the safe fast path.**
+  Phase 1 targets the same safe subset as the current CPU fast path
+  (transform-only, single skeleton, no modifiers/overrides/rest-only, no
+  root-motion edge cases); multi-animation blending/general rigs follow later.
+- **GPU BVH replacement is explicitly deferred.** CPU BVH remains authoritative
+  for object lifecycle/spatial maintenance initially; GPU does bounds and
+  render-oriented classification/visibility tests. Fully GPU-resident spatial
+  structures are a later research project.
+- **"GPU skinning" is already M4.** Do not duplicate it; Phase 1 feeds the
+  existing M4 batched compute skinning from GPU pose buffers and removes the CPU
+  skin-write/atlas-upload round-trip where possible.
+
+## 2. Benchmark integrity (non-negotiable)
+
+The existing benchmark workload must remain unchanged. This is an engine
+optimisation project, not a benchmark optimisation project.
+
+### Prohibited benchmark modifications
+Do not rearrange objects, change positions/transforms, reduce object/mesh/
+polygon/material/skeleton/bone/animation counts, merge meshes/objects, simplify
+animation or update frequency, remove `BoneAttachment3D` objects, change
+visibility, change the camera to improve culling, change LOD behaviour, add
+benchmark-specific shortcuts, alter scene hierarchy, or otherwise modify the
+workload to favour the new renderer.
+
+### Permitted engine modifications
+New renderer architecture, GPU compute shaders, GPU culling, GPU instance
+preparation, GPU indirect rendering, improved CPU data structures, SIMD,
+memory-layout improvements, persistent buffers, fewer allocations, improved
+batching, async processing, GPU animation processing, task scheduling,
+synchronisation and resource management.
+
+### Verification
+Maintain an unchanged reference copy/hash of the benchmark scene and workload
+configuration. Before and after each major change verify:
+1. Identical object counts.
+2. Identical transforms.
+3. Identical mesh and material assignments.
+4. Identical animation workload.
+5. Identical camera and viewport configuration.
+6. Identical rendering requirements.
+7. Identical visual output within documented floating-point tolerance.
+
+Any optimisation that improves performance by changing the workload is invalid.
+
+## 3. Canonical CPU baseline freeze
 
 ### Baseline identity
 - Code: `91c34b52088483` — deferred FK batch/parallel pass.
-- Docs: `987f608b188138` — benchmark/handover/plan results for that pass.
+- Benchmark docs: `987f608b188138`.
+- Planning docs: `02d6022fb182a1` (this document).
 - Recommended (not yet created) git tag: `goddem-cpu-canonical-2026-12-23`.
 
-### Why freeze here
-- The last CPU commits delivered real wins (BoneAttachment/single-clip fast
-  path, dirty-instance prefetch, compact animation fast path, deferred
-  FK batch/parallel pass), but recent attempts have reached the 1–3% range and
-  several local micro-optimisations were neutral or regressions.
-- Current 10K RuntimeProfiler frame is ~251 ms (down from ~261 ms before the FK
-  batch/parallel pass); 10K A/B for the FK pass was +2.04% median (4/4, final
-  binary) and 1K was +5.5% (4/4).
-- The top remaining functions are already the optimised ones. Further CPU
-  micro-optimisation has a poor return on effort and is vulnerable to the
-  external-load/noise floor.
-
-### Freeze rules
-- Treat `91c34b52088483` as the canonical CPU-optimised version.
-- No further routine CPU micro-optimisations (field reordering, extra prefetch
-  lines, packed-attribute copies, cache-size tweaks) without a structural
-  redesign.
-- Future CPU work is allowed only for:
-  - correctness/regression fixes;
-  - one of the structural CPU projects in §6, timeboxed and A/B-gated;
-  - enablers required for the GPU pipeline.
-- Keep deterministic pose/skin/animation tests and static screenshot parity as
-  mandatory gates for any future change.
-
-### Reference numbers to preserve
+### Current canonical numbers
 - 10K Forward+/Vulkan, Walk, shadows off, 4 models, SIMD on: ~4.5 FPS,
   ~251 ms RuntimeProfiler frame; ~3.7 GB engine VRAM, ~5.3 GB actual GPU peak.
 - 5K: ~9.3 FPS, ~1.9 GB engine VRAM, ~2.0 GB actual GPU delta.
-- Attribution remains: stock-vs-fork ~3.5–4× is a mixture of pre-existing M4
-  batched skinning/atlas, Atlas VRAM optimisation, and other fork work
-  (~1.1–1.5× / ~2× order).
+- Latest FK batch/parallel A/B: 100 neutral (+0.6% median, 6 pairs), 1K +5.5%
+  (4/4), 5K +2.08% (4/4), 10K +2.04% (4/4).
+- Stock-vs-fork ~3.5–4× is a mixture of pre-existing M4 batched skinning/atlas,
+  Atlas VRAM optimisation, and other fork work (~1.1–1.5× / ~2× order).
 
-## 3. Stage 1 — GPU headroom measurement plan
+### Freeze rules
+- Treat `91c34b52088483` as the canonical CPU-optimised version.
+- No further routine CPU micro-optimisations without a structural redesign.
+- Future CPU work only for correctness/regressions, the structural candidates in
+  §8, or enablers required for the GPU pipeline.
+- Keep deterministic pose/skin/animation tests and static screenshot parity as
+  mandatory gates.
+
+## 4. Stage 1 — GPU headroom measurement plan
 
 ### Objective
-Determine whether the GPU has enough time and VRAM headroom to absorb CPU
-stages (animation sampling/FK, AABB/culling, instance-data generation) without
-becoming the new bottleneck.
+Determine whether the GPU has enough time and VRAM headroom to absorb CPU stages
+(animation/FK, AABB/culling, instance-data generation) without becoming the new
+bottleneck.
 
 ### Measurement hygiene
 - Ask the owner to confirm the GPU is free before any capture/benchmark.
-- Close all unrelated Godot/browser/GPU workloads. The other agent's stock
-  Godot test runners caused large A/B noise during the last pass; coordinate or
-  close them for the measurement window.
-- Use fixed-path binaries; record engine version, driver, resolution, VSync
-  off, worker count, SIMD state, HUD state and run count.
+- Close all unrelated Godot/browser/GPU workloads; coordinate or close the other
+  agent's stock Godot test runners during the window (they caused large A/B noise
+  in the last pass).
+- Use fixed-path binaries; record engine version, driver, resolution, VSync off,
+  worker count, SIMD state, HUD state and run count.
 - Separate `profile=0` FPS runs from `profile=1` attribution runs.
 - Record GPU model, driver version and actual GPU VRAM via `nvidia-smi`.
 
@@ -82,193 +178,383 @@ becoming the new bottleneck.
 - Canonical binary (`91c34b52088483`).
 
 ### What to capture
-- **CPU frame:** RuntimeProfiler/Tracy main-thread frame time and stage
-  breakdown (already available; use as the CPU baseline).
-- **GPU frame time:** per-frame GPU busy duration using an external GPU
-  profiler (NVIDIA Nsight Systems or GPUView/ETW; PresentMon for frame pacing).
-  Record mean/p95 GPU duration and the CPU/GPU overlap.
-- **GPU utilization:** `nvidia-smi dmon`/Nsight SM utilization, memory
-  controller utilization, and any obvious pipeline stalls.
-- **Submission/workload counts:** draws, dispatches, barriers, uploads, and
+- **CPU frame:** RuntimeProfiler/Tracy main-thread frame time and stage breakdown.
+- **GPU frame time:** per-frame GPU busy duration using an external GPU profiler
+  (NVIDIA Nsight Systems or GPUView/ETW; PresentMon for frame pacing). Record
+  mean/p95 GPU duration and CPU/GPU overlap.
+- **GPU timestamps:** use GPU timestamp queries where available; do not
+  substitute CPU timing around async submissions for actual GPU execution time.
+- **GPU utilization:** `nvidia-smi dmon`/Nsight SM utilization, memory-controller
+  utilization and obvious pipeline stalls.
+- **Submission/workload counts:** draws, dispatches, barriers, uploads and
   wait/sync time.
 - **VRAM:** engine VRAM peak, actual GPU VRAM start/peak/delta, buffer/texture
   peaks, process working set/private bytes.
-- **Scaling:** compare 100 / 1K / 5K / 10K to see whether GPU time or CPU time
-  dominates at each size.
+- **Scaling:** 100 / 1K / 5K / 10K to see whether GPU or CPU dominates.
 
 ### Go/no-go criteria (proposed)
-- **Go** if at 10K the GPU busy time is clearly below the CPU frame time
-  (for example <50–60% of the CPU frame), SM utilization is not saturated, and
-  there is comfortable VRAM headroom (target total actual GPU peak < ~8 GB of
-  the 12 GB card).
-- **Conditional** if GPU busy time is moderate (roughly 60–80% of CPU frame):
-  migrate only compute-heavy stages with small extra VRAM, one stage at a time,
-  with per-stage A/B and GPU-time gates.
+- **Go** if at 10K GPU busy time is clearly below CPU frame time (for example
+  <50–60% of the CPU frame), SM utilization is not saturated, and there is
+  comfortable VRAM headroom (target total actual GPU peak < ~8 GB of the 12 GB
+  card).
+- **Conditional** if GPU busy time is roughly 60–80% of CPU frame: migrate only
+  compute-heavy stages with small extra VRAM, one stage at a time, with
+  per-stage A/B and GPU-time gates.
 - **No-go** if the GPU is already near saturation or VRAM headroom is tight:
   optimise the GPU rendering path first instead of moving more CPU work onto it.
 
+### Stage 0 architecture inventory (before implementation)
+Document in this file or `benchmarks.md`:
+- Current render-list construction and element layout.
+- Pipeline lookup/cache behaviour and material/mesh binning.
+- RenderingDevice buffer interfaces, persistent buffer support, indirect draw
+  and multi-draw indirect capabilities, compute/workgroup limits.
+- Existing M4 skeleton atlas/skinning buffer layout and how a GPU pose buffer
+  would feed it.
+- CPU/GPU data ownership, dirty tracking and upload paths.
+- GPU profiling infrastructure and timestamp-query availability.
+
 ### Deliverables
 - `benchmarks.md` section: "GPU headroom baseline (2026-12-23)" with CPU vs GPU
-  time, utilization, VRAM, scaling and the go/no-go decision.
+  time, utilization, VRAM, scaling and go/no-go decision.
 - Raw logs/CSV in `W:\Work\Godot\.tmp\gpu-headroom-2026-12-23\`.
 - No code changes in this stage.
 
-## 4. Stage 2 — Target GPU pipeline architecture
+## 5. Stage 2 — Target GDR architecture
 
-### Design principles
-- GPU-resident, flat SoA data for batchable stages.
-- Double-buffered/ring buffers; no steady-state CPU readbacks.
-- Keep scene-tree semantics, signals, animation events, modifiers, pose
-  overrides, `BoneAttachment3D` notifications and arbitrary scripts on CPU.
-- Preserve exact CPU fallback for non-batchable cases and for drivers/features
-  without the required compute support.
-- Reuse the existing M4 skeleton atlas and batched compute skinning; do not
-  duplicate pose/skin storage in both CPU and GPU hot paths.
-- Every stage must pass correctness and paired A/B before the next stage lands.
+### High-level pipeline
 
-### Current CPU stages (simplified)
-1. SceneTree process → `AnimationMixer` samples tracks → local poses.
-2. `Skeleton3D` FK → global poses.
-3. BoneAttachment callbacks / transform propagation → prop transforms.
-4. `skin_write` → skeleton atlas upload.
-5. Scene cull dirty instances → AABB/quantize/BVH/pairing.
-6. Render list fill → instance data packing → RD draw submission.
+```text
+                 GAME / SCENE LOGIC
+                         |
+                         v
+                 CPU SCENE STATE
+                         |
+                         v
+              CHANGE / DIRTY TRACKING
+                         |
+                         v
+              CPU FRAME ORCHESTRATION
+                         |
+              +----------+----------+
+              |                     |
+              v                     v
+       GPU DATA UPLOAD       CPU GAMEPLAY WORK
+              |
+              v
+          GPU COMPUTE
+              |
+     +--------+---------+---------+
+     |        |         |         |
+     v        v         v         v
+  CULLING  ANIMATION  INSTANCE   SPATIAL
+                      PREPARATION
+     |        |         |         |
+     +--------+---------+---------+
+              |
+              v
+       GPU VISIBILITY LISTS
+              |
+              v
+       GPU INDIRECT COMMANDS
+              |
+              v
+        GPU RENDER PIPELINE
+              |
+              v
+          FRAME OUTPUT
+```
 
-M4 already moves **skinning** to GPU compute. The remaining CPU-heavy stages are
-animation sampling/FK, transform propagation, skeleton upload, dirty-instance
-AABB/BVH/culling, and render instance packing.
+CPU and GPU work should overlap wherever dependencies permit. Avoid unnecessary
+synchronisation and GPU-to-CPU readbacks.
 
-### Target GPU stages (phased)
+### Module A — GPU visibility and culling
+- GPU frustum culling from instance transforms, bounds, camera frustum,
+  visibility flags and rendering metadata.
+- Outputs: visible instance lists, per-mesh/per-material visibility ranges,
+  indirect draw preparation data.
+- GPU visibility compaction (prefix sum/stream compaction/workgroup compaction;
+  minimise contention and global sync).
+- GPU indirect draw generation (multi-draw indirect where supported,
+  GPU-generated instance counts, material/pipeline-compatible batching).
+- Later research: GPU occlusion culling (Hi-Z/depth pyramid/previous-frame
+  visibility) and GPU LOD selection; preserve visibility semantics and existing
+  benchmark LOD behaviour.
+- CPU keeps pipeline creation and resource ownership; GPU commands must remain
+  compatible with RenderingDevice and Godot resource management.
 
-**Phase 1 — GPU animation sampling + FK (highest leverage)**
-- Upload compact animation descriptors and flat key data once (shared across
-  avatars/animations); upload per-avatar playback time/phase/weights.
-- Compute shader samples transform tracks and composes FK into GPU global-pose
-  buffers; CPU keeps playback time, events, signals and fallback semantics.
-- Eligible only for the same safe subset as the current fast path: single
-  skeleton, no modifiers/overrides/rest-only, no root-motion/blend edge cases,
-  transform-only animation. Everything else stays on the CPU path.
-- Feed the existing M4 batched skinning from the GPU pose buffer/atlas.
+### Module B — GPU instance preparation
+- Persistent GPU-accessible instance buffers; avoid rebuilding complete instance
+  datasets every frame.
+- Store transform, object ID, material/mesh ID, visibility, bounds, rendering
+  flags and animation references in compact cache-friendly layouts.
+- Explicit dirty tracking: per-instance versions, dirty bitsets/ranges, change
+  notifications, incremental buffer updates. No mandatory per-frame hashing.
+- GPU compute generates render-ready instance representations that feed
+  visibility and indirect rendering.
 
-**Phase 2 — GPU AABB + culling**
-- Compute per-instance AABBs from GPU pose/skin data.
-- Start with GPU AABB generation only (CPU keeps BVH/pairing), then move frustum
-  culling to GPU and use indirect draw arguments.
-- Keep CPU-visible semantics for visibility notifiers, ranges/fades, lights,
-  probes and custom culling; fall back for unsupported instances.
+### Module C — GPU animation and skeleton processing
+- Optional GPU animation backend; retain `AnimationPlayer`/`Skeleton3D` and CPU
+  fallback.
+- GPU animation sampling (clip buffers, keyframe sampling, interpolation,
+  playback position/speed, weights/state transitions).
+- GPU animation blending for suitable cases (later phase; Phase 1 targets the
+  safe single-clip/transform-only subset).
+- GPU skeletal hierarchy evaluation (parent-child hierarchy, local/global
+  transforms, quaternion interpolation, matrix generation; supports varying bone
+  counts/hierarchies).
+- Integrate with existing M4 batched atlas skinning; avoid duplicating data
+  between animation and rendering stages.
+- BoneAttachment3D: investigate eliminating individual CPU callbacks in the
+  high-performance path; provide GPU-accessible attachment transforms and
+  selective CPU readback only where gameplay requires bone transforms. No
+  routine synchronous GPU-to-CPU readbacks.
+- CPU remains authoritative for animation events/signals, modifiers, pose
+  overrides, rest-only and arbitrary scripts.
 
-**Phase 3 — GPU instance-data generation / render-list reduction**
-- Generate per-instance transform/previous-transform/AABB/flags/compressed
-  attributes into the GPU instance buffer from GPU-side transforms.
-- CPU updates only high-level dirty state (visibility, material, layer mask,
-  lightmap, etc.); avoid writing the full 176-byte `InstanceData` block on CPU
-  per element.
-- Optionally compact the render list into a flatter GPU-friendly draw-element
-  layout; keep CPU fallback for unusual materials/passes.
+### Module D — GPU-assisted spatial processing
+- GPU transformed bounds and parallel AABB calculation.
+- GPU-assisted frustum/visibility/LOD/spatial classification.
+- Hybrid BVH initially: CPU remains authoritative for spatial hierarchy,
+  object creation/removal, structure maintenance and resource ownership; GPU
+  handles parallel bounds/visibility/classification and render-oriented culling.
+- Fully GPU-resident spatial hierarchy/BVH is later research.
 
-**Phase 4 — GPU-assisted BoneAttachment / prop transforms (optional)**
-- Only after the above: compute simple bone-attached prop global transforms on
-  GPU; keep scene-tree notifications/signals and generic Node3D semantics on
-  CPU.
-- High semantic risk; do not start before Phase 1–2 prove the pipeline and
-  headroom.
+### Module E — CPU pipeline and submission optimisation
+- Keep CPU pipeline creation/management; eliminate unnecessary per-instance CPU
+  pipeline lookups and submission overhead.
+- Persistent pipeline caches, reduced pipeline-key construction, cached vertex
+  format info, material compatibility classification, persistent material/mesh
+  bins, precomputed pipeline identifiers, reduced redundant sorting, batched
+  render-list generation, multi-draw indirect submission.
+- Note existing work: per-surface pipeline cache, thread-local vertex-array
+  cache, fill/render prefetch. Do not repeat the failed 4-entry cache or packed
+  attribute experiments; target structural binning/compaction and submission.
+- Investigate GPU-generated instance lists referencing pre-established
+  pipeline/material bins; do not blindly port CPU resource-management functions
+  into compute shaders.
 
-### Data layout for the GPU pipeline
-- **Pose/FK:** component-major SoA GPU buffers across skeleton batches (not
-  per-skeleton heap allocations). Include parent indices, bone enable flags,
-  local/global affine components and skeleton/bone base offsets. Batch by
-  compatible rig signature (bone count/topology) where possible.
-- **Animation tracks:** flat shared key arrays (times, values, transitions)
-  plus compact track descriptors; per-avatar phase/time arrays. No pointer
-  chasing through `Animation::Track` objects on the GPU path.
-- **Skinning:** reuse M4 SoA bind-pose buffers and atlas layout; ensure GPU pose
-  output matches the existing skinning shader input.
-- **AABB/culling:** compact SoA per-instance bounds and visibility data; avoid
-  the large mixed hot/cold `Instance` struct on the GPU-facing path.
-- **Instance data:** GPU computes compact per-instance data; the final shader
-  instance buffer may remain AoS, but CPU should stop packing it wholesale.
-- **Synchronization:** use RD compute passes/barriers; avoid CPU waits/readbacks
-  in steady state; double-buffer frame data to avoid stalls.
+### Module F — CPU/GPU scheduling
+- Async compute, double/triple-buffered instance data, persistent GPU buffers,
+  fences/timeline synchronisation, frame dependency tracking, CPU worker
+  scheduling, GPU command preparation, upload staging buffers.
+- Avoid unnecessary stalls and synchronous waits; keep predictable frame-resource
+  lifetimes; CPU gameplay should continue while independent GPU prep runs.
 
 ### CPU/GPU split and fallback
-- CPU remains authoritative for:
-  - scene graph, node lifecycle, animation time/events/signals;
-  - modifiers, global-pose overrides, rest-only, skin scaling;
-  - arbitrary scripts/callbacks and visibility/material changes;
-  - CPU-side culling/pairing until Phase 2 proves GPU parity.
-- GPU becomes authoritative for:
-  - batchable animation sampling/FK/pose buffers;
-  - skinning (already M4);
-  - per-instance AABB/culling and instance-data generation when enabled.
-- Fallback triggers must be explicit and tested: unsupported rigs, modifiers,
-  overrides, non-transform tracks, missing compute support, driver limits,
-  small-count overhead threshold, or any semantic edge case.
+- CPU authoritative for: scene graph/node lifecycle, animation time/events/
+  signals, modifiers, global-pose overrides, rest-only, skin scaling, arbitrary
+  scripts/callbacks, visibility/material changes, CPU-side BVH/pairing until
+  Phase 2 proves GPU parity.
+- GPU authoritative for: batchable animation sampling/FK/pose buffers, skinning
+  (already M4), per-instance AABB/culling/instance-data generation when enabled.
+- Explicit fallback triggers: unsupported rigs, modifiers/overrides, non-
+  transform tracks, missing compute/indirect support, driver limits, small-count
+  overhead threshold, or semantic edge cases.
+
+### Data layout for the GPU pipeline
+- **Pose/FK:** component-major SoA GPU buffers across skeleton batches, with
+  parent indices, bone enable flags, local/global affine components and
+  skeleton/bone base offsets; batch by compatible rig signature where possible.
+- **Animation tracks:** flat shared key arrays (times, values, transitions) plus
+  compact track descriptors; per-avatar phase/time arrays. No pointer chasing
+  through `Animation::Track` objects on the GPU path.
+- **Skinning:** reuse M4 SoA bind-pose buffers and atlas layout; GPU pose output
+  must match the existing skinning shader input.
+- **AABB/culling:** compact SoA per-instance bounds/visibility data; avoid the
+  large mixed hot/cold `Instance` struct on the GPU-facing path.
+- **Instance data:** GPU computes compact per-instance data; final shader
+  instance buffer may remain AoS, but CPU should stop packing it wholesale.
+- **Synchronisation:** RenderingDevice compute passes/barriers; no steady-state
+  CPU waits/readbacks; double-buffer frame data to avoid stalls.
 
 ### Memory budget
 - Current 10K: ~3.7 GB engine VRAM, ~5.3 GB actual GPU peak.
-- Target added GPU buffers: well under ~1 GB at 10K (pose/global buffers are
-  only tens of MB; animation keys are shared; AABB/instance/culling buffers are
-  tens of MB).
+- Target added GPU buffers: well under ~1 GB at 10K (pose/global buffers are tens
+  of MB; animation keys are shared; AABB/instance/culling buffers are tens of
+  MB).
 - Target total actual GPU peak: < ~8 GB at 10K on the 12 GB RTX 3060, leaving
-  headroom for the desktop and other applications.
-- Measure actual VRAM per phase; reject any phase that pushes the peak beyond
-  the agreed budget without a clear FPS win.
+  headroom for desktop and other applications.
+- Measure actual VRAM per phase; reject phases pushing past budget without a
+  clear FPS win.
 
-### Compatibility
-- Primary target: native Forward+/Vulkan on Windows (same surface as current
-  benchmarks).
-- WebGPU parity is an open question (§7): any compute path must respect WebGPU
-  limits (workgroup sizes, storage-buffer binding counts, no CPU readbacks).
-- Do not break the existing M4 atlas fallback or the CPU-only path.
+### Platform scope
+- **Primary:** native Forward+/Vulkan on Windows (current benchmark surface).
+- **API design:** keep RenderingDevice abstractions; do not hard-code vendor or
+  single-API assumptions. GPU capability detection is independent of CPU SIMD.
+- **WebGPU parity:** open question (§10); respect WebGPU limits (workgroup sizes,
+  storage bindings, no CPU readbacks, indirect draw support).
+- **Longer term:** D3D12, Apple Silicon, ARM/mobile, Steam Deck, ARM SBCs,
+  consoles. Platform-specific optimisations isolated behind common interfaces.
+- **CPU SIMD:** GPI already provides SSE2/AVX2/NEON/WASM SIMD128; AVX-512/SVE can
+  be added later where useful, not assumed to be x86-only.
 
-## 5. Validation and performance gates
+## 6. Execution modes and runtime capability detection
 
-For every GPU phase:
-- **Correctness:** deterministic `pose_compare`, `skin_compare`,
-  `anim_compare2`, `anim_cache_test`, `anim_step_test` exact where CPU fallback
-  is used; document and validate any GPU floating-point tolerance.
-- **Rendering parity:** static 1280x720 screenshots shadows off/on
-  pixel-identical where expected; dynamic frame comparison with documented
-  tolerance; culling parity checks for Phase 2.
-- **Fallback parity:** force CPU fallback and compare outputs/performance.
-- **Performance:** paired A/B against the canonical CPU baseline at 1K/5K/10K
-  (and 100 for small-count overhead). Record CPU frame, GPU frame, FPS, VRAM.
-  Keep a phase only if it gives a clear measured win (target >5% FPS at 5K/10K
-  or a large CPU reduction without GPU saturation) and does not regress small
-  counts.
-- **Tooling:** Tracy/RuntimeProfiler for CPU attribution, Nsight/PresentMon for
-  GPU time/utilization, `nvidia-smi` for actual VRAM.
+Use the engine's established configuration conventions (not literal environment
+variables). Proposed settings, independently switchable for A/B, debugging,
+regression isolation and hardware compatibility:
 
-## 6. Remaining CPU-only candidates (if GPU migration is deferred)
+```text
+goddem/gdr/enabled = false          # conservative default until validated
+goddem/gdr/gpu_culling = false
+goddem/gdr/gpu_occlusion = false    # later research
+goddem/gdr/gpu_lod = false          # later research; preserve existing LOD behaviour
+goddem/gdr/gpu_instance_prep = false
+goddem/gdr/gpu_indirect_draw = false
+goddem/gdr/gpu_animation = false
+goddem/gdr/gpu_skinning = false     # existing M4 path remains separate
+goddem/gdr/gpu_spatial_processing = false
+goddem/gdr/debug_validation = true
+```
+
+- Each module switchable at runtime where the backend supports it; no full
+  renderer rebuild required to toggle runtime-supported modes.
+- Runtime capability detection at startup: compute shader availability, indirect/
+  multi-draw support, max buffer sizes, available GPU memory, subgroup support,
+  API limitations and hardware characteristics; select backend or CPU fallback.
+- Existing `rendering/skinning/skeleton_atlas_mode` and M4 settings remain
+  valid; GDR builds on them rather than replacing them.
+
+## 7. Profiling, validation and performance reporting
+
+### Profiling
+- Retain RuntimeProfiler and Tracy integration.
+- Add dedicated CPU and GPU zones for: scene preparation, dirty tracking,
+  instance upload, GPU frustum/occlusion culling, GPU LOD, visibility compaction,
+  GPU animation sampling/blending/skeletal evaluation/skinning, GPU indirect
+  command generation, CPU draw submission, GPU rendering, synchronisation waits
+  and CPU/GPU idle time.
+- Use GPU timestamp queries where available; measure CPU and GPU costs
+  separately; never substitute CPU timing around async submission for GPU time.
+- Track: frame time, CPU preparation time, GPU compute time, GPU rendering time,
+  CPU submission time, draw count, instance count, visible instance count,
+  compute dispatch count, buffer uploads, sync stalls, GPU memory, CPU memory.
+- Keep instrumentation-overhead awareness when comparing profiler-on vs clean
+  runs.
+
+### Correctness and validation
+- Every GPU stage has a validation path; compare CPU and GPU implementations on
+  identical inputs where practical (visibility lists, transformed bounds, LOD,
+  skeletal poses, animation blending).
+- Establish and document floating-point tolerances.
+- Verify no missing visible objects, unexpected geometry, incorrect poses,
+  corrupted buffers, races, resource-lifetime errors, intermittent frame
+  corruption or deadlocks.
+- Deterministic scripts: `pose_compare`, `skin_compare`, `anim_compare2`,
+  `anim_cache_test`, `anim_step_test`; static 1280x720 screenshots shadows off/on;
+  dynamic/culling parity as stages are added.
+- Preserve ability to disable individual GPU modules during debugging; test CPU
+  fallback parity.
+
+### Performance evaluation rules
+For each configuration report: clean FPS, median frame time, p95 frame time, CPU
+frame-preparation time, GPU compute time, GPU rendering time, draw calls,
+compute dispatches, buffer transfer volume, memory consumption. Compare:
+1. Original CPU renderer.
+2. CPU renderer with engine-only optimisations (canonical baseline).
+3. GDR with GPU culling.
+4. GDR with GPU instance preparation.
+5. GDR with GPU indirect rendering.
+6. GDR with GPU animation.
+7. Fully integrated GDR.
+
+Use repeated tests and median results; do not claim improvements from
+instrumented timings alone; do not compare different workloads; do not hide
+regressions in secondary rendering stages. Keep a phase only with a clear
+measured win (target >5% FPS at 5K/10K or large CPU reduction without GPU
+saturation) and no small-count regression.
+
+## 8. Phased roadmap and gates
+
+### Phase 0 — Baseline, architecture inventory and GPU headroom
+- Freeze canonical CPU baseline; preserve benchmark reference/hash.
+- Run Stage 1 GPU headroom measurement; document go/no-go.
+- Complete architecture inventory (§4) and approve execution-mode/capability
+  design.
+
+**Gate A:** proceed only if Stage 1 says Go/Conditional; otherwise optimise the
+GPU rendering path first.
+
+### Phase 1 — GPU animation/FK + M4 integration (largest CPU cluster, safe subset)
+- GPU animation/FK data layout and compute path for the existing safe fast-path
+  subset (single skeleton, transform-only, no modifiers/overrides/rest-only, no
+  root-motion edge cases).
+- Feed existing M4 batched compute skinning from GPU pose buffers; remove CPU
+  skin-write/atlas-upload round-trip where possible.
+- Persistent GPU pose/global buffers and upload of compact animation descriptors.
+- CPU fallback and exact validation; compare GPU vs CPU poses/skins.
+
+**Gate B:** >5% FPS at 5K/10K or clear CPU reduction, no VRAM regression beyond
+budget, pose/skin/screenshot parity, 1K/100 no regression.
+
+### Phase 2 — Persistent instance metadata + GPU AABB/culling/indirect draw
+- Persistent instance metadata buffers and explicit dirty tracking (Module B
+  foundation).
+- GPU transformed bounds/parallel AABB; GPU frustum culling; visibility
+  compaction; indirect draw generation where supported.
+- Hybrid CPU BVH remains authoritative initially; validate culling parity and
+  visual output; CPU fallback.
+
+**Gate C:** culling parity/no missing objects, pixel parity, >5% FPS at 5K/10K or
+clear CPU reduction, GPU not saturated, memory within budget.
+
+### Phase 3 — GPU instance generation + render-list/pipeline bins
+- GPU instance preparation/instance-data generation (Module B).
+- Persistent material/mesh bins, precomputed pipeline IDs, reduced pipeline
+  lookup/sorting, multi-draw indirect submission (Module E).
+- Scheduling/upload staging/double buffering (Module F) as needed.
+
+**Gate D:** same correctness/performance gates; no regression in secondary
+stages.
+
+### Phase 4 — GPU animation generalisation + BoneAttachment/transform path
+- GPU animation blending/multi-animation/general rigs where beneficial.
+- GPU-accessible BoneAttachment transforms and elimination of unnecessary CPU
+  callbacks; selective CPU readback only where gameplay requires it.
+- Keep generic scene-tree semantics on CPU fallback.
+
+### Phase 5 — GPU spatial processing, occlusion/LOD research
+- Hybrid GPU spatial classification/BVH integration; evaluate fully GPU-resident
+  spatial structures later.
+- GPU occlusion culling and GPU LOD research with strict correctness/temporal
+  stability/LOD parity checks.
+
+### Phase 6 — Cross-platform validation and optimisation
+- Validate Vulkan; investigate D3D12/WebGPU; test ARM/mobile/Apple/Steam Deck/
+  SBC/console targets as available; platform-specific optimisations behind
+  common interfaces; validate CPU fallback.
+
+## 9. Remaining CPU-only candidates (if GPU migration is deferred)
 
 These are the only CPU projects with a realistic chance of >5% frame
 improvement; they are structural, not micro-optimisations:
 
 1. **BoneAttachment + `flush_transform_notifications` (~33 ms combined):**
    dedicated batched/direct transform path for simple bone-attached prop chains,
-   with generic Node3D fallback. Highest CPU-only payoff, high semantic risk.
-2. **AnimationMixer residual (~38 ms):** flat track data / cached direct track
-   pointers, fused sampling/apply/FK, reduced per-player pre-process/exclusive
-   overhead. Medium-high effort.
+   generic Node3D fallback. Highest CPU-only payoff, high semantic risk.
+2. **AnimationMixer residual (~38 ms):** flat track data/cached direct pointers,
+   fused sampling/apply/FK, reduced per-player pre-process/exclusive overhead.
 3. **Render list / draw submission / fill (~65 ms):** compact draw-element
-   SoA/POD layout, resolved handles, better state batching, RD submission work.
-   High effort/risk; local cache/field tweaks have regressed.
+   SoA/POD layout, resolved handles, persistent material/mesh bins, better state
+   batching, RD submission work. High effort/risk; local cache/field tweaks have
+   regressed.
 4. **Dirty instances (~62 ms):** compact SoA hot path for AABB/quantize/BVH,
-   parallel pure math where separable. Medium-high effort.
+   parallel pure math where separable.
 5. **Skeleton upload / skin write / update_mesh_instances (~20 ms):** flat
-   contiguous dirty lists, fused upload/range tracking. Smaller payoff.
+   contiguous dirty lists, fused upload/range tracking.
 
 Do not resume routine CPU micro-optimisation unless one of these structural
 projects is explicitly chosen.
 
-## 7. Open questions for the owner
+## 10. Open questions for the owner
 
 1. Is the target **native Vulkan Forward+ first**, with WebGPU parity later, or
    must the GPU pipeline work on WebGPU from day one?
 2. What numeric tolerance is acceptable for GPU FK/skinning vs CPU exact output?
    (Bit-exact is unlikely for transcendental/order differences; need a policy.)
-3. Should GPU stages be controlled by one project setting, per-stage switches,
-   or a single "GPU pipeline" mode with automatic CPU fallback?
+3. Should GPU stages use one project setting, per-stage switches (as proposed in
+   §6), or a single "GDR" mode with automatic CPU fallback?
 4. What is the hard VRAM ceiling at 10K? Proposed target: total actual GPU peak
    under ~8 GB on the 12 GB card.
 5. Must GPU culling preserve the exact CPU-visible set, or is screenshot/pixel
@@ -276,13 +562,18 @@ projects is explicitly chosen.
 6. Is the 100-avatar small-count path required to stay neutral, or is a small
    regression acceptable if 1K–10K improves?
 7. Should the canonical CPU baseline be tagged in git (`goddem-cpu-canonical-2026-12-23`)?
+8. Should GPU occlusion culling and GPU LOD be in scope after Phase 2, or deferred
+   until the core GPU pipeline is proven?
+9. Confirm the benchmark reference snapshot/hash procedure and that the benchmark
+   workload remains strictly unchanged.
 
-## 8. Next actions
+## 11. Next actions
 
-1. Owner approves this plan and answers §7.
+1. Owner approves this plan and answers §10.
 2. Freeze/tag the canonical CPU baseline; no further CPU micro-optimisations.
 3. Run Stage 1 GPU headroom measurement (GPU free confirmed) and record the
    result in `benchmarks.md`.
-4. Make the go/no-go decision from the measured headroom.
-5. If go: implement Phase 1 (GPU animation/FK for the safe fast-path subset)
-   with CPU fallback, then validate and A/B before Phase 2.
+4. Complete the Phase 0 architecture inventory.
+5. Make the go/no-go decision from measured headroom.
+6. If go: implement Phase 1 (GPU animation/FK safe subset + M4 integration) with
+   CPU fallback, then validate and A/B before Phase 2.
