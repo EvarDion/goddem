@@ -315,11 +315,30 @@ protected:
 	// Dense per-animation track cache view. all_transform is true when every
 	// track is a 3D transform track, enabling the compact single-animation
 	// blend fast path in _blend_process().
+	struct FastTransformEntry {
+		int32_t bone_idx = -1;
+		int32_t pos_track = -1;
+		int32_t rot_track = -1;
+		int32_t scale_track = -1;
+		uint8_t components_mask = 0;
+		Vector3 init_loc;
+		Quaternion init_rot;
+		Vector3 init_scale;
+	};
 	struct AnimationTrackCache {
 		LocalVector<TrackCache *> track_num_to_track_cache;
 		bool all_transform = false;
+		// True when the animation targets a single Skeleton3D and covers every
+		// track cache entry of this mixer with transform tracks. Enables the
+		// compact sample-to-pose fast path.
+		bool fast_single_skeleton = false;
+		ObjectID fast_skeleton_id;
+		LocalVector<FastTransformEntry> fast_entries;
 	};
 	AHashMap<Ref<Animation>, AnimationTrackCache> animation_track_num_to_track_cache;
+	// Per-track interpolation key hints for the compact single-animation fast path,
+	// indexed by animation track index.
+	LocalVector<int> fast_key_hints;
 	HashSet<TrackCache *> playing_caches;
 	Vector<Node *> playing_audio_stream_players;
 
@@ -383,8 +402,10 @@ protected:
 	virtual bool _blend_pre_process(double p_delta, int p_track_count, const AHashMap<NodePath, int> &p_track_map);
 	virtual void _blend_capture(double p_delta);
 	void _blend_calc_total_weight(); // For indeterministic blending.
+	void _reset_root_motion_outputs();
 	bool _can_fast_single_animation_blend() const;
-	void _blend_process(double p_delta, bool p_update_only = false);
+	bool _try_fast_single_animation();
+	void _blend_process(double p_delta, bool p_update_only = false, bool p_fast_single_animation = false);
 	void _blend_apply();
 	virtual void _blend_post_process();
 	void _call_object(ObjectID p_object_id, const StringName &p_method, const Vector<Variant> &p_params, bool p_deferred);

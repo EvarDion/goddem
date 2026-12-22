@@ -599,6 +599,7 @@ void AnimationMixer::_clear_caches(bool p_clear_track_cache) {
 	track_cache.clear();
 	track_cache_list.clear();
 	animation_track_num_to_track_cache.clear();
+	fast_key_hints.clear();
 	cache_valid = false;
 	emit_signal(SNAME("caches_cleared"));
 }
@@ -676,6 +677,111 @@ void AnimationMixer::_create_track_num_to_track_cache_for_animation(const Ref<An
 		}
 	}
 	track_cache_view.all_transform = all_transform;
+
+	track_cache_view.fast_single_skeleton = false;
+	track_cache_view.fast_entries.clear();
+#ifndef _3D_DISABLED
+	if (all_transform && !tracks.is_empty() && !track_cache_list.is_empty()) {
+		LocalVector<TrackCacheTransform *> entry_caches;
+		ObjectID skeleton_id;
+		ObjectID object_id;
+		bool ok = true;
+		for (TrackCache *tc : track_cache_list) {
+			if (!tc || tc->type != Animation::TYPE_POSITION_3D) {
+				ok = false;
+				break;
+			}
+			TrackCacheTransform *t = static_cast<TrackCacheTransform *>(tc);
+			if (!t->skeleton_id.is_valid() || t->bone_idx < 0) {
+				ok = false;
+				break;
+			}
+			if (entry_caches.is_empty()) {
+				skeleton_id = t->skeleton_id;
+				object_id = t->object_id;
+			} else if (t->skeleton_id != skeleton_id || t->object_id != object_id) {
+				ok = false;
+				break;
+			}
+			FastTransformEntry e;
+			e.bone_idx = t->bone_idx;
+			e.components_mask = (t->loc_used ? 1 : 0) | (t->rot_used ? 2 : 0) | (t->scale_used ? 4 : 0);
+			e.init_loc = t->init_loc;
+			e.init_rot = t->init_rot;
+			e.init_scale = t->init_scale;
+			track_cache_view.fast_entries.push_back(e);
+			entry_caches.push_back(t);
+		}
+		if (ok) {
+			LocalVector<bool> referenced;
+			referenced.resize(entry_caches.size());
+			for (uint32_t k = 0; k < entry_caches.size(); k++) {
+				referenced[k] = false;
+			}
+			for (uint32_t i = 0; i < tracks.size() && ok; i++) {
+				const Animation::Track *animation_track = tracks[i];
+				TrackCache *tc = track_num_to_track_cache[i];
+				if (!tc || tc->type != Animation::TYPE_POSITION_3D) {
+					ok = false;
+					break;
+				}
+				int entry_idx = -1;
+				for (uint32_t k = 0; k < entry_caches.size(); k++) {
+					if (entry_caches[k] == tc) {
+						entry_idx = int(k);
+						break;
+					}
+				}
+				if (entry_idx < 0) {
+					ok = false;
+					break;
+				}
+				referenced[entry_idx] = true;
+				FastTransformEntry &e = track_cache_view.fast_entries[entry_idx];
+				switch (animation_track->type) {
+					case Animation::TYPE_POSITION_3D:
+						if (e.pos_track >= 0) {
+							ok = false;
+						} else {
+							e.pos_track = int(i);
+						}
+						break;
+					case Animation::TYPE_ROTATION_3D:
+						if (e.rot_track >= 0) {
+							ok = false;
+						} else {
+							e.rot_track = int(i);
+						}
+						break;
+					case Animation::TYPE_SCALE_3D:
+						if (e.scale_track >= 0) {
+							ok = false;
+						} else {
+							e.scale_track = int(i);
+						}
+						break;
+					default:
+						ok = false;
+						break;
+				}
+			}
+			if (ok) {
+				for (uint32_t k = 0; k < entry_caches.size(); k++) {
+					if (!referenced[k]) {
+						ok = false;
+						break;
+					}
+				}
+			}
+		}
+		if (ok) {
+			track_cache_view.fast_single_skeleton = true;
+			track_cache_view.fast_skeleton_id = skeleton_id;
+		} else {
+			track_cache_view.fast_entries.clear();
+		}
+	}
+#endif // _3D_DISABLED
 }
 
 bool AnimationMixer::_update_caches() {
@@ -1027,6 +1133,7 @@ bool AnimationMixer::_update_caches() {
 	}
 
 	animation_track_num_to_track_cache.clear();
+	fast_key_hints.clear();
 	for (const StringName &E : sname_list) {
 		const Ref<Animation> &anim = get_animation(E);
 		_create_track_num_to_track_cache_for_animation(anim);
@@ -1043,15 +1150,27 @@ bool AnimationMixer::_update_caches() {
 /* -- Blending processor ---------------------- */
 /* -------------------------------------------- */
 
+void AnimationMixer::_reset_root_motion_outputs() {
+	root_motion_position = Vector3(0, 0, 0);
+	root_motion_rotation = Quaternion(0, 0, 0, 1);
+	root_motion_scale = Vector3(0, 0, 0);
+	root_motion_position_accumulator = Vector3(0, 0, 0);
+	root_motion_rotation_accumulator = Quaternion(0, 0, 0, 1);
+	root_motion_scale_accumulator = Vector3(1, 1, 1);
+}
+
 void AnimationMixer::_process_animation(double p_delta, bool p_update_only) {
 	GodotProfileZone("AnimationMixer::_process_animation");
 	RuntimeProfileZone(RuntimeProfiler::SUB_ANIMATION_MIXER);
-	{
-		RuntimeProfileZone(RuntimeProfiler::SUB_ANIMATION_BLEND_INIT);
-		_blend_init();
+	_reset_root_motion_outputs();
+	if (!cache_valid) {
+		if (!_update_caches()) {
+			clear_animation_instances();
+			return;
+		}
 	}
 	bool pre_process_ok = false;
-	if (cache_valid) {
+	{
 		RuntimeProfileZone(RuntimeProfiler::SUB_ANIMATION_BLEND_PRE_PROCESS);
 		pre_process_ok = _blend_pre_process(p_delta, track_count, track_map);
 	}
@@ -1060,18 +1179,37 @@ void AnimationMixer::_process_animation(double p_delta, bool p_update_only) {
 			RuntimeProfileZone(RuntimeProfiler::SUB_ANIMATION_BLEND_CAPTURE);
 			_blend_capture(p_delta);
 		}
+		const bool fast_single_animation = _can_fast_single_animation_blend();
+#ifndef _3D_DISABLED
+		if (fast_single_animation && !deterministic) {
+			const AnimationTrackCache *t_cache = animation_track_num_to_track_cache.getptr(animation_instances[0].animation);
+			if (t_cache != nullptr && t_cache->fast_single_skeleton && _try_fast_single_animation()) {
+				clear_animation_instances();
+				{
+					RuntimeProfileZone(RuntimeProfiler::SUB_ANIMATION_BLEND_POST_PROCESS);
+					_blend_post_process();
+				}
+				emit_signal(SNAME("mixer_applied"));
+				return;
+			}
+		}
+#endif // _3D_DISABLED
+		{
+			RuntimeProfileZone(RuntimeProfiler::SUB_ANIMATION_BLEND_INIT);
+			_blend_init();
+		}
 		{
 			RuntimeProfileZone(RuntimeProfiler::SUB_ANIMATION_BLEND_TOTAL_WEIGHT);
 			// The single-animation weight-1 fast path sets total_weight directly
 			// while consuming the track list, so the separate accumulation pass is
 			// redundant for that case.
-			if (!_can_fast_single_animation_blend()) {
+			if (!fast_single_animation) {
 				_blend_calc_total_weight();
 			}
 		}
 		{
 			RuntimeProfileZone(RuntimeProfiler::SUB_ANIMATION_BLEND_PROCESS);
-			_blend_process(p_delta, p_update_only);
+			_blend_process(p_delta, p_update_only, fast_single_animation);
 		}
 		clear_animation_instances();
 		{
@@ -1084,6 +1222,8 @@ void AnimationMixer::_process_animation(double p_delta, bool p_update_only) {
 		}
 		emit_signal(SNAME("mixer_applied"));
 	} else {
+		// Preserve the track-reset side effects of the original pre-process order.
+		_blend_init();
 		clear_animation_instances();
 	}
 }
@@ -1121,12 +1261,7 @@ Variant AnimationMixer::post_process_key_value(const Ref<Animation> &p_anim, int
 void AnimationMixer::_blend_init() {
 	GodotProfileZone("AnimationMixer::_blend_init");
 	// Check all tracks, see if they need modification.
-	root_motion_position = Vector3(0, 0, 0);
-	root_motion_rotation = Quaternion(0, 0, 0, 1);
-	root_motion_scale = Vector3(0, 0, 0);
-	root_motion_position_accumulator = Vector3(0, 0, 0);
-	root_motion_rotation_accumulator = Quaternion(0, 0, 0, 1);
-	root_motion_scale_accumulator = Vector3(1, 1, 1);
+	_reset_root_motion_outputs();
 
 	if (!cache_valid) {
 		if (!_update_caches()) {
@@ -1309,9 +1444,112 @@ bool AnimationMixer::_can_fast_single_animation_blend() const {
 	return t_cache != nullptr && t_cache->all_transform;
 }
 
-void AnimationMixer::_blend_process(double p_delta, bool p_update_only) {
+bool AnimationMixer::_try_fast_single_animation() {
+#ifndef _3D_DISABLED
+	const AnimationInstance &ai = animation_instances[0];
+	const Ref<Animation> &a = ai.animation;
+	AnimationTrackCache *t_cache = animation_track_num_to_track_cache.getptr(a);
+	if (!t_cache || !t_cache->fast_single_skeleton) {
+		return false;
+	}
+	Skeleton3D *skeleton = ObjectDB::get_instance<Skeleton3D>(t_cache->fast_skeleton_id);
+	if (!skeleton) {
+		return false;
+	}
+	const LocalVector<Animation::Track *> &tracks = a->get_tracks();
+	Animation::Track *const *tracks_ptr = tracks.ptr();
+	if (fast_key_hints.size() != tracks.size()) {
+		fast_key_hints.resize(tracks.size());
+		for (uint32_t i = 0; i < fast_key_hints.size(); i++) {
+			fast_key_hints[i] = -1;
+		}
+	}
+	int *key_hints = fast_key_hints.ptr();
+	static thread_local LocalVector<Skeleton3D::BonePoseUpdate> updates;
+	updates.clear();
+	updates.reserve(t_cache->fast_entries.size());
+	const double time = ai.playback_info.time;
+	const real_t motion_scale = skeleton->get_motion_scale();
+	const ObjectID skeleton_id = t_cache->fast_skeleton_id;
+	{
+		RuntimeProfileZone(RuntimeProfiler::SUB_ANIMATION_BLEND_PROCESS);
+		for (const FastTransformEntry &e : t_cache->fast_entries) {
+			bool any_enabled = false;
+			Vector3 loc = e.init_loc;
+			Quaternion rot = e.init_rot;
+			Vector3 scale = e.init_scale;
+			if (e.pos_track >= 0) {
+				const Animation::Track *animation_track = tracks_ptr[e.pos_track];
+				if (animation_track->enabled) {
+					any_enabled = true;
+					Vector3 sampled;
+					if (a->try_position_track_interpolate(e.pos_track, time, &sampled, false, &key_hints[e.pos_track]) == OK) {
+						if (is_GDVIRTUAL_CALL_post_process_key_value) {
+							sampled = post_process_key_value(a, e.pos_track, sampled, skeleton_id, e.bone_idx);
+						} else if (motion_scale != 1.0f) {
+							sampled *= motion_scale;
+						}
+						loc = e.init_loc + (sampled - e.init_loc);
+					}
+				}
+			}
+			if (e.rot_track >= 0) {
+				const Animation::Track *animation_track = tracks_ptr[e.rot_track];
+				if (animation_track->enabled) {
+					any_enabled = true;
+					Quaternion sampled;
+					if (a->try_rotation_track_interpolate(e.rot_track, time, &sampled, false, &key_hints[e.rot_track]) == OK) {
+						if (is_GDVIRTUAL_CALL_post_process_key_value) {
+							sampled = post_process_key_value(a, e.rot_track, sampled, skeleton_id, e.bone_idx);
+						}
+#ifndef MATH_CHECKS
+						const real_t len = Math::sqrt(sampled.x * sampled.x + sampled.y * sampled.y + sampled.z * sampled.z + sampled.w * sampled.w);
+						const real_t inv_len = (real_t)1.0 / len;
+						rot = Quaternion(sampled.x * inv_len, sampled.y * inv_len, sampled.z * inv_len, sampled.w * inv_len);
+#else
+						rot = sampled.normalized();
+#endif
+					}
+				}
+			}
+			if (e.scale_track >= 0) {
+				const Animation::Track *animation_track = tracks_ptr[e.scale_track];
+				if (animation_track->enabled) {
+					any_enabled = true;
+					Vector3 sampled;
+					if (a->try_scale_track_interpolate(e.scale_track, time, &sampled, false, &key_hints[e.scale_track]) == OK) {
+						if (is_GDVIRTUAL_CALL_post_process_key_value) {
+							sampled = post_process_key_value(a, e.scale_track, sampled, skeleton_id, e.bone_idx);
+						}
+						scale = e.init_scale + (sampled - e.init_scale);
+					}
+				}
+			}
+			if (!any_enabled) {
+				continue;
+			}
+			Skeleton3D::BonePoseUpdate u;
+			u.bone = e.bone_idx;
+			u.components_mask = e.components_mask;
+			u.position = loc;
+			u.rotation = rot;
+			u.scale = scale;
+			updates.push_back(u);
+		}
+	}
+	{
+		RuntimeProfileZone(RuntimeProfiler::SUB_ANIMATION_BLEND_APPLY);
+		skeleton->apply_bone_pose_updates(updates.ptr(), updates.size());
+	}
+	return true;
+#else
+	return false;
+#endif
+}
+
+void AnimationMixer::_blend_process(double p_delta, bool p_update_only, bool p_fast_single_animation) {
 	GodotProfileZone("AnimationMixer::_blend_process");
-	const bool fast_single_animation = _can_fast_single_animation_blend();
+	const bool fast_single_animation = p_fast_single_animation;
 	// Apply value/transform/blend/bezier blends to track caches and execute method/audio/animation tracks.
 #ifdef TOOLS_ENABLED
 	bool can_call = is_inside_tree() && !Engine::get_singleton()->is_editor_hint();
