@@ -1,76 +1,34 @@
-# Godot Engine
+# Goddem
 
-<p align="center">
-  <a href="https://godotengine.org">
-    <img src="misc/logo/logo_outlined.svg" width="400" alt="Godot Engine logo">
-  </a>
-</p>
+**Goddem** is an experimental fork of [Godot Engine](https://godotengine.org) focused on engine-level performance work for **Web deployment, multithreading, and large crowd/simulation workloads** such as RTS games, city builders, strategy games and other large-scale simulations.
 
-## 2D and 3D cross-platform game engine
+Repository: <https://github.com/EvarDion/goddem>
 
-**[Godot Engine](https://godotengine.org) is a feature-packed, cross-platform
-game engine to create 2D and 3D games from a unified interface.** It provides a
-comprehensive set of [common tools](https://godotengine.org/features), so that
-users can focus on making games without having to reinvent the wheel. Games can
-be exported with one click to a number of platforms, including the major desktop
-platforms (Linux, macOS, Windows), mobile platforms (Android, iOS), as well as
-Web-based platforms and [consoles](https://godotengine.org/consoles).
+> **Experimental:** Goddem is a research/optimisation fork, not a production-ready replacement for upstream Godot. APIs, performance characteristics and branch layout may change without notice. It is not affiliated with or endorsed by the Godot Foundation.
 
-## Free, open source and community-driven
+## Focus areas
 
-Godot is completely free and open source under the very permissive [MIT license](https://godotengine.org/license).
-No strings attached, no royalties, nothing. The users' games are theirs, down
-to the last line of engine code. Godot's development is fully independent and
-community-driven, empowering users to help shape their engine to match their
-expectations. It is supported by the [Godot Foundation](https://godot.foundation/)
-not-for-profit.
+- **Web:** WebGPU and WebGL rendering paths, WASM threads, browser deployment, and the 2Dog `libgodot` web/mono host integration.
+- **Multithreading:** worker-pool tuning, parallel scene culling and AABB processing, rendering/fill parallel modules, and Safe-model multithreading improvements.
+- **Large crowds and simulations:** high-count animated character and skinned-mesh workloads for RTS, city-builder and strategy/simulation scenes. This includes Forward+ skeleton-atlas/batched skinning, SoA skeleton storage, GPI CPU-SIMD kernels, animation fast paths, and render/scene-cull optimisations.
+- **Profiling and benchmarks:** Tracy/RuntimeProfiler instrumentation, paired A/B benchmarking, memory/VRAM accounting and documented optimisation results.
 
-Before being open sourced in [February 2014](https://github.com/godotengine/godot/commit/0b806ee0fc9097fa7bda7ac0109191c9c5e0a1ac),
-Godot had been developed by [Juan Linietsky](https://github.com/reduz) and
-[Ariel Manzur](https://github.com/punto-) for several years as an in-house
-engine, used to publish several work-for-hire titles.
+## Current work
 
-![Screenshot of a 3D scene in the Godot Engine editor](https://raw.githubusercontent.com/godotengine/godot-design/master/screenshots/editor_tps_demo_1920x1080.jpg)
+The main optimisation workstream lives on the **`feature/gpi`** branch, built on top of the `integration/webgpu` baseline. See the repository branches and the documentation below for the current state.
 
-## Getting the engine
+## Documentation
 
-### Binary downloads
+- [benchmarks.md](benchmarks.md) — benchmark results, profiles, memory/VRAM measurements and rejected experiments.
+- [handover.md](handover.md) — current state, build/benchmark tooling and next steps.
+- [ForwardPlusOptimizationPlan.MD](ForwardPlusOptimizationPlan.MD) — Forward+ optimisation plan and progress.
+- [GoddemPlusGpuPipeline.md](GoddemPlusGpuPipeline.md) — preparation and planning for the GPU-driven pipeline (GDR).
+- [docs/webgpu-port.md](docs/webgpu-port.md) — WebGPU port and Godot 4.8 adaptation notes.
 
-Official binaries for the Godot editor and the export templates can be found
-[on the Godot website](https://godotengine.org/download).
+## Building
 
-### Compiling from source
+Goddem uses the Godot 4.8 build system. For general compilation instructions, see the official [Godot compilation documentation](https://docs.godotengine.org/en/latest/engine_details/development/compiling). Web/WebGPU template build scripts and project-specific notes are under `tools/webgpu/` and in the documentation above.
 
-[See the official docs](https://docs.godotengine.org/en/latest/engine_details/development/compiling)
-for compilation instructions for every supported platform.
+## License
 
-## Community and contributing
-
-Godot is not only an engine but an ever-growing community of users and engine
-developers. The main community channels are listed [on the homepage](https://godotengine.org/community).
-
-The best way to get in touch with the core engine developers is to join the
-[Godot Contributors Chat](https://chat.godotengine.org).
-
-To get started contributing to the project, see the [contributing guide](CONTRIBUTING.md).
-This document also includes guidelines for reporting bugs.
-
-## Documentation and demos
-
-The official documentation is hosted on [Read the Docs](https://docs.godotengine.org).
-It is maintained by the Godot community in its own [GitHub repository](https://github.com/godotengine/godot-docs).
-
-The [class reference](https://docs.godotengine.org/en/latest/classes/)
-is also accessible from the Godot editor.
-
-We also maintain official demos in their own [GitHub repository](https://github.com/godotengine/godot-demo-projects)
-as well as the [Asset Store](https://store.godotengine.org/).
-
-There are also a number of other
-[learning resources](https://docs.godotengine.org/en/latest/community/tutorials.html)
-provided by the community, such as text and video tutorials, demos, etc.
-Consult the [community channels](https://godotengine.org/community)
-for more information.
-
-[![Code Triagers Badge](https://www.codetriage.com/godotengine/godot/badges/users.svg)](https://www.codetriage.com/godotengine/godot)
-[![Translate on Weblate](https://hosted.weblate.org/widgets/godot-engine/-/godot/svg-badge.svg)](https://hosted.weblate.org/engage/godot-engine/?utm_source=widget)
+Goddem is based on Godot Engine and is distributed under the same [MIT license](LICENSE.txt). Godot Engine is © its respective contributors.
