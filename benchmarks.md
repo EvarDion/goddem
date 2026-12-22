@@ -2963,3 +2963,48 @@ full sweep; stock 4.8-rc3 official vs fork `caac49d` build):
 - Future runs: the benchmark now records memory start/peak/delta automatically;
   use `measure-5k-memory.ps1` when external actual-GPU VRAM and process RAM
   sampling is also needed.
+
+### VRAM audit: which optimisation caused the 5K buffer blowout (2026-12-23)
+
+**Answer: it is almost entirely the M4 batched-compute-skinning pool enabled by
+`rendering/skinning/skeleton_atlas_mode=Enabled` (the skeleton-atlas path), not
+the skeleton atlas buffer itself and not the GPI/SoA/animation/cull/prefetch
+work.** Isolated with the existing project setting (no code changes) at 5,000
+avatars, Forward+ Vulkan, same settings, single interleaved pair; logs in
+`W:\Work\Godot\.tmp\mem-5k-atlas-off-2026-12-23\`:
+
+| 5,000 avatars | Stock 4.8-rc3 | Fork, atlas ON (default) | Fork, atlas OFF (`skeleton_atlas_mode=1`) |
+|---|---:|---:|---:|
+| FPS / frame | 2.68 / 372.7 ms | 9.43 / 106.1 ms | 4.03 / 248.1 ms |
+| System RAM delta | +1,427 MB | +891 MB | +1,418 MB |
+| Engine VRAM peak | 1,514 MB | 5,773 MB | 1,522 MB |
+| Engine buffer / texture peak | 1,460 / 22 MB | 5,652 / 22 MB | 1,464 / 22 MB |
+| Actual GPU VRAM delta (nvidia-smi) | +1,677 MB | +5,891 MB | +1,666 MB |
+| Process working set / private peak | 1,888 / 3,707 MB | 1,318 / 10,990 MB | 1,830 / 4,734 MB |
+
+- Atlas OFF matches stock memory (engine VRAM +8 MB, actual delta -11 MB) while
+  still beating stock by ~50% FPS from the other fork optimisations. Therefore
+  the entire ~4.2 GB engine-buffer increase (and ~4.2 GB actual-GPU delta) is
+  the `skeleton_atlas_mode` path.
+- The `skeleton_atlas_buffer` itself is tiny: 5,000 skeletons x 22 bones x 12
+  floats = 5.28 MB used, next power-of-two capacity 8 MB. The cost is the
+  **per-surface M4 skinning pool**:
+  - `batch_pool_buffer` stores `batch_slice_bytes * batch_pool_capacity`
+    (one full skinned vertex slice per instance). These avatars have 33 shared
+    skinned surfaces across 4 models (8.25 per avatar; 59,826 vertices per
+    4-avatar model set, 20 B/vertex = 12 B position + 4 B normal + 4 B tangent).
+  - `batch_attribute_buffer` replicates static per-mesh attribute data (COLOR,
+    UVs, custom; here COLOR only, 4 B/vertex) once per pool slot so shared-VAO
+    base-vertex draws can index it.
+  - `batch_pool_capacity` doubles per surface (1, 2, 4, ...). At 5,000 avatars
+    each surface has 1,250 instances -> capacity 2,048 (1.64x overallocation);
+    estimated steady pool+attribute allocation ~2.8 GiB. Measured engine buffer
+    peak delta is 4.19 GiB, consistent with the last old buffer (1,024 slots)
+    still resident while the 2,048-slot buffer is allocated during growth
+    (~1.5x steady peak). At 10,000 avatars capacity becomes 4,096 per surface,
+    so steady and peak roughly double again (~5.5 GiB steady / ~8+ GiB peak
+    pool alone), which is why the fork approaches the 12 GB RTX 3060 limit.
+  - Private commit is also ~7.3 GB higher at 5K (10.99 vs 3.70 GB) despite lower
+    working set; likely Vulkan/RD buffer allocation reservation, not verified.
+- Deferred pain points are tracked in `ForwardPlusOptimizationPlan.MD` under
+  **"Deferred TODO - VRAM audit pain points (not current strategy)"**.

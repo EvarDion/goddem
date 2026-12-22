@@ -35,6 +35,16 @@ of the older 2026-12-19 handover below.
   +891 MB, engine VRAM 5,773 MB, actual GPU VRAM delta +5,891 MB, process
   working set 1,318 vs 1,887 MB. Trade-off: faster and less system RAM/working
   set, but substantially more VRAM/private commit; see `benchmarks.md`.
+- VRAM audit (2026-12-23): blowout isolated to `rendering/skinning/skeleton_atlas_mode`
+  (M4 batched-skinning pool). 5K atlas ON 9.43 FPS / engine VRAM 5,773 MB /
+  actual GPU delta 5,891 MB; atlas OFF (`skeleton_atlas_mode=1`, no code change)
+  4.03 FPS / 1,522 MB / 1,666 MB (stock 2.68 FPS / 1,514 MB / 1,677 MB). Other
+  fork changes add only ~8 MB engine VRAM. Cause: per-surface pool
+  `batch_pool_buffer` + replicated `batch_attribute_buffer`, power-of-two
+  capacity (1,250 -> 2,048 slots at 5K) and resize transient peak; skeleton
+  atlas itself ~5-8 MB. Deferred pain points/TODO list in
+  `ForwardPlusOptimizationPlan.MD` ("Deferred TODO - VRAM audit pain points");
+  not part of current optimisation strategy.
 - No new pin was created; `pinned\godot-mt-webgpu` is untouched. Native b57/b59
   editor builds were used for measurements. Restore/avoid committing
   `build_number.txt` build noise.
