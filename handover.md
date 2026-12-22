@@ -12,13 +12,13 @@ of the older 2026-12-19 handover below.
   (`experimental/prototype-renderer`) is separate and untouched by GPI.
 - GPI = **Goddem Platform Intrinsics**. Project Goddem = *Godot Optimised Dynamic
   Data Execution Model* (colloquial: Godot Extreme Multithreading).
-- Current HEAD: `77df2988478453` (docs) on top of `caac49dbf34ef5`
-  ("animation: compact single-skeleton sample-to-pose fast path"), branch
-  `feature/gpi`, working tree clean (after restoring `build_number.txt`).
-  Recent commits: `81eec179105291` (docs), `f0fe7f83655426` (scene-cull: deeper
-  dirty-instance prefetch through geometry data), `36d7204cf2ffd6` (direct
-  BoneAttachment updates + single-clip animation fast path), `b6628d8d89847c`
-  (thread-local batched vertex lookup cache).
+- Current HEAD: `735aac6ef18902` ("mesh: allocate M4 skinning pool lazily at
+  exact size") on top of `6769a871032f22` (VRAM audit docs) and
+  `eb2ac1755fadb1` (stock-vs-fork sweep/memory docs), branch `feature/gpi`,
+  working tree clean (after restoring `build_number.txt`). Earlier commits:
+  `77df2988478453` (docs), `caac49dbf34ef5` (animation fast path),
+  `f0fe7f83655426` (dirty-instance prefetch), `36d7204cf2ffd6` (BoneAttachment
+  + single-clip fast path), `b6628d8d89847c` (batched vertex lookup cache).
 - Full stock-vs-fork Forward+ sweep (2026-12-23): fork 100 858.8 vs stock 227.4
   FPS (+278%), 1K 65.44 vs 16.20 FPS (+303%), 5K 9.65 vs 2.73 FPS (+255%), 10K
   fork 4.53 FPS median; stock 10K animated crashes reproducibly above ~65.5K
@@ -26,6 +26,15 @@ of the older 2026-12-19 handover below.
   works at 3.27 FPS). Harness guards + HUD version/FPS line added in
   `animation-bench-webgpu/main.gd`, sweep script
   `W:\Work\Godot\.tmp\full-sweep-ab.ps1`.
+- **Attribution correction (2026-12-23):** the 3.5-4x stock-vs-fork total
+  includes the **pre-existing M4 batched compute skinning / skeleton atlas**
+  feature (`3729e27bbae444`, Vulkan enable `b914c3b1da52a0`, default Enabled),
+  not GPI/SIMD work. Pipeline effect: 8,250 (1K) / 41,250 (5K) per-mesh skinning
+  dispatches -> 33 surface dispatches; per-skeleton uploads -> one bulk atlas
+  upload; shared-VAO base-vertex pool draws; pixel-identical static output.
+  Excluding M4 (`skeleton_atlas_mode=1`), remaining fork work is ~1.1-1.5x
+  (~2x order): 100 252.8 / 1K 20.84 / 5K 3.04 FPS (earlier paired 5K 4.03 vs
+  stock 2.68, +50%); 10K M4-off DNF (legacy limit, same as stock).
 - Memory accounting added to `animation-bench-webgpu/main.gd` (2026-12-23):
   `ANIM_BENCH_MEM` + `ANIM_BENCH_RESULT` fields for system RAM start/peak/delta,
   engine VRAM start/peak/delta, texture/buffer peaks and static memory; HUD
@@ -45,6 +54,20 @@ of the older 2026-12-19 handover below.
   atlas itself ~5-8 MB. Deferred pain points/TODO list in
   `ForwardPlusOptimizationPlan.MD` ("Deferred TODO - VRAM audit pain points");
   not part of current optimisation strategy.
+- **Atlas VRAM optimization completed and put to bed (`735aac6ef18902`):**
+  M4 pool buffers are now allocated lazily at the first skinning update with
+  exact capacity (`batch_next_slot`) via an O(1) pending-surface list; removed
+  power-of-two doubling/transient resize during scene load; runtime growth uses
+  `+max(32, capacity/8)`. Results (pre-change fork vs new, `ab1`/`ab2`):
+  5K engine VRAM **5,773 -> 1,877 MB (-67.5%)**, actual GPU delta 5,891 ->
+  ~1,948-2,072 MB; 10K engine VRAM **11,498 -> 3,705 MB (-67.8%)**, actual GPU
+  peak 12,021 -> 5,264 MB (was ~98% of 12 GB card). FPS clean A/B: 5K median
+  **+0.49%** (6 pairs, 4/6 positive), 10K median **+5.7%** (4 pairs, 4/4).
+  Deterministic pose/skin/animation tests exact; static screenshots shadows
+  off/on pixel-identical (`different=0`). Rejected: per-instance VAO path to
+  drop replicated attributes saved ~347 MB at 5K but -15% FPS; reverted.
+  Final recorded fork-vs-stock number is a mixture of pre-existing M4 +
+  Atlas VRAM optimization + other fork work; see `benchmarks.md`.
 - No new pin was created; `pinned\godot-mt-webgpu` is untouched. Native b57/b59
   editor builds were used for measurements. Restore/avoid committing
   `build_number.txt` build noise.

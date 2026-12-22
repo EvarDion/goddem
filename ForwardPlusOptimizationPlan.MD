@@ -1223,21 +1223,32 @@ The entire VRAM blowout is isolated to `rendering/skinning/skeleton_atlas_mode`
 levels (engine VRAM 5,773 -> 1,522 MB, actual GPU delta 5,891 -> 1,666 MB) but
 drops 5K FPS 9.43 -> 4.03. Other fork optimisations add only ~8 MB engine VRAM.
 
-Pain points to address later:
-- [ ] **Per-surface pool capacity doubling:** `batch_pool_capacity` grows by
-  powers of two (1,250 instances -> 2,048 slots at 5K; 2,500 -> 4,096 at 10K),
-  wasting ~39% steady VRAM. Use exact/chunked/1.25x growth or trim after scene
-  load.
-- [ ] **Resize transient peak:** old pool and attribute buffers coexist with the
-  new larger buffers while growth/free is pending; measured 5K engine buffer
-  peak 5,652 MB vs ~2.8 GiB steady. Free-before-allocate, chunked fixed blocks,
-  or pre-size/reserve from instance count to cut the peak (critical at 10K near
-  the 12 GB VRAM limit).
+Update 2026-12-23 (commit `735aac6ef18902`): the Atlas/M4 VRAM workstream was
+completed and **put to bed** for the current strategy. Deferred exact pool
+allocation (allocate once at first skinning update using exact `batch_next_slot`,
+with an O(1) pending-surface flag; runtime growth `+max(32, capacity/8)`) cut
+engine VRAM at 5K from 5,773 -> 1,877 MB (-67.5%) and at 10K from 11,498 ->
+3,705 MB (-67.8%), with actual GPU delta 5,891 -> ~2.0 GB (5K) and
+10.6-11.0 GB -> 3.86 GB (10K), while keeping FPS neutral/positive (5K +0.49%
+median, 6 pairs; 10K +5.7% median, 4 pairs). Deterministic tests and static
+screenshots exact/pixel-identical. Final fork-vs-stock ~3.5-4x is recorded as a
+mixture of pre-existing M4 batched skinning + Atlas VRAM optimisation + other
+fork work (~1.1-1.5x / ~2x order); see `benchmarks.md`.
+
+Remaining pain points (deferred; not current strategy):
+- [x] **Per-surface pool capacity doubling:** fixed by exact initial allocation
+  at first skinning update; runtime growth uses modest `+max(32, capacity/8)`
+  increments instead of powers of two.
+- [x] **Resize transient peak (scene load):** fixed for initial load (one exact
+  allocation, no doubling chain/old+new coexistence); 10K engine VRAM peak
+  11,498 -> 3,705 MB, actual GPU peak 12,021 -> 5,264 MB. Runtime dynamic
+  growth can still transiently hold old+new buffers (small, infrequent).
 - [ ] **Replicated attribute buffer:** `batch_attribute_buffer` duplicates
-  static COLOR/UV/custom data per pool slot (COLOR-only here, ~0.46 GiB steady /
-  ~0.9 GB peak at 5K; worse for UV-rich meshes). Prefer binding the shared
-  source attribute buffer with per-instance offset / shader base-vertex
-  indexing, or replicate only small attribute sets.
+  static COLOR/UV/custom data per pool slot (COLOR-only here, ~0.28 GiB at 5K
+  with exact capacity; worse for UV-rich meshes). Tried routing attribute-bearing
+  surfaces through per-instance VAO offsets: saved ~347 MB engine VRAM at 5K
+  (1,877 -> 1,530 MB) but regressed FPS 8.08 -> 6.84 (-15%); reverted. Needs a
+  shader/shared-buffer approach, not per-instance VAOs.
 - [ ] **Per-slot vertex slice cost:** pool stores full uncompressed 20 B/vertex
   skinned slices + 4 B attribute per instance (24 B/vertex; 33 shared surfaces).
   Explore compressed/derived pool layouts or sharing pools across compatible
@@ -1245,10 +1256,12 @@ Pain points to address later:
 - [ ] **Private commit inflation:** process private commit 10,990 vs 3,707 MB
   stock at 5K despite lower working set; audit Vulkan/RD buffer allocation flags
   and host commit reservation (`BUFFER_CREATION_AS_STORAGE_BIT` pool buffers).
+  (Not re-measured after the exact-allocation change; engine/actual VRAM fixed.)
 - [ ] **Expose/verify trade-off controls:** `skeleton_atlas_mode=Disabled` is the
   current escape hatch but disables both skeleton-atlas upload and M4 skinning
-  (losing >2x FPS). Consider a VRAM-budget/quality mode or separate switch for
-  M4 pool vs atlas upload, then measure VRAM/FPS per feature.
-- [ ] **10K VRAM guard/regression check:** measure 10K fork peak and confirm
-  whether pool growth spike causes OOM/crash risk; add a memory-budget guard or
-  documented limit.
+  (losing >2x FPS and 10K DNF on the legacy path). Consider a VRAM-budget/quality
+  mode or separate switch for M4 pool vs atlas upload, then measure VRAM/FPS per
+  feature.
+- [x] **10K VRAM guard/regression check:** measured 10K fork peak after exact
+  allocation: 3,705 MB engine / 5,264 MB actual GPU peak (well below 12 GB);
+  before the fix it was 11,498 MB engine / 12,021 MB actual peak (~98% of card).

@@ -3008,3 +3008,69 @@ avatars, Forward+ Vulkan, same settings, single interleaved pair; logs in
     working set; likely Vulkan/RD buffer allocation reservation, not verified.
 - Deferred pain points are tracked in `ForwardPlusOptimizationPlan.MD` under
   **"Deferred TODO - VRAM audit pain points (not current strategy)"**.
+
+### Attribution correction: pre-existing M4 vs fork/GPI improvements (2026-12-23)
+
+**Important:** the headline stock-vs-fork sweep numbers include a **pre-existing
+feature** — M4 batched compute skinning + skeleton atlas, introduced in
+`3729e27bbae444`, enabled on Vulkan by `b914c3b1da52a0`, and made default by the
+performance-first defaults change. It was not built during the GPI/SIMD work.
+The fork-vs-stock ratio is therefore a mixture, not a pure GPI/SIMD result.
+
+Full sweep (Forward+ Vulkan, 1280x720, Walk, shadows off, 4 models, HUD on;
+paired/interleaved, 8/6/4 pairs at 100/1K/5K):
+
+| Avatars | Stock 4.8-rc3 | Fork default (M4 ON) | Total fork delta | Fork M4 OFF (`skeleton_atlas_mode=1`) |
+|---:|---:|---:|---:|---:|
+| 100 | 227.43 FPS / 4.39 ms | 858.78 FPS / 1.16 ms | +278% (3.78x) | 252.80 FPS / 3.96 ms |
+| 1,000 | 16.20 / 61.73 ms | 65.44 / 15.28 ms | +303% (4.04x) | 20.84 / 47.98 ms |
+| 5,000 | 2.73 / 366.17 ms | 9.65 / 103.62 ms | +255% (3.53x) | 3.04 / 328.61 ms (earlier paired: 4.03 vs 2.68, +50%) |
+| 10,000 | crash (DNF) | 4.53 / 220.9 ms | n/a | crash (DNF, same legacy >65.5K-skinned-mesh limit) |
+
+- Excluding pre-existing M4, the remaining fork work is roughly **1.1-1.5x**
+  (about **2x order**, not 3.5-4x) depending on count/load; the 10K M4-off and
+  stock arms both fail on the legacy path, so M4 is also what makes 10K
+  runnable. M4-off single runs are sensitive to external CPU load; treat as
+  directional.
+- **Pipeline difference M4 makes:** batched compute skinning collapses
+  per-mesh skinning dispatches from **8,250 (1K) / 41,250 (5K)** to **33
+  surface dispatches**; skeleton uploads collapse from one per skeleton to **one
+  bulk atlas upload** (5.28 MB at 5K); draws use shared-VAO base-vertex pool
+  addressing; static screenshots are pixel-identical.
+- The 10K M4-on total is also the only arm that avoids the stock 16-bit
+  skinning-instance limit (>~65,535 skinned meshes; stock crashes between 7,900
+  and 8,000 avatars).
+
+### Atlas/M4 VRAM optimization landed (2026-12-23, commit `735aac6ef18902`)
+
+`mesh: allocate M4 skinning pool lazily at exact size`:
+- Pool slot IDs are still assigned when mesh instances are added, but the GPU
+  pool/attribute buffers are allocated lazily at the first skinning update using
+  the **exact required capacity** (`batch_next_slot`), via a pending-surface
+  list with an O(1) per-surface flag (no steady-state per-frame scan).
+- Removed the power-of-two doubling chain during scene construction and its
+  old/new-buffer transient peak. Runtime growth for dynamic scenes uses
+  `+max(32, capacity/8)` slots.
+- Correctness: deterministic `pose_compare`, `skin_compare`, `anim_compare2`,
+  `anim_cache_test`, `anim_step_test` exact (diff=0); static 1280x720 200-avatar
+  screenshots shadows off/on pixel-identical (`different=0`).
+- Memory results (pre-change fork vs new, `measure-5k-memory.ps1`, 2 pairs):
+
+| Metric | 5K pre-change | 5K new | 10K pre-change | 10K new |
+|---|---:|---:|---:|---:|
+| Engine VRAM peak | 5,773 MB | **1,877 MB (-67.5%)** | 11,498 MB | **3,705 MB (-67.8%)** |
+| Actual GPU VRAM delta | +5,891 MB | **+1,948..2,072 MB (-65..67%)** | +10,620..11,039 MB | **+3,863 MB (-64..65%)** |
+| Actual GPU VRAM peak | 7,292 MB | **3,473 MB** | 12,021 MB | **5,264 MB** |
+| System RAM delta | +858 MB | +823..874 MB | +2,243..2,690 MB | +1,602..1,612 MB |
+
+- Performance (clean paired A/B, pre-change `ab1` vs new `ab2`): 5K 6 pairs
+  median **+0.49% FPS** (9.17 -> 9.24, 4/6 positive); 10K 4 pairs median
+  **+5.7% FPS** (4.23 -> 4.47, 4/4 positive) — no regression, better at 10K.
+- Rejected experiment: routing attribute-bearing surfaces through the
+  per-instance VAO offset path to remove the replicated `batch_attribute_buffer`
+  saved ~347 MB engine VRAM at 5K (1,877 -> 1,530 MB) but regressed FPS
+  8.08 -> 6.84 (-15%); reverted, attribute replication remains deferred.
+- **Attribution to record:** final fork-vs-stock ~3.5-4x is a mixture of
+  pre-existing M4 batched skinning + Atlas VRAM optimization (neutral/+ FPS,
+  -67% VRAM) + the other fork optimizations (~1.1-1.5x / ~2x order). This Atlas
+  VRAM workstream is now closed/put to bed.
