@@ -1,7 +1,7 @@
 # Goddem+GPU Pipeline — Preparation and Planning
 
 **Date:** 2026-12-23  
-**Status:** Phase 1 in progress — Stage 1 (`gpu_indirect_draw`) implemented on `feature/gdr`; default mode remains `Disabled`.  
+**Status:** Phase 1 in progress - Stage 1 (`gpu_indirect_draw`) and Stage 2 (`gpu_instance_prep`) implemented on `feature/gdr`; default mode remains `Disabled`.
 **Canonical CPU baseline:** code `91c34b52088483` (`skeleton: batch and parallelize deferred FK updates`), benchmark docs `987f608b188138`, planning docs `02d6022fb182a1`.  
 **GDR Stage 1 results:** see `benchmarks.md` "GDR Stage 1 — GPU multi-draw indirect draw (2026-12-23)" and `docs/gdr.md`.  
 **Revision:** incorporates the best ideas from the GDR (GPU-Driven Renderer) second-opinion specification after critical review.
@@ -516,12 +516,24 @@ regression.
   screenshots pixel-identical shadows off/on; 10K `rendering_render_list`
   58.9 -> 26.3 ms; GPU pass time unchanged (~74 ms vs ~74 ms) and VRAM peak
   ~5.26 GB, so GPU headroom is comfortable (Go).
-- **Remaining Phase 1 work (next target):** `gpu_instance_prep` — move
-  `_fill_instance_data` (~14 ms at 10K) and/or indirect-command generation to
-  GPU compute with persistent per-instance metadata; then `gpu_culling` —
-  GPU frustum culling/visibility compaction and GPU-generated draw commands.
-- Note: only `gpu_indirect_draw` currently reports `supported=true`; the other
-  stage switches exist but are no-ops until their backends land.
+- **Stage 2 `gpu_instance_prep` landed on `feature/gdr` (`044710657816dc`).**
+  Persistent per-instance/per-surface metadata mirrors + dirty uploads,
+  CPU-built 16-byte element descriptors with per-list change detection, and a
+  compute shader expanding descriptors into `SceneState::InstanceData`.
+  Original CPU path preserved as `_fill_instance_data_cpu`; `Auto` keeps render
+  lists below 1,024 elements on CPU; float builds only. Default verification
+  budget results: static 100-avatar screenshot parity `different=0`; 10K paired
+  A/B (4 pairs, instance-prep-only) base 4.67 -> 4.87 FPS **+4.18%** (4/4,
+  draws identical); combined `--gdr=enabled` vs disabled 10K **+22.96%**
+  (2 pairs). Details in `docs/gdr.md` and `benchmarks.md`.
+- **Remaining Phase 1 work (next target):** `gpu_culling` - GPU frustum
+  culling/visibility compaction and GPU-generated draw commands.
+- Note: `gpu_indirect_draw` and `gpu_instance_prep` report `supported=true`
+  (float builds); other stage switches exist but are no-ops until their
+  backends land.
+- **Verification budget:** default verification is one 10K benchmark + one
+  static 100-avatar parity check; the full 10K/5K/1K/100 sweep is only run when
+  the developer explicitly asks for it.
 
 ### Phase 2 - GPU animation/FK + M4 integration (safe subset)
 - GPU animation/FK data layout and compute path for the existing safe fast-path
@@ -615,8 +627,10 @@ projects is explicitly chosen.
    `goddem/gdr/*` settings scaffold, then implement Phase 1 (persistent instance
    metadata + GPU AABB/culling/indirect draw, most costly 10K stage) with CPU
    fallback and validate/A/B before Phase 2 (GPU animation/FK + M4 integration).
-7. **Done 2026-12-23:** `feature/gdr` created; settings scaffold and Stage 1
-   `gpu_indirect_draw` implemented; headroom check and Gate B passed (see
-   Phase 1 progress and `benchmarks.md`). Next: implement `gpu_instance_prep`
-   (GPU instance-data packing / GPU indirect-command generation), then
-   `gpu_culling`, validating and A/B testing each stage behind its switch.
+7. **Done 2026-12-23:** `feature/gdr` created; settings scaffold, Stage 1
+   `gpu_indirect_draw` and Stage 2 `gpu_instance_prep` implemented, validated
+   and coding-standard compliant (`044710657816dc`); headroom check and Gate B
+   passed (see Phase 1 progress and `benchmarks.md`). Next: `gpu_culling`
+   (GPU frustum culling/visibility compaction + GPU-generated draw commands),
+   validated behind its switch using the default 10K + single 100-avatar
+   verification budget (full suite only when explicitly requested).

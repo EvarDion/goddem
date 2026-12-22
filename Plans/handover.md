@@ -34,12 +34,22 @@ Read this first, then `Plans/GoddemPlusGpuPipeline.md` and `benchmarks.md`.
   (~74 ms vs ~74 ms); VRAM peak ~5.26 GB (Go for GPU work). Details:
   `docs/gdr.md` and `benchmarks.md` "GDR Stage 1 — GPU multi-draw indirect draw
   (2026-12-23)".
-- **GDR Stage 2 WIP (`gpu_instance_prep`) is on branch
-  `wip/gdr-instance-prep` at commit `3bcfb66dbbceab`** (untested / crashes; see
-  "GDR Stage 2 WIP" below). It predates the coding-standard refactors in
-  `6e65d3479f6428` / `02a40d03aad764`; `feature/gdr` is clean at
-  `02a40d03aad764` and does not include the WIP. Do not merge WIP without
-  fixing/rebasing and validating it.
+- **GDR Stage 2 `gpu_instance_prep` landed on `feature/gdr` (commit
+  `044710657816dc`):** persistent per-instance/per-surface metadata mirrors,
+  compact dirty uploads, CPU-built 16-byte element descriptors with per-render-
+  list change detection, and a compute shader expanding descriptors into
+  `SceneState::InstanceData`. Original CPU path preserved as
+  `_fill_instance_data_cpu`; `Auto` keeps render lists < 1,024 elements on CPU;
+  default remains `Disabled`; float builds only (double falls back to CPU).
+  Verified with default budget: static 100-avatar screenshot parity
+  `different=0 max_delta=0`; 10K paired A/B (4 pairs, instance-prep-only vs
+  disabled) base 4.67 -> 4.87 FPS **+4.18%** (4/4 positive, draws 82,521
+  identical); combined `--gdr=enabled` vs disabled 10K **+22.96%** (2 pairs,
+  Stage 1 alone ~+18.2%). 10K `rendering_fill_instance_data` 14.58 -> 10.60 ms
+  (before final surface-cache/descriptor-skip tweaks). Details: `docs/gdr.md`
+  and `benchmarks.md` "GDR Stage 2 - GPU instance preparation (2026-12-23)".
+  Old WIP branch `wip/gdr-instance-prep` (`3bcfb66dbbceab`) is superseded and
+  should not be merged.
 - **Coding standards + Stage 1 compliance refactors (2026-12-23):**
   `W:\Work\Godot\AGENTS.md` now includes the full **Goddem Renderer Coding
   Standard** (sections 1-13), **section 14 Complete Function Documentation
@@ -190,104 +200,86 @@ Rejected/reverted experiments to avoid repeating:
   **Done 2026-12-23:** 10K GPU pass sum ~74 ms vs CPU frame ~258 ms (~29%),
   VRAM peak ~5.26 GB -> **Go**.
 - **Branch plan:** `feature/gdr` created from canonical `feature/gpi`; settings
-  scaffold + Stage 1 `gpu_indirect_draw` implemented, validated and refactored
-  to the coding standard (`6e65d3479f6428`). Default remains `Disabled`; only
-  `gpu_indirect_draw` reports supported on `feature/gdr` (the WIP branch also
-  enables `gpu_instance_prep`). Other stage switches exist as no-ops until their
-  backends land.
-- **Next target:** `gpu_instance_prep` — move `_fill_instance_data` (~14 ms at
-  10K) and/or indirect-command generation to GPU compute with persistent
-  per-instance metadata; then `gpu_culling` — GPU frustum culling/visibility
-  compaction + GPU-generated draw commands. Validate/A/B each behind its switch.
-  Rebuild Stage 2 on the refactored dual-path structure rather than merging the
-  old WIP as-is.
+  scaffold + Stage 1 `gpu_indirect_draw` + Stage 2 `gpu_instance_prep`
+  implemented, validated and coding-standard compliant (`044710657816dc`).
+  Default remains `Disabled`; `gpu_indirect_draw` and `gpu_instance_prep`
+  report supported on `feature/gdr` (float builds). Other stage switches exist
+  as no-ops until their backends land.
+- **Next target:** `gpu_culling` - GPU frustum culling/visibility compaction +
+  GPU-generated draw commands. Validate/A/B behind its switch with the default
+  verification budget.
 - Keep `experimental/prototype-renderer` separate; do not merge the whole branch.
 
-## GDR Stage 2 WIP — `gpu_instance_prep` (`wip/gdr-instance-prep`, `3bcfb66dbbceab`)
+## GDR Stage 2 - `gpu_instance_prep` (landed `044710657816dc`)
 
-**State:** implemented in working tree and compiled; **not validated, crashes
-at runtime** with `FATAL: Index p_index = 4294967295 is out of bounds (count = 0)`
-inside `LocalVector<RID>::operator[]` shortly after `ANIM_BENCH_READY` (test log
-`W:\Work\Godot\.tmp\gdr-inst-prep2.log`). The crash needs debugging with symbols
-or by inspecting the new code path. Do not treat this branch as working.
+**State:** implemented, validated and committed on `feature/gdr` (merged from
+`wip/gdr-instance-prep-v2`). Default remains `Disabled`; stage capability is
+reported only in float builds.
 
-**Design implemented in the WIP:**
+**Design:**
 - New compute shader
   `servers/rendering/renderer_rd/shaders/forward_clustered/instance_prep.glsl`
-  with 3 modes: `0` scatter dirty instance metadata, `1` scatter dirty surface
-  metadata, `2` expand per-element descriptors into `SceneState::InstanceData`.
-  All structs use scalar/array fields (std430 layout matches C++:
-  `GdrInstanceMeta` 124 B, `GdrSurfaceMeta` 48 B, `GdrElementDesc` 16 B,
-  `GdrDirtyInstance` 128 B, `GdrDirtySurface` 52 B, `InstanceData` 176 B float
-  build). Output instance buffer is bound as dynamic storage buffer
-  (`ShaderRD::DynamicBuffer::encode(0, 3)`).
-- CPU keeps persistent id tables and dirty lists:
-  `GdrInstanceMeta` (transposed transform/prev, layer mask, uniforms offset,
-  lightmap uv scale, store-transform flag), `GdrSurfaceMeta` (compressed AABB,
-  uv scale, material feedback index), `GdrElementDesc` (instance id, surface id,
-  flags, gi_offset).
-- `GeometryInstanceForwardClustered` / surface caches got `gdr_instance_id` /
-  `gdr_surface_id`, dirty flags and free lists; dirty hooks in `set_transform`,
-  `set_layer_mask`, `set_instance_shader_uniforms_offset`, `set_use_lightmap`,
-  `reset_motion_vectors`, `_geometry_instance_update`, `_mark_dirty`,
-  `geometry_instance_free` and the `prev_transform` rollover in
-  `_fill_render_list`.
-- `_fill_instance_data` branches to `_gdr_instance_prep_fill` when
-  `GDR::STAGE_GPU_INSTANCE_PREP` is enabled (CPU path unchanged when disabled);
-  `_gdr_instance_prep_fill` scans elements for repeat/element_info, writes
-  descriptors, uploads dirty metadata + descriptors, and dispatches compute.
-  Buffers/uniform sets/pipeline are in `RenderForwardClustered`.
-- Note: the WIP implementation violates the new coding standard's dual-path
-  separation (large inline helpers / duplicated upload blocks) and has no
-  mandatory docstrings; when fixing or continuing, split direct/indirect paths
-  into clean helpers and keep functions small and documented. Since the branch
-  predates `6e65d3479f6428`, either rebase it onto the refactored `feature/gdr`
-  and clean it up, or reimplement the compute path cleanly on top of the new
-  direct/indirect structure.
+  with three modes: scatter dirty instance metadata (0), scatter dirty surface
+  metadata (1), expand element descriptors into `SceneState::InstanceData` (2).
+- CPU keeps persistent id tables and dirty lists for `GdrInstanceMeta` (124 B),
+  `GdrSurfaceMeta` (48 B), `GdrElementDesc` (16 B), `GdrDirtyInstance` (128 B)
+  and `GdrDirtySurface` (52 B); output instance buffer is bound as a dynamic
+  storage buffer (`ShaderRD::DynamicBuffer::encode(0, 3)`).
+- `_fill_instance_data` is a dispatcher selecting `_fill_instance_data_cpu`
+  (original path, unchanged fallback) or `_gdr_instance_prep_fill` once at the
+  fill boundary. GPU path helpers are small, documented and KISS-compliant.
+- Dirty hooks: `set_transform`, `set_layer_mask`,
+  `set_instance_shader_uniforms_offset`, `reset_motion_vectors`,
+  `set_use_lightmap`, `_geometry_instance_update`, `_mark_dirty`,
+  `geometry_instance_free`, `prev_transform` rollover in `_fill_render_list`.
+- Optimisations: per-surface cached descriptor fields avoid owner dereference
+  in the descriptor loop; per-render-list descriptor buffers + shadow copies
+  skip descriptor uploads when unchanged; dirty metadata only uploaded for
+  changed entries; safe uniform-set invalidation (dependent sets auto-freed by
+  RenderingDevice are checked before free).
+- Known caveats: `Auto` mode threshold is 1,024 elements per render list;
+  `REAL_T_IS_DOUBLE` builds keep the stage unsupported and use CPU.
 
-**Suggested next steps for Stage 2:**
-1. Checkout/rebase `wip/gdr-instance-prep` onto `feature/gdr` (`6e65d3479f6428`),
-   build with symbols/backtrace, find the `LocalVector<RID>` out-of-bounds
-   (`UINT32_MAX` index with empty vector). Check `_gdr_get_prep_uniform_set` /
-   shader/RID lookups and dynamic buffer binding; verify `RENDER_LIST_*` indices
-   and `gdr_prep_uniform_sets` initialization. Refactor to the coding standard
-   (separate direct/indirect `_fill_instance_data` paths, small documented
-   helpers, mandatory docstrings) as part of the fix.
-2. Once it runs, validate `--gdr=disabled --gdr_stage=gpu_instance_prep=enabled`
-   and `--gdr=enabled` at 100 avatars: check `ANIM_BENCH_RESULT` has no errors,
-   `counter_ok=true`, draws identical.
-3. Static 1280x720 200-avatar screenshot parity shadows off/on must be
-   pixel-identical for instance-prep-only and both stages. Check `InstanceData`
-   layout parity (especially `compressed_aabb_position[3]`,
-   `material_feedback_index`, transform/prev transform) and lightmap/GI paths.
-4. Paired A/B with `--gdr=disabled --gdr_stage=gpu_instance_prep=enabled` vs
-   disabled at 10K/5K/1K/100; profile `rendering_fill_instance_data`; check GPU
-   pass time/VRAM. Target >5% at 10K or clear CPU reduction; then commit and
-   update `docs/gdr.md`, `benchmarks.md`, plan, handover.
-5. Optional: re-run the Stage 1 paired A/B after the refactor to confirm the
-   split preserved the earlier +18% (10K) / +20% (5K) gains.
+**Verification (default budget - see `W:\Work\Godot\AGENTS.md`):**
+- One static 100-avatar screenshot pair (1280x720, Walk, `--anim=0
+  --shadows=0 --hud=0`): disabled vs `gpu_instance_prep=enabled` ->
+  `different=0 max_delta=0`, draws/primitives identical, `counter_ok=true`, no
+  errors. Logs: `W:\Work\Godot\.tmp\gdr-inst-prep-v2\`.
+- One 10K paired A/B (4 pairs): base 4.67 -> enabled 4.87 FPS **+4.18%**,
+  4/4 positive, draws 82,521 identical. Logs:
+  `W:\Work\Godot\.tmp\engine-ab-gdr-instprep5-10000\`.
+- Combined both stages vs disabled (2 pairs, 10K): base 4.60 -> 5.65 FPS
+  **+22.96%**, 2/2 positive. Logs:
+  `W:\Work\Godot\.tmp\engine-ab-gdr-combined-10000\`.
+- Full 5K/1K/100 sweep was not re-run for the final commit per the new default
+  verification budget; earlier development runs showed ~+3-4% at 5K/1K and
+  neutral/small at 100. Run the full suite only when explicitly requested.
+
+**Next target:** `gpu_culling` - GPU frustum culling/visibility compaction and
+GPU-generated draw commands. Keep default `Disabled`, CPU fallback, and run
+only the default 10K + single 100-avatar verification unless the developer
+explicitly asks for the full suite.
 
 ## Immediate next steps for the new agent
 
 1. Read `W:\Work\Godot\AGENTS.md` (including the **Goddem Renderer Coding
    Standard**), `Plans/handover.md`, `Plans/GoddemPlusGpuPipeline.md`,
    `docs/gdr.md`, and `benchmarks.md`.
-2. Check `git status` / branch; active branch is `feature/gdr` clean at
-   `02a40d03aad764` (from `feature/gpi` at `759a1466b4fac2`). Stage 2 WIP is on
-   `wip/gdr-instance-prep` (`3bcfb66dbbceab`, predates the refactors). Push only
+2. Check `git status` / branch; active branch is `feature/gdr` clean at the
+   Stage 2 commit `044710657816dc` (from `feature/gpi` at `759a1466b4fac2`).
+   Old WIP `wip/gdr-instance-prep` (`3bcfb66dbbceab`) is superseded. Push only
    if the owner asks.
 3. Ask the owner to confirm the GPU is free before any benchmark/capture; close
    unrelated Godot/browser/GPU processes. The other agent's stock
    `Godot_v4.8-rc3_mono_win64` Test Runner processes can appear and contaminate
    benchmarks; the owner previously authorized closing them during measurement
    windows.
-4. GDR Stage 1 is complete, Gate B passed and the code is coding-standard
-   compliant (KISS + docstrings; see `benchmarks.md` and
-   `02a40d03aad764`). Next: continue/fix `gpu_instance_prep` from the WIP branch
-   (rebase/reimplement cleanly per coding standard) behind its switch, then
-   `gpu_culling`, each with CPU fallback, screenshot parity and paired
-   same-binary A/B (`--gdr=disabled` vs `--gdr=enabled`, or per-stage
-   `--gdr_stage=<stage>=enabled`).
+4. GDR Stage 1 and Stage 2 (`gpu_indirect_draw`, `gpu_instance_prep`) are
+   complete, validated and coding-standard compliant (`044710657816dc`). Next:
+   `gpu_culling` behind its switch with CPU fallback, then remaining stages.
+   Default verification budget: one 10K benchmark + one static 100-avatar
+   parity check; full 10K/5K/1K/100 suite only when the developer explicitly
+   asks.
 5. Keep `feature/gpi` as the frozen canonical CPU baseline; do not mix routine
    CPU micro-optimisations into `feature/gdr` unless needed for correctness or
    the GDR pipeline.

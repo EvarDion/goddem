@@ -3191,3 +3191,39 @@ count, alternating order, `--gdr=disabled` vs `--gdr=enabled`:
   `W:\Work\Godot\.tmp\gdr-prof-final-{disabled,enabled}.log`,
   screenshots in `W:\Work\Godot\.tmp\gdr-shots\`.
 
+
+### GDR Stage 2 - GPU instance preparation (2026-12-23)
+
+Branch `feature/gdr` (merged from `wip/gdr-instance-prep-v2`). `gpu_instance_prep`
+replaces the CPU `_fill_instance_data` packing loop with persistent per-instance
+and per-surface metadata mirrors, compact dirty uploads, CPU-built 16-byte
+element descriptors (uploaded only when changed per render list) and a compute
+shader that expands descriptors into `SceneState::InstanceData`. The original
+CPU path remains as `_fill_instance_data_cpu` and is selected when the stage is
+disabled or in `Auto` mode for render lists below 1,024 elements. Default mode
+remains `Disabled`.
+
+#### Verification (default budget)
+
+- One static 100-avatar screenshot pair (1280x720, Walk, `--anim=0
+  --shadows=0 --hud=0`, in-game `--shot`): `--gdr=disabled` vs
+  `--gdr=disabled --gdr_stage=gpu_instance_prep=enabled` -> PNG
+  `different=0 max_delta=0`; `draws=837`, `primitives=515150` identical;
+  `counter_ok=true`; no errors/fatals. Logs:
+  `W:\Work\Godot\.tmp\gdr-inst-prep-v2\`.
+- One paired 10K A/B (4 pairs, `--gdr=disabled` vs `--gdr=disabled
+  --gdr_stage=gpu_instance_prep=enabled`, native Forward+/Vulkan, 1280x720,
+  Walk, shadows off, SIMD on): base 4.67 -> enabled 4.87 FPS, **+4.18%** median,
+  4/4 positive, draws 82,521 identical. Logs:
+  `W:\Work\Godot\.tmp\engine-ab-gdr-instprep5-10000\`.
+- Combined stages (`--gdr=enabled` vs disabled, 2 pairs, 10K): base 4.60 ->
+  5.65 FPS, **+22.96%** median, 2/2 positive, draws identical. Stage 1 alone was
+  ~+18.2% in the post-KISS A/B, so Stage 2 adds roughly +4-5% on top. Logs:
+  `W:\Work\Godot\.tmp\engine-ab-gdr-combined-10000\`.
+- 10K RuntimeProfiler during development: `rendering_fill_instance_data`
+  **14.58 -> 10.60 ms** (before the final surface-field cache and descriptor
+  upload skip; expected lower after). GPU pass time unchanged within noise.
+- Full 5K/1K/100 sweep was not re-run for the final commit per the new
+  default verification budget; earlier development runs showed ~+3-4% at
+  5K/1K and neutral/small at 100. Run the full suite only when explicitly
+  requested.

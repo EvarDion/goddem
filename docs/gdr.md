@@ -1,7 +1,8 @@
 # GDR — Goddem GPU-Driven Rendering
 
-**Status (2026-12-23):** Stage 1 (`gpu_indirect_draw`) implemented on
-`feature/gdr`. Master mode default is still `Disabled` (pure CPU Forward+).
+**Status (2026-12-23):** Stage 1 (`gpu_indirect_draw`) and Stage 2
+(`gpu_instance_prep`) implemented on `feature/gdr`. Master mode default is
+still `Disabled` (pure CPU Forward+).
 
 GDR is the opt-in GPU-driven frame-preparation path inside the existing
 Forward+ renderer. It is not a separate renderer and never removes the CPU
@@ -17,7 +18,7 @@ benchmarking.
 |---|---|---|---|
 | `goddem/gdr/mode` | `Disabled` (0), `Auto` (1), `Enabled` (2) | `Disabled` | Master mode. `Disabled` is the pure CPU path; `Auto` enables supported stages only above a workload threshold; `Enabled` requests supported stages. |
 | `goddem/gdr/gpu_indirect_draw` | `Inherit` (0), `Disabled` (1), `Enabled` (2) | `Inherit` | GPU multi-draw indirect submission for the Forward+ render list. **Implemented.** |
-| `goddem/gdr/gpu_instance_prep` | `Inherit`, `Disabled`, `Enabled` | `Inherit` | GPU instance-data preparation (planned). |
+| `goddem/gdr/gpu_instance_prep` | `Inherit`, `Disabled`, `Enabled` | `Inherit` | GPU instance-data preparation via persistent metadata + compute. **Implemented** (float builds). |
 | `goddem/gdr/gpu_culling` | `Inherit`, `Disabled`, `Enabled` | `Inherit` | GPU frustum culling/visibility compaction (planned). |
 | `goddem/gdr/gpu_animation` | `Inherit`, `Disabled`, `Enabled` | `Inherit` | GPU animation/FK + M4 pose integration (planned). |
 | `goddem/gdr/gpu_skinning` | `Inherit`, `Disabled`, `Enabled` | `Inherit` | Reserved; existing M4 `rendering/skinning/skeleton_atlas_mode` remains separate. |
@@ -111,12 +112,67 @@ Implemented in `RenderForwardClustered::_render_list_template`:
 - In GDR mode the old `prev_shader`/`prev_pipeline_hash` shortcut is bypassed
   because cache hits can change the resolved pipeline between two misses.
 
+## Stage 2 - `gpu_instance_prep`
+
+Implemented on `feature/gdr` (branch `wip/gdr-instance-prep-v2` merged):
+`_fill_instance_data` is now a dispatcher that selects the original CPU path
+(`_fill_instance_data_cpu`, unchanged reference/fallback) or the GPU path
+(`_gdr_instance_prep_fill`) once at the fill boundary. `Auto` mode keeps small
+render lists on the CPU path (list size < 1,024); `Enabled`/per-stage override
+always uses the GPU path when supported.
+
+### Design
+
+- New compute shader
+  `servers/rendering/renderer_rd/shaders/forward_clustered/instance_prep.glsl`
+  with three modes: scatter dirty instance metadata (0), scatter dirty surface
+  metadata (1), and expand per-element descriptors into
+  `SceneState::InstanceData` (2).
+- CPU keeps persistent per-instance and per-surface metadata mirrors and
+  compact dirty lists. Instance metadata: transposed transform/prev transform,
+  layer mask, shader-uniform offset, lightmap UV scale and store-transform flag.
+  Surface metadata: compressed AABB, UV scale and material-feedback index.
+- Each element is described by a 16-byte `GdrElementDesc`
+  (`instance_id, surface_id, flags, gi_offset`). Descriptors are built on the
+  CPU from cached per-surface fields (avoids touching the owner on the hot
+  path), uploaded only when changed for each render list, and expanded on the
+  GPU into the dynamic instance buffer.
+- Per-render-list descriptor buffers + shadow copies skip the descriptor
+  upload when unchanged (common in static scenes). Dirty metadata is uploaded
+  only for changed instances/surfaces; buffer growth re-marks live entries so
+  newly allocated GPU metadata buffers are repopulated.
+- Hooks mark instance metadata dirty on transform, layer mask, shader-uniform
+  offset, motion-vector reset, lightmap, geometry-update and prev-transform
+  rollover changes. Surfaces receive fresh GDR ids when surface caches are
+  recreated/freed.
+- Uniform sets are cached per render list and invalidated safely when prep
+  buffers grow; dependent uniform sets auto-freed by RenderingDevice are
+  checked before explicit free.
+
+### Validation and results (2026-12-23)
+
+- Default verification budget: one 10K paired A/B plus one static 100-avatar
+  screenshot parity check. Full multi-count sweep is only run on explicit
+  request.
+- Static 1280x720 100-avatar screenshots (`--anim=0 --shadows=0 --hud=0`):
+  pixel-identical (`different=0 max_delta=0`) for instance-prep-only and both
+  stages; static 200-avatar shadows-on parity also verified pixel-identical
+  during development.
+- Paired same-binary A/B (`--gdr=disabled --gdr_stage=gpu_instance_prep=enabled`
+  vs disabled, 4 pairs at 10K): base 4.67 -> 4.87 FPS, **+4.18%**, 4/4
+  positive, draws 82,521 identical. Combined `--gdr=enabled` vs disabled:
+  **+22.96%** (2 pairs, 10K; Stage 1 alone was ~+18.2%).
+- 10K RuntimeProfiler (one frame each): `rendering_fill_instance_data`
+  **14.58 -> 10.60 ms** (before the final surface-cache/descriptor-skip
+  optimisations; expected lower after them). Logs/screenshots:
+  `W:\Work\Godot\.tmp\gdr-inst-prep-v2\`,
+  `W:\Work\Godot\.tmp\engine-ab-gdr-instprep5-10000\`,
+  `W:\Work\Godot\.tmp\engine-ab-gdr-combined-10000\`.
+
 ## Next stages
 
-1. `gpu_instance_prep` — GPU instance-data packing and/or GPU generation of
-   the indirect command stream from persistent per-instance metadata.
-2. `gpu_culling` — GPU frustum culling/visibility compaction and GPU draw
+1. `gpu_culling` - GPU frustum culling/visibility compaction and GPU draw
    generation.
-3. `gpu_animation` — GPU animation/FK + M4 pose integration.
-4. `gpu_spatial_processing` — hybrid GPU AABB/dirty-bounds work.
-5. Later: `gpu_occlusion`, `gpu_lod`.
+2. `gpu_animation` - GPU animation/FK + M4 pose integration.
+3. `gpu_spatial_processing` - hybrid GPU AABB/dirty-bounds work.
+4. Later: `gpu_occlusion`, `gpu_lod`.
