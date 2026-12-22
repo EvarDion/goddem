@@ -2,8 +2,8 @@
 
 **Repo:** `W:\Work\Godot\goddem` (formerly `godot-mt-webgpu`)  
 **Remote:** `origin` = `https://github.com/EvarDion/goddem.git`  
-**Branch:** `feature/gpi` (canonical CPU-optimised branch)  
-**Canonical code commit:** `91c34b52088483` — `skeleton: batch and parallelize deferred FK updates`  
+**Branch:** `feature/gdr` (active GDR work; created from canonical `feature/gpi`)  
+**Canonical CPU baseline:** `feature/gpi` commit `91c34b52088483` — `skeleton: batch and parallelize deferred FK updates` (docs tip `759a1466b4fac2`)  
 **Plans:** all plans now live in `W:\Work\Godot\goddem\Plans\`.
 
 Read this first, then `Plans/GoddemPlusGpuPipeline.md` and `benchmarks.md`.
@@ -22,8 +22,18 @@ Read this first, then `Plans/GoddemPlusGpuPipeline.md` and `benchmarks.md`.
 
 ## Repository / workspace state
 
-- Main worktree: `W:\Work\Godot\goddem` on `feature/gpi`, clean after this
-  cleanup commit.
+- Main worktree: `W:\Work\Godot\goddem` on `feature/gdr`, created from
+  `feature/gpi` at `759a1466b4fac2`. `feature/gpi` is the frozen canonical CPU
+  branch and is unchanged by the GDR work.
+- **GDR Stage 1 landed on `feature/gdr` (commit `198d10ecae2bb8`):** opt-in
+  `goddem/gdr/*` settings scaffold (default `Disabled`) + `gpu_indirect_draw`
+  Forward+ multi-draw indirect submission. Results: 10K **+18.07%** (4/4),
+  5K **+20.15%** (4/4), 1K **+9.31%** (4/4), 100 **+6.54%** (4/4); draw counts
+  identical; static 1280x720 200-avatar screenshots pixel-identical shadows
+  off/on; 10K `rendering_render_list` 58.9 -> 26.3 ms; GPU pass time unchanged
+  (~74 ms vs ~74 ms); VRAM peak ~5.26 GB (Go for GPU work). Details:
+  `docs/gdr.md` and `benchmarks.md` "GDR Stage 1 — GPU multi-draw indirect draw
+  (2026-12-23)".
 - `feature/gpi` includes all `integration/webgpu` history (`integration/webgpu`
   is an ancestor at `fb2a17e3c5b6ff`) plus the GPI/Forward+ workstream.
   - Includes engine-side WebGPU/WebGL and 2Dog `libgodot` host-port integration
@@ -140,33 +150,42 @@ Rejected/reverted experiments to avoid repeating:
   (10K/5K/1K/100; CPU vs GPU busy time, utilization, VRAM, scaling; GPU
   timestamp queries where available). Go if GPU busy << CPU frame and VRAM
   headroom (target total actual GPU peak < ~8 GB); conditional/no-go otherwise.
-- **Branch plan:** create `feature/gdr` from canonical `feature/gpi` after Go;
-  implement settings scaffold first (no behavior change default Disabled), then
-  Phase 1 behind switches; validate CPU fallback, deterministic tests, static
-  screenshots, paired A/B.
+  **Done 2026-12-23:** 10K GPU pass sum ~74 ms vs CPU frame ~258 ms (~29%),
+  VRAM peak ~5.26 GB -> **Go**.
+- **Branch plan:** `feature/gdr` created from canonical `feature/gpi`; settings
+  scaffold + Stage 1 `gpu_indirect_draw` implemented and validated. Default
+  remains `Disabled`; only `gpu_indirect_draw` reports supported. Other stage
+  switches exist as no-ops until their backends land.
+- **Next target:** `gpu_instance_prep` — move `_fill_instance_data` (~14 ms at
+  10K) and/or indirect-command generation to GPU compute with persistent
+  per-instance metadata; then `gpu_culling` — GPU frustum culling/visibility
+  compaction + GPU-generated draw commands. Validate/A/B each behind its switch.
 - Keep `experimental/prototype-renderer` separate; do not merge the whole branch.
 
 ## Immediate next steps for the new agent
 
 1. Read `W:\Work\Godot\AGENTS.md`, `Plans/handover.md`,
-   `Plans/GoddemPlusGpuPipeline.md`, and `benchmarks.md` (relevant sections).
-2. Check `git status` / branch; current expected branch `feature/gpi` clean.
-   Push local commits only if the owner asks (`git push origin feature/gpi`).
+   `Plans/GoddemPlusGpuPipeline.md`, `docs/gdr.md`, and `benchmarks.md`.
+2. Check `git status` / branch; active branch is `feature/gdr` (from
+   `feature/gpi` at `759a1466b4fac2`). Push only if the owner asks.
 3. Ask the owner to confirm the GPU is free before any benchmark/capture; close
    unrelated Godot/browser/GPU processes. The other agent's stock
    `Godot_v4.8-rc3_mono_win64` Test Runner processes can appear and contaminate
    benchmarks; the owner previously authorized closing them during measurement
    windows.
-4. Run **Stage 1 GPU headroom measurement** on the canonical binary and record it
-   in `benchmarks.md` (section "GPU headroom baseline (2026-12-23)") with raw logs
-   in `W:\Work\Godot\.tmp\gpu-headroom-2026-12-23\`.
-5. Complete the Phase 0 architecture inventory in
-   `Plans/GoddemPlusGpuPipeline.md` (render-list/pipeline lookup, RD buffer/
-   indirect-draw capabilities, M4 pose buffer layout, data ownership, GPU
-   profiling/timestamp support).
-6. If Go/Conditional: create `feature/gdr`, add the opt-in `goddem/gdr/*` settings
-   scaffold, then start Phase 1 (persistent instance metadata + GPU AABB/culling/
-   indirect draw). Validate and A/B before Phase 2.
+4. GDR Stage 1 is complete and Gate B passed (see `benchmarks.md`). Next:
+   implement `gpu_instance_prep` behind its switch (GPU instance-data packing /
+   GPU indirect-command generation), then `gpu_culling`, each with CPU fallback,
+   screenshot parity and paired same-binary A/B (`--gdr=disabled` vs
+   `--gdr=enabled`, or per-stage `--gdr_stage=<stage>=enabled`).
+5. Keep `feature/gpi` as the frozen canonical CPU baseline; do not mix routine
+   CPU micro-optimisations into `feature/gdr` unless needed for correctness or
+   the GDR pipeline.
+6. Benchmark harness now accepts `--gdr=disabled|auto|enabled` and
+   `--gdr_stage=<stage>=<inherit|disabled|enabled>` and prints `gdr=...`.
+   Paired A/B helper: `W:\Work\Godot\.tmp\engine-ab-gdr.ps1`.
+7. Build/validation tooling below remains valid; restore `build_number.txt`
+   after SCons builds.
 
 ## Tooling and build notes
 

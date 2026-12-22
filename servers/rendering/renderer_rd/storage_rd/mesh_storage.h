@@ -665,6 +665,21 @@ public:
 		}
 	}
 
+	_FORCE_INLINE_ uint32_t mesh_surface_get_lod_index_count(void *p_surface, uint32_t p_lod) const {
+		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+
+		if (p_lod == 0) {
+			return s->index_count;
+		} else {
+			return s->lods[p_lod - 1].index_count;
+		}
+	}
+
+	_FORCE_INLINE_ uint64_t mesh_surface_get_cache_generation(void *p_surface) const {
+		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+		return s->cache_generation;
+	}
+
 	_FORCE_INLINE_ void mesh_surface_get_vertex_arrays_and_format(void *p_surface, uint64_t p_input_mask, bool p_input_motion_vectors, bool p_point_size_emulated, RID &r_vertex_array_rd, RD::VertexFormatID &r_vertex_format) {
 		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
 
@@ -697,7 +712,10 @@ public:
 		s->version_lock.unlock();
 	}
 
-	_FORCE_INLINE_ void mesh_instance_surface_get_vertex_arrays_and_format(RID p_mesh_instance, uint64_t p_surface_index, uint64_t p_input_mask, bool p_input_motion_vectors, bool p_point_size_emulated, RID &r_vertex_array_rd, RD::VertexFormatID &r_vertex_format, uint32_t *r_base_vertex = nullptr) {
+	_FORCE_INLINE_ void mesh_instance_surface_get_vertex_arrays_and_format(RID p_mesh_instance, uint64_t p_surface_index, uint64_t p_input_mask, bool p_input_motion_vectors, bool p_point_size_emulated, RID &r_vertex_array_rd, RD::VertexFormatID &r_vertex_format, uint32_t *r_base_vertex = nullptr, bool *r_shared_batch_vao = nullptr) {
+		if (r_shared_batch_vao != nullptr) {
+			*r_shared_batch_vao = false;
+		}
 		MeshInstance *mi = mesh_instance_owner.get_or_null(p_mesh_instance);
 		ERR_FAIL_NULL(mi);
 		Mesh *mesh = mi->mesh;
@@ -715,6 +733,9 @@ public:
 		// back to the per-instance legacy buffers (converted before draw).
 		if (mis->batch_slot != UINT32_MAX && !p_input_motion_vectors && s->batch_shared_vao_eligible &&
 				!(p_input_mask & ((1ULL << RSE::ARRAY_BONES) | (1ULL << RSE::ARRAY_WEIGHTS)))) {
+			if (r_shared_batch_vao != nullptr) {
+				*r_shared_batch_vao = true;
+			}
 			struct BatchVertexCacheEntry {
 				const Mesh::Surface *surface = nullptr;
 				uint64_t generation = 0;

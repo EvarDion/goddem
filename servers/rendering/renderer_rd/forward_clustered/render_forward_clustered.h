@@ -494,6 +494,49 @@ private:
 	void _fill_instance_data(RenderListType p_render_list, int *p_render_info = nullptr, uint32_t p_offset = 0, int32_t p_max_elements = -1, bool p_update_buffer = true);
 	void _fill_render_list(RenderListType p_render_list, const RenderDataRD *p_render_data, PassMode p_pass_mode, bool p_using_sdfgi = false, bool p_using_opaque_gi = false, bool p_using_motion_pass = false, bool p_append = false);
 
+	// GDR (Goddem GPU-Driven Rendering) indirect-draw batching. Items are built
+	// for one _render_list_template call, then the indirect commands are uploaded
+	// once before the items are replayed in order.
+	struct GdrIndirectCommand {
+		uint32_t index_count;
+		uint32_t instance_count;
+		uint32_t first_index;
+		int32_t vertex_offset;
+		uint32_t first_instance;
+	};
+
+	enum GdrDrawItemFlags {
+		GDR_ITEM_INDIRECT_RUN = 1 << 0,
+		GDR_ITEM_EMULATE_POINT_SIZE = 1 << 1,
+		GDR_ITEM_MULTIMESH_INDIRECT = 1 << 2,
+	};
+
+	struct GdrDrawItem {
+		RID pipeline_rd;
+		RID vertex_array_rd;
+		RID index_array_rd;
+		RID material_uniform_set;
+		RID xforms_uniform_set;
+		RID multimesh_indirect_buffer;
+		SceneState::PushConstant push_constant = {};
+		uint32_t push_constant_size = 0;
+		uint32_t base_vertex = 0;
+		uint32_t vertex_count = 0;
+		uint32_t instance_count = 0;
+		uint32_t indirect_offset = 0;
+		uint32_t indirect_first_command = 0;
+		uint32_t indirect_command_count = 0;
+		uint8_t flags = 0;
+	};
+
+	LocalVector<GdrDrawItem> gdr_draw_items;
+	LocalVector<GdrIndirectCommand> gdr_indirect_commands;
+	LocalVector<RID> gdr_indirect_buffers;
+	LocalVector<uint32_t> gdr_indirect_buffer_capacities;
+	uint64_t gdr_indirect_frame = UINT64_MAX;
+	uint32_t gdr_indirect_call_index = 0;
+	RID _gdr_get_indirect_buffer(uint32_t p_slot, uint32_t p_required_bytes);
+
 	HashMap<Size2i, RID> sdfgi_framebuffer_size_cache;
 
 	struct GeometryInstanceData;
@@ -574,6 +617,32 @@ private:
 			RID pipeline_rd;
 		};
 		mutable PipelineCacheEntry pipeline_cache[2];
+
+		// GDR resolved draw state, valid for a specific pass configuration and
+		// per-instance render flags. Shared vertex arrays (M4 batched pool and
+		// static mesh surfaces) let the per-instance state stay valid across
+		// frames; legacy per-instance vertex arrays opt out via
+		// shared_vertex_array == false.
+		struct GdrResolvedCache {
+			bool valid = false;
+			bool shared_vertex_array = false;
+			uint64_t pass_id = 0;
+			uint64_t mesh_cache_generation = 0;
+			uint32_t element_info_value = 0;
+			uint32_t owner_flags = 0;
+			uint32_t map_version = 0;
+			SceneShaderForwardClustered::ShaderData *shader = nullptr;
+			RID material_uniform_set;
+			RID xforms_uniform_set;
+			RID vertex_array_rd;
+			RID index_array_rd;
+			RID pipeline_rd;
+			SceneState::PushConstant push_constant = {};
+			uint32_t push_constant_size = 0;
+			uint32_t base_vertex = 0;
+			uint32_t index_count = 0;
+		};
+		mutable GdrResolvedCache gdr_cache[2];
 
 		void *surface_shadow = nullptr;
 		RID material_uniform_set_shadow;

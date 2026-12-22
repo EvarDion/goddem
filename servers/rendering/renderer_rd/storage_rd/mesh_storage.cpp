@@ -1575,6 +1575,8 @@ void MeshStorage::_mesh_instance_release_cached_versions(Mesh::Surface *p_mesh_s
 		memfree(p_mi_surface->versions);
 		p_mi_surface->versions = nullptr;
 		p_mi_surface->version_count = 0;
+		// Invalidate resolved draw state that may reference the freed arrays.
+		p_mesh_surface->cache_generation = s_surface_cache_generation.fetch_add(1, std::memory_order_relaxed);
 	}
 	p_mesh_surface->version_lock.unlock();
 }
@@ -1833,6 +1835,8 @@ void MeshStorage::_mesh_instance_convert_batched_to_legacy(MeshInstance *p_mi, u
 			ms->batch_free_slots.push_back(slot);
 		}
 		_mesh_instance_release_cached_versions(ms, &mis);
+		// The batched shared vertex array is no longer used for this instance.
+		ms->cache_generation = s_surface_cache_generation.fetch_add(1, std::memory_order_relaxed);
 	}
 	mis.current_buffer = 0;
 	mis.previous_buffer = 0;

@@ -3127,3 +3127,67 @@ measured +2.92% median (6/6 positive).
     registers instead of reloading `local_affine_soa`: **-0.11% median**
     (6 pairs, 3/6 positive, neutral).
   All reverted; the batch/parallel FK change is the only one kept.
+
+### GDR Stage 1 — GPU multi-draw indirect draw (2026-12-23)
+
+Branch `feature/gdr` (from canonical `feature/gpi` at `759a1466b4fac2`).
+
+#### Stage 1 GPU headroom check (RuntimeProfiler GPU pass timings)
+
+- 10K canonical disabled, `--profile=1`: CPU frame **258.4 ms**, GPU pass
+  time sum **73.8 ms** (~29% of frame): Cull 3D Scene 39.0 ms, Render Depth
+  Pre-Pass 15.1 ms, Render Opaque Pass 18.1 ms.
+- 10K GDR enabled: CPU frame **218.6 ms**, GPU pass sum **74.4 ms** (~34% of
+  frame), so GPU work is unchanged and the GPU has substantial idle headroom.
+- 10K VRAM peak remains ~5.26 GB actual GPU (from the M4 exact lazy-pool
+  measurement), below the ~8 GB target on the 12 GB RTX 3060.
+- Decision: **Go** for GPU-stage migration; no GPU saturation or VRAM concern.
+
+#### Implementation
+
+- Added opt-in `goddem/gdr/*` settings scaffold (`mode = Disabled|Auto|Enabled`,
+  per-stage `Inherit|Disabled|Enabled`, `debug_validation`), Engine API and
+  `--goddem-gdr=` / `--goddem-gdr-stage=` overrides. Default remains
+  `Disabled`; only `gpu_indirect_draw` reports supported at this stage.
+- Forward+ `_render_list_template` resolves draw state once per surface and
+  pass configuration (`gdr_cache[2]`), with a shared 256-entry pipeline cache,
+  then batches consecutive compatible elements into indexed multi-draw
+  indirect commands (`draw_list_draw_indirect`, 20-byte stride). Indirect runs
+  set push-constant `base_index = 0` and encode the instance-data offset in
+  `firstInstance`; the existing scene shader indexing is unchanged.
+- Multimesh, particles, multimesh-indirect, emulated point size, non-indexed
+  surfaces and single-element runs keep the existing direct draw path.
+- Cache correctness: ubershader-fallback pipelines are not cached (so a later
+  specialised pipeline replaces them); the `prev_shader`/`prev_pipeline_hash`
+  shortcut is bypassed in GDR mode because cache hits can change the resolved
+  pipeline between misses; surface version releases bump
+  `Mesh::Surface::cache_generation`.
+
+#### Correctness
+
+- Static 1280x720 200-avatar screenshots (`--anim=0 --hud=0`): pixel-identical
+  for shadows off and on (`different=0 max_delta=0`).
+- Draw counts identical at every tested count: 10K 82,521; 5K 41,262;
+  1K 8,262; 100 837.
+- `ANIM_BENCH_RESULT` prints `gdr=Disabled:none` / `gdr=Enabled:gpu_indirect_draw`
+  and `counter_ok=true` on all A/B runs.
+
+#### Paired same-binary A/B (disabled vs enabled)
+
+Native Forward+/Vulkan, 1280x720, Walk, shadows off, SIMD on, 4 pairs per
+count, alternating order, `--gdr=disabled` vs `--gdr=enabled`:
+
+| Avatars | Pairs | Base FPS | Enabled FPS | Base ms | Enabled ms | Median delta | Positive |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 10,000 | 4 | 4.57 | 5.39 | 219.0 | 185.2 | **+18.07%** | 4/4 |
+| 5,000 | 4 | 9.33 | 11.19 | 107.2 | 89.4 | **+20.15%** | 4/4 |
+| 1,000 | 4 | 62.04 | 67.82 | 16.1 | 14.7 | **+9.31%** | 4/4 |
+| 100 | 4 | 774.83 | 822.93 | 1.29 | 1.22 | **+6.54%** | 4/4 |
+
+- 10K RuntimeProfiler (one profiled frame each): `rendering_render_list`
+  **58.86 -> 26.27 ms** (−32.6 ms), `rendering_viewport_draw`
+  **94.07 -> 59.25 ms**, frame **258.4 -> 218.6 ms**.
+- Logs: `W:\Work\Godot\.tmp\engine-ab-gdr-gdr3-{10000,5000,1000,100}\`,
+  `W:\Work\Godot\.tmp\gdr-prof-final-{disabled,enabled}.log`,
+  screenshots in `W:\Work\Godot\.tmp\gdr-shots\`.
+

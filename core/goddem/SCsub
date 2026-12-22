@@ -8,6 +8,7 @@ env.add_source_files(env.core_sources, [
     "gpi/gpi.cpp",
     "gpi/dispatch/cpu_features.cpp",
     "gpi/backends/scalar.cpp",
+    "gdr/gdr.cpp",
 ])
 
 if env["gpi_enable_simd"]:

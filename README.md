@@ -23,6 +23,7 @@ The main optimisation workstream lives on the **`feature/gpi`** branch, built on
 - [Plans/handover.md](Plans/handover.md) — current state, build/benchmark tooling and next steps.
 - [Plans/ForwardPlusOptimizationPlan.MD](Plans/ForwardPlusOptimizationPlan.MD) — Forward+ optimisation plan and progress.
 - [Plans/GoddemPlusGpuPipeline.md](Plans/GoddemPlusGpuPipeline.md) — preparation and planning for the GPU-driven pipeline (GDR).
+- [docs/gdr.md](docs/gdr.md) — GDR settings, implemented stages and Stage 1 results.
 - [Plans/](Plans/) — all optimisation plans and project handovers.
 - [docs/webgpu-port.md](docs/webgpu-port.md) — WebGPU port and Godot 4.8 adaptation notes.
 

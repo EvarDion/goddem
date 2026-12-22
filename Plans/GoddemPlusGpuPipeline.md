@@ -1,8 +1,9 @@
 # Goddem+GPU Pipeline — Preparation and Planning
 
 **Date:** 2026-12-23  
-**Status:** Planning / preparation only — no code changes in this stage.  
+**Status:** Phase 1 in progress — Stage 1 (`gpu_indirect_draw`) implemented on `feature/gdr`; default mode remains `Disabled`.  
 **Canonical CPU baseline:** code `91c34b52088483` (`skeleton: batch and parallelize deferred FK updates`), benchmark docs `987f608b188138`, planning docs `02d6022fb182a1`.  
+**GDR Stage 1 results:** see `benchmarks.md` "GDR Stage 1 — GPU multi-draw indirect draw (2026-12-23)" and `docs/gdr.md`.  
 **Revision:** incorporates the best ideas from the GDR (GPU-Driven Renderer) second-opinion specification after critical review.
 
 ## 1. Purpose, scope and critical review
@@ -503,6 +504,25 @@ GPU rendering path first.
 clear CPU reduction, GPU not saturated, memory within budget, 1K/100 no
 regression.
 
+#### Phase 1 progress (2026-12-23)
+
+- **Stage 1 `gpu_indirect_draw` landed on `feature/gdr`.** Implemented the
+  opt-in `goddem/gdr/*` settings scaffold (default `Disabled`), resolved
+  per-surface draw-state cache, shared pipeline cache and Forward+ multi-draw
+  indirect submission for compatible elements. Details in `docs/gdr.md`.
+- **Gate B result: PASS.** Paired same-binary A/B (disabled vs enabled):
+  10K **+18.07%** (4/4), 5K **+20.15%** (4/4), 1K **+9.31%** (4/4), 100
+  **+6.54%** (4/4); draw counts identical; static 1280x720 200-avatar
+  screenshots pixel-identical shadows off/on; 10K `rendering_render_list`
+  58.9 -> 26.3 ms; GPU pass time unchanged (~74 ms vs ~74 ms) and VRAM peak
+  ~5.26 GB, so GPU headroom is comfortable (Go).
+- **Remaining Phase 1 work (next target):** `gpu_instance_prep` — move
+  `_fill_instance_data` (~14 ms at 10K) and/or indirect-command generation to
+  GPU compute with persistent per-instance metadata; then `gpu_culling` —
+  GPU frustum culling/visibility compaction and GPU-generated draw commands.
+- Note: only `gpu_indirect_draw` currently reports `supported=true`; the other
+  stage switches exist but are no-ops until their backends land.
+
 ### Phase 2 - GPU animation/FK + M4 integration (safe subset)
 - GPU animation/FK data layout and compute path for the existing safe fast-path
   subset (single skeleton, transform-only, no modifiers/overrides/rest-only, no
@@ -595,3 +615,8 @@ projects is explicitly chosen.
    `goddem/gdr/*` settings scaffold, then implement Phase 1 (persistent instance
    metadata + GPU AABB/culling/indirect draw, most costly 10K stage) with CPU
    fallback and validate/A/B before Phase 2 (GPU animation/FK + M4 integration).
+7. **Done 2026-12-23:** `feature/gdr` created; settings scaffold and Stage 1
+   `gpu_indirect_draw` implemented; headroom check and Gate B passed (see
+   Phase 1 progress and `benchmarks.md`). Next: implement `gpu_instance_prep`
+   (GPU instance-data packing / GPU indirect-command generation), then
+   `gpu_culling`, validating and A/B testing each stage behind its switch.

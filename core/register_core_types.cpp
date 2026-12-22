@@ -372,6 +372,21 @@ void register_core_settings() {
 
 	// Project Goddem: single runtime switch for all GPI CPU-SIMD kernels.
 	GLOBAL_DEF("goddem/gpi/simd", true);
+
+	// Project Goddem: GDR opt-in GPU-driven frame-preparation stages. The master
+	// mode is Disabled by default (pure CPU Forward+ path); per-stage overrides
+	// inherit from it unless explicitly forced. Every stage keeps an exact CPU
+	// fallback.
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "goddem/gdr/mode", PROPERTY_HINT_ENUM, "Disabled,Auto,Enabled"), 0);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "goddem/gdr/gpu_culling", PROPERTY_HINT_ENUM, "Inherit,Disabled,Enabled"), 0);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "goddem/gdr/gpu_occlusion", PROPERTY_HINT_ENUM, "Inherit,Disabled,Enabled"), 0);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "goddem/gdr/gpu_lod", PROPERTY_HINT_ENUM, "Inherit,Disabled,Enabled"), 0);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "goddem/gdr/gpu_instance_prep", PROPERTY_HINT_ENUM, "Inherit,Disabled,Enabled"), 0);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "goddem/gdr/gpu_indirect_draw", PROPERTY_HINT_ENUM, "Inherit,Disabled,Enabled"), 0);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "goddem/gdr/gpu_animation", PROPERTY_HINT_ENUM, "Inherit,Disabled,Enabled"), 0);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "goddem/gdr/gpu_skinning", PROPERTY_HINT_ENUM, "Inherit,Disabled,Enabled"), 0);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "goddem/gdr/gpu_spatial_processing", PROPERTY_HINT_ENUM, "Inherit,Disabled,Enabled"), 0);
+	GLOBAL_DEF("goddem/gdr/debug_validation", true);
 }
 
 void register_early_core_singletons() {

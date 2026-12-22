@@ -598,6 +598,15 @@ public:
 	String get_gpi_active_backend() const;
 	void reset_gpi_dispatch_stats();
 
+	void set_gdr_mode(const String &p_mode);
+	String get_gdr_mode() const;
+	bool set_gdr_stage_override(const String &p_stage, const String &p_override);
+	String get_gdr_stage_override(const String &p_stage) const;
+	bool is_gdr_stage_enabled(const String &p_stage) const;
+	Dictionary get_gdr_effective_stages() const;
+	void set_gdr_debug_validation(bool p_enabled);
+	bool is_gdr_debug_validation_enabled() const;
+
 	double get_frames_per_second() const;
 	uint64_t get_physics_frames() const;
 	uint64_t get_process_frames() const;

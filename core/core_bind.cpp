@@ -35,6 +35,7 @@
 #include "core/config/project_settings.h"
 #include "core/crypto/crypto_core.h"
 #include "core/goddem/gpi/gpi.h"
+#include "core/goddem/gdr/gdr.h"
 #include "core/debugger/engine_debugger.h"
 #include "core/debugger/script_debugger.h"
 #include "core/io/file_access.h"
@@ -1989,6 +1990,62 @@ void Engine::reset_gpi_dispatch_stats() {
 	GPI::reset_dispatch_stats();
 }
 
+void Engine::set_gdr_mode(const String &p_mode) {
+	GDR::Mode mode = GDR::MODE_DISABLED;
+	if (GDR::parse_mode(p_mode, mode)) {
+		GDR::set_mode(mode);
+	} else {
+		ERR_PRINT(vformat("Unknown GDR mode '%s' (expected disabled, auto or enabled).", p_mode));
+	}
+}
+
+String Engine::get_gdr_mode() const {
+	return String(GDR::get_mode_name(GDR::get_mode()));
+}
+
+bool Engine::set_gdr_stage_override(const String &p_stage, const String &p_override) {
+	GDR::Stage stage = GDR::STAGE_GPU_CULLING;
+	if (!GDR::find_stage(p_stage, stage)) {
+		ERR_PRINT(vformat("Unknown GDR stage '%s'.", p_stage));
+		return false;
+	}
+	GDR::StageOverride override_value = GDR::STAGE_INHERIT;
+	if (!GDR::parse_stage_override(p_override, override_value)) {
+		ERR_PRINT(vformat("Unknown GDR stage override '%s' (expected inherit, disabled or enabled).", p_override));
+		return false;
+	}
+	GDR::set_stage_override(stage, override_value);
+	return true;
+}
+
+String Engine::get_gdr_stage_override(const String &p_stage) const {
+	GDR::Stage stage = GDR::STAGE_GPU_CULLING;
+	if (!GDR::find_stage(p_stage, stage)) {
+		return "Unknown";
+	}
+	return String(GDR::get_stage_override_name(GDR::get_stage_override(stage)));
+}
+
+bool Engine::is_gdr_stage_enabled(const String &p_stage) const {
+	GDR::Stage stage = GDR::STAGE_GPU_CULLING;
+	if (!GDR::find_stage(p_stage, stage)) {
+		return false;
+	}
+	return GDR::is_stage_enabled(stage);
+}
+
+Dictionary Engine::get_gdr_effective_stages() const {
+	return GDR::get_effective_stages();
+}
+
+void Engine::set_gdr_debug_validation(bool p_enabled) {
+	GDR::set_debug_validation_enabled(p_enabled);
+}
+
+bool Engine::is_gdr_debug_validation_enabled() const {
+	return GDR::is_debug_validation_enabled();
+}
+
 double Engine::get_frames_per_second() const {
 	return ::Engine::get_singleton()->get_frames_per_second();
 }
@@ -2173,6 +2230,15 @@ void Engine::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_gpi_dispatch_stats"), &Engine::get_gpi_dispatch_stats);
 	ClassDB::bind_method(D_METHOD("get_gpi_active_backend"), &Engine::get_gpi_active_backend);
 	ClassDB::bind_method(D_METHOD("reset_gpi_dispatch_stats"), &Engine::reset_gpi_dispatch_stats);
+
+	ClassDB::bind_method(D_METHOD("set_gdr_mode", "mode"), &Engine::set_gdr_mode);
+	ClassDB::bind_method(D_METHOD("get_gdr_mode"), &Engine::get_gdr_mode);
+	ClassDB::bind_method(D_METHOD("set_gdr_stage_override", "stage", "override"), &Engine::set_gdr_stage_override);
+	ClassDB::bind_method(D_METHOD("get_gdr_stage_override", "stage"), &Engine::get_gdr_stage_override);
+	ClassDB::bind_method(D_METHOD("is_gdr_stage_enabled", "stage"), &Engine::is_gdr_stage_enabled);
+	ClassDB::bind_method(D_METHOD("get_gdr_effective_stages"), &Engine::get_gdr_effective_stages);
+	ClassDB::bind_method(D_METHOD("set_gdr_debug_validation", "enabled"), &Engine::set_gdr_debug_validation);
+	ClassDB::bind_method(D_METHOD("is_gdr_debug_validation_enabled"), &Engine::is_gdr_debug_validation_enabled);
 
 	ClassDB::bind_method(D_METHOD("set_time_scale", "time_scale"), &Engine::set_time_scale);
 	ClassDB::bind_method(D_METHOD("get_time_scale"), &Engine::get_time_scale);

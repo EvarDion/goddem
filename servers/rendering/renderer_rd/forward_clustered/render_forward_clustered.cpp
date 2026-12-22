@@ -31,6 +31,7 @@
 #include "render_forward_clustered.h"
 
 #include "core/config/project_settings.h"
+#include "core/goddem/gdr/gdr.h"
 #include "core/profiling/profiling.h"
 #include "main/runtime_profiler.h"
 #include "servers/rendering/renderer_rd/environment/fog.h"
@@ -318,6 +319,40 @@ void RenderForwardClustered::update() {
 
 /// RENDERING ///
 
+namespace {
+
+struct GdrSharedPipelineCacheEntry {
+	SceneShaderForwardClustered::ShaderData *shader = nullptr;
+	uint32_t hash = 0;
+	uint32_t map_version = 0;
+	RID pipeline_rd;
+};
+
+thread_local GdrSharedPipelineCacheEntry gdr_shared_pipeline_cache[256];
+
+} // namespace
+
+RID RenderForwardClustered::_gdr_get_indirect_buffer(uint32_t p_slot, uint32_t p_required_bytes) {
+	while (gdr_indirect_buffers.size() <= p_slot) {
+		gdr_indirect_buffers.push_back(RID());
+		gdr_indirect_buffer_capacities.push_back(0);
+	}
+	uint32_t capacity = gdr_indirect_buffer_capacities[p_slot];
+	if (gdr_indirect_buffers[p_slot].is_valid() && capacity >= p_required_bytes) {
+		return gdr_indirect_buffers[p_slot];
+	}
+	uint32_t new_capacity = capacity == 0 ? MAX(p_required_bytes, 4096u) : capacity;
+	while (new_capacity < p_required_bytes) {
+		new_capacity += MAX(new_capacity / 2u, 4096u);
+	}
+	if (gdr_indirect_buffers[p_slot].is_valid()) {
+		RD::get_singleton()->free_rid(gdr_indirect_buffers[p_slot]);
+	}
+	gdr_indirect_buffers[p_slot] = RD::get_singleton()->storage_buffer_create(new_capacity, Vector<uint8_t>(), RD::STORAGE_BUFFER_USAGE_DISPATCH_INDIRECT);
+	gdr_indirect_buffer_capacities[p_slot] = new_capacity;
+	return gdr_indirect_buffers[p_slot];
+}
+
 template <RenderForwardClustered::PassMode p_pass_mode, uint32_t p_color_pass_flags>
 void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p_draw_list, RenderingDevice::FramebufferFormatID p_framebuffer_Format, RenderListParameters *p_params, uint32_t p_from_element, uint32_t p_to_element) {
 	GodotProfileZone("RenderForwardClustered::_render_list_template");
@@ -336,6 +371,7 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 	RID prev_vertex_array_rd;
 	RID prev_index_array_rd;
 	RID prev_xforms_uniform_set;
+	RID resolved_pipeline_rd;
 
 	SceneShaderForwardClustered::ShaderData *shader = nullptr;
 	SceneShaderForwardClustered::ShaderData *prev_shader = nullptr;
@@ -345,13 +381,47 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 
 	bool shadow_pass = (p_pass_mode == PASS_MODE_SHADOW) || (p_pass_mode == PASS_MODE_SHADOW_DP);
 
-	SceneState::PushConstant push_constant;
+	SceneState::PushConstant push_constant = {};
 
 	if constexpr (p_pass_mode == PASS_MODE_DEPTH_MATERIAL) {
 		push_constant.uv_offset = Math::make_half_float(p_params->uv_offset.y) << 16;
 		push_constant.uv_offset |= Math::make_half_float(p_params->uv_offset.x);
 	} else {
 		push_constant.uv_offset = 0;
+	}
+
+	const bool gdr_indirect_stage = GDR::is_stage_enabled(GDR::STAGE_GPU_INDIRECT_DRAW);
+	const uint32_t gdr_element_count = p_to_element > p_from_element ? p_to_element - p_from_element : 0;
+	const bool gdr_use_indirect = gdr_indirect_stage && !(GDR::get_mode() == GDR::MODE_AUTO && gdr_element_count < 1024);
+	uint32_t gdr_indirect_buffer_slot = 0;
+	RID gdr_indirect_buffer;
+	uint64_t gdr_pass_id = 0;
+	if (gdr_use_indirect) {
+		const uint64_t gdr_frame = RSG::rasterizer->get_frame_number();
+		if (gdr_frame != gdr_indirect_frame) {
+			gdr_indirect_frame = gdr_frame;
+			gdr_indirect_call_index = 0;
+		}
+		gdr_indirect_buffer_slot = gdr_indirect_call_index++;
+		gdr_draw_items.clear();
+		gdr_indirect_commands.clear();
+		uint32_t h1 = hash_murmur3_one_32(uint32_t(p_pass_mode));
+		h1 = hash_murmur3_one_32(p_color_pass_flags, h1);
+		h1 = hash_murmur3_one_32(uint32_t(framebuffer_format), h1);
+		h1 = hash_murmur3_one_32(p_params->reverse_cull ? 1u : 0u, h1);
+		h1 = hash_murmur3_one_32(p_params->use_directional_soft_shadow ? 1u : 0u, h1);
+		h1 = hash_murmur3_one_32(p_params->use_material_feedback ? 1u : 0u, h1);
+		h1 = hash_murmur3_one_32(p_params->force_wireframe ? 1u : 0u, h1);
+		h1 = hash_murmur3_one_32(p_params->view_count, h1);
+		h1 = hash_murmur3_one_32(p_params->base_specialization.packed_0, h1);
+		h1 = hash_murmur3_one_32(p_params->base_specialization.packed_1, h1);
+		h1 = hash_murmur3_one_32(p_params->base_specialization.packed_2, h1);
+#ifdef DEBUG_ENABLED
+		h1 = hash_murmur3_one_32(uint32_t(get_debug_draw_mode()), h1);
+#endif
+		uint32_t h2 = hash_murmur3_one_32(uint32_t(p_params->uv_offset.x), 0);
+		h2 = hash_murmur3_one_32(uint32_t(p_params->uv_offset.y), h2);
+		gdr_pass_id = (uint64_t(h1) << 32) | uint64_t(h2);
 	}
 
 	bool should_request_redraw = false;
@@ -428,6 +498,48 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 			should_request_redraw = true;
 		}
 
+		const bool emulate_point_size = shader->uses_point_size && scene_shader.emulate_point_size;
+		const RID xforms_uniform_set = surf->owner->transforms_uniform_set;
+		const uint32_t owner_flags_key =
+				(surf->owner->mirror ? 1u : 0u) |
+				(surf->owner->base_flags & (INSTANCE_DATA_FLAG_MULTIMESH | INSTANCE_DATA_FLAG_MULTIMESH_FORMAT_2D | INSTANCE_DATA_FLAG_MULTIMESH_HAS_COLOR | INSTANCE_DATA_FLAG_MULTIMESH_HAS_CUSTOM_DATA | INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT | INSTANCE_DATA_FLAG_PARTICLES)) |
+				((surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_DOUBLE_SIDED_SHADOWS) ? (1u << 16) : 0u) |
+				((p_params->use_material_feedback && surf->material->material_feedback_rid.is_valid()) ? (1u << 17) : 0u);
+		const uint64_t mesh_cache_generation = mesh_storage->mesh_surface_get_cache_generation(mesh_surface);
+		const uint32_t map_version = shader->pipeline_hash_map.get_map_version();
+		const bool gdr_cacheable = gdr_use_indirect && !emulate_point_size &&
+				!(surf->owner->base_flags & (INSTANCE_DATA_FLAG_MULTIMESH | INSTANCE_DATA_FLAG_PARTICLES | INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT)) &&
+				surf->owner->instance_count <= 1;
+		GeometryInstanceSurfaceDataCache::GdrResolvedCache &gdr_rc = surf->gdr_cache[p_pass_mode == PASS_MODE_COLOR ? 0 : 1];
+		const bool gdr_resolved_hit = gdr_cacheable && gdr_rc.valid &&
+				gdr_rc.pass_id == gdr_pass_id &&
+				gdr_rc.element_info_value == element_info.value &&
+				gdr_rc.owner_flags == owner_flags_key &&
+				gdr_rc.mesh_cache_generation == mesh_cache_generation &&
+				gdr_rc.shader == shader &&
+				gdr_rc.material_uniform_set == material_uniform_set &&
+				gdr_rc.xforms_uniform_set == xforms_uniform_set &&
+				gdr_rc.map_version == map_version;
+
+		RID vertex_array_rd;
+		RID index_array_rd;
+		RID pipeline_rd;
+		uint32_t base_vertex = 0;
+		size_t push_constant_size = 0;
+		bool pipeline_valid = false;
+		bool shared_vertex_array = false;
+
+		if (gdr_resolved_hit) {
+			resolved_pipeline_rd = gdr_rc.pipeline_rd;
+			vertex_array_rd = gdr_rc.vertex_array_rd;
+			index_array_rd = gdr_rc.index_array_rd;
+			base_vertex = gdr_rc.base_vertex;
+			push_constant_size = gdr_rc.push_constant_size;
+			push_constant = gdr_rc.push_constant;
+			push_constant.base_index = i + p_params->element_offset;
+			pipeline_valid = true;
+			shared_vertex_array = gdr_rc.shared_vertex_array;
+		} else {
 		// Determine the cull variant.
 		SceneShaderForwardClustered::ShaderData::CullVariant cull_variant = SceneShaderForwardClustered::ShaderData::CULL_VARIANT_MAX;
 		if constexpr (p_pass_mode == PASS_MODE_DEPTH_MATERIAL || p_pass_mode == PASS_MODE_SDF) {
@@ -450,8 +562,6 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 		}
 
 		pipeline_key.primitive_type = surf->primitive;
-
-		RID xforms_uniform_set = surf->owner->transforms_uniform_set;
 
 		SceneShaderForwardClustered::ShaderSpecialization pipeline_specialization = p_params->base_specialization;
 		pipeline_specialization.multimesh = bool(surf->owner->base_flags & INSTANCE_DATA_FLAG_MULTIMESH);
@@ -524,16 +634,9 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 		pipeline_key.wireframe = p_params->force_wireframe;
 		pipeline_key.ubershader = 0;
 
-		bool emulate_point_size = shader->uses_point_size && scene_shader.emulate_point_size;
-
 		const RD::PolygonCullMode cull_mode = shader->get_cull_mode_from_cull_variant(cull_variant);
-		RID vertex_array_rd;
-		RID index_array_rd;
-		RID pipeline_rd;
-		uint32_t base_vertex = 0;
 		GodotProfileZoneGrouped(_render_element_zone, "render_list::lookup");
 		const uint32_t ubershader_iterations = 2;
-		bool pipeline_valid = false;
 		while (pipeline_key.ubershader < ubershader_iterations) {
 			// Skeleton and blend shape.
 			RD::VertexFormatID vertex_format = -1;
@@ -543,9 +646,10 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 				GodotProfileZone("render_list::lookup_vertex");
 				base_vertex = 0;
 				if (surf->owner->mesh_instance.is_valid()) {
-					mesh_storage->mesh_instance_surface_get_vertex_arrays_and_format(surf->owner->mesh_instance, surf->surface_index, input_mask, pipeline_motion_vectors, emulate_point_size, vertex_array_rd, vertex_format, &base_vertex);
+					mesh_storage->mesh_instance_surface_get_vertex_arrays_and_format(surf->owner->mesh_instance, surf->surface_index, input_mask, pipeline_motion_vectors, emulate_point_size, vertex_array_rd, vertex_format, &base_vertex, &shared_vertex_array);
 				} else {
 					mesh_storage->mesh_surface_get_vertex_arrays_and_format(mesh_surface, input_mask, pipeline_motion_vectors, emulate_point_size, vertex_array_rd, vertex_format);
+					shared_vertex_array = true;
 				}
 
 				pipeline_key.vertex_format_id = vertex_format;
@@ -563,18 +667,37 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 
 				pipeline_hash = pipeline_key.hash();
 
-				if (shader != prev_shader || pipeline_hash != prev_pipeline_hash) {
+				if (gdr_use_indirect || shader != prev_shader || pipeline_hash != prev_pipeline_hash) {
 					const uint32_t map_version = shader->pipeline_hash_map.get_map_version();
 					GeometryInstanceSurfaceDataCache::PipelineCacheEntry *cache_entries = surf->pipeline_cache;
 					bool cache_hit = false;
-					if (cache_entries[0].hash == pipeline_hash && cache_entries[0].shader == shader && cache_entries[0].map_version == map_version && cache_entries[0].pipeline_rd.is_valid()) {
+					if (gdr_use_indirect) {
+						// Shared direct-mapped cache: thousands of instances of the
+						// same surface resolve to the same pipeline. The per-instance
+						// cache would miss once per instance on the first pass.
+						const uint32_t shared_slot = (pipeline_hash ^ uint32_t(reinterpret_cast<uintptr_t>(shader) >> 4)) & 255u;
+						GdrSharedPipelineCacheEntry &shared = gdr_shared_pipeline_cache[shared_slot];
+						if (shared.hash == pipeline_hash && shared.shader == shader && shared.map_version == map_version && shared.pipeline_rd.is_valid()) {
+							pipeline_rd = shared.pipeline_rd;
+							resolved_pipeline_rd = pipeline_rd;
+							cache_hit = true;
+							cache_entries[1] = cache_entries[0];
+							cache_entries[0].shader = shader;
+							cache_entries[0].hash = pipeline_hash;
+							cache_entries[0].map_version = map_version;
+							cache_entries[0].pipeline_rd = pipeline_rd;
+						}
+					}
+					if (!cache_hit && cache_entries[0].hash == pipeline_hash && cache_entries[0].shader == shader && cache_entries[0].map_version == map_version && cache_entries[0].pipeline_rd.is_valid()) {
 						pipeline_rd = cache_entries[0].pipeline_rd;
+						resolved_pipeline_rd = pipeline_rd;
 						cache_hit = true;
-					} else if (cache_entries[1].hash == pipeline_hash && cache_entries[1].shader == shader && cache_entries[1].map_version == map_version && cache_entries[1].pipeline_rd.is_valid()) {
+					} else if (!cache_hit && cache_entries[1].hash == pipeline_hash && cache_entries[1].shader == shader && cache_entries[1].map_version == map_version && cache_entries[1].pipeline_rd.is_valid()) {
 						pipeline_rd = cache_entries[1].pipeline_rd;
 						const GeometryInstanceSurfaceDataCache::PipelineCacheEntry tmp = cache_entries[1];
 						cache_entries[1] = cache_entries[0];
 						cache_entries[0] = tmp;
+						resolved_pipeline_rd = pipeline_rd;
 						cache_hit = true;
 					}
 					if (cache_hit) {
@@ -593,6 +716,15 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 						cache_entries[0].hash = pipeline_hash;
 						cache_entries[0].map_version = map_version;
 						cache_entries[0].pipeline_rd = pipeline_rd;
+						if (gdr_use_indirect) {
+							const uint32_t shared_slot = (pipeline_hash ^ uint32_t(reinterpret_cast<uintptr_t>(shader) >> 4)) & 255u;
+							GdrSharedPipelineCacheEntry &shared = gdr_shared_pipeline_cache[shared_slot];
+							shared.shader = shader;
+							shared.hash = pipeline_hash;
+							shared.map_version = map_version;
+							shared.pipeline_rd = pipeline_rd;
+						}
+						resolved_pipeline_rd = pipeline_rd;
 						pipeline_valid = true;
 						prev_shader = shader;
 						prev_pipeline_hash = pipeline_hash;
@@ -602,60 +734,15 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 					}
 				} else {
 					// The same pipeline is bound already.
+					if (gdr_use_indirect) {
+						pipeline_rd = resolved_pipeline_rd;
+					}
 					pipeline_valid = true;
 					break;
 				}
 			}
 		}
-
 		if (pipeline_valid) {
-			GodotProfileZoneGrouped(_render_element_zone, "render_list::bind");
-			if (!emulate_point_size) {
-				index_array_rd = mesh_storage->mesh_surface_get_index_array(mesh_surface, element_info.lod_index);
-			} else {
-				index_array_rd = RID();
-			}
-
-			if (prev_vertex_array_rd != vertex_array_rd) {
-				RD::get_singleton()->draw_list_bind_vertex_array(draw_list, vertex_array_rd);
-				prev_vertex_array_rd = vertex_array_rd;
-			}
-
-			if (prev_index_array_rd != index_array_rd) {
-				if (index_array_rd.is_valid()) {
-					RD::get_singleton()->draw_list_bind_index_array(draw_list, index_array_rd);
-				}
-				prev_index_array_rd = index_array_rd;
-			}
-
-			if (!pipeline_rd.is_null()) {
-				RD::get_singleton()->draw_list_bind_render_pipeline(draw_list, pipeline_rd);
-			}
-
-			if (xforms_uniform_set.is_valid() && prev_xforms_uniform_set != xforms_uniform_set) {
-				RD::get_singleton()->draw_list_bind_uniform_set(draw_list, xforms_uniform_set, TRANSFORMS_UNIFORM_SET);
-				prev_xforms_uniform_set = xforms_uniform_set;
-			}
-
-			if (material_uniform_set != prev_material_uniform_set) {
-				// Update uniform set.
-				if (material_uniform_set.is_valid() && RD::get_singleton()->uniform_set_is_valid(material_uniform_set)) { // Material may not have a uniform set.
-					RD::get_singleton()->draw_list_bind_uniform_set(draw_list, material_uniform_set, MATERIAL_UNIFORM_SET);
-				}
-
-				prev_material_uniform_set = material_uniform_set;
-			}
-
-			if (surf->owner->base_flags & INSTANCE_DATA_FLAG_PARTICLES) {
-				particles_storage->particles_get_instance_buffer_motion_vectors_offsets(surf->owner->data->base, push_constant.multimesh_motion_vectors_current_offset, push_constant.multimesh_motion_vectors_previous_offset);
-			} else if (surf->owner->base_flags & INSTANCE_DATA_FLAG_MULTIMESH) {
-				mesh_storage->_multimesh_get_motion_vectors_offsets(surf->owner->data->base, push_constant.multimesh_motion_vectors_current_offset, push_constant.multimesh_motion_vectors_previous_offset);
-			} else {
-				push_constant.multimesh_motion_vectors_current_offset = 0;
-				push_constant.multimesh_motion_vectors_previous_offset = 0;
-			}
-
-			size_t push_constant_size = 0;
 			if (pipeline_key.ubershader) {
 				push_constant_size = sizeof(SceneState::PushConstant);
 				push_constant.ubershader.specialization = pipeline_specialization;
@@ -664,30 +751,252 @@ void RenderForwardClustered::_render_list_template(RenderingDevice::DrawListID p
 			} else {
 				push_constant_size = sizeof(SceneState::PushConstant) - sizeof(SceneState::PushConstantUbershader);
 			}
+		}
+		}
 
-			GodotProfileZoneGrouped(_render_element_zone, "render_list::draw");
-			RD::get_singleton()->draw_list_set_push_constant(draw_list, &push_constant, push_constant_size);
+		if (pipeline_valid) {
+			if (!gdr_resolved_hit) {
+				if (!emulate_point_size) {
+					index_array_rd = mesh_storage->mesh_surface_get_index_array(mesh_surface, element_info.lod_index);
+				} else {
+					index_array_rd = RID();
+				}
 
-			uint32_t instance_count = surf->owner->instance_count > 1 ? surf->owner->instance_count : element_info.repeat;
-			if (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_PARTICLE_TRAILS) {
-				instance_count /= surf->owner->trail_steps;
+				if (surf->owner->base_flags & INSTANCE_DATA_FLAG_PARTICLES) {
+					particles_storage->particles_get_instance_buffer_motion_vectors_offsets(surf->owner->data->base, push_constant.multimesh_motion_vectors_current_offset, push_constant.multimesh_motion_vectors_previous_offset);
+				} else if (surf->owner->base_flags & INSTANCE_DATA_FLAG_MULTIMESH) {
+					mesh_storage->_multimesh_get_motion_vectors_offsets(surf->owner->data->base, push_constant.multimesh_motion_vectors_current_offset, push_constant.multimesh_motion_vectors_previous_offset);
+				} else {
+					push_constant.multimesh_motion_vectors_current_offset = 0;
+					push_constant.multimesh_motion_vectors_previous_offset = 0;
+				}
 			}
 
-			bool indirect = bool(surf->owner->base_flags & INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT);
-
-			if (emulate_point_size) {
-				if (indirect) {
-					WARN_PRINT("Indirect draws are not supported when emulating point size.");
+			if (!gdr_use_indirect) {
+				GodotProfileZoneGrouped(_render_element_zone, "render_list::bind");
+				if (prev_vertex_array_rd != vertex_array_rd) {
+					RD::get_singleton()->draw_list_bind_vertex_array(draw_list, vertex_array_rd);
+					prev_vertex_array_rd = vertex_array_rd;
 				}
-				RD::get_singleton()->draw_list_draw(draw_list, false, mesh_storage->mesh_surface_get_vertex_count(mesh_surface), instance_count * 6);
-			} else if (indirect) {
-				RD::get_singleton()->draw_list_draw_indirect(draw_list, index_array_rd.is_valid(), mesh_storage->_multimesh_get_command_buffer_rd_rid(surf->owner->data->base), surf->surface_index * sizeof(uint32_t) * mesh_storage->INDIRECT_MULTIMESH_COMMAND_STRIDE, 1, 0);
+
+				if (prev_index_array_rd != index_array_rd) {
+					if (index_array_rd.is_valid()) {
+						RD::get_singleton()->draw_list_bind_index_array(draw_list, index_array_rd);
+					}
+					prev_index_array_rd = index_array_rd;
+				}
+
+				if (!pipeline_rd.is_null()) {
+					RD::get_singleton()->draw_list_bind_render_pipeline(draw_list, pipeline_rd);
+				}
+
+				if (xforms_uniform_set.is_valid() && prev_xforms_uniform_set != xforms_uniform_set) {
+					RD::get_singleton()->draw_list_bind_uniform_set(draw_list, xforms_uniform_set, TRANSFORMS_UNIFORM_SET);
+					prev_xforms_uniform_set = xforms_uniform_set;
+				}
+
+				if (material_uniform_set != prev_material_uniform_set) {
+					// Update uniform set.
+					if (material_uniform_set.is_valid() && RD::get_singleton()->uniform_set_is_valid(material_uniform_set)) { // Material may not have a uniform set.
+						RD::get_singleton()->draw_list_bind_uniform_set(draw_list, material_uniform_set, MATERIAL_UNIFORM_SET);
+					}
+
+					prev_material_uniform_set = material_uniform_set;
+				}
+
+				GodotProfileZoneGrouped(_render_element_zone, "render_list::draw");
+				RD::get_singleton()->draw_list_set_push_constant(draw_list, &push_constant, push_constant_size);
+
+				uint32_t instance_count = surf->owner->instance_count > 1 ? surf->owner->instance_count : element_info.repeat;
+				if (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_PARTICLE_TRAILS) {
+					instance_count /= surf->owner->trail_steps;
+				}
+
+				bool indirect = bool(surf->owner->base_flags & INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT);
+
+				if (emulate_point_size) {
+					if (indirect) {
+						WARN_PRINT("Indirect draws are not supported when emulating point size.");
+					}
+					RD::get_singleton()->draw_list_draw(draw_list, false, mesh_storage->mesh_surface_get_vertex_count(mesh_surface), instance_count * 6);
+				} else if (indirect) {
+					RD::get_singleton()->draw_list_draw_indirect(draw_list, index_array_rd.is_valid(), mesh_storage->_multimesh_get_command_buffer_rd_rid(surf->owner->data->base), surf->surface_index * sizeof(uint32_t) * mesh_storage->INDIRECT_MULTIMESH_COMMAND_STRIDE, 1, 0);
+				} else {
+					RD::get_singleton()->draw_list_draw_base_vertex(draw_list, index_array_rd.is_valid(), instance_count, 0, 0, (int32_t)base_vertex);
+				}
 			} else {
-				RD::get_singleton()->draw_list_draw_base_vertex(draw_list, index_array_rd.is_valid(), instance_count, 0, 0, (int32_t)base_vertex);
+				const uint32_t base_index = i + p_params->element_offset;
+				const bool is_indexed = index_array_rd.is_valid();
+				const bool owner_multimesh = (surf->owner->base_flags & INSTANCE_DATA_FLAG_MULTIMESH) != 0;
+				const bool owner_particles = (surf->owner->base_flags & INSTANCE_DATA_FLAG_PARTICLES) != 0;
+				const bool owner_multimesh_indirect = (surf->owner->base_flags & INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT) != 0;
+				const bool eligible = is_indexed && !emulate_point_size && !owner_multimesh && !owner_particles && !owner_multimesh_indirect && surf->owner->instance_count <= 1;
+				uint32_t draw_index_count = 0;
+				if (eligible) {
+					SceneState::PushConstant pc = push_constant;
+					pc.base_index = 0;
+					pc.multimesh_motion_vectors_current_offset = 0;
+					pc.multimesh_motion_vectors_previous_offset = 0;
+					draw_index_count = gdr_resolved_hit ? gdr_rc.index_count : mesh_storage->mesh_surface_get_lod_index_count(mesh_surface, element_info.lod_index);
+					GdrIndirectCommand cmd;
+					cmd.index_count = draw_index_count;
+					cmd.instance_count = element_info.repeat;
+					cmd.first_index = 0;
+					cmd.vertex_offset = (int32_t)base_vertex;
+					cmd.first_instance = base_index;
+					bool merged = false;
+					if (!gdr_draw_items.is_empty()) {
+						GdrDrawItem &last = gdr_draw_items[gdr_draw_items.size() - 1];
+						if ((last.flags & GDR_ITEM_INDIRECT_RUN) &&
+								last.pipeline_rd == resolved_pipeline_rd &&
+								last.vertex_array_rd == vertex_array_rd &&
+								last.index_array_rd == index_array_rd &&
+								last.material_uniform_set == material_uniform_set &&
+								last.xforms_uniform_set == xforms_uniform_set &&
+								last.push_constant_size == (uint32_t)push_constant_size &&
+								memcmp(&last.push_constant, &pc, push_constant_size) == 0) {
+							gdr_indirect_commands.push_back(cmd);
+							last.indirect_command_count++;
+							merged = true;
+						}
+					}
+					if (!merged) {
+						GdrDrawItem item;
+						item.flags = GDR_ITEM_INDIRECT_RUN;
+						item.pipeline_rd = resolved_pipeline_rd;
+						item.vertex_array_rd = vertex_array_rd;
+						item.index_array_rd = index_array_rd;
+						item.material_uniform_set = material_uniform_set;
+						item.xforms_uniform_set = xforms_uniform_set;
+						item.push_constant = pc;
+						item.push_constant_size = (uint32_t)push_constant_size;
+						item.indirect_first_command = gdr_indirect_commands.size();
+						item.indirect_command_count = 1;
+						gdr_indirect_commands.push_back(cmd);
+						gdr_draw_items.push_back(item);
+					}
+				} else {
+					GdrDrawItem item;
+					item.pipeline_rd = resolved_pipeline_rd;
+					item.vertex_array_rd = vertex_array_rd;
+					item.index_array_rd = index_array_rd;
+					item.material_uniform_set = material_uniform_set;
+					item.xforms_uniform_set = xforms_uniform_set;
+					item.push_constant = push_constant;
+					item.push_constant_size = (uint32_t)push_constant_size;
+					item.base_vertex = base_vertex;
+					item.vertex_count = mesh_storage->mesh_surface_get_vertex_count(mesh_surface);
+					uint32_t instance_count = surf->owner->instance_count > 1 ? surf->owner->instance_count : element_info.repeat;
+					if (surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_PARTICLE_TRAILS) {
+						instance_count /= surf->owner->trail_steps;
+					}
+					item.instance_count = instance_count;
+					if (emulate_point_size) {
+						item.flags |= GDR_ITEM_EMULATE_POINT_SIZE;
+						if (owner_multimesh_indirect) {
+							WARN_PRINT("Indirect draws are not supported when emulating point size.");
+						}
+					}
+					if (owner_multimesh_indirect) {
+						item.flags |= GDR_ITEM_MULTIMESH_INDIRECT;
+						item.multimesh_indirect_buffer = mesh_storage->_multimesh_get_command_buffer_rd_rid(surf->owner->data->base);
+						item.indirect_offset = surf->surface_index * sizeof(uint32_t) * mesh_storage->INDIRECT_MULTIMESH_COMMAND_STRIDE;
+					}
+					gdr_draw_items.push_back(item);
+				}
+				if (!gdr_resolved_hit) {
+					if (gdr_cacheable && shared_vertex_array && !pipeline_key.ubershader) {
+						SceneState::PushConstant cache_pc = push_constant;
+						cache_pc.base_index = 0;
+						cache_pc.multimesh_motion_vectors_current_offset = 0;
+						cache_pc.multimesh_motion_vectors_previous_offset = 0;
+						cache_pc.ubershader = {};
+						gdr_rc.valid = true;
+						gdr_rc.shared_vertex_array = true;
+						gdr_rc.pass_id = gdr_pass_id;
+						gdr_rc.mesh_cache_generation = mesh_cache_generation;
+						gdr_rc.element_info_value = element_info.value;
+						gdr_rc.owner_flags = owner_flags_key;
+						gdr_rc.map_version = map_version;
+						gdr_rc.shader = shader;
+						gdr_rc.material_uniform_set = material_uniform_set;
+						gdr_rc.xforms_uniform_set = xforms_uniform_set;
+						gdr_rc.vertex_array_rd = vertex_array_rd;
+						gdr_rc.index_array_rd = index_array_rd;
+						gdr_rc.pipeline_rd = resolved_pipeline_rd;
+						gdr_rc.push_constant = cache_pc;
+						gdr_rc.push_constant_size = (uint32_t)push_constant_size;
+						gdr_rc.base_vertex = base_vertex;
+						gdr_rc.index_count = draw_index_count;
+					} else if (gdr_cacheable) {
+						gdr_rc.valid = false;
+					}
+				}
 			}
 		}
 
 		i += element_info.repeat - 1; //skip equal elements
+	}
+
+	if (gdr_use_indirect) {
+		if (!gdr_indirect_commands.is_empty()) {
+			const uint32_t indirect_bytes = gdr_indirect_commands.size() * sizeof(GdrIndirectCommand);
+			gdr_indirect_buffer = _gdr_get_indirect_buffer(gdr_indirect_buffer_slot, indirect_bytes);
+			RD::get_singleton()->buffer_update(gdr_indirect_buffer, 0, indirect_bytes, gdr_indirect_commands.ptr(), true);
+		}
+		RID prev_pipeline_rd;
+		for (const GdrDrawItem &item : gdr_draw_items) {
+			GodotProfileZoneGrouped(_render_element_zone, "render_list::bind");
+			if (prev_vertex_array_rd != item.vertex_array_rd) {
+				RD::get_singleton()->draw_list_bind_vertex_array(draw_list, item.vertex_array_rd);
+				prev_vertex_array_rd = item.vertex_array_rd;
+			}
+			if (prev_index_array_rd != item.index_array_rd) {
+				if (item.index_array_rd.is_valid()) {
+					RD::get_singleton()->draw_list_bind_index_array(draw_list, item.index_array_rd);
+				}
+				prev_index_array_rd = item.index_array_rd;
+			}
+			if (item.pipeline_rd.is_valid() && prev_pipeline_rd != item.pipeline_rd) {
+				RD::get_singleton()->draw_list_bind_render_pipeline(draw_list, item.pipeline_rd);
+				prev_pipeline_rd = item.pipeline_rd;
+			}
+			if (item.xforms_uniform_set.is_valid() && prev_xforms_uniform_set != item.xforms_uniform_set) {
+				RD::get_singleton()->draw_list_bind_uniform_set(draw_list, item.xforms_uniform_set, TRANSFORMS_UNIFORM_SET);
+				prev_xforms_uniform_set = item.xforms_uniform_set;
+			}
+			if (item.material_uniform_set != prev_material_uniform_set) {
+				if (item.material_uniform_set.is_valid() && RD::get_singleton()->uniform_set_is_valid(item.material_uniform_set)) {
+					RD::get_singleton()->draw_list_bind_uniform_set(draw_list, item.material_uniform_set, MATERIAL_UNIFORM_SET);
+				}
+				prev_material_uniform_set = item.material_uniform_set;
+			}
+
+			GodotProfileZoneGrouped(_render_element_zone, "render_list::draw");
+			if (item.flags & GDR_ITEM_INDIRECT_RUN) {
+				if (item.indirect_command_count >= 2) {
+					SceneState::PushConstant pc = item.push_constant;
+					RD::get_singleton()->draw_list_set_push_constant(draw_list, &pc, item.push_constant_size);
+					RD::get_singleton()->draw_list_draw_indirect(draw_list, true, gdr_indirect_buffer, item.indirect_first_command * sizeof(GdrIndirectCommand), item.indirect_command_count, sizeof(GdrIndirectCommand));
+				} else {
+					const GdrIndirectCommand &cmd = gdr_indirect_commands[item.indirect_first_command];
+					SceneState::PushConstant pc = item.push_constant;
+					pc.base_index = cmd.first_instance;
+					RD::get_singleton()->draw_list_set_push_constant(draw_list, &pc, item.push_constant_size);
+					RD::get_singleton()->draw_list_draw_base_vertex(draw_list, true, cmd.instance_count, 0, 0, cmd.vertex_offset);
+				}
+			} else {
+				SceneState::PushConstant pc = item.push_constant;
+				RD::get_singleton()->draw_list_set_push_constant(draw_list, &pc, item.push_constant_size);
+				if (item.flags & GDR_ITEM_EMULATE_POINT_SIZE) {
+					RD::get_singleton()->draw_list_draw(draw_list, false, item.vertex_count, item.instance_count * 6);
+				} else if (item.flags & GDR_ITEM_MULTIMESH_INDIRECT) {
+					RD::get_singleton()->draw_list_draw_indirect(draw_list, item.index_array_rd.is_valid(), item.multimesh_indirect_buffer, item.indirect_offset, 1, 0);
+				} else {
+					RD::get_singleton()->draw_list_draw_base_vertex(draw_list, item.index_array_rd.is_valid(), item.instance_count, 0, 0, (int32_t)item.base_vertex);
+				}
+			}
+		}
 	}
 
 	// Make the actual redraw request
@@ -5552,6 +5861,14 @@ RenderForwardClustered::~RenderForwardClustered() {
 		}
 		memdelete_arr(scene_state.lightmap_captures);
 	}
+
+	for (const RID &rid : gdr_indirect_buffers) {
+		if (rid.is_valid()) {
+			RD::get_singleton()->free_rid(rid);
+		}
+	}
+	gdr_indirect_buffers.clear();
+	gdr_indirect_buffer_capacities.clear();
 
 	while (sdfgi_framebuffer_size_cache.begin()) {
 		RD::get_singleton()->free_rid(sdfgi_framebuffer_size_cache.begin()->value);

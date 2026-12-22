@@ -36,6 +36,7 @@
 #include "core/crypto/crypto.h"
 #include "core/debugger/engine_debugger.h"
 #include "core/goddem/gpi/gpi.h"
+#include "core/goddem/gdr/gdr.h"
 #include "core/extension/extension_api_dump.h"
 #include "core/extension/gdextension_interface_dump.gen.h"
 #include "core/extension/gdextension_interface_header_generator.h"
@@ -2401,6 +2402,28 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 		// Project Goddem: apply the project's GPI SIMD switch after project.godot
 		// (and override.cfg) is loaded. Runtime changes go through Engine.
 		GPI::set_simd_enabled(GLOBAL_GET("goddem/gpi/simd"));
+		// Project Goddem: GDR stage switches (default Disabled / pure CPU path).
+		GDR::initialize();
+		// Optional benchmark/testing override: --goddem-gdr=disabled|auto|enabled
+		{
+			const List<String> args = OS::get_singleton()->get_cmdline_args();
+			for (const String &arg : args) {
+				if (arg.begins_with("--goddem-gdr=")) {
+					GDR::Mode mode = GDR::MODE_DISABLED;
+					if (GDR::parse_mode(arg.get_slice("=", 1), mode)) {
+						GDR::set_mode(mode);
+					}
+				} else if (arg.begins_with("--goddem-gdr-stage=")) {
+					// --goddem-gdr-stage=<stage>=<inherit|disabled|enabled>
+					const String spec = arg.get_slice("=", 1);
+					GDR::Stage stage = GDR::STAGE_GPU_CULLING;
+					GDR::StageOverride override_value = GDR::STAGE_INHERIT;
+					if (spec.contains("=") && GDR::find_stage(spec.get_slice("=", 0), stage) && GDR::parse_stage_override(spec.get_slice("=", 1), override_value)) {
+						GDR::set_stage_override(stage, override_value);
+					}
+				}
+			}
+		}
 #ifdef TOOLS_ENABLED
 		found_project = true;
 #endif
