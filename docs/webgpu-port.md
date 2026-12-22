@@ -435,7 +435,7 @@ that animated skinned rendering/GL submission and compositor wait dominate, not
 the `AnimationPlayer` CPU callback. Details, exact phase tables, screenshots and
 raw JSON are in `benchmarks.md` and `benchmarks/w7-rtprof/`.
 
-See `projectplan.md` for the current checklist.
+See `Plans/projectplan.md` for the current checklist.
 
 ## RD skinning profiler scopes + driver dispatch/submit counters (Plan A Phase 0)
 
@@ -609,7 +609,7 @@ in `docs/gpu-transaction-profiler.md`.
 
 ## Engine performance investigation + optimizations (2026-12-16 evening, in progress)
 
-Full investigation and phased proposal: `GodotEngineOptimizationPlan.Md` in the fork root;
+Full investigation and phased proposal: `Plans/GodotEngineOptimizationPlan.Md` in the fork root;
 measurement addendum is in `benchmarks.md`. Non-C# 1000-avatar GDScript bench
 (`animation-bench-webgpu`, Edge/CDP 1280x720 uncapped, Walk, shadows off) baseline:
 clean release 17.58 FPS / 56.88 ms (static 46.79 / 21.37 ms), instrumented debug template
@@ -630,7 +630,7 @@ Instrumentation fixes landed first:
   (~3.2 ms).
 
 Optimizations landed in the working tree (each measured pre/post; details, numbers and
-validation in `GodotEngineOptimizationPlan.Md` progress log):
+validation in `Plans/GodotEngineOptimizationPlan.Md` progress log):
 - WebGPU driver: per-`WGUniformSet` `has_live_buffer_shadow` flag skips the bound-buffer
   HashMap walk once creation shadows are invalidated; `RenderingDevice::compute_list_bind_uniform_set`
   early-outs when the same uniform set RID is already bound at that index.
@@ -744,7 +744,7 @@ Conclusion: gate/synthetic-test methodology validated; M1 net release win is
 marginal. Next: optimize M1 staging (persistent scratch, ordered cursor replacing
 HashMap, fewer copies, persistent mesh surface view cache, chunk tuning) and/or
 implement M2 skinning prep / M3 animation; WebGPU command reduction remains the
-largest later lever. Full detail: `ParallelExecutionOptimizationPlan.MD` and
+largest later lever. Full detail: `Plans/ParallelExecutionOptimizationPlan.MD` and
 `handover.md`.
 
 Status update (2026-12-17): the M1 staging optimization is implemented, native

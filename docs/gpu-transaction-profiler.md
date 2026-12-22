@@ -264,7 +264,7 @@ Landed and verified (2026-12-16 late evening):
   Baseline finding on the 1000-avatar bench: `bind_compute_uniform_sets` was
   ~13.1 ms/frame (larger than dispatch ~4.8 ms or draw ~3.2 ms), `flush_push_constants`
   ~3.8 ms/frame. After the bind-path and params-buffer changes those dropped to
-  ~4.2 ms and 0 ms respectively; see `GodotEngineOptimizationPlan.Md` progress log.
+  ~4.2 ms and 0 ms respectively; see `Plans/GodotEngineOptimizationPlan.Md` progress log.
 - Reminder: these are sampled single-frame CPU recording estimates (attribution only),
   not GPU execution timestamps. Compile-out semantics are unchanged: with
   `GPU_TRANSACTION_PROFILER_ENABLED` absent these hooks/buckets do not exist.
@@ -296,7 +296,7 @@ shows up under `rendering_dirty_instances` exclusive while the existing
 `rendering_update_instance`/BVH/pair zones stay unchanged. The threaded browser
 logs one Emscripten startup message `Blocking on the main thread is very
 dangerous ...` (main-thread group wait busy-wait fallback); runs remain valid
-(`counter_ok=true`, no exceptions). See `ParallelExecutionOptimizationPlan.MD`.
+(`counter_ok=true`, no exceptions). See `Plans/ParallelExecutionOptimizationPlan.MD`.
 
 ### M1 staging profile follow-up (2026-12-17, after staging optimization)
 

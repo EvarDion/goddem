@@ -62,14 +62,13 @@ Non-goals for this stage:
   benchmark is 10,000 avatars, 10,000 skeletons, 82,500 skinned meshes, 102,500
   meshes, ~82,521 draws/frame, ~22M primitives, 33 skinning dispatches. Keep the
   actual workload unchanged and state it accurately.
-- **GPU culling as P0 is not automatically the best first implementation.**
-  Culling needs persistent instance metadata, GPU bounds, indirect draw support
-  and renderer integration. Our profile shows the largest CPU cluster is
-  animation + skeleton/transform + render preparation. We keep GPU culling as a
-  major module, but make Phase 1 the GPU animation/FK + M4 integration fast path
-  (largest CPU cluster, existing M4 GPU skinning), then Phase 2 persistent
-  instance metadata + GPU AABB/culling/indirect draw. This order can be swapped
-  after the Stage 1 measurement if culling shows a clearer path.
+- **Starting order (owner decision 2026-12-23):** start with the most costly
+  10K stage, `rendering_draw_submit` (~146 ms: `dirty_instances` ~62 ms,
+  viewport draw ~80 ms including `_render_list` ~47 ms and instance fill
+  ~18 ms). Phase 1 is therefore persistent instance metadata + GPU
+  AABB/frustum culling/indirect draw; Phase 2 is GPU animation/FK + M4
+  integration. GPU culling still requires persistent metadata, GPU bounds and
+  indirect-draw support, so the first phase builds those foundations.
 - **Pipeline lookup is already partially optimised.** We have per-surface
   pipeline caches, thread-local vertex-array lookup caches and prefetch
   pipelines; 4-entry pipeline cache and packed-attribute copies were tried and
@@ -85,14 +84,14 @@ Non-goals for this stage:
   behaviour; do not start them before frustum culling and persistent buffers are
   proven.
 - **GPU animation blending/generalisation is phased after the safe fast path.**
-  Phase 1 targets the same safe subset as the current CPU fast path
+  Phase 2 targets the same safe subset as the current CPU fast path
   (transform-only, single skeleton, no modifiers/overrides/rest-only, no
   root-motion edge cases); multi-animation blending/general rigs follow later.
 - **GPU BVH replacement is explicitly deferred.** CPU BVH remains authoritative
   for object lifecycle/spatial maintenance initially; GPU does bounds and
   render-oriented classification/visibility tests. Fully GPU-resident spatial
   structures are a later research project.
-- **"GPU skinning" is already M4.** Do not duplicate it; Phase 1 feeds the
+- **"GPU skinning" is already M4.** Do not duplicate it; Phase 2 feeds the
   existing M4 batched compute skinning from GPU pose buffers and removes the CPU
   skin-write/atlas-upload round-trip where possible.
 
@@ -298,7 +297,7 @@ synchronisation and GPU-to-CPU readbacks.
   fallback.
 - GPU animation sampling (clip buffers, keyframe sampling, interpolation,
   playback position/speed, weights/state transitions).
-- GPU animation blending for suitable cases (later phase; Phase 1 targets the
+- GPU animation blending for suitable cases (later phase; Phase 2 targets the
   safe single-clip/transform-only subset).
 - GPU skeletal hierarchy evaluation (parent-child hierarchy, local/global
   transforms, quaternion interpolation, matrix generation; supports varying bone
@@ -345,7 +344,7 @@ synchronisation and GPU-to-CPU readbacks.
 - CPU authoritative for: scene graph/node lifecycle, animation time/events/
   signals, modifiers, global-pose overrides, rest-only, skin scaling, arbitrary
   scripts/callbacks, visibility/material changes, CPU-side BVH/pairing until
-  Phase 2 proves GPU parity.
+  Phase 1 proves GPU parity.
 - GPU authoritative for: batchable animation sampling/FK/pose buffers, skinning
   (already M4), per-instance AABB/culling/instance-data generation when enabled.
 - Explicit fallback triggers: unsupported rigs, modifiers/overrides, non-
@@ -392,29 +391,40 @@ synchronisation and GPU-to-CPU readbacks.
 ## 6. Execution modes and runtime capability detection
 
 Use the engine's established configuration conventions (not literal environment
-variables). Proposed settings, independently switchable for A/B, debugging,
+variables). The user-facing choice is a master mode plus advanced per-stage
+overrides. Proposed settings, independently switchable for A/B, debugging,
 regression isolation and hardware compatibility:
 
 ```text
-goddem/gdr/enabled = false          # conservative default until validated
-goddem/gdr/gpu_culling = false
-goddem/gdr/gpu_occlusion = false    # later research
-goddem/gdr/gpu_lod = false          # later research; preserve existing LOD behaviour
-goddem/gdr/gpu_instance_prep = false
-goddem/gdr/gpu_indirect_draw = false
-goddem/gdr/gpu_animation = false
-goddem/gdr/gpu_skinning = false     # existing M4 path remains separate
-goddem/gdr/gpu_spatial_processing = false
+goddem/gdr/mode = Disabled          # Disabled | Auto | Enabled; conservative default until validated
+goddem/gdr/gpu_culling = Inherit     # Inherit | Disabled | Enabled
+goddem/gdr/gpu_occlusion = Inherit   # later research
+goddem/gdr/gpu_lod = Inherit         # later research; preserve existing LOD behaviour
+goddem/gdr/gpu_instance_prep = Inherit
+goddem/gdr/gpu_indirect_draw = Inherit
+goddem/gdr/gpu_animation = Inherit
+goddem/gdr/gpu_skinning = Inherit    # existing M4 path remains separate
+goddem/gdr/gpu_spatial_processing = Inherit
 goddem/gdr/debug_validation = true
 ```
 
+- `Disabled` is the pure CPU Forward+ path; `Auto` uses GPU prep only where the
+  platform supports it and the workload is large enough; `Enabled` requests GPU
+  prep wherever supported with per-stage CPU fallback. `Inherit` follows the
+  master mode; advanced users can force individual stages.
+- Optional presets (`CPU`, `Auto`, `GPU frame prep`, `Custom`) are conveniences
+  mapping onto the same switches; the renderer remains Forward+.
 - Each module switchable at runtime where the backend supports it; no full
-  renderer rebuild required to toggle runtime-supported modes.
+  renderer rebuild required to toggle runtime-supported modes. Full-mode changes
+  may require a scene reload/restart while buffers/pipelines rebuild.
 - Runtime capability detection at startup: compute shader availability, indirect/
   multi-draw support, max buffer sizes, available GPU memory, subgroup support,
   API limitations and hardware characteristics; select backend or CPU fallback.
 - Existing `rendering/skinning/skeleton_atlas_mode` and M4 settings remain
   valid; GDR builds on them rather than replacing them.
+- Command-line/Engine override for benchmarking/testing (e.g.
+  `--goddem-gdr=disabled|auto|enabled`) is separate from user settings; HUD and
+  benchmark logs must print the effective mode and active stages.
 
 ## 7. Profiling, validation and performance reporting
 
@@ -476,7 +486,24 @@ saturation) and no small-count regression.
 **Gate A:** proceed only if Stage 1 says Go/Conditional; otherwise optimise the
 GPU rendering path first.
 
-### Phase 1 — GPU animation/FK + M4 integration (largest CPU cluster, safe subset)
+### Phase 1 - Persistent instance metadata + GPU AABB/culling/indirect draw (most costly 10K stage)
+- Start with the largest 10K CPU cluster: `rendering_draw_submit` (~146 ms:
+  `dirty_instances` ~62 ms; viewport draw ~80 ms including `_render_list`
+  ~47 ms and instance fill ~18 ms).
+- Persistent instance metadata buffers and explicit dirty tracking (Module B
+  foundation).
+- GPU transformed bounds/parallel AABB; GPU frustum culling; visibility
+  compaction; indirect draw generation where supported.
+- Hybrid CPU BVH remains authoritative initially; validate culling parity and
+  visual output; CPU fallback.
+- Put all of this behind the opt-in `goddem/gdr/mode` and per-stage switches
+  (default `Disabled`/CPU fallback).
+
+**Gate B:** culling parity/no missing objects, pixel parity, >5% FPS at 5K/10K or
+clear CPU reduction, GPU not saturated, memory within budget, 1K/100 no
+regression.
+
+### Phase 2 - GPU animation/FK + M4 integration (safe subset)
 - GPU animation/FK data layout and compute path for the existing safe fast-path
   subset (single skeleton, transform-only, no modifiers/overrides/rest-only, no
   root-motion edge cases).
@@ -485,19 +512,8 @@ GPU rendering path first.
 - Persistent GPU pose/global buffers and upload of compact animation descriptors.
 - CPU fallback and exact validation; compare GPU vs CPU poses/skins.
 
-**Gate B:** >5% FPS at 5K/10K or clear CPU reduction, no VRAM regression beyond
+**Gate C:** >5% FPS at 5K/10K or clear CPU reduction, no VRAM regression beyond
 budget, pose/skin/screenshot parity, 1K/100 no regression.
-
-### Phase 2 — Persistent instance metadata + GPU AABB/culling/indirect draw
-- Persistent instance metadata buffers and explicit dirty tracking (Module B
-  foundation).
-- GPU transformed bounds/parallel AABB; GPU frustum culling; visibility
-  compaction; indirect draw generation where supported.
-- Hybrid CPU BVH remains authoritative initially; validate culling parity and
-  visual output; CPU fallback.
-
-**Gate C:** culling parity/no missing objects, pixel parity, >5% FPS at 5K/10K or
-clear CPU reduction, GPU not saturated, memory within budget.
 
 ### Phase 3 — GPU instance generation + render-list/pipeline bins
 - GPU instance preparation/instance-data generation (Module B).
@@ -562,7 +578,7 @@ projects is explicitly chosen.
 6. Is the 100-avatar small-count path required to stay neutral, or is a small
    regression acceptable if 1K–10K improves?
 7. Should the canonical CPU baseline be tagged in git (`goddem-cpu-canonical-2026-12-23`)?
-8. Should GPU occlusion culling and GPU LOD be in scope after Phase 2, or deferred
+8. Should GPU occlusion culling and GPU LOD be in scope after Phase 1, or deferred
    until the core GPU pipeline is proven?
 9. Confirm the benchmark reference snapshot/hash procedure and that the benchmark
    workload remains strictly unchanged.
@@ -575,5 +591,7 @@ projects is explicitly chosen.
    result in `benchmarks.md`.
 4. Complete the Phase 0 architecture inventory.
 5. Make the go/no-go decision from measured headroom.
-6. If go: implement Phase 1 (GPU animation/FK safe subset + M4 integration) with
-   CPU fallback, then validate and A/B before Phase 2.
+6. If go: create `feature/gdr` from canonical `feature/gpi`, add the opt-in
+   `goddem/gdr/*` settings scaffold, then implement Phase 1 (persistent instance
+   metadata + GPU AABB/culling/indirect draw, most costly 10K stage) with CPU
+   fallback and validate/A/B before Phase 2 (GPU animation/FK + M4 integration).

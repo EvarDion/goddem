@@ -742,7 +742,7 @@ Artifacts: logs `.tmp/gpu-txn-*.log`, `.tmp/clean-release-1000-*.log`, screensho
 
 ## Engine Optimization Results (2026-12-16 evening)
 
-Full phased plan and per-step attribution: `GodotEngineOptimizationPlan.Md` (fork root).
+Full phased plan and per-step attribution: `Plans/GodotEngineOptimizationPlan.Md` (fork root).
 Benchmark: `animation-bench-webgpu` (non-C# GDScript/Avatar, 1,000 avatars, Walk,
 shadows off, 1280x720, Edge/CDP uncapped, vsync disabled). Each step measured pre/post on
 its own instrumented `template_debug` bundle with profilers off (3-run median) and a
@@ -840,7 +840,7 @@ runs under the same system conditions):
 Isolated **M1: parallel dirty-instance AABB batch** (`RendererSceneCull` precompute
 via `RendererMeshStorage::mesh_get_aabb_batch` -> `ParallelMeshAABB` worker batch;
 serial path unchanged when `THREADS_ENABLED` absent or WorkerThreadPool <= 1 worker).
-See `ParallelExecutionOptimizationPlan.MD` for methodology, gate contract, module
+See `Plans/ParallelExecutionOptimizationPlan.MD` for methodology, gate contract, module
 registry and detailed tables.
 
 Validation:
@@ -3006,7 +3006,7 @@ avatars, Forward+ Vulkan, same settings, single interleaved pair; logs in
     pool alone), which is why the fork approaches the 12 GB RTX 3060 limit.
   - Private commit is also ~7.3 GB higher at 5K (10.99 vs 3.70 GB) despite lower
     working set; likely Vulkan/RD buffer allocation reservation, not verified.
-- Deferred pain points are tracked in `ForwardPlusOptimizationPlan.MD` under
+- Deferred pain points are tracked in `Plans/ForwardPlusOptimizationPlan.MD` under
   **"Deferred TODO - VRAM audit pain points (not current strategy)"**.
 
 ### Attribution correction: pre-existing M4 vs fork/GPI improvements (2026-12-23)
