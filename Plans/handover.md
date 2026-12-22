@@ -64,6 +64,19 @@ Read this first, then `Plans/GoddemPlusGpuPipeline.md` and `benchmarks.md`.
   draws 82,521 identical, VRAM 3,804.5 MB). Details: `docs/gdr.md` and
   `benchmarks.md` "GDR Stage 3 - GPU culling and persistent command stream
   (2026-12-23)".
+- **Animated-layout fast path + small CPU follow-ups landed on `feature/gdr`
+  (commit `fa0bf71ac0c298`):** Stage 1 resolved-cache key excludes LOD index
+  and resolves index array/count per element LOD; new
+  `_gdr_try_fast_cached_element()` validates cached surface state and appends
+  the indirect command directly; per-surface owner flags/xforms/empty flag
+  cached in `_fill_render_list`; `Object::has_connections_fast()`,
+  `AnimationMixer` `mixer_applied` guard and cached bound skeleton in
+  `BoneAttachment3D`. Verified: static 100-avatar parity `different=0` shadows
+  off and on; 10K A/B vs Stage 3 commit **+3.34% / +4.08%** (2 pairs, draws
+  identical); combined `--gdr=enabled` vs disabled 10K **+25.16%** (1 pair);
+  `rendering_render_list` 28.8 -> 22.4 ms. Details: `docs/gdr.md` and
+  `benchmarks.md` "GDR animated-layout fast path and small CPU follow-ups
+  (2026-12-23)".
 - **Coding standards + Stage 1 compliance refactors (2026-12-23):**
   `W:\Work\Godot\AGENTS.md` now includes the full **Goddem Renderer Coding
   Standard** (sections 1-13), **section 14 Complete Function Documentation
@@ -221,13 +234,13 @@ Rejected/reverted experiments to avoid repeating:
 - **Branch plan:** `feature/gdr` created from canonical `feature/gpi`; settings
   scaffold + Stage 1 `gpu_indirect_draw` + Stage 2 `gpu_instance_prep` +
   Stage 3 `gpu_culling` implemented, validated and coding-standard compliant
-  (code `502701f7a1e9a5`). Default remains `Disabled`; `gpu_indirect_draw`,
+  (code `fa0bf71ac0c298`). Default remains `Disabled`; `gpu_indirect_draw`,
   `gpu_instance_prep` and `gpu_culling` report supported on `feature/gdr`
   (float builds; culling requires the first two stages). Other stage switches
   exist as no-ops until their backends land.
-- **Next target:** handle animated-layout command-stream churn for GPU culling
-  or move to Phase 2 `gpu_animation` (GPU animation/FK + M4 pose integration).
-  Validate/A/B behind its switch with the default verification budget.
+- **Next target:** Phase 2 `gpu_animation` (GPU animation/FK + M4 pose
+  integration) or further animated-layout GPU command generation. Validate/A/B
+  behind its switch with the default verification budget.
 - Keep `experimental/prototype-renderer` separate; do not merge the whole branch.
 
 ## GDR Stage 2 - `gpu_instance_prep` (landed `044710657816dc`)
@@ -335,12 +348,14 @@ remains `Disabled`; capability is reported only in float builds and requires
 
 ### Next-target context for the next agent
 
-- High-value remaining CPU costs at 10K: `AnimationMixer` + `Skeleton3D`
-  (~70 ms in scene tree), `dirty_instances` scene update (~62 ms), and the
-  two opaque render-list passes (~14 ms each) where animated LOD/depth order
-  prevents full command-stream reuse. `gpu_animation` (Phase 2 GPU animation/FK
-  + M4 pose integration) is the next planned phase; alternatively improve
-  animated-layout command reuse (e.g. handle LOD/order churn or per-LOD bins).
+- High-value remaining CPU costs at 10K (after `fa0bf71ac0c298`):
+  `AnimationMixer` ~37 ms + `Skeleton3D` ~30 ms in scene tree (dominated by
+  `skeleton_emit_updated` ~17 ms for BoneAttachment3D children, skin_write
+  ~8 ms, animation blend ~37 ms), `dirty_instances` ~60 ms, and the two opaque
+  render-list passes ~11-12 ms each (now using the fast resolved-cache path).
+  `gpu_animation` (Phase 2 GPU animation/FK + M4 pose integration) is the next
+  planned phase; alternatively implement persistent per-LOD GPU command bins
+  to skip the remaining per-element CPU loop.
 - Keep CPU BVH/resource ownership authoritative; avoid steady-state GPU->CPU
   readbacks; preserve exact CPU fallbacks and the adaptive stability guard.
 - Default verification remains one 10K paired A/B + one static 100-avatar
@@ -352,7 +367,7 @@ remains `Disabled`; capability is reported only in float builds and requires
    Standard**), `Plans/handover.md`, `Plans/GoddemPlusGpuPipeline.md`,
    `docs/gdr.md`, and `benchmarks.md`.
 2. Check `git status` / branch; active branch is `feature/gdr` clean at
-   `502701f7a1e9a5` (Stage 3 code + docs; from `feature/gpi` at
+   `fa0bf71ac0c298` (animated-layout fast path; from `feature/gpi` at
    `759a1466b4fac2`). Old WIP `wip/gdr-instance-prep` (`3bcfb66dbbceab`) and
    `wip/gdr-instance-prep-v2` are superseded/merged. Push only if the owner asks.
 3. Ask the owner to confirm the GPU is free before any benchmark/capture; close
@@ -361,12 +376,13 @@ remains `Disabled`; capability is reported only in float builds and requires
    benchmarks; the owner previously authorized closing them during measurement
    windows.
 4. GDR Stages 1-3 (`gpu_indirect_draw`, `gpu_instance_prep`, `gpu_culling`)
-   are complete, validated and coding-standard compliant (code
-   `502701f7a1e9a5`). Stage 3 is neutral on animated 10K (all visible, LOD/order
-   churn) and active/parity-exact on stable layouts. Next: animated-layout
-   command reuse or Phase 2 `gpu_animation`. Default verification budget: one
-   10K benchmark + one static 100-avatar parity check; full 10K/5K/1K/100 suite
-   only when the developer explicitly asks.
+   plus the animated-layout fast path (`fa0bf71ac0c298`) are complete,
+   validated and coding-standard compliant. Stage 3 is neutral on animated 10K
+   by itself, but the fast resolved-cache path adds +3-4% on top of Stage 3
+   (combined +25.16% vs disabled). Next: Phase 2 `gpu_animation` or per-LOD
+   GPU command bins. Default verification budget: one 10K benchmark + one
+   static 100-avatar parity check; full 10K/5K/1K/100 suite only when the
+   developer explicitly asks.
 5. Keep `feature/gpi` as the frozen canonical CPU baseline; do not mix routine
    CPU micro-optimisations into `feature/gdr` unless needed for correctness or
    the GDR pipeline.
