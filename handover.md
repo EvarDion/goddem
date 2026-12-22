@@ -12,15 +12,16 @@ of the older 2026-12-19 handover below.
   (`experimental/prototype-renderer`) is separate and untouched by GPI.
 - GPI = **Goddem Platform Intrinsics**. Project Goddem = *Godot Optimised Dynamic
   Data Execution Model* (colloquial: Godot Extreme Multithreading).
-- Current HEAD: `91c34b52088483` ("skeleton: batch and parallelize deferred FK
-  updates") on top of `2c614e065491e7` (M4 attribution/Atlas VRAM docs) and
-  `735aac6ef18902` (M4 exact lazy skinning pool), branch `feature/gpi`, working
+- Current code HEAD: `91c34b52088483` ("skeleton: batch and parallelize deferred
+  FK updates"); latest benchmark docs: `987f608b188138`; this planning pass adds
+  `GoddemPlusGpuPipeline.md` (no code changes). Branch `feature/gpi`, working
   tree clean (after restoring `build_number.txt`). Earlier commits:
-  `6769a871032f22` (VRAM audit docs), `eb2ac1755fadb1` (stock-vs-fork
-  sweep/memory docs), `77df2988478453` (docs), `caac49dbf34ef5` (animation fast
-  path), `f0fe7f83655426` (dirty-instance prefetch), `36d7204cf2ffd6`
-  (BoneAttachment + single-clip fast path), `b6628d8d89847c` (batched vertex
-  lookup cache).
+  `2c614e065491e7` (M4 attribution/Atlas VRAM docs), `735aac6ef18902` (M4 exact
+  lazy skinning pool), `6769a871032f22` (VRAM audit docs), `eb2ac1755fadb1`
+  (stock-vs-fork sweep/memory docs), `77df2988478453` (docs),
+  `caac49dbf34ef5` (animation fast path), `f0fe7f83655426` (dirty-instance
+  prefetch), `36d7204cf2ffd6` (BoneAttachment + single-clip fast path),
+  `b6628d8d89847c` (batched vertex lookup cache).
 - Full stock-vs-fork Forward+ sweep (2026-12-23): fork 100 858.8 vs stock 227.4
   FPS (+278%), 1K 65.44 vs 16.20 FPS (+303%), 5K 9.65 vs 2.73 FPS (+255%), 10K
   fork 4.53 FPS median; stock 10K animated crashes reproducibly above ~65.5K
@@ -86,6 +87,15 @@ of the older 2026-12-19 handover below.
   pixel-identical. Rejected/reverted experiments this session: per-surface
   packed instance attrs (-0.34..-1.5%), 4-entry pipeline cache (-0.8%), FK
   register forwarding (neutral).
+- **Goddem+GPU Pipeline preparation (2026-12-23, planning only, no code
+  changes):** current CPU tree is frozen as the canonical optimised baseline
+  (`91c34b52088483`). Next direction is a GPU-resident pipeline after a GPU
+  headroom measurement. Full preparation/planning document:
+  `GoddemPlusGpuPipeline.md` — covers canonical freeze rules, Stage 1 GPU
+  headroom measurement/go-no-go criteria, Stage 2 target GPU pipeline and data
+  layout (GPU animation/FK, AABB/culling, instance-data generation), memory
+  budget, validation gates, remaining structural CPU candidates, and open
+  questions for the owner. No engine/benchmark code changes were made.
 - No new pin was created; `pinned\godot-mt-webgpu` is untouched. Native b57/b59
   editor builds were used for measurements. Restore/avoid committing
   `build_number.txt` build noise.
