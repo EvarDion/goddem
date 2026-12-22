@@ -36,32 +36,41 @@ Read this first, then `Plans/GoddemPlusGpuPipeline.md` and `benchmarks.md`.
   (2026-12-23)".
 - **GDR Stage 2 WIP (`gpu_instance_prep`) is on branch
   `wip/gdr-instance-prep` at commit `3bcfb66dbbceab`** (untested / crashes; see
-  "GDR Stage 2 WIP" below). It predates the coding-standard refactor in
-  `6e65d3479f6428`; `feature/gdr` is clean at `6e65d3479f6428` and does not
-  include the WIP. Do not merge WIP without fixing/rebasing and validating it.
-- **Coding standard + Stage 1 compliance refactor (2026-12-23):**
+  "GDR Stage 2 WIP" below). It predates the coding-standard refactors in
+  `6e65d3479f6428` / `02a40d03aad764`; `feature/gdr` is clean at
+  `02a40d03aad764` and does not include the WIP. Do not merge WIP without
+  fixing/rebasing and validating it.
+- **Coding standards + Stage 1 compliance refactors (2026-12-23):**
   `W:\Work\Godot\AGENTS.md` now includes the full **Goddem Renderer Coding
-  Standard** (sections 1-13) plus **section 14 Complete Function Documentation
-  (Mandatory)**. Stage 1 commit `6e65d3479f6428` refactored the GDR code to
-  comply:
-  - `_render_list_template` is now a thin dispatcher selecting direct vs
-    indirect once at the render-list boundary.
-  - Original Godot direct path lives in `_render_list_direct` (reference
-    implementation/fallback, behavior preserved).
-  - GDR indirect path lives in `_render_list_indirect` with documented helpers
-    for material/pipeline-key/vertex resolution, resolved-state cache, shared
-    pipeline cache, item queuing, binding and upload/submit.
-  - Mandatory docstrings added to all new/modified functions in `gdr.h/.cpp`,
-    `render_forward_clustered.h/.cpp`, `mesh_storage.h`, `core_bind.h/.cpp`,
-    `main.cpp` (CLI helper `_apply_gdr_cmdline_overrides`).
-  - **Parity check (final binary):** single 100-avatar static test
-    (1280x720, Walk, `--anim=0 --shadows=0 --models=4 --hud=0`, in-game
+  Standard** (sections 1-13), **section 14 Complete Function Documentation
+  (Mandatory)** and **section 15 C++ Coding Guidelines - KISS** (small focused
+  functions, document every function, comment logical sections, readability,
+  avoid overengineering, measure performance, preserve behaviour).
+  - `6e65d3479f6428` split direct/indirect render-list implementations and
+    added mandatory docstrings across the GDR changes.
+  - `02a40d03aad764` decomposed the long functions for KISS compliance:
+    `_build_element_pipeline_key` -> cull variant / specialization / version
+    helpers; `_gdr_resolve_pipeline_indirect` -> shared/per-surface cache
+    helpers; `_gdr_upload_and_submit` -> upload + per-item submit helpers;
+    `_render_list_direct` -> `_resolve_pipeline_direct`,
+    `_bind_direct_draw_state`, `_submit_direct_draw`;
+    `_render_list_indirect` -> `_gdr_prepare_element_state`,
+    `_gdr_load_cached_element_state`, `_gdr_resolve_uncached_element_state`,
+    `_gdr_queue_element_draw`, `_gdr_update_resolved_cache`; shared
+    `_bind_global_render_state` and `_prefetch_render_list_start`. All new
+    helpers have complete docstrings and section comments; every new/modified
+    function is now under 100 lines (`_render_list_direct` 98 lines).
+  - **Parity check (final binary, `02a40d03aad764`):** single 100-avatar static
+    test (1280x720, Walk, `--anim=0 --shadows=0 --models=4 --hud=0`, in-game
     `--shot`): `--gdr=disabled` vs `--gdr=disabled
     --gdr_stage=gpu_indirect_draw=enabled` -> PNG `different=0 max_delta=0`,
     `draws=837`, `primitives=515150` identical, `counter_ok=true`, no
-    errors/fatals. Logs/shots: `W:\Work\Godot\.tmp\gdr-refactor-100\`.
-    A full Stage 1 paired A/B re-run after the refactor has **not** been done
-    yet; run it if perf regression is suspected.
+    errors/fatals. Logs/shots: `W:\Work\Godot\.tmp\gdr-kiss-100\`.
+  - **Paired A/B sanity after KISS cleanup (2 pairs each):** 10K base 4.58 ->
+    enabled 5.41 FPS (**+18.25%**, 2/2, draws 82521 identical); 1K base 60.95
+    -> enabled 67.31 FPS (**+10.43%**, 2/2, draws 8262 identical). Logs:
+    `W:\Work\Godot\.tmp\engine-ab-gdr-kiss-{10000,1000}\`. No regression vs
+    Stage 1 (+18.07% 10K, +9.31% 1K).
 - `feature/gpi` includes all `integration/webgpu` history (`integration/webgpu`
   is an ancestor at `fb2a17e3c5b6ff`) plus the GPI/Forward+ workstream.
   - Includes engine-side WebGPU/WebGL and 2Dog `libgodot` host-port integration
@@ -264,8 +273,8 @@ or by inspecting the new code path. Do not treat this branch as working.
    Standard**), `Plans/handover.md`, `Plans/GoddemPlusGpuPipeline.md`,
    `docs/gdr.md`, and `benchmarks.md`.
 2. Check `git status` / branch; active branch is `feature/gdr` clean at
-   `6e65d3479f6428` (from `feature/gpi` at `759a1466b4fac2`). Stage 2 WIP is on
-   `wip/gdr-instance-prep` (`3bcfb66dbbceab`, predates the refactor). Push only
+   `02a40d03aad764` (from `feature/gpi` at `759a1466b4fac2`). Stage 2 WIP is on
+   `wip/gdr-instance-prep` (`3bcfb66dbbceab`, predates the refactors). Push only
    if the owner asks.
 3. Ask the owner to confirm the GPU is free before any benchmark/capture; close
    unrelated Godot/browser/GPU processes. The other agent's stock
@@ -273,11 +282,12 @@ or by inspecting the new code path. Do not treat this branch as working.
    benchmarks; the owner previously authorized closing them during measurement
    windows.
 4. GDR Stage 1 is complete, Gate B passed and the code is coding-standard
-   compliant (see `benchmarks.md` and `6e65d3479f6428`). Next: continue/fix
-   `gpu_instance_prep` from the WIP branch (rebase/reimplement cleanly per
-   coding standard) behind its switch, then `gpu_culling`, each with CPU
-   fallback, screenshot parity and paired same-binary A/B (`--gdr=disabled` vs
-   `--gdr=enabled`, or per-stage `--gdr_stage=<stage>=enabled`).
+   compliant (KISS + docstrings; see `benchmarks.md` and
+   `02a40d03aad764`). Next: continue/fix `gpu_instance_prep` from the WIP branch
+   (rebase/reimplement cleanly per coding standard) behind its switch, then
+   `gpu_culling`, each with CPU fallback, screenshot parity and paired
+   same-binary A/B (`--gdr=disabled` vs `--gdr=enabled`, or per-stage
+   `--gdr_stage=<stage>=enabled`).
 5. Keep `feature/gpi` as the frozen canonical CPU baseline; do not mix routine
    CPU micro-optimisations into `feature/gdr` unless needed for correctness or
    the GDR pipeline.
