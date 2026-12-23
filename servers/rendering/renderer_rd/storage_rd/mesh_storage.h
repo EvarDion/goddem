@@ -37,6 +37,7 @@
 #include "servers/rendering/parallel_execution.h"
 #include "servers/rendering/parallel_mesh_aabb.h"
 #include "servers/rendering/renderer_compositor.h"
+#include "servers/rendering/renderer_rd/shaders/gdr_animation.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/skeleton.glsl.gen.h"
 #include "servers/rendering/rendering_server_globals.h"
 #include "servers/rendering/storage/mesh_storage.h"
@@ -231,6 +232,7 @@ private:
 		AABB custom_aabb;
 		uint64_t skeleton_aabb_version = 0;
 		RID skeleton_aabb_rid;
+		uint64_t gpu_aabb_version = 1; ///< Bumped when surfaces change so GPU AABB profiles rebuild.
 		// Per-batch surface-view cache stamp for mesh_get_aabb_batch() (M1).
 		uint64_t aabb_batch_stamp = 0;
 		uint32_t aabb_batch_surface_offset = 0;
@@ -401,6 +403,155 @@ private:
 		RID default_skeleton_uniform_set;
 	} skeleton_shader;
 
+	/**
+	 * GPU animation clip descriptor stored in MeshStorage.
+	 *
+	 * Purpose: Owns the per-clip track headers and key data uploaded to the
+	 * animation compute shader. Shared by all AnimationMixers using the same
+	 * Animation resource.
+	 * Parameters: N/A (plain registry record).
+	 * Returns: N/A.
+	 * Side effects: Rebuilt by gdr_animation_clip_update().
+	 * Thread safety: Render-thread only.
+	 * Performance: Small static record; headers/keys are compact arrays.
+	 * Limitations: Linear transform tracks only (validated by the clip builder).
+	 */
+	struct GdrAnimClip {
+		LocalVector<int> headers; ///< Packed [kind, key_offset, key_count, pad] per track.
+		LocalVector<float> keys; ///< Packed [time, x, y, z, w] keys.
+		uint32_t header_offset = 0; ///< Global uint offset of this clip's headers.
+		uint32_t key_offset = 0; ///< Global float offset of this clip's keys.
+		uint32_t track_count = 0; ///< Number of tracks in the clip.
+		uint32_t info_index = 0; ///< Stable slot in gdr_anim_clip_infos.
+	};
+	LocalVector<uint32_t> gdr_anim_clip_free_indices;
+
+	/**
+	 * GPU animation instance record stored in MeshStorage.
+	 *
+	 * Purpose: Maps a renderer skeleton animation instance RID to its setup
+	 * arrays and shader InstanceInfo slot.
+	 * Parameters: N/A (plain registry record).
+	 * Returns: N/A.
+	 * Side effects: Updated by gdr_animation_instance_setup().
+	 * Thread safety: Render-thread only.
+	 * Performance: Fixed small record.
+	 * Limitations: Requires a single identity skin binding.
+	 */
+	struct GdrAnimInstance {
+		uint32_t info_index = 0; ///< Index into gdr_anim_instance_infos.
+		uint32_t atlas_offset = 0; ///< Cached skeleton atlas vec4 offset.
+		RID skeleton; ///< Bound renderer skeleton RID.
+		bool valid = false; ///< True when setup completed successfully.
+	};
+
+	/** Mirrors InstanceInfo in gdr_animation.glsl (32 bytes). */
+	struct GdrAnimInstanceInfo {
+		uint32_t parent_offset;
+		uint32_t track_offset;
+		uint32_t pose_offset;
+		uint32_t clip_index;
+		uint32_t bone_count;
+		uint32_t atlas_offset;
+		uint32_t bind_pose_offset;
+		uint32_t pad;
+	};
+
+	/** Mirrors ClipInfo in gdr_animation.glsl (16 bytes). */
+	struct GdrAnimClipInfo {
+		uint32_t header_offset;
+		uint32_t key_offset;
+		uint32_t track_count;
+		uint32_t pad;
+	};
+
+	/** Mirrors BatchItem in gdr_animation.glsl (16 bytes). */
+	struct GdrAnimBatchItem {
+		uint32_t instance_index;
+		uint32_t output_offset;
+		float time;
+		uint32_t pad;
+	};
+
+	/** GPU animation compute pipeline and persistent buffers. */
+	GdrAnimationShaderRD gdr_animation_shader;
+	RID gdr_animation_shader_version;
+	RID gdr_animation_pipeline;
+	RID gdr_animation_uniform_set;
+	RID gdr_animation_uniform_atlas;
+	RID gdr_anim_instance_info_buffer;
+	RID gdr_anim_setup_int_buffer;
+	RID gdr_anim_setup_float_buffer;
+	RID gdr_anim_clip_info_buffer;
+	RID gdr_anim_clip_header_buffer;
+	RID gdr_anim_clip_key_buffer;
+	RID gdr_anim_batch_item_buffer;
+	uint32_t gdr_anim_instance_info_capacity = 0;
+	uint32_t gdr_anim_setup_int_capacity = 0;
+	uint32_t gdr_anim_setup_float_capacity = 0;
+	uint32_t gdr_anim_clip_info_capacity = 0;
+	uint32_t gdr_anim_clip_header_capacity = 0;
+	uint32_t gdr_anim_clip_key_capacity = 0;
+	uint32_t gdr_anim_batch_item_capacity = 0;
+	LocalVector<GdrAnimInstanceInfo> gdr_anim_instance_infos;
+	LocalVector<uint32_t> gdr_anim_setup_ints;
+	LocalVector<float> gdr_anim_setup_floats;
+	LocalVector<GdrAnimClipInfo> gdr_anim_clip_infos;
+	LocalVector<uint32_t> gdr_anim_clip_headers;
+	LocalVector<float> gdr_anim_clip_keys;
+	LocalVector<GdrAnimBatchItem> gdr_anim_batch_items;
+	bool gdr_anim_instance_buffers_dirty = false;
+	bool gdr_anim_clip_buffers_dirty = false;
+	RID_Owner<GdrAnimClip, true> gdr_anim_clip_owner;
+	RID_Owner<GdrAnimInstance, true> gdr_anim_instance_owner;
+	uint32_t gdr_anim_last_batch_count = 0;
+
+	/**
+	 * Ensures a persistent GPU animation storage buffer is large enough.
+	 *
+	 * Purpose: Grows one buffer lazily to a power-of-two capacity and updates
+	 * the capacity field.
+	 * Parameters: r_buffer - buffer RID to create/grow; r_capacity - current
+	 * capacity in elements; p_required - required element count; p_stride -
+	 * bytes per element.
+	 * Returns: Nothing.
+	 * Side effects: May free/recreate the storage buffer and invalidate the
+	 * animation uniform set when the buffer RID changes.
+	 * Thread safety: Render-thread only.
+	 * Performance: Early-out when capacity suffices.
+	 * Limitations: Callers must mark the corresponding CPU mirror dirty.
+	 */
+	void _gdr_anim_ensure_buffer(RID &r_buffer, uint32_t &r_capacity, uint32_t p_required, uint32_t p_stride);
+
+	/**
+	 * Uploads dirty GPU animation buffers before a compute dispatch.
+	 *
+	 * Purpose: Pushes instance setup arrays, clip tables and batch items to the
+	 * GPU once per frame, rebuilding clip tables when any clip changed.
+	 * Parameters: None.
+	 * Returns: Nothing.
+	 * Side effects: Calls buffer_update on dirty buffers and clears flags.
+	 * Thread safety: Render-thread only.
+	 * Performance: Full-buffer upload only on setup/clip changes; batch items
+	 * upload per evaluation batch.
+	 * Limitations: Requires the CPU mirror vectors to match buffer capacities.
+	 */
+	void _gdr_anim_upload_buffers();
+
+	/**
+	 * Returns the cached GPU animation uniform set.
+	 *
+	 * Purpose: Builds/reuses the set binding all animation buffers and the
+	 * current skeleton atlas buffer.
+	 * Parameters: None.
+	 * Returns: Valid uniform set RID or invalid when the atlas is unavailable.
+	 * Side effects: May recreate the set when the atlas buffer changes.
+	 * Thread safety: Render-thread only.
+	 * Performance: O(1) cache hit.
+	 * Limitations: Requires all animation buffers and the atlas buffer valid.
+	 */
+	RID _gdr_anim_get_uniform_set();
+
 	struct SkinningDispatchTask {
 		RID instance_uniform_set;
 		RID skeleton_uniform_set;
@@ -462,6 +613,7 @@ private:
 		uint32_t atlas_offset = 0; // Offset in vec4s into the atlas buffer
 		uint32_t atlas_alloc_size = 0; // Allocated size in floats in the atlas
 
+		bool gpu_animated = false; ///< True when GPU animation owns this skeleton's atlas slot.
 		uint64_t version = 1;
 
 		Dependency dependency;
@@ -483,6 +635,8 @@ private:
 	LocalVector<float> skeleton_atlas_data; // CPU mirror
 	uint32_t skeleton_atlas_used = 0; // Floats used (high-water mark of the bump allocator)
 	uint32_t skeleton_atlas_capacity = 0; // Floats allocated
+	uint64_t skeleton_atlas_layout_generation = 1; ///< Bumped when skeleton atlas offsets change.
+	uint64_t skeleton_atlas_buffer_generation = 1; ///< Bumped when the atlas buffer RID is recreated.
 	// Reclaimed slots, keyed by slot size in floats -> float offsets into the atlas.
 	// Exact-size reuse only, which is what a pool of identical skeletons produces;
 	// a slot whose size never recurs stays parked here rather than being coalesced.
@@ -1147,6 +1301,103 @@ public:
 	virtual Transform2D skeleton_bone_get_transform_2d(RID p_skeleton, int p_bone) const override;
 
 	virtual void skeleton_update_dependency(RID p_skeleton, DependencyTracker *p_instance) override;
+
+	/**
+	 * Marks a skeleton as GPU-animated for the current frame.
+	 *
+	 * Purpose: Tells MeshStorage that the skeleton atlas slot was written by the
+	 * animation compute shader, so the dirty-skeleton pass bumps the version and
+	 * notifies dependencies without uploading the stale CPU mirror.
+	 * Parameters: p_skeleton - renderer skeleton RID.
+	 * Returns: Nothing.
+	 * Side effects: Sets Skeleton::gpu_animated and queues the skeleton dirty.
+	 * Thread safety: Render-thread only (called through RenderingServer queue).
+	 * Performance: O(1).
+	 * Limitations: Requires skeleton atlas mode.
+	 */
+	virtual void skeleton_mark_gpu_animated(RID p_skeleton) override;
+
+	/**
+	 * Returns whether a skeleton's atlas slot is currently GPU-animated.
+	 *
+	 * Purpose: Lets dirty-instance updates skip CPU AABB computation when GPU
+	 * animation and GPU bounds own the instance.
+	 * Parameters: p_skeleton - renderer skeleton RID.
+	 * Returns: true when the skeleton's atlas slot is GPU-owned.
+	 * Side effects: None.
+	 * Thread safety: Render-thread only.
+	 * Performance: O(1) lookup.
+	 * Limitations: False for invalid skeletons.
+	 */
+	bool skeleton_is_gpu_animated(RID p_skeleton) const;
+
+	/**
+	 * Returns a skeleton's atlas vec4 offset when atlas-backed.
+	 *
+	 * Purpose: Supplies the GPU AABB compute pass with the skeleton atlas slot.
+	 * Parameters: p_skeleton - renderer skeleton RID; r_offset - output vec4 offset.
+	 * Returns: true when the skeleton has a live atlas slot.
+	 * Side effects: Writes r_offset on success.
+	 * Thread safety: Render-thread only.
+	 * Performance: O(1) lookup.
+	 * Limitations: Returns false outside atlas mode or before allocation.
+	 */
+	bool skeleton_get_atlas_offset(RID p_skeleton, uint32_t &r_offset) const;
+
+	/** Returns true when skeleton atlas mode is active. */
+	bool is_skeleton_atlas_enabled() const { return use_skeleton_atlas; }
+
+	/** Returns the current skeleton atlas buffer RID. */
+	RID get_skeleton_atlas_buffer() const { return skeleton_atlas_buffer; }
+
+	/** Returns a generation bumped whenever the atlas buffer RID changes. */
+	uint64_t get_skeleton_atlas_buffer_generation() const { return skeleton_atlas_buffer_generation; }
+
+	/** Returns a generation bumped whenever skeleton atlas offsets change. */
+	uint64_t get_skeleton_atlas_layout_generation() const { return skeleton_atlas_layout_generation; }
+
+	/* GPU ANIMATION API */
+
+	virtual RID gdr_animation_clip_allocate() override;
+	virtual void gdr_animation_clip_initialize(RID p_rid) override;
+	virtual void gdr_animation_clip_update(RID p_clip, int p_track_count, const Vector<int> &p_headers, const Vector<float> &p_keys) override;
+	virtual RID gdr_animation_instance_allocate() override;
+	virtual void gdr_animation_instance_initialize(RID p_rid) override;
+	virtual void gdr_animation_instance_setup(RID p_instance, RID p_clip, int p_bone_count, const Vector<int> &p_parents, const Vector<int> &p_track_ids, const Vector<float> &p_init_pose, RID p_skeleton, const Vector<float> &p_bind_pose) override;
+	virtual void gdr_animation_evaluate_batch(const Vector<RID> &p_instances, const Vector<float> &p_times) override;
+
+	/** Returns true when at least one GPU animation instance has been set up. */
+	bool gdr_animation_has_instances() const { return !gdr_anim_instance_infos.is_empty(); }
+
+	/**
+	 * Builds one surface's CPU-side GPU AABB profile data.
+	 *
+	 * Purpose: Extracts the exact bone AABBs/transform used by mesh_get_aabb()
+	 * so RenderForwardClustered can upload a static GPU profile.
+	 * Parameters: p_mesh - mesh RID; p_surface - surface index; r_mode - 0 for
+	 * bone entries, 1 for static surface AABB; r_skeleton_to_mesh - post-union
+	 * transform; r_static_aabb - static surface AABB for mode 1; r_bone_indices /
+	 * r_bone_aabbs - skeleton-space bone entries for mode 0.
+	 * Returns: true when valid data was produced.
+	 * Side effects: Overwrites output parameters.
+	 * Thread safety: Render-thread only.
+	 * Performance: O(surface bone count); profile rebuild path only.
+	 * Limitations: Mirrors mesh_get_aabb() active-bone/fallback rules.
+	 */
+	bool mesh_build_gpu_aabb_surface(RID p_mesh, int p_surface, int &r_mode, Transform3D &r_skeleton_to_mesh, AABB &r_static_aabb, LocalVector<int> &r_bone_indices, LocalVector<AABB> &r_bone_aabbs) const;
+
+	/**
+	 * Returns a mesh's GPU AABB profile version.
+	 *
+	 * Purpose: Detects mesh surface changes so cached GPU AABB profiles refresh.
+	 * Parameters: p_mesh - mesh RID.
+	 * Returns: Version counter (0 for invalid meshes).
+	 * Side effects: None.
+	 * Thread safety: Render-thread only.
+	 * Performance: O(1).
+	 * Limitations: Only tracks surface add/remove/clear changes.
+	 */
+	uint64_t mesh_get_gpu_aabb_version(RID p_mesh) const;
 
 	void _update_dirty_skeletons();
 

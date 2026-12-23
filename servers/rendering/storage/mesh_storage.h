@@ -243,6 +243,116 @@ public:
 
 	virtual void skeleton_update_dependency(RID p_base, DependencyTracker *p_instance) = 0;
 
+	/**
+	 * Marks a skeleton as GPU-animated for the dirty-skeleton pass.
+	 * Purpose: Base hook for RenderingServer/RendererSceneCull; dummy and GLES3
+	 * storages leave it as a no-op.
+	 * Parameters: p_skeleton - renderer skeleton RID.
+	 * Returns: Nothing.
+	 * Side effects: Backend-specific; RD storage marks the atlas slot GPU-owned.
+	 * Thread safety: Render-thread only.
+	 * Performance: O(1).
+	 * Limitations: Only implemented by the RD mesh storage.
+	 */
+	virtual void skeleton_mark_gpu_animated(RID p_skeleton) {}
+
+	/**
+	 * Returns whether a skeleton's atlas slot is GPU-animated.
+	 * Purpose: Base query for dirty-instance GPU AABB skipping.
+	 * Parameters: p_skeleton - renderer skeleton RID.
+	 * Returns: true when GPU animation owns the skeleton (RD storage only).
+	 * Side effects: None.
+	 * Thread safety: Render-thread only.
+	 * Performance: O(1).
+	 * Limitations: Returns false for backends without GPU animation.
+	 */
+	virtual bool skeleton_is_gpu_animated(RID p_skeleton) const { return false; }
+
+	/**
+	 * Allocates an animation clip RID.
+	 * Purpose: Base hook for RenderingServerDefault RID creation split.
+	 * Parameters: None.
+	 * Returns: Invalid RID on backends without GPU animation.
+	 * Side effects: None.
+	 * Thread safety: Caller thread.
+	 * Performance: O(1).
+	 * Limitations: RD storage only.
+	 */
+	virtual RID gdr_animation_clip_allocate() { return RID(); }
+
+	/**
+	 * Initializes an animation clip RID.
+	 * Purpose: Base hook for RenderingServerDefault RID creation split.
+	 * Parameters: p_rid - clip RID.
+	 * Returns: Nothing.
+	 * Side effects: Backend-specific.
+	 * Thread safety: Render-thread only.
+	 * Performance: O(1).
+	 * Limitations: RD storage only.
+	 */
+	virtual void gdr_animation_clip_initialize(RID p_rid) {}
+
+	/**
+	 * Updates an animation clip's GPU data.
+	 * Purpose: Base hook for GPU animation clip uploads.
+	 * Parameters: p_clip - clip RID; p_track_count - track count; p_headers -
+	 * packed track headers; p_keys - packed key data.
+	 * Returns: Nothing.
+	 * Side effects: Backend-specific.
+	 * Thread safety: Render-thread only.
+	 * Performance: Backend-specific.
+	 * Limitations: RD storage only.
+	 */
+	virtual void gdr_animation_clip_update(RID p_clip, int p_track_count, const Vector<int> &p_headers, const Vector<float> &p_keys) {}
+
+	/**
+	 * Allocates a GPU animation instance RID.
+	 * Purpose: Base hook for RenderingServerDefault RID creation split.
+	 * Parameters: None.
+	 * Returns: Invalid RID on backends without GPU animation.
+	 * Side effects: None.
+	 * Thread safety: Caller thread.
+	 * Performance: O(1).
+	 * Limitations: RD storage only.
+	 */
+	virtual RID gdr_animation_instance_allocate() { return RID(); }
+
+	/**
+	 * Initializes a GPU animation instance RID.
+	 * Purpose: Base hook for RenderingServerDefault RID creation split.
+	 * Parameters: p_rid - instance RID.
+	 * Returns: Nothing.
+	 * Side effects: Backend-specific.
+	 * Thread safety: Render-thread only.
+	 * Performance: O(1).
+	 * Limitations: RD storage only.
+	 */
+	virtual void gdr_animation_instance_initialize(RID p_rid) {}
+
+	/**
+	 * Sets up a skeleton GPU animation instance.
+	 * Purpose: Base hook for per-skeleton animation setup uploads.
+	 * Parameters: See RendererRD::MeshStorage::gdr_animation_instance_setup().
+	 * Returns: Nothing.
+	 * Side effects: Backend-specific.
+	 * Thread safety: Render-thread only.
+	 * Performance: Backend-specific.
+	 * Limitations: RD storage only.
+	 */
+	virtual void gdr_animation_instance_setup(RID p_instance, RID p_clip, int p_bone_count, const Vector<int> &p_parents, const Vector<int> &p_track_ids, const Vector<float> &p_init_pose, RID p_skeleton, const Vector<float> &p_bind_pose) {}
+
+	/**
+	 * Evaluates a batch of GPU-animated skeletons.
+	 * Purpose: Base hook for per-frame GPU animation dispatch.
+	 * Parameters: p_instances - animation instance RIDs; p_times - clip times.
+	 * Returns: Nothing.
+	 * Side effects: Backend-specific.
+	 * Thread safety: Render-thread only.
+	 * Performance: Backend-specific.
+	 * Limitations: RD storage only.
+	 */
+	virtual void gdr_animation_evaluate_batch(const Vector<RID> &p_instances, const Vector<float> &p_times) {}
+
 	/* INTERPOLATION */
 
 	struct InterpolationData {

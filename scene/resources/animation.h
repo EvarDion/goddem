@@ -262,6 +262,9 @@ private:
 	HashMap<StringName, Color> marker_colors; // name -> color
 
 	LocalVector<Track *> tracks;
+	RID gdr_animation_clip; ///< Cached GPU animation clip RID for this Animation resource.
+	uint64_t gdr_animation_clip_hash = 0; ///< Content hash matching gdr_animation_clip.
+	uint64_t gdr_animation_clip_revision = 0; ///< Bumped on each GPU clip update.
 #ifdef TOOLS_ENABLED
 	HashSet<StringName> folded_groups;
 	bool folded_groups_dirty = false; // Set when changing folding state to access .cfg to store the state.
@@ -576,6 +579,26 @@ public:
 
 	void set_length(double p_length);
 	_FORCE_INLINE_ double get_length() const { return length; }
+
+	/**
+	 * Returns the shared GPU animation clip RID, updating it when the track
+	 * data changed.
+	 *
+	 * Purpose: Lets all AnimationMixers using this Animation resource share one
+	 * compact GPU clip table. Validates that every track is an uncompressed,
+	 * linear, enabled transform track covering the animation range with unit
+	 * key transitions; otherwise returns an invalid RID so the exact CPU path
+	 * runs.
+	 * Parameters: r_revision - output content revision matching the clip.
+	 * Returns: Valid clip RID when GPU animation can evaluate this clip.
+	 * Side effects: May create/update a renderer clip resource and cache its
+	 * RID/hash/revision on this Animation.
+	 * Thread safety: Main thread only.
+	 * Performance: O(tracks + keys) validation/hash on cache rebuilds; O(1)
+	 * once the resource's clip cache is warm and unchanged.
+	 * Limitations: Linear uncompressed transform tracks only.
+	 */
+	RID get_or_update_gdr_animation_clip(uint64_t &r_revision);
 
 	void set_loop_mode(LoopMode p_loop_mode);
 	_FORCE_INLINE_ LoopMode get_loop_mode() const { return loop_mode; }

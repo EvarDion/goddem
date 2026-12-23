@@ -7,6 +7,8 @@
 
 #pragma once
 
+#include "core/math/quaternion.h"
+#include "core/math/vector3.h"
 #include "core/string/ustring.h"
 #include "core/variant/dictionary.h"
 
@@ -16,6 +18,32 @@ namespace GDR {
 
 /** Maximum number of mesh-surface LOD levels (base plus generated LODs) the GPU LOD profile supports. */
 constexpr uint32_t LOD_PROFILE_MAX_LEVELS = 16;
+
+/** Maximum number of skeleton bones supported by the GPU animation compute shader. */
+constexpr uint32_t ANIMATION_MAX_BONES = 64;
+
+/**
+ * One bone's animation track mapping passed from AnimationMixer to Skeleton3D.
+ *
+ * Purpose: Shares the compact single-animation fast-path mapping with the GPU
+ * animation setup without rebuilding it each frame.
+ * Parameters: N/A (plain POD record).
+ * Returns: N/A.
+ * Side effects: None.
+ * Thread safety: Read-only after cache construction.
+ * Performance: Fixed 64-byte record.
+ * Limitations: Track ids are indices into the source Animation's track list.
+ */
+struct AnimationBoneTrack {
+	int32_t bone_idx = -1;
+	int32_t pos_track = -1;
+	int32_t rot_track = -1;
+	int32_t scale_track = -1;
+	uint8_t components_mask = 0;
+	Vector3 init_loc;
+	Quaternion init_rot;
+	Vector3 init_scale;
+};
 
 /**
  * Master mode for the Goddem GPU-Driven Rendering pipeline.
@@ -291,6 +319,37 @@ uint32_t get_enabled_stage_mask();
  * Limitations: Validation checks are implemented by each stage backend.
  */
 bool is_debug_validation_enabled();
+
+/**
+ * Returns whether the GPU animation stage may take over skeletons this frame.
+ *
+ * Purpose: Lets Skeleton3D queue GPU pose evaluation only when the renderer
+ * has the GPU culling/spatial/LOD path active, so GPU-computed AABBs drive
+ * visibility and LOD instead of stale CPU bounds.
+ * Parameters: None.
+ * Returns: true when GPU animation is supported, enabled and the renderer is
+ * ready to consume GPU animation bounds.
+ * Side effects: None.
+ * Thread safety: Any thread (atomic relaxed load).
+ * Performance: One relaxed atomic load.
+ * Limitations: Set by the Forward+ renderer during render-list fill; reflects
+ * the most recently rendered frame.
+ */
+bool is_gpu_animation_ready();
+
+/**
+ * Updates the GPU animation readiness flag from the Forward+ renderer.
+ *
+ * Purpose: Publishes whether the current GPU-culled/spatial pipeline can
+ * consume GPU-computed skinned bounds.
+ * Parameters: p_ready - true when GPU animation may take over skeletons.
+ * Returns: Nothing.
+ * Side effects: Stores the readiness flag.
+ * Thread safety: Any thread (atomic relaxed store).
+ * Performance: One relaxed atomic store.
+ * Limitations: Called at render-list boundaries only.
+ */
+void set_gpu_animation_ready(bool p_ready);
 
 /**
  * Sets the GDR debug-validation flag at runtime.

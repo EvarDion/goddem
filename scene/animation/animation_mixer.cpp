@@ -777,8 +777,16 @@ void AnimationMixer::_create_track_num_to_track_cache_for_animation(const Ref<An
 		if (ok) {
 			track_cache_view.fast_single_skeleton = true;
 			track_cache_view.fast_skeleton_id = skeleton_id;
+			if (GDR::is_stage_enabled(GDR::STAGE_GPU_ANIMATION)) {
+				track_cache_view.gdr_clip = p_animation->get_or_update_gdr_animation_clip(track_cache_view.gdr_clip_revision);
+			} else {
+				track_cache_view.gdr_clip = RID();
+				track_cache_view.gdr_clip_revision = 0;
+			}
 		} else {
 			track_cache_view.fast_entries.clear();
+			track_cache_view.gdr_clip = RID();
+			track_cache_view.gdr_clip_revision = 0;
 		}
 	}
 #endif // _3D_DISABLED
@@ -1475,9 +1483,21 @@ bool AnimationMixer::_try_fast_single_animation() {
 	const double time = ai.playback_info.time;
 	const real_t motion_scale = skeleton->get_motion_scale();
 	const ObjectID skeleton_id = t_cache->fast_skeleton_id;
+	bool gpu_queued = false;
+#ifndef REAL_T_IS_DOUBLE
+	if (t_cache->gdr_clip.is_valid() && GDR::is_stage_enabled(GDR::STAGE_GPU_ANIMATION)) {
+		gpu_queued = skeleton->gdr_queue_gpu_animation(t_cache->gdr_clip, t_cache->gdr_clip_revision, time, t_cache->fast_entries);
+	}
+#endif
+	if (gpu_queued && !skeleton->gdr_has_cpu_bone_mask()) {
+		return true;
+	}
 	{
 		RuntimeProfileZone(RuntimeProfiler::SUB_ANIMATION_BLEND_PROCESS);
 		for (const FastTransformEntry &e : t_cache->fast_entries) {
+			if (gpu_queued && !skeleton->gdr_should_sample_cpu_bone(e.bone_idx)) {
+				continue;
+			}
 			bool any_enabled = false;
 			Vector3 loc = e.init_loc;
 			Quaternion rot = e.init_rot;
@@ -1543,7 +1563,9 @@ bool AnimationMixer::_try_fast_single_animation() {
 	}
 	{
 		RuntimeProfileZone(RuntimeProfiler::SUB_ANIMATION_BLEND_APPLY);
-		skeleton->apply_bone_pose_updates(updates.ptr(), updates.size());
+		if (!updates.is_empty()) {
+			skeleton->apply_bone_pose_updates(updates.ptr(), updates.size());
+		}
 	}
 	return true;
 #else

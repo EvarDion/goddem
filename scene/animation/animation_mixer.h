@@ -30,6 +30,7 @@
 
 #pragma once
 
+#include "core/goddem/gdr/gdr.h"
 #include "core/templates/a_hash_map.h"
 #include "scene/animation/tween.h"
 #include "scene/main/node.h"
@@ -315,16 +316,7 @@ protected:
 	// Dense per-animation track cache view. all_transform is true when every
 	// track is a 3D transform track, enabling the compact single-animation
 	// blend fast path in _blend_process().
-	struct FastTransformEntry {
-		int32_t bone_idx = -1;
-		int32_t pos_track = -1;
-		int32_t rot_track = -1;
-		int32_t scale_track = -1;
-		uint8_t components_mask = 0;
-		Vector3 init_loc;
-		Quaternion init_rot;
-		Vector3 init_scale;
-	};
+	using FastTransformEntry = GDR::AnimationBoneTrack;
 	struct AnimationTrackCache {
 		LocalVector<TrackCache *> track_num_to_track_cache;
 		bool all_transform = false;
@@ -334,6 +326,8 @@ protected:
 		bool fast_single_skeleton = false;
 		ObjectID fast_skeleton_id;
 		LocalVector<FastTransformEntry> fast_entries;
+		RID gdr_clip; ///< Shared GPU animation clip for this Animation resource.
+		uint64_t gdr_clip_revision = 0; ///< Content revision matching gdr_clip.
 	};
 	AHashMap<Ref<Animation>, AnimationTrackCache> animation_track_num_to_track_cache;
 	// Per-track interpolation key hints for the compact single-animation fast path,

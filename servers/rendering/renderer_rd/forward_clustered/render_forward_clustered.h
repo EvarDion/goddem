@@ -44,6 +44,7 @@
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/best_fit_normal.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/cull.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/instance_prep.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/gdr_anim_aabb.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/forward_clustered/integrate_dfg.glsl.gen.h"
 
 #ifdef METAL_ENABLED
@@ -2166,10 +2167,48 @@ private:
 		uint32_t gi_offset; ///< GI/lightmap offset.
 	};
 
-	/** One dirty instance metadata entry uploaded to the compute scatter pass (128 bytes). */
+	/** Per-GDR-instance static data for GPU skinned AABB derivation (32 bytes). */
+	struct GdrAabbInstanceInfo {
+		uint32_t atlas_offset; ///< Skeleton atlas vec4 offset.
+		uint32_t surface_offset; ///< First surface profile index.
+		uint32_t surface_count; ///< Number of surface profiles for this instance.
+		uint32_t flags; ///< Bit 0: GPU AABB computation enabled.
+		float extra_margin; ///< Extra visibility margin matching CPU AABB growth.
+		float pad[3]; ///< Padding to 32 bytes.
+	};
+
+	/** One dirty instance metadata entry uploaded to the compute scatter pass (232 bytes). */
 	struct GdrDirtyInstance {
 		uint32_t id; ///< Target metadata slot.
 		GdrInstanceMeta meta; ///< New metadata contents.
+		GdrAabbInstanceInfo aabb; ///< Static skinned-AABB profile mapping for GPU animation bounds.
+	};
+
+	/** Per-mesh-surface static GPU AABB profile (96 bytes). */
+	struct GdrAabbSurfaceProfile {
+		uint32_t bone_offset; ///< First bone entry index.
+		uint32_t bone_count; ///< Number of bone entries.
+		uint32_t mode; ///< 0 = bone entries, 1 = static surface AABB.
+		uint32_t pad0; ///< Padding.
+		float skeleton_to_mesh[12]; ///< Post-union skeleton->mesh transform (row-major 3x4).
+		float static_min[3]; ///< Static AABB minimum for mode 1.
+		float pad1; ///< Padding.
+		float static_max[3]; ///< Static AABB maximum for mode 1.
+		float pad2; ///< Padding.
+	};
+
+	/** Per-active-bone AABB entry in skeleton space (32 bytes). */
+	struct GdrAabbBoneEntry {
+		int32_t bone_index; ///< Bone index in the skeleton.
+		float aabb_min[3]; ///< Bone AABB minimum.
+		float aabb_max[3]; ///< Bone AABB maximum.
+		uint32_t pad; ///< Padding to 32 bytes.
+	};
+
+	/** Push constants for the GPU animation AABB compute shader (16 bytes). */
+	struct GdrAnimAabbParams {
+		uint32_t count; ///< Number of GDR instances to process.
+		uint32_t pad[3]; ///< Padding to 16 bytes.
 	};
 
 	/** One dirty surface metadata entry uploaded to the compute scatter pass (260 bytes). */
@@ -2246,7 +2285,10 @@ private:
 	static_assert(sizeof(GdrSurfaceMeta) == 48);
 	static_assert(sizeof(GdrLodProfile) == 208);
 	static_assert(sizeof(GdrElementDesc) == 16);
-	static_assert(sizeof(GdrDirtyInstance) == 200);
+	static_assert(sizeof(GdrDirtyInstance) == 232);
+	static_assert(sizeof(GdrAabbInstanceInfo) == 32);
+	static_assert(sizeof(GdrAabbSurfaceProfile) == 96);
+	static_assert(sizeof(GdrAabbBoneEntry) == 32);
 	static_assert(sizeof(GdrDirtySurface) == 260);
 	static_assert(sizeof(GdrDirtyBounds) == 32);
 	static_assert(sizeof(GdrCullCommandTemplate) == 32);
@@ -2258,12 +2300,18 @@ private:
 	RID gdr_instance_meta_buffer;
 	RID gdr_surface_meta_buffer;
 	RID gdr_lod_profile_buffer;
+	RID gdr_instance_aabb_buffer; ///< Per-instance GPU AABB profile mapping (GdrAabbInstanceInfo).
+	RID gdr_aabb_surface_profile_buffer; ///< Surface AABB profile table for GPU animation bounds.
+	RID gdr_aabb_bone_entry_buffer; ///< Bone AABB entry table for GPU animation bounds.
 	RID gdr_element_desc_buffers[RENDER_LIST_MAX];
 	RID gdr_dirty_instance_buffer;
 	RID gdr_dirty_surface_buffer;
 	RID gdr_dirty_bounds_buffer;
 	uint32_t gdr_instance_meta_capacity = 0;
+	uint32_t gdr_instance_aabb_capacity = 0;
 	uint32_t gdr_surface_meta_capacity = 0;
+	uint32_t gdr_aabb_surface_profile_capacity = 0;
+	uint32_t gdr_aabb_bone_entry_capacity = 0;
 	uint32_t gdr_element_desc_capacity = 0;
 	uint32_t gdr_dirty_instance_capacity = 0;
 	uint32_t gdr_dirty_surface_capacity = 0;
@@ -2316,6 +2364,103 @@ private:
 	CullShaderRD gdr_cull_shader;
 	RID gdr_cull_shader_version;
 	RID gdr_cull_pipeline;
+	GdrAnimAabbShaderRD gdr_anim_aabb_shader;
+	RID gdr_anim_aabb_shader_version;
+	RID gdr_anim_aabb_pipeline;
+	RID gdr_anim_aabb_uniform_set;
+	RID gdr_anim_aabb_uniform_atlas;
+	RID gdr_anim_aabb_uniform_meta;
+	RID gdr_anim_aabb_uniform_info;
+	RID gdr_anim_aabb_uniform_profiles;
+	RID gdr_anim_aabb_uniform_entries;
+
+	/** Cached GPU AABB profile offsets for one mesh RID. */
+	struct GdrMeshAabbProfileCache {
+		uint64_t version = 0; ///< Mesh gpu_aabb_version the profile was built from.
+		uint32_t surface_offset = 0; ///< First surface profile index.
+		uint32_t surface_count = 0; ///< Number of surface profiles.
+		bool valid = false; ///< True when the profile contains usable surfaces.
+	};
+	HashMap<RID, GdrMeshAabbProfileCache> gdr_mesh_aabb_cache;
+	LocalVector<GdrAabbSurfaceProfile> gdr_aabb_surface_profiles;
+	LocalVector<GdrAabbBoneEntry> gdr_aabb_bone_entries;
+	bool gdr_aabb_profiles_dirty = false;
+	uint64_t gdr_aabb_profile_generation = 1;
+	uint64_t gdr_aabb_profile_generation_seen = 0;
+	uint64_t gdr_aabb_skeleton_layout_generation_seen = 0;
+
+	/**
+	 * Returns/rebuilds the GPU AABB profile for one mesh RID.
+	 *
+	 * Purpose: Caches per-mesh surface AABB profile ranges and refreshes them
+	 * when the mesh's surface version changes.
+	 * Parameters: p_mesh - mesh RID; p_surface_offset/p_surface_count - output
+	 * range into gdr_aabb_surface_profiles.
+	 * Returns: true when a usable profile exists.
+	 * Side effects: May append profile/bone entries and bump the profile
+	 * generation, causing instances to be re-marked dirty.
+	 * Thread safety: Render-thread only.
+	 * Performance: O(surfaces * active bones) on first build/change; O(1) hit.
+	 * Limitations: Uses MeshStorage's CPU AABB profile extraction rules.
+	 */
+	bool _gdr_get_mesh_aabb_profile(RID p_mesh, uint32_t &r_surface_offset, uint32_t &r_surface_count);
+
+	/**
+	 * Fills the static GPU AABB mapping for one GDR instance.
+	 *
+	 * Purpose: Captures skeleton atlas offset, mesh surface profile range and
+	 * extra margin for the GPU animation AABB pass.
+	 * Parameters: p_instance - GDR geometry instance; r_info - output record.
+	 * Returns: Nothing.
+	 * Side effects: May build a mesh profile.
+	 * Thread safety: Render-thread only.
+	 * Performance: O(1) plus rare profile build.
+	 * Limitations: Disabled for non-skinned or custom-AABB instances.
+	 */
+	void _gdr_fill_instance_aabb_info(const GeometryInstanceForwardClustered *p_instance, GdrAabbInstanceInfo &r_info);
+
+	/**
+	 * Uploads GPU AABB profile tables when they changed.
+	 *
+	 * Purpose: Pushes surface/bone AABB tables to persistent storage buffers.
+	 * Parameters: None.
+	 * Returns: Nothing.
+	 * Side effects: May create/grow buffers and upload arrays.
+	 * Thread safety: Render-thread only.
+	 * Performance: Skipped when profiles are unchanged.
+	 * Limitations: Requires CPU profile arrays to be populated.
+	 */
+	void _gdr_upload_aabb_profiles();
+
+	/**
+	 * Returns the cached GPU animation AABB compute uniform set.
+	 *
+	 * Purpose: Binds skeleton atlas, instance metadata, instance AABB info and
+	 * profile tables for the AABB compute pass.
+	 * Parameters: None.
+	 * Returns: Valid uniform set or invalid when a binding is unavailable.
+	 * Side effects: May recreate the set when any bound RID changes.
+	 * Thread safety: Render-thread only.
+	 * Performance: O(1) cache hit.
+	 * Limitations: Requires MeshStorage skeleton atlas buffer.
+	 */
+	RID _gdr_get_anim_aabb_uniform_set();
+
+	/**
+	 * Dispatches the GPU animation AABB compute pass.
+	 *
+	 * Purpose: Computes local/world AABBs for skinned instances from the
+	 * skeleton atlas and uploaded mesh profiles, writing GdrInstanceMeta so GPU
+	 * culling/LOD consume exact GPU-animated bounds.
+	 * Parameters: None.
+	 * Returns: Nothing.
+	 * Side effects: Uploads profiles if needed and records one compute dispatch.
+	 * Thread safety: Render-thread only.
+	 * Performance: One dispatch over gdr_instance_owners size when active.
+	 * Limitations: Runs only when gpu_animation, spatial processing and GPU
+	 * culling are active on the opaque list.
+	 */
+	void _gdr_dispatch_anim_aabb();
 	LocalVector<GdrRenderListCacheEntry> gdr_render_list_cache[RENDER_LIST_MAX];
 	uint32_t gdr_render_list_cache_next[RENDER_LIST_MAX] = {}; ///< Round-robin replacement slot per render list.
 	LocalVector<GdrCullUniformEntry> gdr_cull_uniform_sets;

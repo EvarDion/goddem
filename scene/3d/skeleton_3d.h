@@ -30,6 +30,7 @@
 
 #pragma once
 
+#include "core/goddem/gdr/gdr.h"
 #include "core/templates/a_hash_map.h"
 #include "scene/3d/node_3d.h"
 #include "scene/resources/3d/skin.h"
@@ -106,6 +107,24 @@ private:
 	// poses; update_skeleton() then only finalizes signals and writes skins.
 	mutable bool pose_precomputed = false;
 	bool pending_fk_batch = false;
+	RID gdr_anim_instance; ///< Renderer GPU animation instance RID (invalid when CPU-owned).
+	bool gdr_gpu_animation_pending = false; ///< Queued for GPU evaluation this frame.
+	bool gdr_gpu_animation_active = false; ///< Current update_skeleton skips CPU FK/skin_write.
+	double gdr_anim_time = 0.0; ///< Clip time queued for GPU evaluation.
+	uint64_t gdr_anim_setup_skeleton_version = 0; ///< Skeleton version used to build setup.
+	uint32_t gdr_anim_setup_pose_serial = 0; ///< Pose-change serial captured at setup.
+	uint32_t gdr_pose_change_serial = 0; ///< Bumped when CPU-side pose edits occur outside GPU queueing.
+	RID gdr_anim_clip; ///< Cached GPU clip RID used by setup.
+	uint64_t gdr_anim_clip_revision = 0; ///< Clip content revision used by setup.
+	SkinReference *gdr_anim_binding = nullptr; ///< Single skin binding used for GPU skin compose.
+	RID gdr_anim_binding_skeleton; ///< Renderer skeleton RID bound to gdr_anim_binding.
+	LocalVector<int> gdr_anim_track_ids; ///< Cached per-bone track ids (3 per bone).
+	LocalVector<float> gdr_anim_init_pose; ///< Cached per-bone initial pose (10 floats per bone).
+	LocalVector<uint8_t> gdr_cpu_bone_mask; ///< Bones needing CPU global pose (attachment chains).
+	LocalVector<int> gdr_cpu_bone_order; ///< Masked bones in topological FK order.
+	uint32_t gdr_cpu_bone_count = 0; ///< Number of marked CPU bones.
+	bool gdr_cpu_mask_valid = false; ///< True when the CPU bone mask/order matches attachments.
+	uint32_t gdr_cpu_pose_frames = 0; ///< CPU warm-up frames before GPU animation takes over.
 	double update_delta = 0.0;
 
 	// Authoritative pose storage lives in component-major SoA arrays on
@@ -356,6 +375,52 @@ public:
 	};
 	void apply_bone_pose_updates(const BonePoseUpdate *p_updates, uint32_t p_count);
 
+	/**
+	 * Returns whether any bone must still be sampled/FK'd on CPU for attachments.
+	 * Purpose: Lets AnimationMixer skip its CPU sampling loop when the GPU owns
+	 * the full skeleton and no BoneAttachment chain needs CPU poses.
+	 * Parameters: None.
+	 * Returns: true when the CPU bone mask contains at least one bone.
+	 * Side effects: None.
+	 * Thread safety: Main thread only.
+	 * Performance: O(1).
+	 * Limitations: Mask is built when a skeleton is queued for GPU animation.
+	 */
+	bool gdr_has_cpu_bone_mask() const { return gdr_cpu_bone_count > 0; }
+
+	/**
+	 * Returns whether one bone's local pose must be sampled on CPU.
+	 * Purpose: Restricts CPU animation sampling to attachment-chain bones while
+	 * the GPU evaluates the full skeleton for skinning.
+	 * Parameters: p_bone - bone index.
+	 * Returns: true when p_bone is in the CPU attachment-chain mask.
+	 * Side effects: None.
+	 * Thread safety: Main thread only.
+	 * Performance: O(1) byte lookup.
+	 * Limitations: Returns false for out-of-range bones.
+	 */
+	bool gdr_should_sample_cpu_bone(int p_bone) const;
+
+	/**
+	 * Queues this skeleton for GPU animation evaluation this frame.
+	 * Purpose: Called by AnimationMixer's compact single-animation fast path
+	 * when the gpu_animation stage is ready; the GPU evaluates sampling/FK/skin
+	 * compose into the skeleton atlas while the CPU only samples attachment
+	 * chains for BoneAttachment3D.
+	 * Parameters: p_clip - registered clip RID; p_clip_revision - clip content
+	 * revision; p_time - clip time in seconds; p_bindings - per-bone track
+	 * mapping/initial pose from the mixer cache.
+	 * Returns: true when queued; false to use the exact CPU path.
+	 * Side effects: May create/update the GPU animation instance, builds the CPU
+	 * bone mask, marks the skeleton dirty and queues deferred skeleton update.
+	 * Thread safety: Main thread only.
+	 * Performance: O(bones) validation; setup upload only on change.
+	 * Limitations: Safe subset only (<=64 bones, identity single binding,
+	 * linear transform tracks, no modifiers/overrides, atlas mode, GPU culling
+	 * ready).
+	 */
+	bool gdr_queue_gpu_animation(RID p_clip, uint64_t p_clip_revision, double p_time, const LocalVector<GDR::AnimationBoneTrack> &p_bindings);
+
 	void set_bone_skin_scale(int p_bone, const Vector3 &p_skin_scale);
 	Vector3 get_bone_skin_scale(int p_bone) const;
 
@@ -377,6 +442,12 @@ public:
 	void _emit_skeleton_updated();
 	void _force_update_all_bone_transforms() const;
 	static void flush_pending_pose_updates();
+	void _gdr_build_cpu_bone_mask();
+	bool _gdr_can_use_gpu_animation();
+	bool _gdr_ensure_gpu_animation_setup(RID p_clip, uint64_t p_clip_revision, const LocalVector<GDR::AnimationBoneTrack> &p_bindings);
+	void _gdr_compute_cpu_chain_globals();
+	static void _gdr_compute_cpu_chain_chunk(void *p_userdata, uint32_t p_chunk_index);
+	static void _flush_gdr_gpu_animation(const LocalVector<Skeleton3D *> &p_items);
 	void force_update_bone_children_transforms(int bone_idx);
 	void _force_update_bone_children_transforms(int bone_idx) const;
 	void force_update_deferred();

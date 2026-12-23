@@ -33,6 +33,7 @@
 
 #include "core/io/marshalls.h"
 #include "core/object/class_db.h"
+#include "servers/rendering/rendering_server.h"
 
 bool Animation::_set(const StringName &p_name, const Variant &p_value) {
 	String prop_name = p_name;
@@ -7001,7 +7002,160 @@ Animation::Animation() {
 }
 
 Animation::~Animation() {
+	RenderingServer *rs = RenderingServer::get_singleton();
+	if (rs != nullptr && gdr_animation_clip.is_valid()) {
+		rs->free_rid(gdr_animation_clip);
+	}
 	for (uint32_t i = 0; i < tracks.size(); i++) {
 		memdelete(tracks[i]);
 	}
+}
+
+/**
+ * Returns the shared GPU animation clip RID for this Animation resource.
+ *
+ * Purpose: Builds and caches a compact linear-transform clip table for the
+ * GDR GPU animation compute shader, shared by every AnimationMixer using this
+ * Animation. Rejects unsupported track layouts so the exact CPU path runs.
+ * Parameters: r_revision - output content revision matching the returned clip.
+ * Returns: Valid clip RID when supported, invalid RID otherwise.
+ * Side effects: May create/update the renderer clip resource; updates cached
+ * RID/hash/revision fields.
+ * Thread safety: Main thread only.
+ * Performance: Validates/hashes tracks on cache rebuild; allocation-free after
+ * the resource's clip cache is warm and unchanged.
+ * Limitations: Requires uncompressed LINEAR transform tracks with unit key
+ * transitions covering [0, length].
+ */
+RID Animation::get_or_update_gdr_animation_clip(uint64_t &r_revision) {
+	r_revision = gdr_animation_clip_revision;
+	if (tracks.is_empty()) {
+		return RID();
+	}
+	static thread_local Vector<int> headers;
+	static thread_local Vector<float> keys;
+	headers.clear();
+	keys.clear();
+	headers.reserve(tracks.size() * 4);
+	uint64_t hash = 1469598103934665603ULL;
+	auto hash_u32 = [&](uint32_t p_value) {
+		hash = (hash ^ p_value) * 1099511628211ULL;
+	};
+	auto hash_float = [&](float p_value) {
+		uint32_t bits = 0;
+		memcpy(&bits, &p_value, sizeof(bits));
+		hash_u32(bits);
+	};
+	hash_float(float(length));
+	hash_u32(tracks.size());
+	for (uint32_t ti = 0; ti < tracks.size(); ti++) {
+		const Track *track = tracks[ti];
+		if (track == nullptr || !track->enabled || track->interpolation != INTERPOLATION_LINEAR) {
+			return RID();
+		}
+		uint32_t kind = 0;
+		const LocalVector<TKey<Vector3>> *vec_keys = nullptr;
+		const LocalVector<TKey<Quaternion>> *quat_keys = nullptr;
+		int key_count = 0;
+		if (track->type == TYPE_POSITION_3D) {
+			const PositionTrack *pt = static_cast<const PositionTrack *>(track);
+			if (pt->compressed_track >= 0) {
+				return RID();
+			}
+			kind = 0;
+			vec_keys = &pt->positions;
+			key_count = pt->positions.size();
+		} else if (track->type == TYPE_ROTATION_3D) {
+			const RotationTrack *rt = static_cast<const RotationTrack *>(track);
+			if (rt->compressed_track >= 0) {
+				return RID();
+			}
+			kind = 1;
+			quat_keys = &rt->rotations;
+			key_count = rt->rotations.size();
+		} else if (track->type == TYPE_SCALE_3D) {
+			const ScaleTrack *st = static_cast<const ScaleTrack *>(track);
+			if (st->compressed_track >= 0) {
+				return RID();
+			}
+			kind = 2;
+			vec_keys = &st->scales;
+			key_count = st->scales.size();
+		} else {
+			return RID();
+		}
+		if (key_count <= 0) {
+			return RID();
+		}
+		headers.push_back(int(kind));
+		headers.push_back(keys.size());
+		headers.push_back(key_count);
+		headers.push_back(0);
+		hash_u32(kind);
+		hash_u32(uint32_t(key_count));
+		double first_time = 0.0;
+		double last_time = 0.0;
+		if (vec_keys != nullptr) {
+			first_time = vec_keys->size() ? (*vec_keys)[0].time : 0.0;
+			last_time = vec_keys->size() ? (*vec_keys)[vec_keys->size() - 1].time : 0.0;
+			for (int k = 0; k < key_count; k++) {
+				const TKey<Vector3> &key = (*vec_keys)[k];
+				if (key.transition != 1.0) {
+					return RID();
+				}
+				float t = float(key.time);
+				keys.push_back(t);
+				keys.push_back(key.value.x);
+				keys.push_back(key.value.y);
+				keys.push_back(key.value.z);
+				keys.push_back(0.0f);
+				hash_float(t);
+				hash_float(key.value.x);
+				hash_float(key.value.y);
+				hash_float(key.value.z);
+			}
+		} else {
+			first_time = quat_keys->size() ? (*quat_keys)[0].time : 0.0;
+			last_time = quat_keys->size() ? (*quat_keys)[quat_keys->size() - 1].time : 0.0;
+			for (int k = 0; k < key_count; k++) {
+				const TKey<Quaternion> &key = (*quat_keys)[k];
+				if (key.transition != 1.0) {
+					return RID();
+				}
+				float t = float(key.time);
+				keys.push_back(t);
+				keys.push_back(key.value.x);
+				keys.push_back(key.value.y);
+				keys.push_back(key.value.z);
+				keys.push_back(key.value.w);
+				hash_float(t);
+				hash_float(key.value.x);
+				hash_float(key.value.y);
+				hash_float(key.value.z);
+				hash_float(key.value.w);
+			}
+		}
+		if (key_count > 1 && (Math::abs(first_time) > 0.00001 || last_time + 0.000001 < length)) {
+			return RID();
+		}
+	}
+	if (gdr_animation_clip.is_valid() && gdr_animation_clip_hash == hash) {
+		r_revision = gdr_animation_clip_revision;
+		return gdr_animation_clip;
+	}
+	RenderingServer *rs = RenderingServer::get_singleton();
+	if (rs == nullptr) {
+		return RID();
+	}
+	if (!gdr_animation_clip.is_valid()) {
+		gdr_animation_clip = rs->gdr_animation_clip_create();
+		if (!gdr_animation_clip.is_valid()) {
+			return RID();
+		}
+	}
+	rs->gdr_animation_clip_update(gdr_animation_clip, tracks.size(), headers, keys);
+	gdr_animation_clip_hash = hash;
+	gdr_animation_clip_revision++;
+	r_revision = gdr_animation_clip_revision;
+	return gdr_animation_clip;
 }

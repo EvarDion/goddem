@@ -35,9 +35,19 @@ struct ElementDesc {
 	uint gi_offset;
 };
 
+struct InstanceAabbInfo {
+	uint atlas_offset;
+	uint surface_offset;
+	uint surface_count;
+	uint flags;
+	float extra_margin;
+	float pad[3];
+};
+
 struct DirtyInstance {
 	uint id;
 	InstanceMeta meta;
+	InstanceAabbInfo aabb;
 };
 
 // Keep in sync with GdrLodProfile (max levels = 16).
@@ -116,6 +126,11 @@ layout(set = 0, binding = 7, std430) buffer LodProfileBuffer {
 }
 lod_profiles;
 
+layout(set = 0, binding = 8, std430) buffer InstanceAabbInfoBuffer {
+	InstanceAabbInfo data[];
+}
+instance_aabb_info;
+
 layout(push_constant, std430) uniform Params {
 	uint mode; // 0 = scatter dirty instances, 1 = scatter dirty surfaces, 2 = build instance data, 3 = scatter dirty bounds, 4 = compute world AABBs
 	uint count;
@@ -172,6 +187,7 @@ void main() {
 	if (params.mode == 0u) {
 		uint id = dirty_instances.data[idx].id;
 		instance_meta.data[id] = dirty_instances.data[idx].meta;
+		instance_aabb_info.data[id] = dirty_instances.data[idx].aabb;
 	} else if (params.mode == 1u) {
 		uint id = dirty_surfaces.data[idx].id;
 		surface_meta.data[id] = dirty_surfaces.data[idx].meta;

@@ -1169,6 +1169,13 @@ void RendererSceneCull::instance_set_custom_aabb(RID p_instance, AABB p_aabb) {
 		}
 	}
 
+	if (instance->base_data != nullptr && ((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK)) {
+		InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(instance->base_data);
+		if (geom->geometry_instance != nullptr) {
+			geom->geometry_instance->set_custom_aabb_active(instance->custom_aabb != nullptr);
+		}
+	}
+
 	if (instance->scenario) {
 		_instance_queue_update(instance, true, false);
 	}
@@ -1205,6 +1212,12 @@ void RendererSceneCull::instance_set_extra_visibility_margin(RID p_instance, rea
 	ERR_FAIL_NULL(instance);
 
 	instance->extra_margin = p_margin;
+	if (instance->base_data != nullptr && ((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK)) {
+		InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(instance->base_data);
+		if (geom->geometry_instance != nullptr) {
+			geom->geometry_instance->set_extra_margin(float(p_margin));
+		}
+	}
 	_instance_queue_update(instance, true, false);
 }
 
@@ -4482,6 +4495,39 @@ void RendererSceneCull::render_particle_colliders() {
 }
 
 /**
+ * Returns whether a dirty instance's CPU AABB update can be skipped.
+ *
+ * Purpose: Removes CPU skinned-AABB dirty work (and stale-mirror reads) for
+ * mesh instances whose skeleton atlas slot is owned by GPU animation while the
+ * GPU spatial/culling path consumes GPU-computed bounds.
+ * Parameters: p_instance - dirty instance to test.
+ * Returns: true for a pure skeleton-driven AABB update on a GPU-animated mesh
+ * instance with no custom AABB when GPU animation is ready.
+ * Side effects: None.
+ * Thread safety: Render-thread only.
+ * Performance: O(1).
+ * Limitations: Transform/dependency/custom-AABB updates use the exact CPU path.
+ */
+bool RendererSceneCull::_should_skip_dirty_aabb_for_gpu_animation(const Instance *p_instance) const {
+	if (p_instance == nullptr) {
+		return false;
+	}
+	if (!GDR::is_stage_enabled(GDR::STAGE_GPU_ANIMATION) || !GDR::is_gpu_animation_ready()) {
+		return false;
+	}
+	if (p_instance->base_type != RSE::INSTANCE_MESH || !p_instance->skeleton.is_valid()) {
+		return false;
+	}
+	if (p_instance->custom_aabb != nullptr) {
+		return false;
+	}
+	if (!p_instance->update_aabb || p_instance->update_transform || p_instance->update_dependencies || p_instance->teleported) {
+		return false;
+	}
+	return RSG::mesh_storage->skeleton_is_gpu_animated(p_instance->skeleton);
+}
+
+/**
  * Records worker chunk starts and builds the parallel mesh-AABB batch.
  *
  * Purpose: Single prefetched traversal of the dirty-instance list that records
@@ -4522,6 +4568,11 @@ void RendererSceneCull::_prepare_dirty_instance_batch() const {
 		nodes_since_chunk++;
 		Instance *instance = item->self();
 		instance->dirty_aabb_index = -1;
+		if (_should_skip_dirty_aabb_for_gpu_animation(instance)) {
+			instance->dirty_aabb_index = -2;
+			item = next1;
+			continue;
+		}
 		if (can_precompute && instance->update_aabb && !instance->update_dependencies && instance->base_type == RSE::INSTANCE_MESH &&
 				(instance->custom_aabb != nullptr || instance->base.is_valid())) {
 			RendererMeshStorage::MeshAABBBatchRequest request;
@@ -4684,6 +4735,13 @@ void RendererSceneCull::_parallel_dirty_update_chunk(void *p_userdata, uint32_t 
 		node = next1;
 		const int32_t precomputed_index = instance->dirty_aabb_index;
 		bool handled = false;
+		if (precomputed_index == -2) {
+			instance->update_aabb = false;
+			instance->update_dependencies = false;
+			instance->update_transform = false;
+			instance->teleported = false;
+			handled = true;
+		}
 		if (precomputed_index >= 0 && instance->base_type == RSE::INSTANCE_MESH &&
 				instance->update_aabb && !instance->update_dependencies && !instance->teleported &&
 				instance->scenario != nullptr && instance->visible && instance->array_index >= 0 &&
@@ -4845,6 +4903,14 @@ void RendererSceneCull::_process_dirty_instances_serial() const {
 
 void RendererSceneCull::_update_dirty_instance(Instance *p_instance, int p_precomputed_index, bool p_remove_from_list) const {
 	GodotProfileZone("RendererSceneCull::_update_dirty_instance");
+	if (p_remove_from_list && _should_skip_dirty_aabb_for_gpu_animation(p_instance)) {
+		_instance_update_list.remove(&p_instance->update_item);
+		p_instance->teleported = false;
+		p_instance->update_aabb = false;
+		p_instance->update_dependencies = false;
+		p_instance->update_transform = false;
+		return;
+	}
 	if (p_instance->update_aabb) {
 		GodotProfileZone("RendererSceneCull::dirty_instance_aabb");
 #ifdef THREADS_ENABLED

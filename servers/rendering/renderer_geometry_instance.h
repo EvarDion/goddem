@@ -63,6 +63,8 @@ public:
 	virtual void set_instance_shader_uniforms_offset(int32_t p_offset) = 0;
 	virtual void set_cast_double_sided_shadows(bool p_enable) = 0;
 	virtual void set_ignore_all_culling(bool p_enabled) {}
+	virtual void set_extra_margin(float p_margin) {}
+	virtual void set_custom_aabb_active(bool p_active) {}
 
 	virtual void reset_motion_vectors() = 0;
 
@@ -102,6 +104,8 @@ public:
 
 	uint32_t layer_mask = 1;
 	bool ignore_all_culling = false;
+	float extra_margin = 0.0f;
+	bool custom_aabb_active = false;
 
 	bool fade_near = false;
 	float fade_near_begin = 0;
@@ -153,6 +157,8 @@ public:
 	virtual void set_instance_shader_uniforms_offset(int32_t p_offset) override;
 	virtual void set_cast_double_sided_shadows(bool p_enable) override;
 	virtual void set_ignore_all_culling(bool p_enabled) override;
+	virtual void set_extra_margin(float p_margin) override { extra_margin = p_margin; }
+	virtual void set_custom_aabb_active(bool p_active) override { custom_aabb_active = p_active; }
 
 	virtual void reset_motion_vectors() override;
 

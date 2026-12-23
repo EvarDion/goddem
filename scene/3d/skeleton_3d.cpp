@@ -79,6 +79,12 @@ struct PendingFKChunkData {
 	uint32_t chunk_count = 0;
 };
 
+struct GdrChainChunkData {
+	Skeleton3D **items = nullptr;
+	uint32_t count = 0;
+	uint32_t chunk_count = 0;
+};
+
 void SkinReference::_skin_changed() {
 	if (skeleton_node) {
 		skeleton_node->_make_dirty();
@@ -90,6 +96,7 @@ void Skeleton3D::_register_bone_attachment(BoneAttachment3D *p_attachment) {
 	if (!bone_attachments.has(p_attachment)) {
 		bone_attachments.push_back(p_attachment);
 	}
+	gdr_cpu_mask_valid = false;
 }
 
 void Skeleton3D::_unregister_bone_attachment(BoneAttachment3D *p_attachment) {
@@ -97,6 +104,7 @@ void Skeleton3D::_unregister_bone_attachment(BoneAttachment3D *p_attachment) {
 	if (idx >= 0) {
 		bone_attachments.remove_at((uint32_t)idx);
 	}
+	gdr_cpu_mask_valid = false;
 }
 
 void Skeleton3D::_emit_skeleton_updated() {
@@ -529,6 +537,31 @@ void Skeleton3D::_notification(int p_what) {
 		case NOTIFICATION_UPDATE_SKELETON: {
 			GodotProfileZone("Skeleton3D::update_skeleton");
 			RuntimeProfileZone(RuntimeProfiler::SUB_SCENE_TREE_SKELETON_UPDATE);
+			if (gdr_gpu_animation_active && !rest_dirty && !show_rest_only && modifiers.is_empty() && !modifiers_dirty &&
+					(update_flags & UPDATE_FLAG_MODIFIER) == 0 && !updating && !modifier_updating &&
+					!has_connections_fast(SceneStringName(pose_updated))) {
+				// GPU animation already wrote the skeleton atlas this frame; CPU
+				// poses were only computed for BoneAttachment chains.
+				dirty = false;
+				pose_precomputed = false;
+				update_flags = UPDATE_FLAG_NONE;
+				updating = true;
+				if (!bone_attachments.is_empty() || has_connections_fast(SceneStringName(skeleton_updated))) {
+					_emit_skeleton_updated();
+				}
+				RenderingServer *rs = RenderingServer::get_singleton();
+				if (rs != nullptr && skin_bindings.size() == 1) {
+					for (SkinReference *E : skin_bindings) {
+						rs->skeleton_mark_gpu_animated(E->skeleton);
+						break;
+					}
+				}
+				updating = false;
+				break;
+			}
+			if (gdr_gpu_animation_active) {
+				gdr_gpu_animation_active = false;
+			}
 			// Update bone transforms to apply unprocessed poses.
 			{
 				GodotProfileZone("Skeleton3D::global_pose");
@@ -1392,6 +1425,12 @@ void Skeleton3D::apply_bone_pose_updates(const BonePoseUpdate *p_updates, uint32
 	if (p_count == 0) {
 		return;
 	}
+	if (!gdr_gpu_animation_pending && gdr_gpu_animation_active) {
+		gdr_gpu_animation_active = false;
+	}
+	if (!gdr_gpu_animation_pending && !gdr_gpu_animation_active && gdr_cpu_pose_frames < 4) {
+		gdr_cpu_pose_frames++;
+	}
 	const int bone_size = bones.size();
 	const bool in_tree = is_inside_tree();
 	if (in_tree) {
@@ -1509,6 +1548,12 @@ Transform3D Skeleton3D::get_bone_pose(int p_bone) const {
 void Skeleton3D::_make_dirty() {
 	// Any later pose/rest/skin change invalidates a precomputed batch FK pass.
 	pose_precomputed = false;
+	if (!gdr_gpu_animation_pending) {
+		gdr_pose_change_serial++;
+		if (gdr_gpu_animation_active) {
+			gdr_gpu_animation_active = false;
+		}
+	}
 	if (dirty) {
 		return;
 	}
@@ -1699,6 +1744,7 @@ void Skeleton3D::flush_pending_pose_updates() {
 	GodotProfileZone("Skeleton3D::flush_pending_pose_updates");
 	RuntimeProfileZone(RuntimeProfiler::SUB_SKELETON_GLOBAL_POSE);
 
+	LocalVector<Skeleton3D *> gpu_items;
 	LocalVector<Skeleton3D *> eligible;
 	eligible.reserve(_pending_skeleton_fk_batch.size());
 	for (const ObjectID &id : _pending_skeleton_fk_batch) {
@@ -1707,7 +1753,22 @@ void Skeleton3D::flush_pending_pose_updates() {
 			continue;
 		}
 		sk->pending_fk_batch = false;
-		if (!sk->dirty || sk->updating || sk->pose_precomputed || !sk->is_inside_tree()) {
+		if (!sk->dirty || sk->updating || !sk->is_inside_tree()) {
+			if (sk->gdr_gpu_animation_pending) {
+				sk->gdr_gpu_animation_pending = false;
+				sk->gdr_gpu_animation_active = false;
+			}
+			continue;
+		}
+		if (sk->gdr_gpu_animation_pending) {
+			if (sk->gdr_anim_instance.is_valid() && sk->gdr_anim_binding != nullptr) {
+				gpu_items.push_back(sk);
+				continue;
+			}
+			sk->gdr_gpu_animation_pending = false;
+			sk->gdr_gpu_animation_active = false;
+		}
+		if (sk->pose_precomputed) {
 			continue;
 		}
 		if (sk->modifiers_dirty || !sk->modifiers.is_empty() || (sk->update_flags & UPDATE_FLAG_MODIFIER) != 0) {
@@ -1716,6 +1777,10 @@ void Skeleton3D::flush_pending_pose_updates() {
 		eligible.push_back(sk);
 	}
 	_pending_skeleton_fk_batch.clear();
+
+	if (!gpu_items.is_empty()) {
+		_flush_gdr_gpu_animation(gpu_items);
+	}
 
 	const uint32_t count = eligible.size();
 	if (count == 0) {
@@ -1738,6 +1803,554 @@ void Skeleton3D::flush_pending_pose_updates() {
 #endif
 	for (uint32_t i = 0; i < count; i++) {
 		eligible[i]->_compute_all_bone_transforms_for_batch();
+	}
+}
+
+/**
+ * Checks whether this skeleton can use the GPU animation path.
+ *
+ * Purpose: Guards the GPU sampling/FK/skin path so skeletons with modifiers,
+ * overrides, rest-only display, disabled bones, multiple skin bindings, skin
+ * scaling, external pose signal consumers or too many bones keep the exact CPU
+ * path. Also requires the GPU culling/spatial path to be ready so GPU-computed
+ * skinned bounds drive visibility and LOD.
+ * Parameters: None.
+ * Returns: true when the skeleton may be queued for GPU animation.
+ * Side effects: Refreshes the modifier list when modifiers_dirty is set.
+ * Thread safety: Main thread only.
+ * Performance: O(bones); modifier scan only when dirty.
+ * Limitations: Does not inspect the animation clip itself.
+ */
+bool Skeleton3D::_gdr_can_use_gpu_animation() {
+	if (!GDR::is_stage_enabled(GDR::STAGE_GPU_ANIMATION) || !GDR::is_gpu_animation_ready()) {
+		return false;
+	}
+	if (!is_inside_tree() || !Thread::is_main_thread()) {
+		return false;
+	}
+	const uint32_t bone_count = bones.size();
+	if (bone_count == 0 || bone_count > GDR::ANIMATION_MAX_BONES || pose_capacity < bone_count) {
+		return false;
+	}
+	if (gdr_cpu_pose_frames < 2) {
+		return false;
+	}
+	if (updating || modifier_updating || show_rest_only || rest_dirty) {
+		return false;
+	}
+	if (global_pose_override_active > 0 || skin_scaled_bone_count > 0) {
+		return false;
+	}
+	if (skin_bindings.size() != 1) {
+		return false;
+	}
+	if (has_connections_fast(SceneStringName(skeleton_updated)) || has_connections_fast(SceneStringName(pose_updated))) {
+		return false;
+	}
+	for (uint32_t i = 0; i < bone_attachments.size(); i++) {
+		BoneAttachment3D *attachment = bone_attachments[i];
+		if (attachment == nullptr || attachment->get_override_pose()) {
+			return false;
+		}
+	}
+	if (modifiers_dirty) {
+		_find_modifiers();
+	}
+	if (!modifiers.is_empty() || (update_flags & UPDATE_FLAG_MODIFIER) != 0) {
+		return false;
+	}
+	for (uint32_t i = 0; i < bone_count; i++) {
+		if (!bone_enabled_flags[i]) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/**
+ * Builds the CPU attachment-chain bone mask for GPU animation.
+ *
+ * Purpose: Marks each BoneAttachment3D bone and all ancestors so CPU sampling
+ * and FK can provide exact global transforms for attached props while the GPU
+ * evaluates the full skeleton for skinning.
+ * Parameters: None (reads bone_attachments and bone_parents).
+ * Returns: Nothing.
+ * Side effects: Resizes/fills gdr_cpu_bone_mask and gdr_cpu_bone_count.
+ * Thread safety: Main thread only.
+ * Performance: O(attachments * chain length).
+ * Limitations: Bone indices outside the skeleton are ignored.
+ */
+void Skeleton3D::_gdr_build_cpu_bone_mask() {
+	const uint32_t bone_count = bones.size();
+	gdr_cpu_bone_mask.resize(bone_count);
+	gdr_cpu_bone_order.clear();
+	gdr_cpu_bone_count = 0;
+	gdr_cpu_mask_valid = true;
+	if (bone_count == 0) {
+		return;
+	}
+	memset(gdr_cpu_bone_mask.ptr(), 0, bone_count);
+	for (uint32_t i = 0; i < bone_attachments.size(); i++) {
+		BoneAttachment3D *attachment = bone_attachments[i];
+		if (attachment == nullptr) {
+			continue;
+		}
+		int bone = attachment->get_bone_idx();
+		int guard = 0;
+		while (bone >= 0 && bone < int(bone_count) && guard <= int(bone_count)) {
+			if (gdr_cpu_bone_mask[bone]) {
+				break;
+			}
+			gdr_cpu_bone_mask[bone] = 1;
+			gdr_cpu_bone_count++;
+			bone = bone_parents[bone];
+			guard++;
+		}
+	}
+	if (gdr_cpu_bone_count > 0) {
+		_update_process_order();
+		const int *order = nested_set_offset_to_bone_index.ptr();
+		gdr_cpu_bone_order.reserve(gdr_cpu_bone_count);
+		for (uint32_t offset = 0; offset < bone_count; offset++) {
+			const int bone = order[offset];
+			if (gdr_cpu_bone_mask[bone]) {
+				gdr_cpu_bone_order.push_back(bone);
+			}
+		}
+	}
+}
+
+/**
+ * Returns whether a bone's local pose must be sampled on CPU this frame.
+ *
+ * Purpose: Lets AnimationMixer restrict CPU sampling to bones required for
+ * BoneAttachment3D global transforms while the GPU evaluates the full skeleton
+ * for skinning.
+ * Parameters: p_bone - bone index.
+ * Returns: true when the bone is in the attachment-chain mask.
+ * Side effects: None.
+ * Thread safety: Main thread only.
+ * Performance: O(1) byte lookup.
+ * Limitations: Returns false for out-of-range bones.
+ */
+bool Skeleton3D::gdr_should_sample_cpu_bone(int p_bone) const {
+	if (p_bone < 0 || p_bone >= int(gdr_cpu_bone_mask.size())) {
+		return false;
+	}
+	return gdr_cpu_bone_mask[p_bone] != 0;
+}
+
+/**
+ * Ensures the renderer-side GPU animation setup matches this skeleton/clip.
+ *
+ * Purpose: Builds and uploads parents, track indices, initial pose components,
+ * skin bind poses and atlas target when the skeleton, clip, revision or binding
+ * changes; on cache hits verifies non-animated pose components still match the
+ * cached initial pose.
+ * Parameters: p_clip - clip RID; p_clip_revision - clip revision; p_bindings -
+ * per-bone track mapping and initial pose from the mixer cache.
+ * Returns: true when setup is valid and ready to queue.
+ * Side effects: May create gdr_anim_instance, cache mirror arrays and call
+ * RenderingServer::gdr_animation_instance_setup().
+ * Thread safety: Main thread only.
+ * Performance: O(bones) comparison on hits; O(bones) rebuild on change.
+ * Limitations: Requires exactly one identity skin binding and atlas mode.
+ */
+bool Skeleton3D::_gdr_ensure_gpu_animation_setup(RID p_clip, uint64_t p_clip_revision, const LocalVector<GDR::AnimationBoneTrack> &p_bindings) {
+	RenderingServer *rs = RenderingServer::get_singleton();
+	if (rs == nullptr) {
+		return false;
+	}
+	const uint32_t bone_count = bones.size();
+	if (!gdr_anim_instance.is_valid()) {
+		gdr_anim_instance = rs->gdr_animation_instance_create();
+		if (!gdr_anim_instance.is_valid()) {
+			return false;
+		}
+		gdr_anim_setup_skeleton_version = 0;
+	}
+	if (skin_bindings.size() != 1) {
+		return false;
+	}
+	SkinReference *binding = nullptr;
+	for (SkinReference *E : skin_bindings) {
+		binding = E;
+		break;
+	}
+	if (binding == nullptr || !binding->skin.is_valid() || !binding->skeleton.is_valid()) {
+		return false;
+	}
+	const Skin *skin = binding->skin.operator->();
+	if (skin->get_bind_count() != int(bone_count)) {
+		return false;
+	}
+
+	const bool same_setup = gdr_anim_setup_skeleton_version == version &&
+			gdr_anim_setup_pose_serial == gdr_pose_change_serial &&
+			gdr_anim_clip == p_clip &&
+			gdr_anim_clip_revision == p_clip_revision &&
+			gdr_anim_binding == binding &&
+			gdr_anim_binding_skeleton == binding->skeleton &&
+			gdr_anim_track_ids.size() == bone_count * 3 &&
+			gdr_anim_init_pose.size() == bone_count * 10;
+	if (same_setup) {
+		return true;
+	}
+
+	// Only identity skin bindings are handled by the GPU skin compose path;
+	// any other mapping keeps the exact CPU skin_write path.
+	const Bone *bones_ptr = bones.ptr();
+	for (uint32_t b = 0; b < bone_count; b++) {
+		int resolved = -1;
+		const StringName bind_name = skin->get_bind_name(int(b));
+		if (bind_name != StringName()) {
+			for (uint32_t j = 0; j < bone_count; j++) {
+				if (bones_ptr[j].name == bind_name) {
+					resolved = int(j);
+					break;
+				}
+			}
+		} else {
+			const int bind_bone = skin->get_bind_bone(int(b));
+			if (bind_bone >= 0 && bind_bone < int(bone_count)) {
+				resolved = bind_bone;
+			}
+		}
+		if (resolved != int(b)) {
+			return false;
+		}
+	}
+
+	Vector<int> parents;
+	parents.resize(bone_count);
+	Vector<int> track_ids;
+	track_ids.resize(bone_count * 3);
+	track_ids.fill(-1);
+	Vector<float> init_pose;
+	init_pose.resize(bone_count * 10);
+	for (uint32_t b = 0; b < bone_count; b++) {
+		parents.set(b, bone_parents[b]);
+		const int base = int(b * 10);
+		init_pose.set(base + 0, _pose_get(POSE_PX, b));
+		init_pose.set(base + 1, _pose_get(POSE_PY, b));
+		init_pose.set(base + 2, _pose_get(POSE_PZ, b));
+		init_pose.set(base + 3, _pose_get(POSE_QX, b));
+		init_pose.set(base + 4, _pose_get(POSE_QY, b));
+		init_pose.set(base + 5, _pose_get(POSE_QZ, b));
+		init_pose.set(base + 6, _pose_get(POSE_QW, b));
+		init_pose.set(base + 7, _pose_get(POSE_SX, b));
+		init_pose.set(base + 8, _pose_get(POSE_SY, b));
+		init_pose.set(base + 9, _pose_get(POSE_SZ, b));
+	}
+
+	for (const GDR::AnimationBoneTrack &e : p_bindings) {
+		const int b = e.bone_idx;
+		if (b < 0 || b >= int(bone_count)) {
+			continue;
+		}
+		const int track = b * 3;
+		const int base = b * 10;
+		if ((e.components_mask & 1) && e.pos_track >= 0) {
+			track_ids.set(track + 0, e.pos_track);
+			init_pose.set(base + 0, e.init_loc.x);
+			init_pose.set(base + 1, e.init_loc.y);
+			init_pose.set(base + 2, e.init_loc.z);
+		}
+		if ((e.components_mask & 2) && e.rot_track >= 0) {
+			track_ids.set(track + 1, e.rot_track);
+			init_pose.set(base + 3, e.init_rot.x);
+			init_pose.set(base + 4, e.init_rot.y);
+			init_pose.set(base + 5, e.init_rot.z);
+			init_pose.set(base + 6, e.init_rot.w);
+		}
+		if ((e.components_mask & 4) && e.scale_track >= 0) {
+			track_ids.set(track + 2, e.scale_track);
+			init_pose.set(base + 7, e.init_scale.x);
+			init_pose.set(base + 8, e.init_scale.y);
+			init_pose.set(base + 9, e.init_scale.z);
+		}
+	}
+
+	Vector<float> bind_pose;
+	bind_pose.resize(bone_count * 12);
+	float *bind_ptr = bind_pose.ptrw();
+	for (uint32_t b = 0; b < bone_count; b++) {
+		const Transform3D t = skin->get_bind_pose(int(b));
+		float *dst = bind_ptr + b * 12;
+		dst[0] = t.basis.rows[0][0];
+		dst[1] = t.basis.rows[0][1];
+		dst[2] = t.basis.rows[0][2];
+		dst[3] = t.origin.x;
+		dst[4] = t.basis.rows[1][0];
+		dst[5] = t.basis.rows[1][1];
+		dst[6] = t.basis.rows[1][2];
+		dst[7] = t.origin.y;
+		dst[8] = t.basis.rows[2][0];
+		dst[9] = t.basis.rows[2][1];
+		dst[10] = t.basis.rows[2][2];
+		dst[11] = t.origin.z;
+	}
+
+	rs->gdr_animation_instance_setup(gdr_anim_instance, p_clip, int(bone_count), parents, track_ids, init_pose, binding->skeleton, bind_pose);
+
+	gdr_anim_track_ids.resize(bone_count * 3);
+	memcpy(gdr_anim_track_ids.ptr(), track_ids.ptr(), bone_count * 3 * sizeof(int));
+	gdr_anim_init_pose.resize(bone_count * 10);
+	memcpy(gdr_anim_init_pose.ptr(), init_pose.ptr(), bone_count * 10 * sizeof(float));
+	gdr_anim_clip = p_clip;
+	gdr_anim_clip_revision = p_clip_revision;
+	gdr_anim_setup_skeleton_version = version;
+	gdr_anim_setup_pose_serial = gdr_pose_change_serial;
+	gdr_anim_binding = binding;
+	gdr_anim_binding_skeleton = binding->skeleton;
+	gdr_cpu_mask_valid = false;
+	return true;
+}
+
+/**
+ * Queues this skeleton for GPU animation evaluation in the current batch.
+ *
+ * Purpose: Called by AnimationMixer::_try_fast_single_animation() when the
+ * GDR gpu_animation stage is enabled. On success the skeleton's full pose/FK
+ * and skin compose are produced on the GPU into the skeleton atlas, while the
+ * CPU only samples/finalizes BoneAttachment chains.
+ * Parameters: p_clip - registered clip RID; p_clip_revision - clip revision;
+ * p_time - clip time in seconds; p_bindings - per-bone track mapping/initial
+ * pose from AnimationMixer.
+ * Returns: true when queued; false to run the exact CPU path.
+ * Side effects: May allocate/update GPU setup, builds the CPU bone mask, marks
+ * the skeleton dirty and queues its deferred skeleton update notification.
+ * Thread safety: Main thread only.
+ * Performance: O(bones) validation; setup upload only on change.
+ * Limitations: Safe subset only (see _gdr_can_use_gpu_animation()).
+ */
+bool Skeleton3D::gdr_queue_gpu_animation(RID p_clip, uint64_t p_clip_revision, double p_time, const LocalVector<GDR::AnimationBoneTrack> &p_bindings) {
+#ifndef REAL_T_IS_DOUBLE
+	if (!GDR::is_stage_enabled(GDR::STAGE_GPU_ANIMATION)) {
+		return false;
+	}
+	if (!_gdr_can_use_gpu_animation()) {
+		return false;
+	}
+	if (!_gdr_ensure_gpu_animation_setup(p_clip, p_clip_revision, p_bindings)) {
+		return false;
+	}
+	if (!gdr_cpu_mask_valid) {
+		_gdr_build_cpu_bone_mask();
+	}
+	gdr_anim_time = p_time;
+	gdr_gpu_animation_pending = true;
+	gdr_gpu_animation_active = false;
+	_make_dirty();
+	return true;
+#else
+	return false;
+#endif
+}
+
+/**
+ * Computes CPU global affines for bones in the attachment-chain mask.
+ *
+ * Purpose: Replaces full CPU FK for GPU-animated skeletons while keeping exact
+ * global transforms for BoneAttachment3D bones and their ancestors.
+ * Parameters: None (reads pose/local state and gdr_cpu_bone_mask).
+ * Returns: Nothing.
+ * Side effects: Updates local/global affine SoA and clears nested-set dirty
+ * flags for masked bones.
+ * Thread safety: Main thread only.
+ * Performance: O(bones) scan in topological order; O(chain) math.
+ * Limitations: Mask must include every ancestor of each masked bone.
+ */
+void Skeleton3D::_gdr_compute_cpu_chain_globals() {
+	if (gdr_cpu_bone_order.is_empty()) {
+		return;
+	}
+	const uint32_t cap = pose_capacity;
+	const float *pose_ptr = pose_soa.ptr();
+	float *local_ptr = local_affine_soa.ptr();
+	float *global_ptr = global_affine_soa.ptr();
+	uint8_t *local_dirty = bone_local_affine_dirty.ptr();
+	for (const int bone : gdr_cpu_bone_order) {
+		if (local_dirty[bone]) {
+			const float qx = pose_ptr[POSE_QX * cap + bone];
+			const float qy = pose_ptr[POSE_QY * cap + bone];
+			const float qz = pose_ptr[POSE_QZ * cap + bone];
+			const float qw = pose_ptr[POSE_QW * cap + bone];
+			const float d = qx * qx + qy * qy + qz * qz + qw * qw;
+			const float quat_scale = 2.0f / d;
+			const float xs = qx * quat_scale;
+			const float ys = qy * quat_scale;
+			const float zs = qz * quat_scale;
+			const float wx = qw * xs;
+			const float wy = qw * ys;
+			const float wz = qw * zs;
+			const float xx = qx * xs;
+			const float xy = qx * ys;
+			const float xz = qx * zs;
+			const float yy = qy * ys;
+			const float yz = qy * zs;
+			const float zz = qz * zs;
+			const float sx = pose_ptr[POSE_SX * cap + bone];
+			const float sy = pose_ptr[POSE_SY * cap + bone];
+			const float sz = pose_ptr[POSE_SZ * cap + bone];
+			local_ptr[AFF_M00 * cap + bone] = (1.0f - (yy + zz)) * sx;
+			local_ptr[AFF_M01 * cap + bone] = (xy - wz) * sy;
+			local_ptr[AFF_M02 * cap + bone] = (xz + wy) * sz;
+			local_ptr[AFF_TX * cap + bone] = pose_ptr[POSE_PX * cap + bone];
+			local_ptr[AFF_M10 * cap + bone] = (xy + wz) * sx;
+			local_ptr[AFF_M11 * cap + bone] = (1.0f - (xx + zz)) * sy;
+			local_ptr[AFF_M12 * cap + bone] = (yz - wx) * sz;
+			local_ptr[AFF_TY * cap + bone] = pose_ptr[POSE_PY * cap + bone];
+			local_ptr[AFF_M20 * cap + bone] = (xz - wy) * sx;
+			local_ptr[AFF_M21 * cap + bone] = (yz + wx) * sy;
+			local_ptr[AFF_M22 * cap + bone] = (1.0f - (xx + yy)) * sz;
+			local_ptr[AFF_TZ * cap + bone] = pose_ptr[POSE_PZ * cap + bone];
+			local_dirty[bone] = 0;
+		}
+		const float l00 = local_ptr[AFF_M00 * cap + bone];
+		const float l01 = local_ptr[AFF_M01 * cap + bone];
+		const float l02 = local_ptr[AFF_M02 * cap + bone];
+		const float ltx = local_ptr[AFF_TX * cap + bone];
+		const float l10 = local_ptr[AFF_M10 * cap + bone];
+		const float l11 = local_ptr[AFF_M11 * cap + bone];
+		const float l12 = local_ptr[AFF_M12 * cap + bone];
+		const float lty = local_ptr[AFF_TY * cap + bone];
+		const float l20 = local_ptr[AFF_M20 * cap + bone];
+		const float l21 = local_ptr[AFF_M21 * cap + bone];
+		const float l22 = local_ptr[AFF_M22 * cap + bone];
+		const float ltz = local_ptr[AFF_TZ * cap + bone];
+		const int parent = bone_parents[bone];
+		if (parent >= 0) {
+			const float pa00 = global_ptr[AFF_M00 * cap + parent];
+			const float pa01 = global_ptr[AFF_M01 * cap + parent];
+			const float pa02 = global_ptr[AFF_M02 * cap + parent];
+			const float patx = global_ptr[AFF_TX * cap + parent];
+			const float pa10 = global_ptr[AFF_M10 * cap + parent];
+			const float pa11 = global_ptr[AFF_M11 * cap + parent];
+			const float pa12 = global_ptr[AFF_M12 * cap + parent];
+			const float paty = global_ptr[AFF_TY * cap + parent];
+			const float pa20 = global_ptr[AFF_M20 * cap + parent];
+			const float pa21 = global_ptr[AFF_M21 * cap + parent];
+			const float pa22 = global_ptr[AFF_M22 * cap + parent];
+			const float patz = global_ptr[AFF_TZ * cap + parent];
+			global_ptr[AFF_M00 * cap + bone] = (pa00 * l00 + pa01 * l10) + pa02 * l20;
+			global_ptr[AFF_M01 * cap + bone] = (pa00 * l01 + pa01 * l11) + pa02 * l21;
+			global_ptr[AFF_M02 * cap + bone] = (pa00 * l02 + pa01 * l12) + pa02 * l22;
+			global_ptr[AFF_TX * cap + bone] = ((pa00 * ltx + pa01 * lty) + pa02 * ltz) + patx;
+			global_ptr[AFF_M10 * cap + bone] = (pa10 * l00 + pa11 * l10) + pa12 * l20;
+			global_ptr[AFF_M11 * cap + bone] = (pa10 * l01 + pa11 * l11) + pa12 * l21;
+			global_ptr[AFF_M12 * cap + bone] = (pa10 * l02 + pa11 * l12) + pa12 * l22;
+			global_ptr[AFF_TY * cap + bone] = ((pa10 * ltx + pa11 * lty) + pa12 * ltz) + paty;
+			global_ptr[AFF_M20 * cap + bone] = (pa20 * l00 + pa21 * l10) + pa22 * l20;
+			global_ptr[AFF_M21 * cap + bone] = (pa20 * l01 + pa21 * l11) + pa22 * l21;
+			global_ptr[AFF_M22 * cap + bone] = (pa20 * l02 + pa21 * l12) + pa22 * l22;
+			global_ptr[AFF_TZ * cap + bone] = ((pa20 * ltx + pa21 * lty) + pa22 * ltz) + patz;
+		} else {
+			global_ptr[AFF_M00 * cap + bone] = l00;
+			global_ptr[AFF_M01 * cap + bone] = l01;
+			global_ptr[AFF_M02 * cap + bone] = l02;
+			global_ptr[AFF_TX * cap + bone] = ltx;
+			global_ptr[AFF_M10 * cap + bone] = l10;
+			global_ptr[AFF_M11 * cap + bone] = l11;
+			global_ptr[AFF_M12 * cap + bone] = l12;
+			global_ptr[AFF_TY * cap + bone] = lty;
+			global_ptr[AFF_M20 * cap + bone] = l20;
+			global_ptr[AFF_M21 * cap + bone] = l21;
+			global_ptr[AFF_M22 * cap + bone] = l22;
+			global_ptr[AFF_TZ * cap + bone] = ltz;
+		}
+		bone_global_pose_dirty[bone_nested_offsets[bone]] = false;
+	}
+}
+
+void Skeleton3D::_gdr_compute_cpu_chain_chunk(void *p_userdata, uint32_t p_chunk_index) {
+	GdrChainChunkData *data = static_cast<GdrChainChunkData *>(p_userdata);
+	const uint32_t begin = uint32_t((uint64_t)p_chunk_index * data->count / data->chunk_count);
+	const uint32_t end = uint32_t((uint64_t)(p_chunk_index + 1) * data->count / data->chunk_count);
+	for (uint32_t i = begin; i < end; i++) {
+		data->items[i]->_gdr_compute_cpu_chain_globals();
+	}
+}
+
+/**
+ * Flushes queued GPU animation skeletons as one compute batch.
+ *
+ * Purpose: Dispatches GPU sampling/FK/skin compose into the skeleton atlas
+ * (asynchronous, no readback), computes CPU global poses for the
+ * BoneAttachment chains and marks each skeleton active so its deferred update
+ * notification skips CPU FK/skin_write.
+ * Parameters: p_items - skeletons queued for GPU animation this batch.
+ * Returns: Nothing.
+ * Side effects: Records one compute dispatch, updates CPU attachment-chain
+ * globals, clears pending flags and sets gdr_gpu_animation_active.
+ * Thread safety: Main thread only.
+ * Performance: One asynchronous dispatch for all items.
+ * Limitations: Requires valid setup instances; invalid entries fall back to
+ * CPU FK on the existing pose.
+ */
+void Skeleton3D::_flush_gdr_gpu_animation(const LocalVector<Skeleton3D *> &p_items) {
+	if (p_items.is_empty()) {
+		return;
+	}
+	Vector<RID> ids;
+	Vector<float> times;
+	ids.reserve(p_items.size());
+	times.reserve(p_items.size());
+	int valid_count = 0;
+	for (uint32_t i = 0; i < p_items.size(); i++) {
+		Skeleton3D *sk = p_items[i];
+		if (!sk->gdr_gpu_animation_pending || !sk->gdr_anim_instance.is_valid()) {
+			sk->gdr_gpu_animation_pending = false;
+			sk->gdr_gpu_animation_active = false;
+			continue;
+		}
+		ids.push_back(sk->gdr_anim_instance);
+		times.push_back(float(sk->gdr_anim_time));
+		valid_count++;
+	}
+	if (valid_count == 0) {
+		return;
+	}
+	RenderingServer *rs = RenderingServer::get_singleton();
+	if (rs != nullptr) {
+		rs->gdr_animation_evaluate_batch(ids, times);
+	}
+	LocalVector<Skeleton3D *> chain_items;
+	chain_items.reserve(p_items.size());
+	for (uint32_t i = 0; i < p_items.size(); i++) {
+		Skeleton3D *sk = p_items[i];
+		if (!sk->gdr_gpu_animation_pending) {
+			continue;
+		}
+		sk->gdr_gpu_animation_pending = false;
+		sk->gdr_gpu_animation_active = true;
+		sk->pose_precomputed = true;
+		if (!sk->dirty) {
+			sk->dirty = true;
+		}
+		chain_items.push_back(sk);
+	}
+	const uint32_t chain_count = chain_items.size();
+	if (chain_count == 0) {
+		return;
+	}
+#ifdef THREADS_ENABLED
+	WorkerThreadPool *pool = WorkerThreadPool::get_singleton();
+	if (chain_count >= 32 && pool != nullptr && pool->get_thread_count() > 1) {
+		const uint32_t workers = uint32_t(pool->get_thread_count());
+		const uint32_t chunk_count = MIN(chain_count, MAX(workers * 2u, 1u));
+		const uint32_t task_count = MIN(chunk_count, MAX(workers, 1u));
+		GdrChainChunkData data;
+		data.items = chain_items.ptr();
+		data.count = chain_count;
+		data.chunk_count = chunk_count;
+		WorkerThreadPool::GroupID id = pool->add_native_group_task(&Skeleton3D::_gdr_compute_cpu_chain_chunk, &data, int(chunk_count), int(task_count), true, "Skeleton3DGPUChain");
+		pool->wait_for_group_task_completion(id);
+		return;
+	}
+#endif
+	for (uint32_t i = 0; i < chain_count; i++) {
+		chain_items[i]->_gdr_compute_cpu_chain_globals();
 	}
 }
 
@@ -2244,6 +2857,10 @@ Skeleton3D::Skeleton3D() {
 }
 
 Skeleton3D::~Skeleton3D() {
+	RenderingServer *rs = RenderingServer::get_singleton();
+	if (rs != nullptr && gdr_anim_instance.is_valid()) {
+		rs->free_rid(gdr_anim_instance);
+	}
 	// Detach direct BoneAttachment listeners. They may outlive an external
 	// skeleton; clear their registration so they never hold a dangling pointer.
 	for (uint32_t i = 0; i < bone_attachments.size(); i++) {

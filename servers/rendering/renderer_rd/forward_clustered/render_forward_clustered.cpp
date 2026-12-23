@@ -3448,8 +3448,17 @@ void RenderForwardClustered::_gdr_ensure_prep_buffers(uint32_t p_instances, uint
 		if (gdr_instance_meta_buffer.is_valid()) {
 			RD::get_singleton()->free_rid(gdr_instance_meta_buffer);
 		}
+		if (gdr_instance_aabb_buffer.is_valid()) {
+			RD::get_singleton()->free_rid(gdr_instance_aabb_buffer);
+		}
+		if (gdr_anim_aabb_uniform_set.is_valid() && RD::get_singleton()->uniform_set_is_valid(gdr_anim_aabb_uniform_set)) {
+			RD::get_singleton()->free_rid(gdr_anim_aabb_uniform_set);
+		}
+		gdr_anim_aabb_uniform_set = RID();
 		gdr_instance_meta_buffer = RD::get_singleton()->storage_buffer_create(new_instance_cap * sizeof(GdrInstanceMeta));
+		gdr_instance_aabb_buffer = RD::get_singleton()->storage_buffer_create(new_instance_cap * sizeof(GdrAabbInstanceInfo));
 		gdr_instance_meta_capacity = new_instance_cap;
+		gdr_instance_aabb_capacity = new_instance_cap;
 		// New buffer is uninitialized: queue every live instance for upload.
 		for (uint32_t i = 0; i < gdr_instance_alive.size(); i++) {
 			if (gdr_instance_alive[i] && gdr_instance_owners[i] != nullptr) {
@@ -3567,6 +3576,7 @@ RID RenderForwardClustered::_gdr_get_prep_uniform_set(RenderListType p_render_li
 	add_uniform(5, RD::UNIFORM_TYPE_STORAGE_BUFFER, gdr_dirty_surface_buffer);
 	add_uniform(6, RD::UNIFORM_TYPE_STORAGE_BUFFER, gdr_dirty_bounds_buffer);
 	add_uniform(7, RD::UNIFORM_TYPE_STORAGE_BUFFER, gdr_lod_profile_buffer);
+	add_uniform(8, RD::UNIFORM_TYPE_STORAGE_BUFFER, gdr_instance_aabb_buffer);
 
 	const RID shader = gdr_prep_shader.version_get_shader(gdr_prep_shader_version, 0);
 	gdr_prep_uniform_sets[p_render_list] = RD::get_singleton()->uniform_set_create(uniforms, shader, 0);
@@ -3892,9 +3902,319 @@ void RenderForwardClustered::_gdr_build_element_descriptors(RenderListType p_ren
  * Performance: Linear in dirty instance count; skips stale/freed ids.
  * Limitations: Caller must have ensured dirty buffer capacity first.
  */
+/**
+ * Returns/rebuilds the GPU AABB profile for one mesh RID.
+ *
+ * Purpose: Extracts per-surface active-bone AABBs and transforms from
+ * MeshStorage once per mesh version, appending them to the GPU profile arrays.
+ * Parameters: p_mesh - mesh RID; r_surface_offset/r_surface_count - output
+ * profile range.
+ * Returns: true when a usable profile exists.
+ * Side effects: May append profile/bone entries, bump the profile generation
+ * and mark profile tables dirty for upload.
+ * Thread safety: Render-thread only.
+ * Performance: O(surfaces * active bones) on first build/change; O(1) hit.
+ * Limitations: Mirrors mesh_get_aabb() without instance custom AABB overrides.
+ */
+bool RenderForwardClustered::_gdr_get_mesh_aabb_profile(RID p_mesh, uint32_t &r_surface_offset, uint32_t &r_surface_count) {
+	r_surface_offset = 0;
+	r_surface_count = 0;
+	if (!p_mesh.is_valid()) {
+		return false;
+	}
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	if (mesh_storage == nullptr) {
+		return false;
+	}
+	const uint64_t version = mesh_storage->mesh_get_gpu_aabb_version(p_mesh);
+	GdrMeshAabbProfileCache *cached = gdr_mesh_aabb_cache.getptr(p_mesh);
+	if (cached != nullptr && cached->version == version && cached->valid) {
+		r_surface_offset = cached->surface_offset;
+		r_surface_count = cached->surface_count;
+		return true;
+	}
+	GdrMeshAabbProfileCache entry;
+	entry.version = version;
+	entry.surface_offset = gdr_aabb_surface_profiles.size();
+	const AABB custom_aabb = mesh_storage->mesh_get_custom_aabb(p_mesh);
+	if (custom_aabb != AABB()) {
+		GdrAabbSurfaceProfile prof;
+		memset(&prof, 0, sizeof(prof));
+		prof.mode = 1u;
+		prof.static_min[0] = custom_aabb.position.x;
+		prof.static_min[1] = custom_aabb.position.y;
+		prof.static_min[2] = custom_aabb.position.z;
+		prof.static_max[0] = custom_aabb.position.x + custom_aabb.size.x;
+		prof.static_max[1] = custom_aabb.position.y + custom_aabb.size.y;
+		prof.static_max[2] = custom_aabb.position.z + custom_aabb.size.z;
+		gdr_aabb_surface_profiles.push_back(prof);
+		entry.surface_count = 1;
+		entry.valid = true;
+	} else {
+		const int surface_count = mesh_storage->mesh_get_surface_count(p_mesh);
+		for (int s = 0; s < surface_count; s++) {
+			int mode = 1;
+			Transform3D skeleton_to_mesh;
+			AABB static_aabb;
+			LocalVector<int> bone_indices;
+			LocalVector<AABB> bone_aabbs;
+			if (!mesh_storage->mesh_build_gpu_aabb_surface(p_mesh, s, mode, skeleton_to_mesh, static_aabb, bone_indices, bone_aabbs)) {
+				continue;
+			}
+			GdrAabbSurfaceProfile prof;
+			memset(&prof, 0, sizeof(prof));
+			prof.bone_offset = gdr_aabb_bone_entries.size();
+			prof.bone_count = mode == 0 ? bone_indices.size() : 0;
+			prof.mode = uint32_t(mode);
+			if (mode == 0) {
+				RendererRD::MaterialStorage::store_transform_transposed_3x4(skeleton_to_mesh, prof.skeleton_to_mesh);
+				for (uint32_t k = 0; k < bone_indices.size(); k++) {
+					GdrAabbBoneEntry bone_entry;
+					memset(&bone_entry, 0, sizeof(bone_entry));
+					bone_entry.bone_index = bone_indices[k];
+					const AABB &baabb = bone_aabbs[k];
+					bone_entry.aabb_min[0] = baabb.position.x;
+					bone_entry.aabb_min[1] = baabb.position.y;
+					bone_entry.aabb_min[2] = baabb.position.z;
+					bone_entry.aabb_max[0] = baabb.position.x + baabb.size.x;
+					bone_entry.aabb_max[1] = baabb.position.y + baabb.size.y;
+					bone_entry.aabb_max[2] = baabb.position.z + baabb.size.z;
+					gdr_aabb_bone_entries.push_back(bone_entry);
+				}
+			} else {
+				prof.static_min[0] = static_aabb.position.x;
+				prof.static_min[1] = static_aabb.position.y;
+				prof.static_min[2] = static_aabb.position.z;
+				prof.static_max[0] = static_aabb.position.x + static_aabb.size.x;
+				prof.static_max[1] = static_aabb.position.y + static_aabb.size.y;
+				prof.static_max[2] = static_aabb.position.z + static_aabb.size.z;
+			}
+			gdr_aabb_surface_profiles.push_back(prof);
+		}
+		entry.surface_count = gdr_aabb_surface_profiles.size() - entry.surface_offset;
+		entry.valid = entry.surface_count > 0;
+	}
+	if (cached != nullptr) {
+		*cached = entry;
+	} else {
+		gdr_mesh_aabb_cache.insert(p_mesh, entry);
+	}
+	gdr_aabb_profiles_dirty = true;
+	gdr_aabb_profile_generation++;
+	r_surface_offset = entry.surface_offset;
+	r_surface_count = entry.surface_count;
+	return entry.valid;
+}
+
+/**
+ * Fills the static GPU AABB mapping for one GDR instance.
+ *
+ * Purpose: Captures skeleton atlas offset, mesh profile range and extra margin
+ * so the GPU animation AABB pass can compute exact skinned bounds.
+ * Parameters: p_instance - GDR geometry instance; r_info - output record.
+ * Returns: Nothing.
+ * Side effects: May build the mesh's GPU AABB profile.
+ * Thread safety: Render-thread only.
+ * Performance: O(1) plus rare profile build.
+ * Limitations: Disabled for non-mesh, non-skinned, custom-AABB instances.
+ */
+void RenderForwardClustered::_gdr_fill_instance_aabb_info(const GeometryInstanceForwardClustered *p_instance, GdrAabbInstanceInfo &r_info) {
+	memset(&r_info, 0, sizeof(r_info));
+	if (p_instance == nullptr || p_instance->data == nullptr || p_instance->data->base_type != RSE::INSTANCE_MESH) {
+		return;
+	}
+	if (p_instance->custom_aabb_active || !p_instance->data->skeleton.is_valid() || !p_instance->data->base.is_valid()) {
+		return;
+	}
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	if (mesh_storage == nullptr) {
+		return;
+	}
+	uint32_t atlas_offset = 0;
+	if (!mesh_storage->skeleton_get_atlas_offset(p_instance->data->skeleton, atlas_offset)) {
+		return;
+	}
+	uint32_t surface_offset = 0;
+	uint32_t surface_count = 0;
+	if (!_gdr_get_mesh_aabb_profile(p_instance->data->base, surface_offset, surface_count)) {
+		return;
+	}
+	r_info.atlas_offset = atlas_offset;
+	r_info.surface_offset = surface_offset;
+	r_info.surface_count = surface_count;
+	r_info.flags = 1u;
+	r_info.extra_margin = p_instance->extra_margin;
+}
+
+/**
+ * Uploads GPU AABB profile tables when changed.
+ *
+ * Purpose: Pushes surface and bone AABB tables to persistent storage buffers
+ * bound by the GPU animation AABB compute pass.
+ * Parameters: None.
+ * Returns: Nothing.
+ * Side effects: May create/grow buffers and upload arrays; clears the dirty
+ * flag.
+ * Thread safety: Render-thread only.
+ * Performance: Skipped while profiles are unchanged.
+ * Limitations: Requires CPU profile arrays populated by
+ * _gdr_get_mesh_aabb_profile().
+ */
+void RenderForwardClustered::_gdr_upload_aabb_profiles() {
+	if (!gdr_aabb_profiles_dirty) {
+		return;
+	}
+	auto ensure_buffer = [&](RID &r_buffer, uint32_t &r_capacity, uint32_t p_required, uint32_t p_stride) {
+		if (p_required <= r_capacity) {
+			return;
+		}
+		uint32_t new_capacity = r_capacity ? r_capacity : 64u;
+		while (new_capacity < p_required) {
+			new_capacity *= 2u;
+		}
+		if (gdr_anim_aabb_uniform_set.is_valid()) {
+			if (RD::get_singleton()->uniform_set_is_valid(gdr_anim_aabb_uniform_set)) {
+				RD::get_singleton()->free_rid(gdr_anim_aabb_uniform_set);
+			}
+			gdr_anim_aabb_uniform_set = RID();
+		}
+		if (r_buffer.is_valid()) {
+			RD::get_singleton()->free_rid(r_buffer);
+		}
+		r_buffer = RD::get_singleton()->storage_buffer_create(new_capacity * p_stride);
+		r_capacity = new_capacity;
+	};
+	ensure_buffer(gdr_aabb_surface_profile_buffer, gdr_aabb_surface_profile_capacity, MAX(uint32_t(1), uint32_t(gdr_aabb_surface_profiles.size())), sizeof(GdrAabbSurfaceProfile));
+	ensure_buffer(gdr_aabb_bone_entry_buffer, gdr_aabb_bone_entry_capacity, MAX(uint32_t(1), uint32_t(gdr_aabb_bone_entries.size())), sizeof(GdrAabbBoneEntry));
+	if (!gdr_aabb_surface_profiles.is_empty()) {
+		RD::get_singleton()->buffer_update(gdr_aabb_surface_profile_buffer, 0, gdr_aabb_surface_profiles.size() * sizeof(GdrAabbSurfaceProfile), gdr_aabb_surface_profiles.ptr());
+	}
+	if (!gdr_aabb_bone_entries.is_empty()) {
+		RD::get_singleton()->buffer_update(gdr_aabb_bone_entry_buffer, 0, gdr_aabb_bone_entries.size() * sizeof(GdrAabbBoneEntry), gdr_aabb_bone_entries.ptr());
+	}
+	gdr_aabb_profiles_dirty = false;
+}
+
+/**
+ * Returns the cached GPU animation AABB compute uniform set.
+ *
+ * Purpose: Binds skeleton atlas, instance metadata, instance AABB info and
+ * profile tables for the AABB compute pass.
+ * Parameters: None.
+ * Returns: Valid uniform set or invalid when a binding is unavailable.
+ * Side effects: May free/recreate the cached set when any bound RID changes.
+ * Thread safety: Render-thread only.
+ * Performance: O(1) cache hit.
+ * Limitations: Requires MeshStorage skeleton atlas buffer and all GDR buffers.
+ */
+RID RenderForwardClustered::_gdr_get_anim_aabb_uniform_set() {
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	if (mesh_storage == nullptr) {
+		return RID();
+	}
+	const RID atlas_buffer = mesh_storage->get_skeleton_atlas_buffer();
+	if (!atlas_buffer.is_valid() || !gdr_instance_meta_buffer.is_valid() || !gdr_instance_aabb_buffer.is_valid() ||
+			!gdr_aabb_surface_profile_buffer.is_valid() || !gdr_aabb_bone_entry_buffer.is_valid()) {
+		return RID();
+	}
+	if (gdr_anim_aabb_uniform_set.is_valid() &&
+			gdr_anim_aabb_uniform_atlas == atlas_buffer &&
+			gdr_anim_aabb_uniform_meta == gdr_instance_meta_buffer &&
+			gdr_anim_aabb_uniform_info == gdr_instance_aabb_buffer &&
+			gdr_anim_aabb_uniform_profiles == gdr_aabb_surface_profile_buffer &&
+			gdr_anim_aabb_uniform_entries == gdr_aabb_bone_entry_buffer &&
+			RD::get_singleton()->uniform_set_is_valid(gdr_anim_aabb_uniform_set)) {
+		return gdr_anim_aabb_uniform_set;
+	}
+	if (gdr_anim_aabb_uniform_set.is_valid() && RD::get_singleton()->uniform_set_is_valid(gdr_anim_aabb_uniform_set)) {
+		RD::get_singleton()->free_rid(gdr_anim_aabb_uniform_set);
+	}
+	Vector<RD::Uniform> uniforms;
+	auto add_uniform = [&](uint32_t p_binding, RID p_rid) {
+		RD::Uniform u;
+		u.binding = p_binding;
+		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+		u.append_id(p_rid);
+		uniforms.push_back(u);
+	};
+	add_uniform(0, atlas_buffer);
+	add_uniform(1, gdr_instance_meta_buffer);
+	add_uniform(2, gdr_instance_aabb_buffer);
+	add_uniform(3, gdr_aabb_surface_profile_buffer);
+	add_uniform(4, gdr_aabb_bone_entry_buffer);
+	const RID shader = gdr_anim_aabb_shader.version_get_shader(gdr_anim_aabb_shader_version, 0);
+	gdr_anim_aabb_uniform_set = RD::get_singleton()->uniform_set_create(uniforms, shader, 0);
+	gdr_anim_aabb_uniform_atlas = atlas_buffer;
+	gdr_anim_aabb_uniform_meta = gdr_instance_meta_buffer;
+	gdr_anim_aabb_uniform_info = gdr_instance_aabb_buffer;
+	gdr_anim_aabb_uniform_profiles = gdr_aabb_surface_profile_buffer;
+	gdr_anim_aabb_uniform_entries = gdr_aabb_bone_entry_buffer;
+	return gdr_anim_aabb_uniform_set;
+}
+
+/**
+ * Dispatches the GPU animation AABB compute pass.
+ *
+ * Purpose: Derives local/world AABBs for skinned instances from the skeleton
+ * atlas and uploaded mesh profiles, writing GdrInstanceMeta so GPU culling and
+ * LOD consume exact GPU-animated bounds.
+ * Parameters: None.
+ * Returns: Nothing.
+ * Side effects: Uploads profiles if needed and records one compute dispatch.
+ * Thread safety: Render-thread only.
+ * Performance: One dispatch over the GDR instance id range when active.
+ * Limitations: Requires gpu_animation, spatial processing and active GPU
+ * culling on the opaque list.
+ */
+void RenderForwardClustered::_gdr_dispatch_anim_aabb() {
+	if (!GDR::is_stage_enabled(GDR::STAGE_GPU_ANIMATION) || !GDR::is_gpu_animation_ready() ||
+			!_gdr_spatial_stage_ready() || !gdr_gpu_culling_scene_active) {
+		return;
+	}
+	if (gdr_instance_owners.is_empty() || !gdr_anim_aabb_pipeline.is_valid()) {
+		return;
+	}
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	if (mesh_storage == nullptr || !mesh_storage->gdr_animation_has_instances()) {
+		return;
+	}
+	_gdr_upload_aabb_profiles();
+	const RID uniform_set = _gdr_get_anim_aabb_uniform_set();
+	if (!uniform_set.is_valid()) {
+		return;
+	}
+	RD::ComputeListID compute_list = RD::get_singleton()->compute_list_begin();
+	RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, gdr_anim_aabb_pipeline);
+	RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set, 0);
+	GdrAnimAabbParams params = { uint32_t(gdr_instance_owners.size()), { 0u, 0u, 0u } };
+	RD::get_singleton()->compute_list_set_push_constant(compute_list, &params, sizeof(params));
+	RD::get_singleton()->compute_list_dispatch_threads(compute_list, params.count, 1, 1);
+	RD::get_singleton()->compute_list_end();
+}
+
 void RenderForwardClustered::_gdr_collect_dirty_instances() {
 	gdr_dirty_instance_upload.clear();
 	const bool spatial = _gdr_spatial_stage_ready();
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	if (mesh_storage != nullptr) {
+		const uint64_t layout_generation = mesh_storage->get_skeleton_atlas_layout_generation();
+		if (layout_generation != gdr_aabb_skeleton_layout_generation_seen) {
+			gdr_aabb_skeleton_layout_generation_seen = layout_generation;
+			for (uint32_t i = 0; i < gdr_instance_alive.size(); i++) {
+				if (gdr_instance_alive[i] && gdr_instance_owners[i] != nullptr) {
+					_gdr_mark_instance_dirty(gdr_instance_owners[i]);
+				}
+			}
+		}
+	}
+	if (gdr_aabb_profile_generation != gdr_aabb_profile_generation_seen) {
+		gdr_aabb_profile_generation_seen = gdr_aabb_profile_generation;
+		for (uint32_t i = 0; i < gdr_instance_alive.size(); i++) {
+			if (gdr_instance_alive[i] && gdr_instance_owners[i] != nullptr) {
+				_gdr_mark_instance_dirty(gdr_instance_owners[i]);
+			}
+		}
+	}
 	for (uint32_t id : gdr_dirty_instance_ids) {
 		if (id >= gdr_instance_alive.size() || !gdr_instance_alive[id]) {
 			continue;
@@ -3938,6 +4258,7 @@ void RenderForwardClustered::_gdr_collect_dirty_instances() {
 		m.world_aabb_max[3] = 0.0f;
 		m.cull_flags = inst->ignore_all_culling ? 1u : 0u;
 		m.lod_model_scale = inst->lod_model_scale * inst->lod_bias;
+		_gdr_fill_instance_aabb_info(inst, entry.aabb);
 		gdr_dirty_instance_upload.push_back(entry);
 	}
 	gdr_dirty_instance_ids.clear();
@@ -4185,6 +4506,13 @@ void RenderForwardClustered::_gdr_dispatch_prep_compute(RenderListType p_render_
 			RD::get_singleton()->compute_list_dispatch_threads(compute_list, params.count, 1, 1);
 		}
 		RD::get_singleton()->compute_list_end();
+	}
+
+	// 2b. GPU animation skinned AABB derivation: overwrite local/world AABB in
+	// the persistent instance metadata from skeleton atlas transforms so GPU
+	// culling/LOD use exact GPU-animated bounds.
+	if (p_render_list == RENDER_LIST_OPAQUE) {
+		_gdr_dispatch_anim_aabb();
 	}
 
 	// 3. Expand element descriptors into the dynamic instance buffer.
@@ -4480,6 +4808,11 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 			_gdr_queue_all_bounds_dirty();
 		}
 		gdr_spatial_bounds_prev_tracking = gdr_spatial_bounds_tracking;
+		// Publish last frame's readiness for Skeleton3D GPU animation before
+		// resetting the per-frame scene-active flag below. Shadow passes keep
+		// exact CPU animation because shadow culling uses CPU bounds.
+		GDR::set_gpu_animation_ready(GDR::is_stage_enabled(GDR::STAGE_GPU_ANIMATION) && _gdr_spatial_stage_ready() &&
+				gdr_gpu_culling_scene_active && p_render_data->render_shadow_count == 0);
 		// Recomputed by _gdr_build_element_descriptors once the layout is
 		// known; reset so an empty opaque list cannot keep the guard open.
 		gdr_gpu_culling_scene_active = false;
@@ -9008,6 +9341,15 @@ RenderForwardClustered::RenderForwardClustered() {
 		gdr_prep_pipeline = RD::get_singleton()->compute_pipeline_create(gdr_prep_shader.version_get_shader(gdr_prep_shader_version, 0));
 	}
 
+	/* GDR GPU animation AABB compute shader */
+	{
+		Vector<String> modes;
+		modes.push_back("\n");
+		gdr_anim_aabb_shader.initialize(modes, "", Vector<RD::PipelineImmutableSampler>(), Vector<uint64_t>());
+		gdr_anim_aabb_shader_version = gdr_anim_aabb_shader.version_create();
+		gdr_anim_aabb_pipeline = RD::get_singleton()->compute_pipeline_create(gdr_anim_aabb_shader.version_get_shader(gdr_anim_aabb_shader_version, 0));
+	}
+
 	{
 		Vector<String> modes;
 		modes.push_back("\n");
@@ -9192,6 +9534,24 @@ RenderForwardClustered::~RenderForwardClustered() {
 	}
 	if (gdr_lod_profile_buffer.is_valid()) {
 		RD::get_singleton()->free_rid(gdr_lod_profile_buffer);
+	}
+	if (gdr_anim_aabb_uniform_set.is_valid() && RD::get_singleton()->uniform_set_is_valid(gdr_anim_aabb_uniform_set)) {
+		RD::get_singleton()->free_rid(gdr_anim_aabb_uniform_set);
+	}
+	if (gdr_instance_aabb_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(gdr_instance_aabb_buffer);
+	}
+	if (gdr_aabb_surface_profile_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(gdr_aabb_surface_profile_buffer);
+	}
+	if (gdr_aabb_bone_entry_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(gdr_aabb_bone_entry_buffer);
+	}
+	if (gdr_anim_aabb_pipeline.is_valid()) {
+		RD::get_singleton()->free_rid(gdr_anim_aabb_pipeline);
+	}
+	if (gdr_anim_aabb_shader_version.is_valid()) {
+		gdr_anim_aabb_shader.version_free(gdr_anim_aabb_shader_version);
 	}
 	for (int i = 0; i < RENDER_LIST_MAX; i++) {
 		if (gdr_element_desc_buffers[i].is_valid()) {

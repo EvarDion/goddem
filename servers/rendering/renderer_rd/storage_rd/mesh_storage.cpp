@@ -202,6 +202,16 @@ MeshStorage::MeshStorage() {
 		}
 	}
 
+	// GDR GPU animation compute shader: evaluates linear transform tracks, FK
+	// and skin compose directly into the skeleton atlas.
+	{
+		Vector<String> modes;
+		modes.push_back("\n");
+		gdr_animation_shader.initialize(modes, "", Vector<RD::PipelineImmutableSampler>(), Vector<uint64_t>());
+		gdr_animation_shader_version = gdr_animation_shader.version_create();
+		gdr_animation_pipeline = RD::get_singleton()->compute_pipeline_create(gdr_animation_shader.version_get_shader(gdr_animation_shader_version, 0));
+	}
+
 	// The skeleton atlas collapses per-skeleton uploads into one bulk upload and
 	// enables M4 batched compute skinning. WebGPU writes it directly; other RD
 	// drivers use the staging path, so they are opt-in through the project setting.
@@ -210,6 +220,11 @@ MeshStorage::MeshStorage() {
 		use_skeleton_atlas = skeleton_atlas_mode == SKELETON_ATLAS_MODE_ENABLED ||
 				(skeleton_atlas_mode == SKELETON_ATLAS_MODE_AUTO && RD::get_singleton()->supports_buffer_direct_write());
 	}
+#ifndef REAL_T_IS_DOUBLE
+	if (!use_skeleton_atlas) {
+		GDR::set_stage_capability(GDR::STAGE_GPU_ANIMATION, false);
+	}
+#endif
 }
 
 MeshStorage::~MeshStorage() {
@@ -219,6 +234,27 @@ MeshStorage::~MeshStorage() {
 	}
 
 	skeleton_shader.shader.version_free(skeleton_shader.version);
+
+	if (gdr_animation_shader_version.is_valid()) {
+		gdr_animation_shader.version_free(gdr_animation_shader_version);
+	}
+	if (gdr_animation_uniform_set.is_valid() && RD::get_singleton()->uniform_set_is_valid(gdr_animation_uniform_set)) {
+		RD::get_singleton()->free_rid(gdr_animation_uniform_set);
+	}
+	RID gdr_anim_buffers[] = {
+		gdr_anim_instance_info_buffer,
+		gdr_anim_setup_int_buffer,
+		gdr_anim_setup_float_buffer,
+		gdr_anim_clip_info_buffer,
+		gdr_anim_clip_header_buffer,
+		gdr_anim_clip_key_buffer,
+		gdr_anim_batch_item_buffer,
+	};
+	for (RID &buffer : gdr_anim_buffers) {
+		if (buffer.is_valid()) {
+			RD::get_singleton()->free_rid(buffer);
+		}
+	}
 
 	if (skeleton_atlas_buffer.is_valid()) {
 		RD::get_singleton()->free_rid(skeleton_atlas_buffer);
@@ -302,7 +338,9 @@ void MeshStorage::_skeleton_atlas_ensure_capacity(uint32_t p_floats_needed) {
 	if (skeleton_atlas_buffer.is_valid()) {
 		RD::get_singleton()->free_rid(skeleton_atlas_buffer);
 	}
+	skeleton_atlas_buffer_generation++;
 	skeleton_atlas_buffer = RD::get_singleton()->storage_buffer_create(new_capacity * sizeof(float));
+	gdr_animation_uniform_set = RID(); // Animation shader binds the atlas buffer RID.
 	skeleton_atlas_capacity = new_capacity;
 	skeleton_atlas_data.resize(new_capacity);
 	skeleton_atlas_uniform_set = RID(); // Invalidate.
@@ -352,6 +390,20 @@ bool MeshStorage::free(RID p_rid) {
 		return true;
 	} else if (owns_skeleton(p_rid)) {
 		skeleton_free(p_rid);
+		return true;
+	} else if (gdr_anim_instance_owner.owns(p_rid)) {
+		gdr_anim_instance_owner.free(p_rid);
+		return true;
+	} else if (gdr_anim_clip_owner.owns(p_rid)) {
+		GdrAnimClip *clip = gdr_anim_clip_owner.get_or_null(p_rid);
+		if (clip != nullptr) {
+			if (clip->info_index < gdr_anim_clip_infos.size()) {
+				gdr_anim_clip_infos[clip->info_index].track_count = 0;
+			}
+			gdr_anim_clip_free_indices.push_back(clip->info_index);
+		}
+		gdr_anim_clip_owner.free(p_rid);
+		gdr_anim_clip_buffers_dirty = true;
 		return true;
 	}
 
@@ -707,6 +759,7 @@ void MeshStorage::mesh_add_surface(RID p_mesh, const RenderingServerTypes::Surfa
 	mesh->surfaces = (Mesh::Surface **)memrealloc(mesh->surfaces, sizeof(Mesh::Surface *) * (mesh->surface_count + 1));
 	mesh->surfaces[mesh->surface_count] = s;
 	mesh->surface_count++;
+	mesh->gpu_aabb_version++;
 
 	for (MeshInstance *mi : mesh->instances) {
 		_mesh_instance_add_surface(mi, mesh, mesh->surface_count - 1);
@@ -725,6 +778,7 @@ void MeshStorage::mesh_add_surface(RID p_mesh, const RenderingServerTypes::Surfa
 
 void MeshStorage::_mesh_surface_clear(Mesh *p_mesh, int p_surface) {
 	Mesh::Surface &s = *p_mesh->surfaces[p_surface];
+	p_mesh->gpu_aabb_version++;
 
 	if (s.vertex_buffer.is_valid()) {
 		RD::get_singleton()->free_rid(s.vertex_buffer); // Clears arrays as dependency automatically, including all versions.
@@ -1380,6 +1434,7 @@ void MeshStorage::mesh_clear(RID p_mesh) {
 
 	mesh->surfaces = nullptr;
 	mesh->surface_count = 0;
+	mesh->gpu_aabb_version++;
 	mesh->material_cache.clear();
 	mesh->has_bone_weights = false;
 	mesh->aabb = AABB();
@@ -3464,6 +3519,7 @@ void MeshStorage::skeleton_allocate_data(RID p_skeleton, int p_bones, bool p_2d_
 	// and on the p_bones == 0 path that `skeleton_free()` uses, which is the one that
 	// used to leak (RL-011).
 	_skeleton_atlas_release(skeleton);
+	skeleton_atlas_layout_generation++;
 
 	if (skeleton->size) {
 		uint32_t float_count = skeleton->size * (skeleton->use_2d ? 8 : 12);
@@ -3520,6 +3576,7 @@ void MeshStorage::skeleton_bone_set_transform(RID p_skeleton, int p_bone, const 
 	ERR_FAIL_COND(skeleton->use_2d);
 
 	float *dataptr = skeleton_data_ptr(skeleton) + p_bone * 12;
+	skeleton->gpu_animated = false;
 
 	dataptr[0] = p_transform.basis.rows[0][0];
 	dataptr[1] = p_transform.basis.rows[0][1];
@@ -3548,6 +3605,7 @@ void MeshStorage::skeleton_bone_set_transforms(RID p_skeleton, const Vector<Tran
 
 	const Transform3D *src = p_transforms.ptr();
 	float *dataptr = skeleton_data_ptr(skeleton);
+	skeleton->gpu_animated = false;
 	for (int i = 0; i < count; i++) {
 		const Transform3D &p_transform = src[i];
 		float *bone_data = dataptr + i * 12;
@@ -3653,6 +3711,502 @@ void MeshStorage::skeleton_set_base_transform_2d(RID p_skeleton, const Transform
 	skeleton->base_transform_2d = p_base_transform;
 }
 
+/**
+ * Ensures one GPU animation storage buffer is large enough.
+ *
+ * Purpose: Grows a persistent storage buffer to a power-of-two capacity and
+ * invalidates the cached animation uniform set when its RID changes.
+ * Parameters: r_buffer - buffer RID to create/grow; r_capacity - current
+ * capacity in elements; p_required - required element count; p_stride - bytes
+ * per element.
+ * Returns: Nothing.
+ * Side effects: May free/recreate the buffer and clear the uniform set RID.
+ * Thread safety: Render-thread only.
+ * Performance: Early-out when capacity suffices.
+ * Limitations: Callers must upload the CPU mirror after growing.
+ */
+void MeshStorage::_gdr_anim_ensure_buffer(RID &r_buffer, uint32_t &r_capacity, uint32_t p_required, uint32_t p_stride) {
+	if (p_required <= r_capacity) {
+		return;
+	}
+	uint32_t new_capacity = r_capacity ? r_capacity : 64u;
+	while (new_capacity < p_required) {
+		new_capacity *= 2u;
+	}
+	if (gdr_animation_uniform_set.is_valid()) {
+		if (RD::get_singleton()->uniform_set_is_valid(gdr_animation_uniform_set)) {
+			RD::get_singleton()->free_rid(gdr_animation_uniform_set);
+		}
+		gdr_animation_uniform_set = RID();
+	}
+	if (r_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(r_buffer);
+	}
+	r_buffer = RD::get_singleton()->storage_buffer_create(new_capacity * p_stride);
+	r_capacity = new_capacity;
+}
+
+/**
+ * Returns the cached GPU animation compute uniform set.
+ *
+ * Purpose: Builds or reuses the set binding all animation buffers and the
+ * current skeleton atlas buffer.
+ * Parameters: None.
+ * Returns: Valid uniform set RID, or invalid when required buffers are missing.
+ * Side effects: May free/recreate the cached set.
+ * Thread safety: Render-thread only.
+ * Performance: O(1) cache hit while buffer RIDs are stable.
+ * Limitations: Requires all animation buffers and the skeleton atlas buffer.
+ */
+RID MeshStorage::_gdr_anim_get_uniform_set() {
+	if (gdr_animation_uniform_set.is_valid() &&
+			gdr_animation_uniform_atlas == skeleton_atlas_buffer &&
+			RD::get_singleton()->uniform_set_is_valid(gdr_animation_uniform_set)) {
+		return gdr_animation_uniform_set;
+	}
+	if (!skeleton_atlas_buffer.is_valid() ||
+			!gdr_anim_instance_info_buffer.is_valid() ||
+			!gdr_anim_setup_int_buffer.is_valid() ||
+			!gdr_anim_setup_float_buffer.is_valid() ||
+			!gdr_anim_clip_info_buffer.is_valid() ||
+			!gdr_anim_clip_header_buffer.is_valid() ||
+			!gdr_anim_clip_key_buffer.is_valid() ||
+			!gdr_anim_batch_item_buffer.is_valid()) {
+		return RID();
+	}
+	if (gdr_animation_uniform_set.is_valid() && RD::get_singleton()->uniform_set_is_valid(gdr_animation_uniform_set)) {
+		RD::get_singleton()->free_rid(gdr_animation_uniform_set);
+	}
+	Vector<RD::Uniform> uniforms;
+	auto add_uniform = [&](uint32_t p_binding, RID p_rid) {
+		RD::Uniform u;
+		u.binding = p_binding;
+		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+		u.append_id(p_rid);
+		uniforms.push_back(u);
+	};
+	add_uniform(0, gdr_anim_instance_info_buffer);
+	add_uniform(1, gdr_anim_setup_int_buffer);
+	add_uniform(2, gdr_anim_setup_float_buffer);
+	add_uniform(3, gdr_anim_clip_info_buffer);
+	add_uniform(4, gdr_anim_clip_header_buffer);
+	add_uniform(5, gdr_anim_clip_key_buffer);
+	add_uniform(6, gdr_anim_batch_item_buffer);
+	add_uniform(7, skeleton_atlas_buffer);
+	const RID shader = gdr_animation_shader.version_get_shader(gdr_animation_shader_version, 0);
+	gdr_animation_uniform_set = RD::get_singleton()->uniform_set_create(uniforms, shader, 0);
+	gdr_animation_uniform_atlas = skeleton_atlas_buffer;
+	return gdr_animation_uniform_set;
+}
+
+/**
+ * Uploads dirty GPU animation buffers before dispatch.
+ *
+ * Purpose: Pushes instance setup arrays, clip tables and per-frame batch items
+ * to the GPU; clip tables are rebuilt from live clips when any clip changes.
+ * Parameters: None.
+ * Returns: Nothing.
+ * Side effects: Calls buffer_update on dirty buffers and clears dirty flags.
+ * Thread safety: Render-thread only.
+ * Performance: Full-buffer uploads only on setup/clip changes; batch items are
+ * uploaded per evaluation batch by the caller.
+ * Limitations: Requires CPU mirror vectors to match the buffer element layouts.
+ */
+void MeshStorage::_gdr_anim_upload_buffers() {
+	if (gdr_anim_clip_buffers_dirty) {
+		gdr_anim_clip_headers.clear();
+		gdr_anim_clip_keys.clear();
+		const LocalVector<RID> clips = gdr_anim_clip_owner.get_owned_list();
+		for (uint32_t i = 0; i < clips.size(); i++) {
+			GdrAnimClip *clip = gdr_anim_clip_owner.get_or_null(clips[i]);
+			if (clip == nullptr || clip->info_index >= gdr_anim_clip_infos.size()) {
+				continue;
+			}
+			GdrAnimClipInfo &info = gdr_anim_clip_infos[clip->info_index];
+			info.header_offset = gdr_anim_clip_headers.size();
+			info.key_offset = gdr_anim_clip_keys.size();
+			info.track_count = clip->track_count;
+			info.pad = 0;
+			for (int h : clip->headers) {
+				gdr_anim_clip_headers.push_back(uint32_t(h));
+			}
+			for (float k : clip->keys) {
+				gdr_anim_clip_keys.push_back(k);
+			}
+		}
+		if (!gdr_anim_clip_infos.is_empty()) {
+			_gdr_anim_ensure_buffer(gdr_anim_clip_info_buffer, gdr_anim_clip_info_capacity, gdr_anim_clip_infos.size(), sizeof(GdrAnimClipInfo));
+			RD::get_singleton()->buffer_update(gdr_anim_clip_info_buffer, 0, gdr_anim_clip_infos.size() * sizeof(GdrAnimClipInfo), gdr_anim_clip_infos.ptr());
+		}
+		if (!gdr_anim_clip_headers.is_empty()) {
+			_gdr_anim_ensure_buffer(gdr_anim_clip_header_buffer, gdr_anim_clip_header_capacity, gdr_anim_clip_headers.size(), sizeof(uint32_t));
+			RD::get_singleton()->buffer_update(gdr_anim_clip_header_buffer, 0, gdr_anim_clip_headers.size() * sizeof(uint32_t), gdr_anim_clip_headers.ptr());
+		}
+		if (!gdr_anim_clip_keys.is_empty()) {
+			_gdr_anim_ensure_buffer(gdr_anim_clip_key_buffer, gdr_anim_clip_key_capacity, gdr_anim_clip_keys.size(), sizeof(float));
+			RD::get_singleton()->buffer_update(gdr_anim_clip_key_buffer, 0, gdr_anim_clip_keys.size() * sizeof(float), gdr_anim_clip_keys.ptr());
+		}
+		gdr_anim_clip_buffers_dirty = false;
+	}
+	if (gdr_anim_instance_buffers_dirty) {
+		if (!gdr_anim_instance_infos.is_empty()) {
+			_gdr_anim_ensure_buffer(gdr_anim_instance_info_buffer, gdr_anim_instance_info_capacity, gdr_anim_instance_infos.size(), sizeof(GdrAnimInstanceInfo));
+			RD::get_singleton()->buffer_update(gdr_anim_instance_info_buffer, 0, gdr_anim_instance_infos.size() * sizeof(GdrAnimInstanceInfo), gdr_anim_instance_infos.ptr());
+		}
+		if (!gdr_anim_setup_ints.is_empty()) {
+			_gdr_anim_ensure_buffer(gdr_anim_setup_int_buffer, gdr_anim_setup_int_capacity, gdr_anim_setup_ints.size(), sizeof(uint32_t));
+			RD::get_singleton()->buffer_update(gdr_anim_setup_int_buffer, 0, gdr_anim_setup_ints.size() * sizeof(uint32_t), gdr_anim_setup_ints.ptr());
+		}
+		if (!gdr_anim_setup_floats.is_empty()) {
+			_gdr_anim_ensure_buffer(gdr_anim_setup_float_buffer, gdr_anim_setup_float_capacity, gdr_anim_setup_floats.size(), sizeof(float));
+			RD::get_singleton()->buffer_update(gdr_anim_setup_float_buffer, 0, gdr_anim_setup_floats.size() * sizeof(float), gdr_anim_setup_floats.ptr());
+		}
+		gdr_anim_instance_buffers_dirty = false;
+	}
+}
+
+/**
+ * Allocates an animation clip RID.
+ * Purpose: Implements RenderingServer RID creation split.
+ * Parameters: None.
+ * Returns: Uninitialized clip RID.
+ * Side effects: Allocates a RID slot.
+ * Thread safety: Caller thread; RID owner is thread-safe.
+ * Performance: O(1).
+ * Limitations: Must be followed by gdr_animation_clip_initialize().
+ */
+RID MeshStorage::gdr_animation_clip_allocate() {
+	return gdr_anim_clip_owner.allocate_rid();
+}
+
+/**
+ * Initializes an animation clip RID.
+ * Purpose: Assigns a stable clip-info slot for a newly allocated clip.
+ * Parameters: p_rid - clip RID from gdr_animation_clip_allocate().
+ * Returns: Nothing.
+ * Side effects: Initializes the owner slot and clip info index.
+ * Thread safety: Render-thread only.
+ * Performance: O(1).
+ * Limitations: None.
+ */
+void MeshStorage::gdr_animation_clip_initialize(RID p_rid) {
+	gdr_anim_clip_owner.initialize_rid(p_rid);
+	GdrAnimClip *clip = gdr_anim_clip_owner.get_or_null(p_rid);
+	if (clip == nullptr) {
+		return;
+	}
+	uint32_t index;
+	if (!gdr_anim_clip_free_indices.is_empty()) {
+		index = gdr_anim_clip_free_indices[gdr_anim_clip_free_indices.size() - 1];
+		gdr_anim_clip_free_indices.resize(gdr_anim_clip_free_indices.size() - 1);
+	} else {
+		index = gdr_anim_clip_infos.size();
+		gdr_anim_clip_infos.push_back(GdrAnimClipInfo());
+	}
+	clip->info_index = index;
+	gdr_anim_clip_buffers_dirty = true;
+}
+
+/**
+ * Updates an animation clip's GPU track headers and keys.
+ * Purpose: Uploads the compact linear transform key tables used by the
+ * animation compute shader. Shared across all mixers using the clip.
+ * Parameters: p_clip - clip RID; p_track_count - number of tracks; p_headers -
+ * 4 ints per track [kind, relative key offset, key count, pad]; p_keys - 5
+ * floats per key [time, x, y, z, w].
+ * Returns: Nothing.
+ * Side effects: Replaces CPU clip arrays and marks clip buffers dirty.
+ * Thread safety: Render-thread only.
+ * Performance: Copies the clip once per change.
+ * Limitations: Caller validates supported track types/interpolation.
+ */
+void MeshStorage::gdr_animation_clip_update(RID p_clip, int p_track_count, const Vector<int> &p_headers, const Vector<float> &p_keys) {
+	GdrAnimClip *clip = gdr_anim_clip_owner.get_or_null(p_clip);
+	if (clip == nullptr) {
+		return;
+	}
+	clip->track_count = uint32_t(p_track_count);
+	clip->headers.resize(p_headers.size());
+	for (int i = 0; i < p_headers.size(); i++) {
+		clip->headers[i] = p_headers[i];
+	}
+	clip->keys.resize(p_keys.size());
+	for (int i = 0; i < p_keys.size(); i++) {
+		clip->keys[i] = p_keys[i];
+	}
+	gdr_anim_clip_buffers_dirty = true;
+}
+
+/**
+ * Allocates a GPU animation instance RID.
+ * Purpose: Implements RenderingServer RID creation split.
+ * Parameters: None.
+ * Returns: Uninitialized instance RID.
+ * Side effects: Allocates a RID slot.
+ * Thread safety: Caller thread; RID owner is thread-safe.
+ * Performance: O(1).
+ * Limitations: Must be followed by gdr_animation_instance_initialize().
+ */
+RID MeshStorage::gdr_animation_instance_allocate() {
+	return gdr_anim_instance_owner.allocate_rid();
+}
+
+/**
+ * Initializes a GPU animation instance RID.
+ * Purpose: Creates the owner slot for a skeleton animation instance.
+ * Parameters: p_rid - instance RID from gdr_animation_instance_allocate().
+ * Returns: Nothing.
+ * Side effects: Initializes the owner record.
+ * Thread safety: Render-thread only.
+ * Performance: O(1).
+ * Limitations: None.
+ */
+void MeshStorage::gdr_animation_instance_initialize(RID p_rid) {
+	gdr_anim_instance_owner.initialize_rid(p_rid);
+}
+
+/**
+ * Sets up a skeleton's GPU animation instance data.
+ * Purpose: Stores per-skeleton parent table, track mapping, initial pose and
+ * skin bind pose for the GPU animation shader.
+ * Parameters: p_instance - instance RID; p_clip - clip RID; p_bone_count -
+ * skeleton bone count; p_parents - parent bone index per bone; p_track_ids -
+ * 3 track ids per bone; p_init_pose - 10 pose floats per bone; p_skeleton -
+ * renderer skeleton RID; p_bind_pose - 12 skin bind floats per bone.
+ * Returns: Nothing.
+ * Side effects: Appends setup arrays and instance info; marks instance buffers
+ * dirty.
+ * Thread safety: Render-thread only.
+ * Performance: O(bone_count) copy; setup only on change.
+ * Limitations: Requires skeleton atlas mode and <= ANIMATION_MAX_BONES bones.
+ */
+void MeshStorage::gdr_animation_instance_setup(RID p_instance, RID p_clip, int p_bone_count, const Vector<int> &p_parents, const Vector<int> &p_track_ids, const Vector<float> &p_init_pose, RID p_skeleton, const Vector<float> &p_bind_pose) {
+	GdrAnimInstance *instance = gdr_anim_instance_owner.get_or_null(p_instance);
+	GdrAnimClip *clip = gdr_anim_clip_owner.get_or_null(p_clip);
+	Skeleton *skeleton = skeleton_owner.get_or_null(p_skeleton);
+	if (instance == nullptr || clip == nullptr || skeleton == nullptr) {
+		return;
+	}
+	if (!use_skeleton_atlas || skeleton->use_2d || skeleton->size <= 0 ||
+			p_bone_count <= 0 || uint32_t(p_bone_count) > GDR::ANIMATION_MAX_BONES ||
+			p_parents.size() != p_bone_count || p_track_ids.size() != p_bone_count * 3 ||
+			p_init_pose.size() != p_bone_count * 10 || p_bind_pose.size() != p_bone_count * 12) {
+		instance->valid = false;
+		return;
+	}
+	const uint32_t bone_count = uint32_t(p_bone_count);
+	GdrAnimInstanceInfo info;
+	info.parent_offset = gdr_anim_setup_ints.size();
+	for (int i = 0; i < p_parents.size(); i++) {
+		gdr_anim_setup_ints.push_back(uint32_t(p_parents[i]));
+	}
+	info.track_offset = gdr_anim_setup_ints.size();
+	for (int i = 0; i < p_track_ids.size(); i++) {
+		gdr_anim_setup_ints.push_back(uint32_t(p_track_ids[i]));
+	}
+	info.pose_offset = gdr_anim_setup_floats.size();
+	for (int i = 0; i < p_init_pose.size(); i++) {
+		gdr_anim_setup_floats.push_back(p_init_pose[i]);
+	}
+	info.bind_pose_offset = gdr_anim_setup_floats.size();
+	for (int i = 0; i < p_bind_pose.size(); i++) {
+		gdr_anim_setup_floats.push_back(p_bind_pose[i]);
+	}
+	info.clip_index = clip->info_index;
+	info.bone_count = bone_count;
+	info.atlas_offset = skeleton->atlas_offset;
+	info.pad = 0;
+	instance->info_index = gdr_anim_instance_infos.size();
+	instance->atlas_offset = skeleton->atlas_offset;
+	instance->skeleton = p_skeleton;
+	instance->valid = true;
+	gdr_anim_instance_infos.push_back(info);
+	gdr_anim_instance_buffers_dirty = true;
+}
+
+/**
+ * Evaluates a batch of GPU-animated skeletons.
+ * Purpose: Uploads dirty animation tables and batch items, then dispatches one
+ * compute pass writing skin transforms directly into the skeleton atlas.
+ * Parameters: p_instances - animation instance RIDs; p_times - matching clip
+ * times in seconds.
+ * Returns: Nothing.
+ * Side effects: Uploads buffers and records one compute dispatch; updates
+ * cached atlas offsets when skeleton slots change.
+ * Thread safety: Render-thread only.
+ * Performance: One upload plus one dispatch per frame for all queued skeletons.
+ * Limitations: Invalid instances are skipped; requires atlas mode.
+ */
+void MeshStorage::gdr_animation_evaluate_batch(const Vector<RID> &p_instances, const Vector<float> &p_times) {
+	gdr_anim_last_batch_count = 0;
+	if (!use_skeleton_atlas || !skeleton_atlas_buffer.is_valid() || !gdr_animation_pipeline.is_valid()) {
+		return;
+	}
+	const uint32_t count = MIN(uint32_t(p_instances.size()), uint32_t(p_times.size()));
+	gdr_anim_batch_items.clear();
+	gdr_anim_batch_items.reserve(count);
+	for (uint32_t i = 0; i < count; i++) {
+		GdrAnimInstance *instance = gdr_anim_instance_owner.get_or_null(p_instances[i]);
+		if (instance == nullptr || !instance->valid || instance->info_index >= gdr_anim_instance_infos.size()) {
+			continue;
+		}
+		uint32_t atlas_offset = 0;
+		if (skeleton_get_atlas_offset(instance->skeleton, atlas_offset) && atlas_offset != instance->atlas_offset) {
+			instance->atlas_offset = atlas_offset;
+			gdr_anim_instance_infos[instance->info_index].atlas_offset = atlas_offset;
+			gdr_anim_instance_buffers_dirty = true;
+		}
+		GdrAnimBatchItem item;
+		item.instance_index = instance->info_index;
+		item.output_offset = 0;
+		item.time = p_times[i];
+		item.pad = 0;
+		gdr_anim_batch_items.push_back(item);
+	}
+	if (gdr_anim_batch_items.is_empty()) {
+		return;
+	}
+	_gdr_anim_upload_buffers();
+	_gdr_anim_ensure_buffer(gdr_anim_batch_item_buffer, gdr_anim_batch_item_capacity, gdr_anim_batch_items.size(), sizeof(GdrAnimBatchItem));
+	RD::get_singleton()->buffer_update(gdr_anim_batch_item_buffer, 0, gdr_anim_batch_items.size() * sizeof(GdrAnimBatchItem), gdr_anim_batch_items.ptr());
+	const RID uniform_set = _gdr_anim_get_uniform_set();
+	if (!uniform_set.is_valid()) {
+		return;
+	}
+	RD::ComputeListID compute_list = RD::get_singleton()->compute_list_begin();
+	RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, gdr_animation_pipeline);
+	RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set, 0);
+	RD::get_singleton()->compute_list_dispatch(compute_list, gdr_anim_batch_items.size(), 1, 1);
+	RD::get_singleton()->compute_list_end();
+	gdr_anim_last_batch_count = gdr_anim_batch_items.size();
+}
+
+/**
+ * Marks a skeleton as GPU-animated for the dirty-skeleton pass.
+ * Purpose: Lets MeshStorage bump the skeleton version and notify dependencies
+ * without uploading the stale CPU atlas mirror.
+ * Parameters: p_skeleton - renderer skeleton RID.
+ * Returns: Nothing.
+ * Side effects: Sets gpu_animated and queues the skeleton dirty.
+ * Thread safety: Render-thread only.
+ * Performance: O(1).
+ * Limitations: Requires atlas mode.
+ */
+void MeshStorage::skeleton_mark_gpu_animated(RID p_skeleton) {
+	Skeleton *skeleton = skeleton_owner.get_or_null(p_skeleton);
+	if (skeleton == nullptr) {
+		return;
+	}
+	skeleton->gpu_animated = true;
+	_skeleton_make_dirty(skeleton);
+}
+
+/**
+ * Returns whether a skeleton is GPU-animated.
+ * Purpose: Lets dirty-instance updates skip CPU AABB work for GPU-owned
+ * skeletons.
+ * Parameters: p_skeleton - renderer skeleton RID.
+ * Returns: true when gpu_animated is set.
+ * Side effects: None.
+ * Thread safety: Render-thread only.
+ * Performance: O(1).
+ * Limitations: False for invalid skeletons.
+ */
+bool MeshStorage::skeleton_is_gpu_animated(RID p_skeleton) const {
+	const Skeleton *skeleton = skeleton_owner.get_or_null(p_skeleton);
+	return skeleton != nullptr && skeleton->gpu_animated;
+}
+
+/**
+ * Returns a skeleton's atlas vec4 offset.
+ * Purpose: Supplies GPU AABB computation with the skeleton atlas slot.
+ * Parameters: p_skeleton - renderer skeleton RID; r_offset - output vec4 offset.
+ * Returns: true when the skeleton has a live atlas slot.
+ * Side effects: Writes r_offset on success.
+ * Thread safety: Render-thread only.
+ * Performance: O(1).
+ * Limitations: Requires atlas mode and allocated data.
+ */
+bool MeshStorage::skeleton_get_atlas_offset(RID p_skeleton, uint32_t &r_offset) const {
+	const Skeleton *skeleton = skeleton_owner.get_or_null(p_skeleton);
+	if (skeleton == nullptr || !use_skeleton_atlas || skeleton->atlas_alloc_size == 0) {
+		return false;
+	}
+	r_offset = skeleton->atlas_offset;
+	return true;
+}
+
+/**
+ * Builds one surface's GPU AABB profile data.
+ * Purpose: Mirrors mesh_get_aabb() active-bone/fallback rules so the GPU can
+ * derive identical skinned local bounds.
+ * Parameters: p_mesh - mesh RID; p_surface - surface index; r_mode - 0 for
+ * bone entries or 1 for a static surface AABB; r_skeleton_to_mesh - transform
+ * applied after unioning bone AABBs; r_static_aabb - static surface AABB for
+ * mode 1; r_bone_indices / r_bone_aabbs - skeleton-space bone entries.
+ * Returns: true when valid data was produced.
+ * Side effects: Overwrites output parameters.
+ * Thread safety: Render-thread only.
+ * Performance: O(surface bone count); profile rebuild path only.
+ * Limitations: Mirrors mesh_get_aabb() without custom AABB overrides.
+ */
+bool MeshStorage::mesh_build_gpu_aabb_surface(RID p_mesh, int p_surface, int &r_mode, Transform3D &r_skeleton_to_mesh, AABB &r_static_aabb, LocalVector<int> &r_bone_indices, LocalVector<AABB> &r_bone_aabbs) const {
+	const Mesh *mesh = mesh_owner.get_or_null(p_mesh);
+	if (mesh == nullptr || p_surface < 0 || uint32_t(p_surface) >= mesh->surface_count) {
+		return false;
+	}
+	const Mesh::Surface &surface = *mesh->surfaces[p_surface];
+	r_bone_indices.clear();
+	r_bone_aabbs.clear();
+	r_skeleton_to_mesh = Transform3D();
+	r_static_aabb = AABB();
+	if ((surface.format & RSE::ARRAY_FORMAT_BONES) && surface.bone_aabbs.size()) {
+		const int bs = surface.bone_aabbs.size();
+		if (!surface.active_bone_indices.is_empty()) {
+			r_mode = 0;
+			r_skeleton_to_mesh = surface.skeleton_to_mesh_xform;
+			const int count = surface.active_bone_indices.size();
+			for (int k = 0; k < count; k++) {
+				r_bone_indices.push_back(surface.active_bone_indices[k]);
+				r_bone_aabbs.push_back(surface.active_bone_aabbs_skeleton_space[k]);
+			}
+			return true;
+		}
+		const bool use_precomputed = surface.bone_aabbs_skeleton_space.size() == bs;
+		r_skeleton_to_mesh = use_precomputed ? surface.skeleton_to_mesh_xform : surface.mesh_to_skeleton_xform.affine_inverse();
+		for (int j = 0; j < bs; j++) {
+			const AABB &baabb = surface.bone_aabbs[j];
+			if (baabb.size == Vector3(-1, -1, -1)) {
+				continue;
+			}
+			r_bone_indices.push_back(j);
+			r_bone_aabbs.push_back(use_precomputed ? surface.bone_aabbs_skeleton_space[j] : surface.mesh_to_skeleton_xform.xform(baabb));
+		}
+		if (!r_bone_indices.is_empty()) {
+			r_mode = 0;
+			return true;
+		}
+	}
+	r_mode = 1;
+	r_static_aabb = surface.aabb;
+	return true;
+}
+
+/**
+ * Returns a mesh's GPU AABB profile version.
+ * Purpose: Detects surface changes so cached GPU profiles refresh.
+ * Parameters: p_mesh - mesh RID.
+ * Returns: Version counter or 0 for invalid meshes.
+ * Side effects: None.
+ * Thread safety: Render-thread only.
+ * Performance: O(1).
+ * Limitations: Tracks surface add/remove/clear changes only.
+ */
+uint64_t MeshStorage::mesh_get_gpu_aabb_version(RID p_mesh) const {
+	const Mesh *mesh = mesh_owner.get_or_null(p_mesh);
+	return mesh != nullptr ? mesh->gpu_aabb_version : 0;
+}
+
 void MeshStorage::_update_dirty_skeletons() {
 	GodotProfileZone("MeshStorage::_update_dirty_skeletons");
 	RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_SKELETON_UPLOAD);
@@ -3677,7 +4231,7 @@ void MeshStorage::_update_dirty_skeletons() {
 			RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_SKELETON_MIRROR);
 			Skeleton *sk = skeleton_dirty_list;
 			while (sk) {
-				if (sk->atlas_alloc_size > 0) {
+				if (sk->atlas_alloc_size > 0 && !sk->gpu_animated) {
 					uint32_t float_offset = sk->atlas_offset * 4; // atlas_offset is in vec4 units
 					uint32_t float_count = sk->atlas_alloc_size;
 
@@ -3720,7 +4274,7 @@ void MeshStorage::_update_dirty_skeletons() {
 		while (skeleton_dirty_list) {
 			Skeleton *skeleton = skeleton_dirty_list;
 
-			if (skeleton->size) {
+			if (skeleton->size && !skeleton->gpu_animated) {
 				RD::get_singleton()->buffer_update(skeleton->buffer, 0, skeleton->data.size() * sizeof(float), skeleton->data.ptr());
 				GPU_TXN_SKELETON_UPLOAD(skeleton->data.size() * sizeof(float), 1);
 			}

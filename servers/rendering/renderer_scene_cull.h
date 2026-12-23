@@ -30,6 +30,7 @@
 
 #pragma once
 
+#include "core/goddem/gdr/gdr.h"
 #include "core/math/dynamic_bvh.h"
 #include "core/math/transform_interpolator.h"
 #include "core/templates/bin_sorted_array.h"
@@ -489,7 +490,17 @@ public:
 			Instance *instance = (Instance *)tracker->userdata;
 			switch (p_notification) {
 				case Dependency::DEPENDENCY_CHANGED_SKELETON_DATA:
-				case Dependency::DEPENDENCY_CHANGED_SKELETON_BONES:
+				case Dependency::DEPENDENCY_CHANGED_SKELETON_BONES: {
+					// GPU animation computes skinned bounds in the GDR AABB pass;
+					// skip queueing the per-instance CPU AABB update entirely.
+					if (GDR::is_stage_enabled(GDR::STAGE_GPU_ANIMATION) && GDR::is_gpu_animation_ready() &&
+							instance->base_type == RSE::INSTANCE_MESH && instance->skeleton.is_valid() &&
+							instance->custom_aabb == nullptr &&
+							RSG::mesh_storage->skeleton_is_gpu_animated(instance->skeleton)) {
+						break;
+					}
+					[[fallthrough]];
+				}
 				case Dependency::DEPENDENCY_CHANGED_AABB: {
 					// Hot path (every animated mesh instance, every frame): inline the
 					// queue update instead of calling the out-of-line helper.
@@ -1212,6 +1223,22 @@ public:
 	 * Performance: Two/three-entry prefetch pipeline hides object cache misses.
 	 * Limitations: Requires parallel_aabb_results to be empty/cleared.
 	 */
+	/**
+	 * Returns whether a dirty instance's CPU AABB update can be skipped.
+	 *
+	 * Purpose: Removes CPU skinned-AABB dirty work (and stale-mirror reads) for
+	 * mesh instances whose skeleton atlas slot is owned by GPU animation while
+	 * the GPU spatial/culling path consumes GPU-computed bounds.
+	 * Parameters: p_instance - dirty instance to test.
+	 * Returns: true for a pure skeleton-driven AABB update on a GPU-animated
+	 * mesh instance with no custom AABB when GPU animation is ready.
+	 * Side effects: None.
+	 * Thread safety: Render-thread only.
+	 * Performance: O(1).
+	 * Limitations: Transform/dependency/custom-AABB updates use the exact CPU
+	 * path.
+	 */
+	bool _should_skip_dirty_aabb_for_gpu_animation(const Instance *p_instance) const;
 	void _process_dirty_instances_serial() const;
 
 	/**

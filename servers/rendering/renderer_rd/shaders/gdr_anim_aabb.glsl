@@ -1,0 +1,226 @@
+#[compute]
+
+#version 450
+
+#VERSION_DEFINES
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+// Mirrors GdrInstanceMeta in render_forward_clustered.h (196 bytes).
+struct InstanceMeta {
+	float transform[12];
+	float prev_transform[12];
+	uint layer_mask;
+	uint instance_uniforms_ofs;
+	float lightmap_uv_scale[4];
+	uint store_transform_cache;
+	float aabb_min[4];
+	float aabb_max[4];
+	float world_aabb_min[4];
+	float world_aabb_max[4];
+	uint cull_flags;
+	float lod_model_scale;
+};
+
+// Per-GDR-instance static data used to compute skinned local AABBs on GPU.
+struct InstanceAabbInfo {
+	uint atlas_offset;
+	uint surface_offset;
+	uint surface_count;
+	uint flags;
+	float extra_margin;
+	float pad[3];
+};
+
+// Per-mesh-surface static AABB profile (96 bytes).
+struct SurfaceAabbProfile {
+	uint bone_offset;
+	uint bone_count;
+	uint mode; // 0 = bone entries, 1 = static surface AABB.
+	uint pad0;
+	float skeleton_to_mesh[12];
+	float static_min[3];
+	float pad1;
+	float static_max[3];
+	float pad2;
+};
+
+// Per-active-bone AABB entry in skeleton space (32 bytes).
+struct BoneAabbEntry {
+	int bone_index;
+	float aabb_min[3];
+	float aabb_max[3];
+	uint pad;
+};
+
+layout(set = 0, binding = 0, std430) readonly buffer SkeletonAtlasBuffer {
+	float data[];
+} skeleton_atlas;
+
+layout(set = 0, binding = 1, std430) buffer InstanceMetaBuffer {
+	InstanceMeta data[];
+} instance_meta;
+
+layout(set = 0, binding = 2, std430) readonly buffer InstanceAabbInfoBuffer {
+	InstanceAabbInfo data[];
+} instance_aabb_info;
+
+layout(set = 0, binding = 3, std430) readonly buffer SurfaceAabbProfileBuffer {
+	SurfaceAabbProfile data[];
+} surface_profiles;
+
+layout(set = 0, binding = 4, std430) readonly buffer BoneAabbEntryBuffer {
+	BoneAabbEntry data[];
+} bone_entries;
+
+layout(push_constant, std430) uniform Params {
+	uint count;
+	uint pad0;
+	uint pad1;
+	uint pad2;
+} params;
+
+/**
+ * Transforms an AABB by a transposed 3x4 affine transform.
+ *
+ * Purpose: Replicates Transform3D::xform(AABB) arithmetic used by the CPU
+ * mesh_get_aabb() path so GPU and CPU skinned bounds stay identical.
+ * Parameters: p_local_min/p_local_max - input AABB; p_transform - 12 floats in
+ * row-major [m00 m01 m02 tx; m10 m11 m12 ty; m20 m21 m22 tz] order.
+ * Returns: Nothing; writes r_out_min/r_out_max.
+ * Side effects: None.
+ * Thread safety: Pure function over read-only inputs.
+ * Performance: 36 multiplies/adds per call.
+ * Limitations: Assumes affine (non-projective) transforms.
+ */
+void xform_aabb(vec3 p_local_min, vec3 p_local_max, float p_transform[12], out vec3 r_out_min, out vec3 r_out_max) {
+	vec3 origin = vec3(p_transform[3], p_transform[7], p_transform[11]);
+	vec3 tmin = origin;
+	vec3 tmax = origin;
+	for (int i = 0; i < 3; i++) {
+		for (int j = 0; j < 3; j++) {
+			float b = p_transform[i * 4 + j];
+			float e = b * p_local_min[j];
+			float f = b * p_local_max[j];
+			if (e < f) {
+				tmin[i] += e;
+				tmax[i] += f;
+			} else {
+				tmin[i] += f;
+				tmax[i] += e;
+			}
+		}
+	}
+	r_out_min = tmin;
+	r_out_max = tmax;
+}
+
+/**
+ * Computes world-space bounds from local bounds and the instance transform.
+ *
+ * Purpose: Mirrors instance_prep.glsl's spatial world-AABB derivation so the
+ * culling/LOD shader consumes the same values as the CPU spatial path.
+ * Parameters: p_local_min/p_local_max - local bounds; p_transform - instance
+ * transform; r_out_min/r_out_max - world bounds.
+ * Returns: Nothing; writes output bounds.
+ * Side effects: None.
+ * Thread safety: Pure function.
+ * Performance: Same cost as xform_aabb.
+ * Limitations: None.
+ */
+void compute_world_aabb(vec3 p_local_min, vec3 p_local_max, float p_transform[12], out vec3 r_out_min, out vec3 r_out_max) {
+	xform_aabb(p_local_min, p_local_max, p_transform, r_out_min, r_out_max);
+}
+
+void main() {
+	uint idx = gl_GlobalInvocationID.x;
+	if (idx >= params.count) {
+		return;
+	}
+	InstanceAabbInfo info = instance_aabb_info.data[idx];
+	if ((info.flags & 1u) == 0u || info.surface_count == 0u) {
+		return;
+	}
+
+	vec3 local_min = vec3(1.0e30);
+	vec3 local_max = vec3(-1.0e30);
+	bool found = false;
+
+	for (uint s = 0; s < info.surface_count; s++) {
+		SurfaceAabbProfile prof = surface_profiles.data[info.surface_offset + s];
+		vec3 surface_min;
+		vec3 surface_max;
+		bool surface_valid = false;
+		if (prof.mode == 1u) {
+			surface_min = vec3(prof.static_min[0], prof.static_min[1], prof.static_min[2]);
+			surface_max = vec3(prof.static_max[0], prof.static_max[1], prof.static_max[2]);
+			surface_valid = true;
+		} else if (prof.bone_count > 0u) {
+			vec3 bone_min = vec3(1.0e30);
+			vec3 bone_max = vec3(-1.0e30);
+			for (uint b = 0; b < prof.bone_count; b++) {
+				BoneAabbEntry entry = bone_entries.data[prof.bone_offset + b];
+				uint base = info.atlas_offset * 4u + uint(entry.bone_index) * 12u;
+				float skin_transform[12];
+				for (uint k = 0; k < 12u; k++) {
+					skin_transform[k] = skeleton_atlas.data[base + k];
+				}
+				vec3 transformed_min;
+				vec3 transformed_max;
+				xform_aabb(vec3(entry.aabb_min[0], entry.aabb_min[1], entry.aabb_min[2]), vec3(entry.aabb_max[0], entry.aabb_max[1], entry.aabb_max[2]), skin_transform, transformed_min, transformed_max);
+				bone_min = min(bone_min, transformed_min);
+				bone_max = max(bone_max, transformed_max);
+			}
+			float surface_transform[12];
+			for (uint k = 0; k < 12u; k++) {
+				surface_transform[k] = prof.skeleton_to_mesh[k];
+			}
+			xform_aabb(bone_min, bone_max, surface_transform, surface_min, surface_max);
+			surface_valid = true;
+		}
+		if (!surface_valid) {
+			continue;
+		}
+		if (!found) {
+			local_min = surface_min;
+			local_max = surface_max;
+			found = true;
+		} else {
+			local_min = min(local_min, surface_min);
+			local_max = max(local_max, surface_max);
+		}
+	}
+
+	if (!found) {
+		return;
+	}
+
+	if (info.extra_margin != 0.0f) {
+		vec3 margin = vec3(info.extra_margin);
+		local_min -= margin;
+		local_max += margin;
+	}
+
+	InstanceMeta im = instance_meta.data[idx];
+	im.aabb_min[0] = local_min.x;
+	im.aabb_min[1] = local_min.y;
+	im.aabb_min[2] = local_min.z;
+	im.aabb_min[3] = 0.0f;
+	im.aabb_max[0] = local_max.x;
+	im.aabb_max[1] = local_max.y;
+	im.aabb_max[2] = local_max.z;
+	im.aabb_max[3] = 0.0f;
+
+	vec3 world_min;
+	vec3 world_max;
+	compute_world_aabb(local_min, local_max, im.transform, world_min, world_max);
+	im.world_aabb_min[0] = world_min.x;
+	im.world_aabb_min[1] = world_min.y;
+	im.world_aabb_min[2] = world_min.z;
+	im.world_aabb_min[3] = 0.0f;
+	im.world_aabb_max[0] = world_max.x;
+	im.world_aabb_max[1] = world_max.y;
+	im.world_aabb_max[2] = world_max.z;
+	im.world_aabb_max[3] = 0.0f;
+	instance_meta.data[idx] = im;
+}

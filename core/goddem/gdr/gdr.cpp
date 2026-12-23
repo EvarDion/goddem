@@ -30,6 +30,7 @@ std::atomic<int> runtime_stage_override[STAGE_MAX];
 std::atomic<bool> runtime_stage_supported[STAGE_MAX];
 std::atomic<uint32_t> runtime_enabled_mask{ 0 };
 std::atomic<bool> runtime_debug_validation{ true };
+std::atomic<bool> runtime_gpu_animation_ready{ false };
 
 /**
  * Recomputes the cached effective-stage bitmask from the current master mode,
@@ -94,19 +95,22 @@ struct GdrSettingsInit {
 			const bool culling_supported = true;
 			const bool command_bins_supported = true;
 			const bool spatial_supported = true;
+			const bool animation_supported = true;
 #else
 			// The instance-prep compute path packs float InstanceData layouts.
 			const bool instance_prep_supported = false;
 			const bool culling_supported = false;
 			const bool command_bins_supported = false;
 			const bool spatial_supported = false;
+			const bool animation_supported = false;
 #endif
 			runtime_stage_supported[i].store(i == STAGE_GPU_INDIRECT_DRAW ||
 					(i == STAGE_GPU_INSTANCE_PREP && instance_prep_supported) ||
 					(i == STAGE_GPU_LOD && spatial_supported) ||
 					(i == STAGE_GPU_CULLING && culling_supported) ||
 					(i == STAGE_GPU_COMMAND_BINS && command_bins_supported) ||
-					(i == STAGE_GPU_SPATIAL_PROCESSING && spatial_supported), std::memory_order_relaxed);
+					(i == STAGE_GPU_SPATIAL_PROCESSING && spatial_supported) ||
+					(i == STAGE_GPU_ANIMATION && animation_supported), std::memory_order_relaxed);
 		}
 		recompute_enabled_mask();
 	}
@@ -458,6 +462,34 @@ bool is_debug_validation_enabled() {
  */
 void set_debug_validation_enabled(bool p_enabled) {
 	runtime_debug_validation.store(p_enabled, std::memory_order_relaxed);
+}
+
+/**
+ * Returns whether GPU animation may take over skeletons this frame.
+ * Purpose: Gates Skeleton3D GPU animation on renderer readiness.
+ * Parameters: None.
+ * Returns: Current readiness flag.
+ * Side effects: None.
+ * Thread safety: Any thread (atomic relaxed load).
+ * Performance: O(1).
+ * Limitations: Reflects the last rendered frame.
+ */
+bool is_gpu_animation_ready() {
+	return runtime_gpu_animation_ready.load(std::memory_order_relaxed);
+}
+
+/**
+ * Updates the GPU animation readiness flag.
+ * Purpose: Lets Forward+ publish whether GPU animation bounds can be consumed.
+ * Parameters: p_ready - readiness state.
+ * Returns: Nothing.
+ * Side effects: Stores the flag.
+ * Thread safety: Any thread (atomic relaxed store).
+ * Performance: O(1).
+ * Limitations: Call at render-list boundaries.
+ */
+void set_gpu_animation_ready(bool p_ready) {
+	runtime_gpu_animation_ready.store(p_ready, std::memory_order_relaxed);
 }
 
 /**

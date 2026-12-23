@@ -479,6 +479,12 @@ public:
 	FUNC3(skeleton_bone_set_transform_2d, RID, int, const Transform2D &)
 	FUNC2RC(Transform2D, skeleton_bone_get_transform_2d, RID, int)
 	FUNC2(skeleton_set_base_transform_2d, RID, const Transform2D &)
+	FUNCRIDSPLIT(gdr_animation_clip)
+	FUNC4(gdr_animation_clip_update, RID, int, const Vector<int> &, const Vector<float> &)
+	FUNCRIDSPLIT(gdr_animation_instance)
+	FUNC8(gdr_animation_instance_setup, RID, RID, int, const Vector<int> &, const Vector<int> &, const Vector<float> &, RID, const Vector<float> &)
+	FUNC2(gdr_animation_evaluate_batch, const Vector<RID> &, const Vector<float> &)
+	FUNC1(skeleton_mark_gpu_animated, RID)
 
 	/* Light API */
 #undef ServerName
