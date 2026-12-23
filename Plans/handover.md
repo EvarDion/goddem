@@ -628,6 +628,23 @@ Full Tracy + RuntimeProfiler assessment at `c3a717e6fea0e5` is recorded in
    Final **9.85 FPS / 101.52 ms** (~1.5% from 10 FPS). Easy-win sequence
    complete; release pinned as git tag `goddem-gdr-2026-12-24` and PC pin
    `W:\Work\Godot\pinned\goddem-gdr\2026-12-24\`.
+   **Release patch (DONE 2026-12-24, commit `80435bb6728e62`):** fix
+   settlement terrain corruption (non-indexed surfaces cached/replayed through
+   the indexed indirect fast path now rejected and kept on exact non-indexed
+   fallback), plus stale skinned resources (global mesh surface cache
+   generation folded into GDR persistent stream invalidation, skeleton atlas
+   uniform-set refresh on atlas buffer generation change, and xforms
+   uniform-set validation before binding). Non-C# regression repro:
+   `W:\Work\Godot\goddem\tests\gdr\nonindexed_stream_repro.gd`.
+   Validated: repro enabled vs disabled `different=0 max_delta=0` for 1-spawn
+   and 300-spawn stress (`different=0`, 0 errors vs 5,851 uniform-set + 2,178
+   vertex-array errors and `different=473430` on old pin); static 100-avatar
+   parity `different=0 max_delta=0`; 10K paired A/B vs old pin noisy but mean
+   ~+2.5% (draws/primitives/VRAM identical; artifacts
+   `W:\Work\Godot\.tmp\engine-ab-gdr-stale-state-fix-clean-10000\`).
+   Updated pin: tag `goddem-gdr-2026-12-24.1`, PC pin
+   `W:\Work\Godot\pinned\goddem-gdr\2026-12-24.1\` (`current` retargeted; old
+   `2026-12-24` pin preserved). Workspace/GPU left free; not pushed.
 2. **M2 - GPU BoneAttachment/prop transform path:** opt-in eligible visual-only
    attachment props computed from the skeleton atlas in GDR instance prep, GPU
    AABB bounds, skip CPU attachment callbacks/transform flush/dirty prop updates
@@ -685,7 +702,8 @@ shadow/secondary `gpu_lod` while CPU-bound.
    Standard**), `Plans/handover.md`, `Plans/GoddemPlusGpuPipeline.md`,
    `docs/gdr.md`, and `benchmarks.md`.
 2. Check `git status` / branch; active branch is `feature/gdr` clean at
-   `2a30e20892d549` (GPU animation + GPU skinned AABBs; from `feature/gpi` at
+   release tag `goddem-gdr-2026-12-24.1` (code fix `80435bb6728e62`; pin
+   `W:\Work\Godot\pinned\goddem-gdr\2026-12-24.1\`, from `feature/gpi` at
    `759a1466b4fac2`). Old WIP `wip/gdr-instance-prep` (`3bcfb66dbbceab`) and
    `wip/gdr-instance-prep-v2` are superseded/merged. Push only if the owner
    asks.

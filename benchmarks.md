@@ -3798,3 +3798,69 @@ switches. Eight paired/interleaved runs per count; all runs verified
 - **Artifacts:** `W:\Work\Godot\.tmp\stock-vs-gdr-release-2026-12-24\`
   (`sweep.log`, `stock-vs-gdr-20261224-032531.csv`, summary/DNF CSVs, per-run
   logs); script `W:\Work\Godot\.tmp\stock-vs-gdr-sweep.ps1`.
+
+### GDR release defect fix: non-indexed cached draws and stale skinned resources (2026-12-24, commit `80435bb6728e62`)
+
+Post-release settlement-demo defect (terrain disappears / breaks into
+repeating flickering terrain-detail tiles with water exposed) reproduced in a
+non-C# GDScript harness and fixed without touching the C# demo or benchmark
+workload.
+
+**Root causes and fix:**
+
+- **Non-indexed surface stored in the resolved cache:**
+  `_gdr_update_resolved_cache()` accepted non-indexed surfaces (no index array,
+  zero index count), and `_gdr_try_fast_cached_element()` later replayed them
+  as indirect runs. `_gdr_submit_draw_item()` submits indirect runs as indexed
+  draws, so they used whichever index array remained bound from an earlier
+  item. Terrain meshes built with `SurfaceTool.Commit()` and no `Index()` call
+  are non-indexed. Non-indexed elements are now rejected by the resolved cache
+  and fast path (`valid index array` and non-zero index count required) and
+  stay on the exact non-indexed fallback path.
+- **Stale vertex arrays after skinning-pool growth:** skinning pool resizes
+  free/recreate batched vertex arrays without changing render-list layout or
+  element order. The process-wide `MeshStorage` surface cache generation is
+  now folded into GDR's layout and persistent draw-state generations, so cached
+  indirect command streams rebuild instead of replaying freed vertex arrays.
+- **Stale skeleton atlas uniform sets:** skeleton atlas reallocations free the
+  shared `skeleton_atlas_uniform_set_3d` RID held by existing skinned
+  instances. Mesh instance `transforms_uniform_set` is now refreshed on the
+  first render list after the atlas buffer generation changes, descriptor
+  changes bump the GDR state generation, and transforms uniform sets are
+  validated before direct/GDR binding.
+
+**Regression reproducer:** `tests/gdr/nonindexed_stream_repro.gd` (GDScript
+SceneTree harness using `animation-bench-webgpu` only for avatar GLB assets;
+36 non-indexed terrain chunks built with `SurfaceTool.Commit()`, water plane,
+multimesh, initial avatars, optional spawn at `--spawn_frame=80` to invalidate
+the persistent cached stream). Stage isolation on the release binary:
+`gpu_culling=disabled` fixed the image (pixel diff 0) while
+`gpu_lod`/`gpu_spatial_processing`/`gpu_animation`/`gpu_instance_prep`/
+`gpu_command_bins` disabled still showed broken terrain.
+
+**Validation (2026-12-24, RTX 3060, native Forward+/Vulkan, 1280x720, no C#):**
+
+- Non-indexed stream repro (`--initial=10 --spawn=1 --spawn_frame=80
+  --frames=120 --shadows=0 --anim=0 --nonindexed=1`): pinned release binary
+  corrupt terrain (`different=473434` vs disabled, repeated runs; up to 209
+  `vertex_array is null` errors); fixed build `--gdr=enabled` vs disabled
+  `different=0 max_delta=0`, 0 errors, repeated runs identical. Artifacts:
+  `W:\Work\Godot\.tmp\gdr-release-fix-verify\`,
+  `W:\Work\Godot\.tmp\gdr-nonindexed-repro-final\`.
+- 300-spawn stress repro (`--initial=10 --spawn=300 --spawn_frame=120
+  --frames=220`): release binary corrupt (`different=473430`, 5,851
+  `uniform_set is null` and 2,178 `vertex_array is null` errors); fixed build
+  `different=0 max_delta=0`, 0 errors. Artifacts:
+  `W:\Work\Godot\.tmp\gdr-stale-state-fix-spawn300\`.
+- Static 100-avatar parity
+  (`W:\Work\Godot\.tmp\gdr-release-fix-parity-100-final\`): disabled vs enabled
+  and `gpu_animation=disabled` vs enabled both `different=0 max_delta=0`,
+  primitives 515150 identical, draws 837 vs 1003, `counter_ok=true`.
+- 10K paired A/B vs pinned release (both `--gdr=enabled`, native
+  Forward+/Vulkan, 1280x720, Walk, shadows off, SIMD on, 2 pairs; noisy host):
+  pair 1 `8.64 -> 8.10 FPS (-6.25%)`, pair 2 `7.86 -> 8.81 FPS (+12.09%)`,
+  mean ~+2.5%, draws 100,003 identical, primitives ~22,006k, VRAM 3,960.4 MB
+  unchanged; no regression signal. Artifacts:
+  `W:\Work\Godot\.tmp\engine-ab-gdr-stale-state-fix-clean-10000\`.
+- Settlement C# demo noon capture (`--time=12 --time-cycle=0`) restored
+  terrain with 0 uniform-set errors (`W:\Work\Godot\.tmp\gdr-repro-nocsharp\demo_day_fixed.png`).

@@ -61,8 +61,9 @@ Implemented in `RenderForwardClustered::_render_list_template`:
   vertex/index arrays, material/xforms uniform sets, base vertex, push
   constant template and index count, keyed by pass configuration and
   per-instance render flags. Only shared-vertex-array paths (M4 batched pool
-  and static mesh surfaces) are cached; legacy per-instance vertex arrays
-  opt out. Ubershader-fallback pipelines are not cached so a later-compiled
+  and static mesh surfaces) with a valid index array and non-zero index count
+  are cached; legacy per-instance vertex arrays and non-indexed surfaces opt
+  out. Ubershader-fallback pipelines are not cached so a later-compiled
   specialised pipeline can replace them.
 - **Shared direct-mapped pipeline cache** (256 entries, thread-local) so
   thousands of instances of the same surface do not each miss the
@@ -108,7 +109,21 @@ Implemented in `RenderForwardClustered::_render_list_template`:
 - Mesh/surface changes free and recreate surface caches, resetting
   `gdr_cache`.
 - Batch/surface version releases bump `Mesh::Surface::cache_generation`, which
-  invalidates the resolved cache.
+  invalidates the resolved cache. The process-wide counter
+  (`MeshStorage::mesh_surface_cache_generation_global()`) is also folded into
+  GDR's layout and persistent render-list generations, so cached indirect
+  draw items never replay a freed or recreated vertex array after a skinning
+  pool resize.
+- Non-indexed surfaces have no index array and zero index count; they are
+  never stored in `gdr_cache`/opaque bin templates and the resolved-cache fast
+  path falls back to the exact non-indexed draw path. This prevents a cached
+  indirect run from replaying with a stale index array bound by an earlier
+  item.
+- Skeleton atlas reallocations free the shared skeleton uniform set RID.
+  Skeleton instances refresh `transforms_uniform_set` on the first render list
+  after the atlas buffer generation changes, and GDR bumps its draw-state
+  generation for descriptor/uniform-set changes so persistent streams rebuild
+  instead of binding a freed set.
 - `PipelineHashMapRD::get_map_version()` changes on pipeline-cache clears and
   invalidates the resolved cache.
 - Ubershader fallbacks are never stored in `gdr_cache`; the entry is retried
@@ -653,6 +668,63 @@ Validation: static 100-avatar parity `different=0 max_delta=0`
 primitives 22,007,394 identical, VRAM 3,960.4 MB
 (`W:\Work\Godot\.tmp\engine-ab-gdr-m16-10000\`). Final clean 10K result
 **9.85 FPS / 101.52 ms**; easy-win sequence complete, next is M2.
+
+## Release defect fix: non-indexed cached draws and stale skinned resources (2026-12-24)
+
+Two GDR cache-staleness defects exposed by the settlement demo and reproduced
+without C#:
+
+- **Non-indexed terrain corruption:** `_gdr_update_resolved_cache()` stored
+  cached state for non-indexed surfaces (invalid index array, zero index
+  count), and `_gdr_try_fast_cached_element()` replayed them as indirect runs
+  using a stale index array bound by an earlier draw item. After streaming a
+  new instance invalidated the cached stream, settlement terrain disappeared /
+  broke into repeating terrain-detail fragments while water showed through.
+  Non-indexed elements are now rejected by the resolved cache and fast path and
+  stay on the exact non-indexed fallback path.
+- **Freed skinned vertex arrays / skeleton uniform sets:** skinning pool and
+  skeleton atlas growth can free GPU vertex arrays and the shared skeleton
+  atlas uniform set without an element layout change. The global MeshStorage
+  surface cache generation and skeleton atlas buffer generation now invalidate
+  GDR persistent draw-state/layout generations; skeleton instances refresh
+  `transforms_uniform_set` after atlas reallocations; xforms uniform sets are
+  validated before binding. This removes the `vertex_array is null` /
+  `uniform_set is null` error flood and stale draw state during instance
+  streaming.
+
+Regression reproducer: `tests/gdr/nonindexed_stream_repro.gd` (non-C# harness
+using the animation-bench-webgpu avatar assets, 36 non-indexed terrain chunks
+built via `SurfaceTool.Commit()`, plus water/multimesh; spawns one avatar at
+frame 80 to force a cached-stream rebuild).
+
+Validation (2026-12-24, RTX 3060, native Forward+/Vulkan, 1280x720, no C#):
+
+- Non-indexed stream repro (`--initial=10 --spawn=1 --spawn_frame=80
+  --frames=120 --shadows=0 --anim=0 --nonindexed=1`): release binary corrupt
+  terrain (`different=473434`, 209 `vertex_array is null` errors in error
+  runs); fixed build `--gdr=enabled` vs `--gdr=disabled` `different=0
+  max_delta=0`, 0 errors, repeated runs identical. Stage isolation previously
+  showed `gpu_culling=disabled` fixed the image (0-diff) while all other
+  stages still corrupted.
+- 300-spawn stress repro (`--initial=10 --spawn=300 --spawn_frame=120
+  --frames=220`): release binary corrupt (`different=473430`, 5,851
+  `uniform_set is null`, 2,178 `vertex_array is null` errors); fixed build
+  `--gdr=enabled` vs disabled `different=0 max_delta=0`, 0 errors.
+- Settlement C# demo noon capture (`--time=12 --time-cycle=0`): terrain
+  restored with 0 uniform-set errors (`demo_day_fixed.png`); releases pin
+  remains the older build until re-pinned.
+- Static 100-avatar parity (`W:\Work\Godot\.tmp\gdr-stale-state-fix-parity-100\`):
+  `--gdr=disabled` vs `--gdr=enabled` and `gpu_animation=disabled` vs enabled
+  both `different=0 max_delta=0`, primitives 515150 identical, draws 837 vs
+  1003, `counter_ok=true`.
+- 10K paired A/B (fixed vs pinned release, both `--gdr=enabled`, native
+  Forward+/Vulkan, 1280x720, Walk, shadows off, SIMD on, 2 pairs; noisy host):
+  pair 1 `8.64 -> 8.10 FPS (-6.25%)`, pair 2 `7.86 -> 8.81 FPS (+12.09%)`,
+  mean ~+2.5% with identical draws (100,003), ~22,006k primitives and
+  3,960.4 MB VRAM; no regression signal (`W:\Work\Godot\.tmp\engine-ab-gdr-stale-state-fix-clean-10000\`).
+- Artifacts: `W:\Work\Godot\.tmp\gdr-stale-state-fix-repro\`,
+  `W:\Work\Godot\.tmp\gdr-stale-state-fix-spawn300\`,
+  `W:\Work\Godot\.tmp\gdr-nonindexed-repro-final\`.
 
 **Next stages / milestones:**
 
