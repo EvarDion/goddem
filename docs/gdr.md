@@ -622,7 +622,8 @@ are in `benchmarks.md` "GDR 10K CPU vs GPU assessment".
 
 **Next stages / milestones:**
 
-1. **M1 low-risk GDR CPU cleanups (DONE 2026-12-24):** skip GPU-owned skeleton
+1. **M1 low-risk GDR CPU cleanups (DONE 2026-12-24, commit
+   `4bfdb4378294ab`):** skip GPU-owned skeleton
    dependency notify/version pass in `_update_dirty_skeletons`, streamline
    `AnimationMixer` GPU queue/fast path, reduce M4 skinning task-list CPU prep
    in `update_mesh_instances`. Results: static 100-avatar parity

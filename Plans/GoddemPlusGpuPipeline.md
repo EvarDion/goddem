@@ -639,7 +639,8 @@ regression.
   `flush_transform_notifications` 16.8 ms, `dirty_instances` 17.7 ms
   (skeleton notify/version pass 7.3 ms), `fill_render_list` 8.8 ms,
   `rendering_skinning` 5.1 ms, `fill_instance_data` 4.3 ms. **Milestones:**
-  M1 low-risk GDR CPU cleanups (**DONE**: skip GPU-owned skeleton dependency
+  M1 low-risk GDR CPU cleanups (**DONE**, commit `4bfdb4378294ab`: skip
+  GPU-owned skeleton dependency
   notify/version pass, streamline `AnimationMixer` GPU queue path, reduce M4
   skinning task-list CPU prep; static parity exact; clean 10K A/B 9.06 -> 9.54
   FPS **+5.30%**, profiler `dirty_instances` 17.7 -> 7.4 ms, `animation_mixer`

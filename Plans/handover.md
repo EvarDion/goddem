@@ -602,8 +602,9 @@ Full Tracy + RuntimeProfiler assessment at `c3a717e6fea0e5` is recorded in
 
 **Milestone plan (owner direction 2026-12-24, stop and report at each):**
 
-1. **M1 - low-risk GDR CPU cleanups (DONE):** skip GPU-owned skeleton
-   dependency notify/version pass in `_update_dirty_skeletons`, streamline
+1. **M1 - low-risk GDR CPU cleanups (DONE, commit `4bfdb4378294ab`):** skip
+   GPU-owned skeleton dependency notify/version pass in
+   `_update_dirty_skeletons`, streamline
    `AnimationMixer` GPU queue/fast path, and reduce M4 skinning task-list CPU
    prep. Results: parity `different=0 max_delta=0`; clean 10K A/B vs
    `c3a717e6fea0e5` 9.06 -> 9.54 FPS **+5.30%** (110.43 -> 104.85 ms);
