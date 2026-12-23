@@ -3301,3 +3301,47 @@ optimises the Stage 1 path used in that case:
   `Render Depth Pre-Pass` CPU 13.7 -> 11.5 ms; `Render Opaque Pass` CPU 14.0
   -> 11.6 ms; `skeleton_emit_updated` 18.3 -> 17.6 ms.
 - Full 5K/1K/100 sweep not run for the final commit per the default budget.
+
+### GDR command bins - `gpu_command_bins` (2026-12-23)
+
+Branch `feature/gdr`, code commit `2c5d7429286deb`. The animated 10K layout
+changes LOD/depth order every frame, so the Stage 3 persistent GPU-culled
+stream cannot be reused. This stage moves the remaining per-element surface
+cache validation out of the opaque depth/color passes:
+
+- During Stage 2 descriptor building, each opaque element is validated once
+  for color and depth/shadow passes and captured into compact `GdrBinEntry`
+  records (pipeline, LOD index array/count, material/xforms sets, push
+  constants, owner flags, pass id, material pointer).
+- The depth and color render-list passes consume the sequential bin array,
+  check only pass-dependent fields and append indirect commands without
+  touching scattered surface caches. Ineligible/stale elements fall back per
+  element to the exact generic resolver; debug draw modes bypass the bins.
+- Bin construction is skipped when the previous frame used the persistent
+  GPU-culled stream, avoiding overhead on stable/static layouts.
+- Requires `gpu_indirect_draw` + `gpu_instance_prep`; float builds only.
+
+#### Verification (default budget)
+
+- Static 100-avatar screenshot parity (1280x720, Walk, `--anim=0 --shadows=0
+  --hud=0`): `--gdr=disabled` vs `--gdr=enabled` -> `different=0 max_delta=0`,
+  draws 837 / primitives 515150 identical, `counter_ok=true`, no errors.
+  Stage-isolated parity (`--gdr=enabled --gdr_stage=gpu_culling=disabled
+  --gdr_stage=gpu_command_bins=disabled` vs `--gdr=enabled
+  --gdr_stage=gpu_culling=disabled`): `different=0 max_delta=0`, draws and
+  primitives identical. Logs/shots: `W:\Work\Godot\.tmp\gdr-bins-parity-100\`.
+- 10K stage-isolated paired A/B (`--gdr=enabled
+  --gdr_stage=gpu_command_bins=disabled` vs `--gdr=enabled`, native
+  Forward+/Vulkan, 1280x720, Walk, shadows off, SIMD on, 2 pairs): base 5.87
+  -> 6.25 FPS (**+6.47%**) and 5.90 -> 6.32 FPS (**+7.12%**), draws 82,521
+  identical, VRAM peak 3,804.5 MB unchanged. Logs:
+  `W:\Work\Godot\.tmp\engine-ab-gdr-bins-stage-10000\`.
+- Combined stages vs disabled (10K, one pair): base 4.69 -> 6.34 FPS,
+  **+35.18%**, draws 82,521 identical, VRAM peak 3,694.0 -> 3,804.5 MB. Logs:
+  `W:\Work\Godot\.tmp\engine-ab-gdr-bins-combined-10000\`.
+- 10K RuntimeProfiler (one frame each, `--gdr=enabled` with bins disabled vs
+  enabled): `rendering_render_list` **21.98 -> 2.29 ms**,
+  `rendering_fill_instance_data` 6.33 -> 13.85 ms (bin construction), frame
+  203.6 -> 192.4 ms; `rendering_draw_submit` 108.5 -> 96.8 ms. Logs:
+  `W:\Work\Godot\.tmp\gdr-bins-prof\`.
+- Full 5K/1K/100 sweep not run for the final commit per the default budget.

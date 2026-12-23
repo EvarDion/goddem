@@ -77,6 +77,31 @@ Read this first, then `Plans/GoddemPlusGpuPipeline.md` and `benchmarks.md`.
   `rendering_render_list` 28.8 -> 22.4 ms. Details: `docs/gdr.md` and
   `benchmarks.md` "GDR animated-layout fast path and small CPU follow-ups
   (2026-12-23)".
+- **Opaque command bins `gpu_command_bins` landed on `feature/gdr`
+  (commit `2c5d7429286deb`):** During Stage 2 descriptor building, opaque
+  elements are validated once for the color and depth/shadow resolved caches
+  and captured into compact `GdrBinEntry` records (pipeline, current-LOD index
+  array/count, material/xforms sets, push constants, owner flags, pass id,
+  material pointer). The opaque depth/color passes consume the sequential bin
+  arrays, checking only pass-dependent fields; ineligible/stale elements fall
+  back per element to the exact generic resolver. Bin construction is skipped
+  when the previous frame used the persistent GPU-culled stream. Requires
+  `gpu_indirect_draw` + `gpu_instance_prep`; float builds only; default remains
+  `Disabled`. Verified with default budget: static 100-avatar parity
+  `different=0 max_delta=0` for disabled vs enabled and stage-isolated
+  bins-vs-nobins (`W:\Work\Godot\.tmp\gdr-bins-parity-100\`); 10K
+  stage-isolated paired A/B (`--gdr=enabled
+  --gdr_stage=gpu_command_bins=disabled` vs `--gdr=enabled`, 2 pairs) base
+  5.87 -> 6.25 FPS (**+6.47%**) and 5.90 -> 6.32 FPS (**+7.12%**), draws
+  82,521 identical, VRAM 3,804.5 MB unchanged
+  (`W:\Work\Godot\.tmp\engine-ab-gdr-bins-stage-10000\`); combined
+  `--gdr=enabled` vs disabled 10K one pair 4.69 -> 6.34 FPS **+35.18%**
+  (`W:\Work\Godot\.tmp\engine-ab-gdr-bins-combined-10000\`). 10K
+  RuntimeProfiler: `rendering_render_list` **21.98 -> 2.29 ms**,
+  `rendering_fill_instance_data` 6.33 -> 13.85 ms (bin construction), frame
+  203.6 -> 192.4 ms (`W:\Work\Godot\.tmp\gdr-bins-prof\`). Benchmark harness
+  `main.gd` stage log list now includes `gpu_command_bins` (workload
+  unchanged). Details: `docs/gdr.md` and `benchmarks.md`.
 - **Coding standards + Stage 1 compliance refactors (2026-12-23):**
   `W:\Work\Godot\AGENTS.md` now includes the full **Goddem Renderer Coding
   Standard** (sections 1-13), **section 14 Complete Function Documentation
@@ -233,14 +258,17 @@ Rejected/reverted experiments to avoid repeating:
   VRAM peak ~5.26 GB -> **Go**.
 - **Branch plan:** `feature/gdr` created from canonical `feature/gpi`; settings
   scaffold + Stage 1 `gpu_indirect_draw` + Stage 2 `gpu_instance_prep` +
-  Stage 3 `gpu_culling` implemented, validated and coding-standard compliant
-  (code `fa0bf71ac0c298`). Default remains `Disabled`; `gpu_indirect_draw`,
-  `gpu_instance_prep` and `gpu_culling` report supported on `feature/gdr`
-  (float builds; culling requires the first two stages). Other stage switches
-  exist as no-ops until their backends land.
-- **Next target:** Phase 2 `gpu_animation` (GPU animation/FK + M4 pose
-  integration) or further animated-layout GPU command generation. Validate/A/B
-  behind its switch with the default verification budget.
+  Stage 3 `gpu_culling` + `gpu_command_bins` implemented, validated and
+  coding-standard compliant (code `2c5d7429286deb`). Default remains
+  `Disabled`; `gpu_indirect_draw`, `gpu_instance_prep`, `gpu_culling` and
+  `gpu_command_bins` report supported on `feature/gdr` (float builds; culling
+  requires the first two stages, command bins require indirect draw + instance
+  prep). Other stage switches exist as no-ops until their backends land.
+- **Next target:** further reduce animated-layout CPU work (dirty
+  instances/spatial processing, bin construction overhead) or Phase 2
+  `gpu_animation` only with GPU-resident AABBs/spatial culling or a
+  non-blocking CPU AABB/pose path. Validate/A/B behind its switch with the
+  default verification budget.
 - Keep `experimental/prototype-renderer` separate; do not merge the whole branch.
 
 ## GDR Stage 2 - `gpu_instance_prep` (landed `044710657816dc`)
@@ -346,16 +374,68 @@ remains `Disabled`; capability is reported only in float builds and requires
 - Full 5K/1K/100 sweep was not run for the final commit per the default
   verification budget.
 
+## GDR command bins - `gpu_command_bins` (landed `2c5d7429286deb`)
+
+**State:** implemented, validated and committed on `feature/gdr`. Default
+remains `Disabled`; float builds only; requires `gpu_indirect_draw` and
+`gpu_instance_prep`.
+
+**Design:**
+- `GdrBinEntry` (compact plain record) snapshots the validated resolved state
+  for one opaque element and pass: pipeline, vertex array, current-LOD index
+  array/count, material/xforms uniform sets, base vertex, push-constant size
+  and uv_offset, owner flags, pass id, color-pass inclusion mask and material
+  pointer. Separate arrays hold the color (0) and depth/shadow (1) passes.
+- `_gdr_fill_opaque_bin_entry()` mirrors `_gdr_try_fast_cached_element()`
+  validation once per frame during `_gdr_build_element_descriptors()` (the
+  Stage 2 descriptor build). Empty instances become `GDR_BIN_SKIP`;
+  ineligible/stale entries become `GDR_BIN_FALLBACK`.
+- `_gdr_build_indirect_render_list_from_bins()` consumes the sequential bins
+  in the opaque depth/color passes, validates only pass id and
+  material-feedback bit (plus color inclusion mask), and appends indirect
+  commands. Fallback entries use the exact generic per-element resolver.
+- Bin construction is skipped when the previous frame used the persistent
+  GPU-culled stream (`gdr_render_list_signature_stable` + GPU culling ready),
+  so stable/static layouts pay no extra descriptor-build cost. Debug draw
+  modes disable the bins.
+- New stage switch `goddem/gdr/gpu_command_bins` (default `Inherit`, supported
+  on float builds); CLI/Engine API/benchmark harness accept the stage key.
+
+**Verification (default budget - see `W:\Work\Godot\AGENTS.md`):**
+- Static 100-avatar screenshot parity (1280x720, Walk, `--anim=0
+  --shadows=0 --hud=0`): disabled vs enabled -> `different=0 max_delta=0`,
+  draws 837 / primitives 515150 identical, `counter_ok=true`, no errors.
+  Stage-isolated (`--gdr=enabled --gdr_stage=gpu_culling=disabled` with
+  `gpu_command_bins` disabled vs enabled) -> `different=0 max_delta=0`, draws
+  and primitives identical. Logs/shots:
+  `W:\Work\Godot\.tmp\gdr-bins-parity-100\`.
+- 10K stage-isolated paired A/B (`--gdr=enabled
+  --gdr_stage=gpu_command_bins=disabled` vs `--gdr=enabled`, 2 pairs): base
+  5.87 -> 6.25 FPS **+6.47%**, 5.90 -> 6.32 FPS **+7.12%**, draws 82,521
+  identical, VRAM peak 3,804.5 MB unchanged. Logs:
+  `W:\Work\Godot\.tmp\engine-ab-gdr-bins-stage-10000\`.
+- Combined stages vs disabled (10K, one pair): 4.69 -> 6.34 FPS **+35.18%**,
+  draws identical, VRAM 3,694.0 -> 3,804.5 MB. Logs:
+  `W:\Work\Godot\.tmp\engine-ab-gdr-bins-combined-10000\`.
+- 10K RuntimeProfiler (one frame each, bins disabled vs enabled):
+  `rendering_render_list` **21.98 -> 2.29 ms**,
+  `rendering_fill_instance_data` 6.33 -> 13.85 ms (bin construction),
+  `rendering_draw_submit` 108.5 -> 96.8 ms, frame 203.6 -> 192.4 ms. Logs:
+  `W:\Work\Godot\.tmp\gdr-bins-prof\`.
+- Full 5K/1K/100 sweep was not run for the final commit per the default
+  verification budget.
+
 ### Next-target context for the next agent
 
-- High-value remaining CPU costs at 10K (after `fa0bf71ac0c298`):
-  `AnimationMixer` ~37 ms + `Skeleton3D` ~30 ms in scene tree (dominated by
-  `skeleton_emit_updated` ~17 ms for BoneAttachment3D children, skin_write
-  ~8 ms, animation blend ~37 ms), `dirty_instances` ~60 ms, and the two opaque
-  render-list passes ~11-12 ms each (now using the fast resolved-cache path).
-  `gpu_animation` (Phase 2 GPU animation/FK + M4 pose integration) is the next
-  planned phase; alternatively implement persistent per-LOD GPU command bins
-  to skip the remaining per-element CPU loop.
+- High-value remaining CPU costs at 10K after `2c5d7429286deb`:
+  `dirty_instances` ~59 ms, `AnimationMixer` ~37 ms, `Skeleton3D` ~30 ms
+  (`skeleton_emit_updated` ~17 ms, `skin_write` ~8.6 ms), `fill_instance_data`
+  ~14 ms (Stage 2 GPU prep ~6.3 ms + opaque bin construction ~7.5 ms), and
+  `fill_render_list` ~7 ms. `rendering_render_list` is now only ~2.3 ms.
+  Next targets: reduce bin-construction overhead or move it to a separate
+  compact pass; `gpu_spatial_processing`/dirty-instance work; or
+  `gpu_animation` with GPU-resident AABBs/spatial culling or a non-blocking
+  CPU AABB/pose path.
 - Keep CPU BVH/resource ownership authoritative; avoid steady-state GPU->CPU
   readbacks; preserve exact CPU fallbacks and the adaptive stability guard.
 - **Rejected experiment (2026-12-23): synchronous `gpu_animation` readback.**
@@ -384,7 +464,7 @@ remains `Disabled`; capability is reported only in float builds and requires
    Standard**), `Plans/handover.md`, `Plans/GoddemPlusGpuPipeline.md`,
    `docs/gdr.md`, and `benchmarks.md`.
 2. Check `git status` / branch; active branch is `feature/gdr` clean at
-   `fa0bf71ac0c298` (animated-layout fast path; from `feature/gpi` at
+   `2c5d7429286deb` (opaque command bins; from `feature/gpi` at
    `759a1466b4fac2`). Old WIP `wip/gdr-instance-prep` (`3bcfb66dbbceab`) and
    `wip/gdr-instance-prep-v2` are superseded/merged. Push only if the owner asks.
 3. Ask the owner to confirm the GPU is free before any benchmark/capture; close
@@ -392,14 +472,16 @@ remains `Disabled`; capability is reported only in float builds and requires
    `Godot_v4.8-rc3_mono_win64` Test Runner processes can appear and contaminate
    benchmarks; the owner previously authorized closing them during measurement
    windows.
-4. GDR Stages 1-3 (`gpu_indirect_draw`, `gpu_instance_prep`, `gpu_culling`)
-   plus the animated-layout fast path (`fa0bf71ac0c298`) are complete,
-   validated and coding-standard compliant. Stage 3 is neutral on animated 10K
-   by itself, but the fast resolved-cache path adds +3-4% on top of Stage 3
-   (combined +25.16% vs disabled). Next: Phase 2 `gpu_animation` or per-LOD
-   GPU command bins. Default verification budget: one 10K benchmark + one
-   static 100-avatar parity check; full 10K/5K/1K/100 suite only when the
-   developer explicitly asks.
+4. GDR Stages 1-3 (`gpu_indirect_draw`, `gpu_instance_prep`, `gpu_culling`),
+   the animated-layout fast path (`fa0bf71ac0c298`) and opaque command bins
+   (`2c5d7429286deb`) are complete, validated and coding-standard compliant.
+   Stage 3 is neutral on animated 10K by itself; the resolved-cache fast path
+   and command bins remove almost all per-element render-list cost
+   (`rendering_render_list` ~22 ms -> ~2.3 ms; combined +35.18% vs disabled in
+   one pair). Next: reduce dirty-instance/animation CPU work or `gpu_animation`
+   with GPU-resident AABBs/non-blocking CPU path. Default verification budget:
+   one 10K benchmark + one static 100-avatar parity check; full 10K/5K/1K/100
+   suite only when the developer explicitly asks.
 5. Keep `feature/gpi` as the frozen canonical CPU baseline; do not mix routine
    CPU micro-optimisations into `feature/gdr` unless needed for correctness or
    the GDR pipeline.

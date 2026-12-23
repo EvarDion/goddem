@@ -1,7 +1,8 @@
 # GDR — Goddem GPU-Driven Rendering
 
 **Status (2026-12-23):** Stage 1 (`gpu_indirect_draw`), Stage 2
-(`gpu_instance_prep`) and Stage 3 (`gpu_culling`) implemented on `feature/gdr`.
+(`gpu_instance_prep`), Stage 3 (`gpu_culling`) and the opaque command-bin fast
+path (`gpu_command_bins`) implemented on `feature/gdr`.
 Master mode default is still `Disabled` (pure CPU Forward+).
 
 GDR is the opt-in GPU-driven frame-preparation path inside the existing
@@ -20,6 +21,7 @@ benchmarking.
 | `goddem/gdr/gpu_indirect_draw` | `Inherit` (0), `Disabled` (1), `Enabled` (2) | `Inherit` | GPU multi-draw indirect submission for the Forward+ render list. **Implemented.** |
 | `goddem/gdr/gpu_instance_prep` | `Inherit`, `Disabled`, `Enabled` | `Inherit` | GPU instance-data preparation via persistent metadata + compute. **Implemented** (float builds). |
 | `goddem/gdr/gpu_culling` | `Inherit`, `Disabled`, `Enabled` | `Inherit` | GPU frustum culling/visibility compaction + persistent command stream. **Implemented** (float builds; requires `gpu_indirect_draw` and `gpu_instance_prep`). |
+| `goddem/gdr/gpu_command_bins` | `Inherit`, `Disabled`, `Enabled` | `Inherit` | Compact per-element opaque command bins for depth/color passes. **Implemented** (float builds; requires `gpu_indirect_draw` and `gpu_instance_prep`). |
 | `goddem/gdr/gpu_animation` | `Inherit`, `Disabled`, `Enabled` | `Inherit` | GPU animation/FK + M4 pose integration (planned). |
 | `goddem/gdr/gpu_skinning` | `Inherit`, `Disabled`, `Enabled` | `Inherit` | Reserved; existing M4 `rendering/skinning/skeleton_atlas_mode` remains separate. |
 | `goddem/gdr/gpu_spatial_processing` | `Inherit`, `Disabled`, `Enabled` | `Inherit` | GPU AABB/spatial processing (planned, hybrid BVH). |
@@ -269,8 +271,60 @@ Verification (default budget):
   `W:\Work\Godot\.tmp\engine-ab-gdr-stage4-final-10000\`.
 - Full 5K/1K/100 sweep not run for the final commit per the default budget.
 
+## Command bins - `gpu_command_bins`
+
+Implemented on `feature/gdr` (float builds only; requires Stage 1
+`gpu_indirect_draw` and Stage 2 `gpu_instance_prep`).
+
+### Design
+
+- During Stage 2 descriptor building, each opaque element is validated once
+  against its cached color and depth/shadow resolved state and captured into a
+  compact `GdrBinEntry` (resolved pipeline, vertex/index array for the current
+  LOD, material/xforms uniform sets, push constants, owner flags, pass id and
+  material pointer).
+- The opaque depth and color render-list passes consume these sequential bins
+  directly, skipping scattered surface-object validation and pointer chasing
+  for every element. Pass-dependent checks (pass id, material-feedback bit,
+  color-pass inclusion mask) remain exact; ineligible or stale entries use the
+  generic per-element resolver and update the resolved cache for the next
+  frame.
+- Bin construction is skipped when the previous frame used the persistent
+  GPU-culled stream, so stable/static layouts pay no extra descriptor-build
+  cost. Debug draw modes also bypass the bins.
+- Dependencies: `gpu_indirect_draw` + `gpu_instance_prep`; double builds keep
+  the exact per-element fallback.
+
+### Validation and results (2026-12-23)
+
+Default verification budget (one static 100-avatar parity check + one paired
+10K A/B; full multi-count sweep only on request):
+
+- Static 1280x720 100-avatar parity (`--anim=0 --shadows=0 --hud=0`):
+  - `--gdr=disabled` vs `--gdr=enabled`: `different=0 max_delta=0`, draws 837 /
+    primitives 515150 identical, `counter_ok=true`, no errors.
+  - Stage-isolated parity (`--gdr=enabled --gdr_stage=gpu_culling=disabled
+    --gdr_stage=gpu_command_bins=disabled` vs `--gdr=enabled
+    --gdr_stage=gpu_culling=disabled`): `different=0 max_delta=0`, draws and
+    primitives identical. Logs/shots: `W:\Work\Godot\.tmp\gdr-bins-parity-100\`.
+- 10K stage-isolated paired A/B (`--gdr=enabled
+  --gdr_stage=gpu_command_bins=disabled` vs `--gdr=enabled`, native
+  Forward+/Vulkan, 1280x720, Walk, shadows off, SIMD on): base 5.87 -> 6.25
+  FPS (**+6.47%**) and 5.90 -> 6.32 FPS (**+7.12%**) across two pairs, draws
+  82,521 identical, VRAM peak 3,804.5 MB unchanged. Logs:
+  `W:\Work\Godot\.tmp\engine-ab-gdr-bins-stage-10000\`.
+- Combined stages vs disabled (10K, one pair): 4.69 -> 6.34 FPS, **+35.18%**,
+  draws 82,521 identical, VRAM peak 3,694.0 -> 3,804.5 MB. Logs:
+  `W:\Work\Godot\.tmp\engine-ab-gdr-bins-combined-10000\`.
+- 10K RuntimeProfiler (one frame each, `--gdr=enabled` with bins disabled vs
+  enabled): `rendering_render_list` **21.98 -> 2.29 ms**,
+  `rendering_fill_instance_data` 6.33 -> 13.85 ms (bin construction cost),
+  frame 203.6 -> 192.4 ms. Logs: `W:\Work\Godot\.tmp\gdr-bins-prof\`.
+- Full 5K/1K/100 sweep not run for the final commit per the default budget.
+
 ## Next stages
 
-1. `gpu_animation` - GPU animation/FK + M4 pose integration.
+1. `gpu_animation` - GPU animation/FK + M4 pose integration (needs GPU-resident
+   AABBs/spatial culling or a non-blocking CPU AABB/pose path; see handover).
 2. `gpu_spatial_processing` - hybrid GPU AABB/dirty-bounds work.
 3. Later: `gpu_occlusion`, `gpu_lod`.

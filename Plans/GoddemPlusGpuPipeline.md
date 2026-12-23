@@ -1,7 +1,7 @@
 # Goddem+GPU Pipeline — Preparation and Planning
 
 **Date:** 2026-12-23  
-**Status:** Phase 1 in progress - Stage 1 (`gpu_indirect_draw`), Stage 2 (`gpu_instance_prep`) and Stage 3 (`gpu_culling`) implemented on `feature/gdr`; default mode remains `Disabled`.
+**Status:** Phase 1 in progress - Stage 1 (`gpu_indirect_draw`), Stage 2 (`gpu_instance_prep`), Stage 3 (`gpu_culling`) and the opaque command-bin fast path (`gpu_command_bins`) implemented on `feature/gdr`; default mode remains `Disabled`.
 **Canonical CPU baseline:** code `91c34b52088483` (`skeleton: batch and parallelize deferred FK updates`), benchmark docs `987f608b188138`, planning docs `02d6022fb182a1`.  
 **GDR Stage 1 results:** see `benchmarks.md` "GDR Stage 1 — GPU multi-draw indirect draw (2026-12-23)" and `docs/gdr.md`.  
 **Revision:** incorporates the best ideas from the GDR (GPU-Driven Renderer) second-opinion specification after critical review.
@@ -403,6 +403,7 @@ goddem/gdr/gpu_occlusion = Inherit   # later research
 goddem/gdr/gpu_lod = Inherit         # later research; preserve existing LOD behaviour
 goddem/gdr/gpu_instance_prep = Inherit
 goddem/gdr/gpu_indirect_draw = Inherit
+goddem/gdr/gpu_command_bins = Inherit
 goddem/gdr/gpu_animation = Inherit
 goddem/gdr/gpu_skinning = Inherit    # existing M4 path remains separate
 goddem/gdr/gpu_spatial_processing = Inherit
@@ -537,14 +538,27 @@ regression.
   command-stream reuse and the guard falls back to Stage 1/2); combined
   `--gdr=enabled` vs disabled 10K **+21.12%** (1 pair). Details in
   `docs/gdr.md` and `benchmarks.md`.
-- **Remaining Phase 1 work (next target):** GPU-generated command streams for
-  animated layouts (handle LOD/order churn) or move to Phase 2 GPU animation/FK.
+- **Opaque command bins `gpu_command_bins` landed on `feature/gdr`
+  (`2c5d7429286deb`).** Validates opaque elements once during Stage 2
+  descriptor building into compact per-element color/depth bin entries; the
+  depth and color passes consume sequential bins with per-element exact
+  fallback, and bin construction is skipped when the persistent GPU-culled
+  stream is active. Default verification budget results: static 100-avatar
+  parity `different=0` (disabled vs enabled and stage-isolated bins vs
+  no-bins); 10K stage-isolated paired A/B **+6.47% / +7.12%** (2 pairs, draws
+  82,521 identical, VRAM unchanged); combined `--gdr=enabled` vs disabled 10K
+  **+35.18%** (1 pair); `rendering_render_list` **21.98 -> 2.29 ms**,
+  `rendering_fill_instance_data` 6.33 -> 13.85 ms. Details in `docs/gdr.md`
+  and `benchmarks.md`.
+- **Remaining Phase 1 work (next target):** further reduce animated-layout
+  CPU work (bin construction overhead, dirty-instance/spatial processing) or
+  move to Phase 2 GPU animation/FK with GPU-resident AABBs/spatial culling.
   `gpu_culling` is neutral on the animated 10K benchmark because all instances
   are visible and LOD/depth ordering changes each frame; it is active and
   parity-exact on stable/static layouts.
-- Note: `gpu_indirect_draw`, `gpu_instance_prep` and `gpu_culling` report
-  `supported=true` (float builds); other stage switches exist but are no-ops
-  until their backends land.
+- Note: `gpu_indirect_draw`, `gpu_instance_prep`, `gpu_culling` and
+  `gpu_command_bins` report `supported=true` (float builds); other stage
+  switches exist but are no-ops until their backends land.
 - **Verification budget:** default verification is one 10K benchmark + one
   static 100-avatar parity check; the full 10K/5K/1K/100 sweep is only run when
   the developer explicitly asks for it.
