@@ -358,6 +358,23 @@ remains `Disabled`; capability is reported only in float builds and requires
   to skip the remaining per-element CPU loop.
 - Keep CPU BVH/resource ownership authoritative; avoid steady-state GPU->CPU
   readbacks; preserve exact CPU fallbacks and the adaptive stability guard.
+- **Rejected experiment (2026-12-23): synchronous `gpu_animation` readback.**
+  A prototype evaluated linear transform-track sampling + FK on the GPU and
+  read local/global poses back synchronously in `Skeleton3D::flush_pending_pose_updates`
+  for exact CPU state/BoneAttachment updates. It was reverted before commit:
+  `RD::buffer_get_data()` flushes and stalls all frames, so at 10K the pass
+  waited for the previous frame's ~74 ms GPU rendering (~57 ms added in
+  `skeleton_global_pose`; 10K FPS **-19%**). A follow-up no-readback variant
+  wrote composed skin transforms directly into the skeleton atlas via compute
+  and only sampled BoneAttachment chains on CPU (removing CPU `skin_write`),
+  but it still needed CPU skinned AABBs: `MeshStorage::mesh_get_aabb()` reads
+  the CPU skeleton atlas mirror, which is stale for GPU-owned slots, causing
+  different LOD/culling (prims 514774 vs 515150; 230 pixels differing up to
+  delta 194). Stage-isolated 10K A/B was only +1.2% even after ring-buffer
+  batch uploads and mask/setup caching. Any future `gpu_animation` work must
+  either keep GPU AABBs on the GPU (GPU spatial/culling) or provide a
+  non-blocking CPU AABB/pose path; do not reintroduce synchronous readback in
+  the scene-tree flush.
 - Default verification remains one 10K paired A/B + one static 100-avatar
   screenshot parity check; full 5K/1K/100 sweep only when explicitly requested.
 
