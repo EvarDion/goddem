@@ -982,3 +982,36 @@ POC (still uncommitted over `4023b337743667`):
   all comparable frame metrics); B=4 M4 tasks 3414/3465 vs GDR disabled 8250.
   Auto default 8 ms stays B=1 at 1K; tight 2 ms budget oscillates. Logs/video:
   `W:\Work\Godot\.tmp\gdr-spiral-flyby-1k\` (`spiral_1k_b4_enabled.mp4`).
+- 1K bucket sweep B=2/B=8/B=16 + chart committed `8de44961c116ad`
+  (`docs/charts/1k-spiral-bucket-scaling.png`, full table in `benchmarks.md`).
+  B=16 best avg 164.49 FPS / 6.08 ms / p95 13.40 / p99 15.08 / 1% low 62.52;
+  B=4 best max 18.94 ms; B=8 best 0.1% low 55.90; animation cost floor ~2.2 ms
+  by B=8; M4 tasks down to ~2.9-3.0k.
+- **Final evaluation + tweak plan added to `Plans/UnifiedAnimationLODPlan.md`
+  §15** (`Findings evaluation and proposed tweaks`). Highest-impact next items:
+  1. Fix 1K GDR readiness fallback: scheduler-enabled 1K spiral had
+     `gpu_anim_ready_false` 1152-1266 frames / fallback_not_ready 1.15-1.27M
+     vs 0 disabled (~25-42% frames full-rate CPU fallback bypassing bucket
+     gate); decouple GPU culling active from layout-cache stability and/or
+     allow throttled CPU fallback after audit.
+  2. Balance permanent phases for small/medium N: 1K B=16 phase population
+     spread 48-81 (1.69x) causes uneven bucket loads; use deterministic
+     balanced assignment (coprime-stride round-robin or least-loaded phase)
+     instead of pure hash, keep phases permanent.
+  3. Controller: diagnostics reset currently resets Auto bucket/EWMA at sample
+     start; split reset; replace absolute 8 ms budget with relative frame-share
+     budget + saturation/marginal-gain stop + min pose refresh `FPS/B` guard
+     (~4-8 Hz) + wider deadband to stop 1K 2 ms oscillation. Suggested defaults
+     to test: 10K B=4, 1K B=8-16.
+  4. Reduce instrumentation overhead: full stats dict + JSON every 0.25 s
+     during timing runs (every ~4 frames at 10K 16 FPS) likely adds spikes;
+     disable timeline stats for timing or log compact per-frame trace; add
+     absolute stutter metrics (frames >16.7/33.3 ms) besides median-relative
+     spikes.
+  5. Investigate ~3k M4 tasks/frame floor independent of B; skip safe
+     offscreen skeleton evaluation entirely (currently 2 Hz, ~9678 offscreen
+     at 10K spiral bottom); fix effective LOD min-across-parts (dwarf-knight
+     belt keeps 2500/10K at LOD0); reduce fixed AnimationMixer callback floor
+     (~14 ms 10K, ~2.2 ms 1K); run 10K spiral B=8/B=16 to complete curve.
+  Working tree clean except pre-existing untracked `goddem-gdr.patch`; all
+  test processes closed and GPU free. Four gold stars earned! 🏅🏅🏅🏅

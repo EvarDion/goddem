@@ -827,3 +827,179 @@ comparison: disabled 9.26 FPS / p99 125.64 ms / 1 spike >1.5x median; B=1
 `spiral_10k_b4_enabled.mp4`. The external harness is not a git repo; the
 goddem repo commits docs updates with these spiral measurements after the
 scheduler commit.
+
+---
+
+## 15. Findings evaluation and proposed tweaks (2026-12-24)
+
+Evidence base: commits `fed273eaa70b2f` (scheduler), `b1aed0244d7542` (10K
+spiral), `7ec68f35cc12f0` (1K stock comparison), `8de44961c116ad` (1K bucket
+sweep + chart). Raw logs in `W:\Work\Godot\.tmp\gdr-spiral-flyby-10k\` and
+`...\gdr-spiral-flyby-1k\`; chart `docs/charts/1k-spiral-bucket-scaling.png`.
+
+### 15.1 What the data shows
+
+- **Scheduler works and scales on 10K static:** B=1 8.89 FPS / 30.2 ms
+  animation callback → B=16 18.17 FPS / 14.7 ms, M4 tasks `last` 82,500 →
+  8,186 (~10x fewer), phase rotation balanced, one startup fallback frame.
+- **10K spiral (post-settle motion), B=4 vs disabled:** avg 9.26 → 16.83 FPS
+  (1.82x), median 106.7 → 61.5 ms, p99 125.6 → 67.8 ms, max 184.2 → 73.6 ms,
+  spikes >1.5x median 1 → 0, animation cost 17.4/16.9 ms, M4 tasks 82.5k →
+  19.4/18.9k. B=1 already gets 11.97 FPS from LOD/offscreen throttling but has
+  high variance (CV 29.5%, max 183 ms) and 2 spikes; B=4 stabilizes motion.
+- **1K spiral forced buckets:** B=1 103.3, B=2 115.8, B=4 139.7, B=8 154.0,
+  B=16 164.5 FPS; median 9.19 → 3.14 ms; p99 17.12 → 15.08 ms; 1% low 53.5 →
+  62.5 FPS; M4 tasks 5188 → 2927; animation cost 2.75 → 2.2 ms (plateaus by
+  B=8). B=4 has best max frame (18.94 ms), B=8 best 0.1% low (55.9 FPS).
+  All GDR arms beat stock Godot every comparable metric (stock 21.28 FPS,
+  p99 70.06 ms, max 83.98 ms, stddev 13.2 ms).
+- **Auto default is not useful across scales:** 8 ms budget stays B=1 at 1K
+  (cost ~2.5 ms) despite B=4/B=16 giving +24–46% FPS; at 10K it climbs to
+  B=16 but avg callback cost 14.7 ms remains above the 8 ms budget because
+  fixed per-callback overhead cannot be bucketed out; 1K Auto with 2 ms budget
+  oscillated (10 up / 10 down transitions, final B=1).
+
+### 15.2 Bottlenecks and root-cause candidates found
+
+1. **GDR readiness fallback during 1K camera motion (highest impact).**
+   Scheduler-enabled 1K spiral arms recorded `gpu_anim_ready_false` =
+   1152–1266 frames over 25 s and `fallback_not_ready` = 1.15–1.27M
+   callbacks; scheduler-disabled 1K had 0 false frames. Roughly 25–42% of
+   scheduler frames force exact full-rate CPU fallback, bypassing the bucket
+   gate. Mechanism is existing `gdr_gpu_culling_scene_active` layout stability
+   dropping on sparse-crowd camera motion (likely visibility/layout churn
+   amplified by skeletons not updating on skipped frames). 10K spiral had only
+   one fallback frame. This suppresses 1K gains and likely contributes to the
+   13–15 ms slow-frame tail.
+2. **Permanent-phase hash imbalance at 1K.** First-frame 1K phase populations
+   are 48–81 per phase (1.69x spread) for B=16; four-phase group sums vary
+   ~±6.5% at B=4. At 10K variance is negligible. Per-frame bucket load and
+   `FPS/B` pose cadence therefore vary more at 1K/100.
+3. **Controller budget/reset semantics.** `animation_scheduler_reset_stats()`
+   resets active bucket count to 1 and clears EWMA/streaks; the benchmark
+   calls `reset_gdr_animation_lod_stats()` at sample start, so Auto restarts
+   adaptation inside the measured window/settle. Absolute ms budget does not
+   scale with scene size or target frame rate and includes fixed callback
+   cost. Tight budgets can oscillate when bucket levels produce small cost
+   deltas (~2.7 → 2.2 ms at 1K).
+4. **Measurement/instrumentation overhead and metric shape.** `ANIM_BENCH_FLYBY_LINE`
+   builds and prints the full ~70-key stats dictionary every 0.25 s (~every
+   4 frames at 10K 16 FPS, ~every 40 frames at 1K 150 FPS), adding spikes to
+   timing runs. The animation callback scope measures whole `_process_animation`
+   including fixed pre/post/clear work (fixed floor ~14 ms at 10K, ~2.2 ms at
+   1K), so further bucket growth has diminishing returns. CV/spike counts
+   relative to median rise with B simply because median drops to ~3 ms while
+   periodic slow frames remain ~13–15 ms; absolute p95/p99/max are more
+   meaningful.
+5. **M4 task floor ~3k/frame independent of B.** B=16 1K averages 2927–3043
+   M4 tasks/frame vs 8250/16 ≈ 516 expected from animation-driven dirtying;
+   10K B=16 ~8186 vs ~5156 expected. About 2.5–3k tasks/frame come from
+   non-animation dirty paths (likely props/BoneAttachment or other dirty
+   reasons), unaffected by bucket count.
+6. **LOD aggregation and off-screen residual work.** Strict min-across-parts
+   keeps 2500/10K dwarf-knight skeletons at LOD0 (122-tri belt with no LOD)
+   and other models capped at LOD1. At 10K spiral bottom ~9678 skeletons are
+   offscreen and still sampled at profile lowest frequency (2 Hz balanced).
+   Fixed per-callback mixer overhead remains after bucket skip.
+
+### 15.3 Proposed tweaks, priority-ordered
+
+**P0 — highest impact / lowest risk**
+
+1. **Fix GDR readiness/layout-stability coupling on camera motion.**
+   - Separate "GPU culling active" from "layout cache reuse is stable":
+     rebuild/refresh layout on unstable frames while keeping GPU culling and
+     GPU animation active when descriptors are valid, instead of dropping
+     `gdr_gpu_culling_scene_active` to CPU fallback.
+   - Add diagnostics for why the guard drops (signature mismatch vs generation
+     change vs descriptor field change) and per-frame ready false count by
+     phase.
+   - If exact CPU fallback truly must remain, audit allowing the scheduler to
+     throttle CPU fallback too (correctness tests) rather than bypassing
+     buckets for all 1K skeletons.
+   - Re-run 1K spiral; removing ~25–42% full-rate fallback frames should raise
+     B4–B16 further and smooth the 13–15 ms tail.
+2. **Balance permanent phases for small/medium populations.**
+   - Keep phases permanent and stored per skeleton, but assign at first
+     eligible registration using a balanced deterministic allocator (e.g.
+     global coprime-stride round-robin 0,5,10,15,4,… or least-populated phase
+     with hash tie-break) instead of pure hash; preserves lifetime stability,
+     avoids mapping-like arrays and avoids raw RID-order clustering. Verify
+     spatial/mix distribution at 100/1K and keep 10K uniform.
+   - Expected 1K B=16 phase spread 1.69x → ~1.05x; test effect on p95/CV and
+     frame-time bimodality. Alternative guard: cap B to population (e.g.
+     require ≥64–128 skeletons/bucket) if no rebalancing.
+3. **Fix controller reset and budget policy.**
+   - Make `reset_gdr_animation_lod_stats()` reset only counters/diagnostics;
+     add separate explicit controller reset if needed. Benchmark stats reset
+     must not reset Auto bucket/EWMA (or move reset before warmup only).
+   - Replace absolute ms budget with a relative budget, e.g. target animation
+     share of smoothed frame time (start 25–30%) with min/max ms clamp, or
+     separate reducible cost from fixed overhead and stop increasing B when
+     marginal cost reduction <5–10% or budget floor is reached.
+   - Add a quality/rate guard: maintain minimum effective pose refresh
+     `FPS / B` (e.g. ≥4–8 Hz) or cap B by population; at 10K FPS≈17 this
+     prevents B=16 giving ~1.1 Hz choppiness while allowing B=16 at 1K
+     (164/16 ≈ 10.3 Hz). Combine cost budget + target refresh rather than cost
+     alone.
+   - Widen hysteresis/deadband for small cost deltas (1K 2 ms budget
+     oscillation) and require observed cost improvement before an up-step.
+   - Suggested defaults to test after fixes: 10K B=4 (smooth, 16.8 spiral FPS);
+     1K B=8–16 (pose rate 10–19 Hz, 154–164 FPS); Auto relative budget should
+     converge to those.
+4. **Make timing runs lightweight; separate instrumentation from measurement.**
+   - Add harness flag to disable full timeline stats/JSON during timing
+     (`flyby_timeline_stats=0` or log only compact fields), or log full stats
+     only at phase boundaries; keep 0.25 s only for visual/debug runs.
+   - Add optional compact per-frame trace (`frame_ms, phase, evaluated,
+     bucket_count, anim_cost_last, m4_tasks_last, ready`) for offline spike
+     correlation; disable diagnostics/scope when fixed bucket override and
+     stats not requested.
+   - Re-baseline 10K and 1K after this; expect p95/p99 and CV to improve,
+     especially 1K bisection of periodic slow frames.
+
+**P1 — further performance**
+
+5. **Reduce/eliminate off-screen work for safe idle skeletons.** For
+   visual-only GPU-eligible fast-path skeletons without events/signals/root
+   motion/attachments that require CPU poses, skip off-screen evaluation
+   entirely and evaluate at current absolute playback time on return
+   (existing forced promotion path) instead of 2 Hz/0.5 Hz sampling; validate
+   event/attachment semantics first. At 10K spiral bottom ~9678 offscreen
+   skeletons currently consume profile lowest-frequency evaluations.
+6. **Cut M4 baseline task floor.** Instrument `mesh_instance_check_for_update`
+   / skeleton dirty sources during spiral to identify the ~3k tasks/frame
+   present even at B=16; avoid unnecessary dirtying/callback churn, preserve
+   motion-vector/legacy paths.
+7. **Fix skeleton effective LOD aggregation.** Replace strict min across all
+   parts with dominant/body surface or ignore tiny parts without generated
+   LODs (`dwarf-knight garment-belt`); would move ~2500/10K skeletons out of
+   permanent LOD0 and unlock higher buckets for them. Requires separate mesh
+   LOD visual parity approval.
+8. **Reduce fixed AnimationMixer callback overhead.** Pre-check bucket
+   eligibility before expensive pre-process/cache capture for callbacks with
+   no events/signals while still preserving playback clock semantics (or batch
+   active-bucket callbacks); time scopes only when controller/statistics need
+   them. Targets the remaining ~14 ms at 10K and ~2.2 ms at 1K floor.
+9. **Better quality metrics/policy.** Add absolute stutter counts
+   (`frames >16.7 ms`, `>33.3 ms`, p99.9) to stability JSON alongside
+   median-relative spikes; use them to pick defaults. Consider adaptive
+   bucket selection from `max(cost budget, min pose rate)` and per-LOD weight
+   lanes (LOD0 protected via existing Preserve/weighted stride if needed).
+10. **Run 10K spiral B=8/B=16** (only B=4 measured at 10K spiral so far) to
+    complete the 10K curve before locking defaults; expect higher average FPS
+    but check pose cadence (~1.1 Hz at B=16) and max-frame/tail trade-off.
+
+### 15.4 Immediate verification plan for the tweaks
+
+- 1K spiral: disabled, B=4, B=8, B=16 and Auto before/after readiness fix and
+  balanced phases; record ready-false/fallback counts, phase population
+  spread, compact per-frame trace, stability table.
+- 10K spiral: disabled, B=4, B=8, B=16 and Auto with relative budget; verify
+  no readiness fallback and compare avg/median/p95/p99/max/1%/0.1% lows.
+- Correctness: static 100 anim=0 parity, 10-avatar 60 FPS look-away/back,
+  spawn lifecycle, offline visual capture for smoothness.
+- GPU-free confirmation before runs; close all test processes afterwards.
+
+No code changes were made for these proposals yet; they are the recommended
+next iteration after owner review.
