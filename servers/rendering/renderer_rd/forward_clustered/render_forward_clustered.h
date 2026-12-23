@@ -986,7 +986,8 @@ private:
 	 * previous-state trackers.
 	 * Thread safety: Render-thread only.
 	 * Performance: O(1); avoids redundant binds for repeated state.
-	 * Limitations: p_item's material uniform set is validated before binding.
+	 * Limitations: The material and transforms uniform sets are validated
+	 * before binding.
 	 */
 	void _gdr_bind_draw_item_state(RenderingDevice::DrawListID p_draw_list, const GdrDrawItem &p_item, RID &p_prev_pipeline_rd, RID &p_prev_vertex_array_rd, RID &p_prev_index_array_rd, RID &p_prev_material_uniform_set, RID &p_prev_xforms_uniform_set);
 
@@ -1833,7 +1834,8 @@ private:
 	 * Side effects: Records bind commands and updates previous-state trackers.
 	 * Thread safety: Render-thread only.
 	 * Performance: O(1); skips redundant binds.
-	 * Limitations: Material uniform set validity is checked before binding.
+	 * Limitations: Material and transforms uniform set validity is checked
+	 * before binding.
 	 */
 	void _bind_direct_draw_state(RenderingDevice::DrawListID p_draw_list, const RID &p_pipeline_rd, const RID &p_vertex_array_rd, const RID &p_index_array_rd, const RID &p_material_uniform_set, const RID &p_xforms_uniform_set, RID &p_prev_vertex_array_rd, RID &p_prev_index_array_rd, RID &p_prev_material_uniform_set, RID &p_prev_xforms_uniform_set);
 
@@ -2055,6 +2057,7 @@ private:
 		uint32_t gi_offset_cache = 0;
 		bool store_transform_cache = true;
 		RID transforms_uniform_set;
+		uint64_t skeleton_uniform_set_generation = 0; ///< Skeleton atlas buffer generation bound in transforms_uniform_set.
 		uint32_t instance_count = 0;
 		uint32_t trail_steps = 1;
 		bool can_sdfgi = false;
@@ -2361,6 +2364,8 @@ private:
 	uint32_t gdr_signature_unstable_frames = 0; ///< Consecutive frames with a changing render-list layout.
 	uint64_t gdr_signature_backoff_until_frame = 0; ///< Frame until which layout hashing is paused.
 	uint64_t gdr_render_state_generation = 1; ///< Bumped on structural draw-state changes.
+	uint64_t gdr_last_mesh_cache_generation = 0; ///< Last global MeshStorage surface cache generation seen by render lists.
+	uint64_t gdr_last_skeleton_atlas_buffer_generation = 0; ///< Last skeleton atlas buffer generation seen by render lists.
 	CullShaderRD gdr_cull_shader;
 	RID gdr_cull_shader_version;
 	RID gdr_cull_pipeline;

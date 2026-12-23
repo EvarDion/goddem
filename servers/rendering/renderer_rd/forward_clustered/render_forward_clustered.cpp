@@ -1546,8 +1546,10 @@ _FORCE_INLINE_ bool RenderForwardClustered::_gdr_resolved_cache_matches(const Ge
  * Side effects: Overwrites r_cache and marks it valid.
  * Thread safety: Render-thread only.
  * Performance: Inline; a handful of stores.
- * Limitations: Only for cacheable elements (shared vertex array,
- * non-ubershader, single instance).
+ * Limitations: Only for cacheable indexed elements (shared vertex array,
+ * non-ubershader, single instance, valid index array and non-zero count);
+ * non-indexed elements invalidate any previous cache entry and use the exact
+ * fallback path.
  */
 _FORCE_INLINE_ void RenderForwardClustered::_gdr_store_resolved_cache(GeometryInstanceSurfaceDataCache::GdrResolvedCache &r_cache, uint64_t p_pass_id, const RenderElementInfo &p_element_info, uint32_t p_owner_flags, uint64_t p_mesh_cache_generation, const SceneShaderForwardClustered::ShaderData *p_shader, void *p_mesh_surface, const RID &p_material_uniform_set, const RID &p_xforms_uniform_set, uint32_t p_map_version, const RID &p_vertex_array_rd, const RID &p_index_array_rd, const RID &p_pipeline_rd, const SceneState::PushConstant &p_push_constant, uint32_t p_push_constant_size, uint32_t p_base_vertex, uint32_t p_index_count, bool p_uses_time) const {
 	r_cache.valid = true;
@@ -1589,8 +1591,8 @@ _FORCE_INLINE_ void RenderForwardClustered::_gdr_store_resolved_cache(GeometryIn
  * vectors on a hit.
  * Thread safety: Render-thread only.
  * Performance: Inline; skips struct initialization and material resolution.
- * Limitations: Normal debug draw mode only; cacheable shared-vertex-array
- * non-ubershader elements only.
+ * Limitations: Normal debug draw mode only; cacheable shared-vertex-array,
+ * indexed, non-ubershader elements only.
  */
 template <RenderForwardClustered::PassMode p_pass_mode>
 _FORCE_INLINE_ bool RenderForwardClustered::_gdr_try_fast_cached_element(const GeometryInstanceSurfaceDataCache *p_surf, const RenderElementInfo &p_element_info, const RenderListParameters *p_params, uint64_t p_pass_id, uint32_t p_element_index, uint32_t p_element_offset, bool p_shadow_pass, bool &r_uses_time) {
@@ -1629,15 +1631,10 @@ _FORCE_INLINE_ bool RenderForwardClustered::_gdr_try_fast_cached_element(const G
 		return false;
 	}
 
-	// Cache hit: mirror _resolve_element_material's usage mark and append the
-	// indirect command with the cached per-element fields. Index array/count
-	// are LOD-dependent and resolved for the current element LOD; GPU LOD
-	// streams instead bind the combined index array and let cull.glsl pick the
-	// element's level into first_index/index_count.
-	p_surf->material->set_as_used();
-	r_uses_time = cache.uses_time;
-	SceneState::PushConstant pc = SceneState::PushConstant();
-	pc.uv_offset = cache.uv_offset;
+	// Cache hit: resolve the element's index array/count (LOD-dependent).
+	// Reject non-indexed surfaces before marking the material used or appending
+	// an indirect item; the generic path submits them as exact non-indexed
+	// fallback draws.
 	RID index_array_rd;
 	uint32_t draw_index_count = 0;
 	if (gdr_gpu_lod_build && cache.mesh_surface != nullptr && mesh_storage->mesh_surface_has_gpu_lod(cache.mesh_surface)) {
@@ -1647,6 +1644,21 @@ _FORCE_INLINE_ bool RenderForwardClustered::_gdr_try_fast_cached_element(const G
 		index_array_rd = mesh_storage->mesh_surface_get_index_array(cache.mesh_surface, p_element_info.lod_index);
 		draw_index_count = mesh_storage->mesh_surface_get_lod_index_count(cache.mesh_surface, p_element_info.lod_index);
 	}
+	// Non-indexed surfaces have no valid index array and a zero index count.
+	// They must stay on the exact non-indexed fallback path; emitting an
+	// indirect run here would replay as an indexed draw using a stale index
+	// array bound by an earlier item.
+	if (!index_array_rd.is_valid() || draw_index_count == 0) {
+		return false;
+	}
+	// Cache hit: mirror _resolve_element_material's usage mark and append the
+	// indirect command with the cached per-element fields. GPU LOD streams
+	// bind the combined index array and let cull.glsl pick the element's level
+	// into first_index/index_count.
+	p_surf->material->set_as_used();
+	r_uses_time = cache.uses_time;
+	SceneState::PushConstant pc = SceneState::PushConstant();
+	pc.uv_offset = cache.uv_offset;
 	const uint32_t base_index = p_element_index + p_element_offset;
 	_gdr_append_indirect_item(cache.pipeline_rd, cache.vertex_array_rd, index_array_rd, cache.material_uniform_set, cache.xforms_uniform_set, pc, cache.push_constant_size, cache.base_vertex, draw_index_count, p_element_info.repeat, base_index, p_element_index, p_element_info.repeat);
 	return true;
@@ -1914,7 +1926,8 @@ void RenderForwardClustered::_gdr_append_fallback_item(const RID &p_pipeline_rd,
  * Side effects: Emits RenderingDevice bind commands and updates trackers.
  * Thread safety: Render-thread only.
  * Performance: O(1); skips redundant binds.
- * Limitations: Validates the material uniform set before binding.
+ * Limitations: Validates the material and transforms uniform sets before
+ * binding.
  */
 void RenderForwardClustered::_gdr_bind_draw_item_state(RenderingDevice::DrawListID p_draw_list, const GdrDrawItem &p_item, RID &p_prev_pipeline_rd, RID &p_prev_vertex_array_rd, RID &p_prev_index_array_rd, RID &p_prev_material_uniform_set, RID &p_prev_xforms_uniform_set) {
 	if (p_prev_vertex_array_rd != p_item.vertex_array_rd) {
@@ -1932,7 +1945,9 @@ void RenderForwardClustered::_gdr_bind_draw_item_state(RenderingDevice::DrawList
 		p_prev_pipeline_rd = p_item.pipeline_rd;
 	}
 	if (p_item.xforms_uniform_set.is_valid() && p_prev_xforms_uniform_set != p_item.xforms_uniform_set) {
-		RD::get_singleton()->draw_list_bind_uniform_set(p_draw_list, p_item.xforms_uniform_set, TRANSFORMS_UNIFORM_SET);
+		if (RD::get_singleton()->uniform_set_is_valid(p_item.xforms_uniform_set)) {
+			RD::get_singleton()->draw_list_bind_uniform_set(p_draw_list, p_item.xforms_uniform_set, TRANSFORMS_UNIFORM_SET);
+		}
 		p_prev_xforms_uniform_set = p_item.xforms_uniform_set;
 	}
 	if (p_item.material_uniform_set != p_prev_material_uniform_set) {
@@ -2228,7 +2243,9 @@ void RenderForwardClustered::_bind_direct_draw_state(RenderingDevice::DrawListID
 		RD::get_singleton()->draw_list_bind_render_pipeline(p_draw_list, p_pipeline_rd);
 	}
 	if (p_xforms_uniform_set.is_valid() && p_prev_xforms_uniform_set != p_xforms_uniform_set) {
-		RD::get_singleton()->draw_list_bind_uniform_set(p_draw_list, p_xforms_uniform_set, TRANSFORMS_UNIFORM_SET);
+		if (RD::get_singleton()->uniform_set_is_valid(p_xforms_uniform_set)) {
+			RD::get_singleton()->draw_list_bind_uniform_set(p_draw_list, p_xforms_uniform_set, TRANSFORMS_UNIFORM_SET);
+		}
 		p_prev_xforms_uniform_set = p_xforms_uniform_set;
 	}
 	if (p_material_uniform_set != p_prev_material_uniform_set) {
@@ -2442,7 +2459,7 @@ void RenderForwardClustered::_gdr_resolve_uncached_element_state(const GeometryI
 void RenderForwardClustered::_gdr_update_resolved_cache(const GeometryInstanceSurfaceDataCache *p_surface, int p_pass_index, const RenderElementInfo &p_element_info, const GdrElementState &p_state, uint64_t p_pass_id, uint32_t p_index_count) const {
 	GeometryInstanceSurfaceDataCache::GdrResolvedCache &r_cache = p_surface->gdr_cache[p_pass_index];
 	GeometryInstanceSurfaceDataCache::GdrOpaqueBinTemplate &r_template = p_surface->gdr_bin_template[p_pass_index];
-	if (p_state.cacheable && p_state.shared_vertex_array && !p_state.ubershader) {
+	if (p_state.cacheable && p_state.shared_vertex_array && !p_state.ubershader && p_state.index_array_rd.is_valid() && p_index_count > 0) {
 		SceneState::PushConstant cache_pc = p_state.push_constant;
 		cache_pc.base_index = 0;
 		cache_pc.multimesh_motion_vectors_current_offset = 0;
@@ -4821,6 +4838,21 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 	}
 	_update_dirty_geometry_instances();
 
+	// Vertex arrays and the shared skeleton atlas uniform set can be
+	// freed/recreated without an instance or layout change (for example when a
+	// skinning pool grows or the skeleton atlas reallocates for a newly
+	// streamed instance). Fold both global generations into GDR's layout and
+	// draw-state generations so persistent command streams never replay freed
+	// RIDs.
+	const uint64_t mesh_cache_generation = mesh_storage->mesh_surface_cache_generation_global();
+	const uint64_t atlas_generation = mesh_storage->get_skeleton_atlas_buffer_generation();
+	if (mesh_cache_generation != gdr_last_mesh_cache_generation || atlas_generation != gdr_last_skeleton_atlas_buffer_generation) {
+		gdr_last_mesh_cache_generation = mesh_cache_generation;
+		gdr_last_skeleton_atlas_buffer_generation = atlas_generation;
+		gdr_render_state_generation++;
+		gdr_layout_generation++;
+	}
+
 	if (!p_append) {
 		rl->clear();
 		if (p_render_list == RENDER_LIST_OPAQUE) {
@@ -4834,6 +4866,15 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 
 	for (int i = 0; i < (int)p_render_data->instances->size(); i++) {
 		GeometryInstanceForwardClustered *inst = static_cast<GeometryInstanceForwardClustered *>((*p_render_data->instances)[i]);
+		// Atlas resizes free the shared skeleton uniform set. Refresh each
+		// skeleton instance on the first render list after the buffer changes so
+		// neither direct nor GDR cached draws bind the freed RID.
+		if (inst->data->skeleton.is_valid()) {
+			if (inst->skeleton_uniform_set_generation != atlas_generation) {
+				inst->transforms_uniform_set = mesh_storage->skeleton_get_3d_uniform_set(inst->data->skeleton, scene_shader.default_shader_rd, TRANSFORMS_UNIFORM_SET);
+				inst->skeleton_uniform_set_generation = atlas_generation;
+			}
+		}
 		if (p_render_list == RENDER_LIST_OPAQUE && gdr_spatial_bounds_tracking && inst->gdr_bounds_dirty) {
 			// Queue local-AABB changes recorded during dirty-instance updates
 			// for the compact GPU spatial bounds upload.
@@ -5140,6 +5181,13 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 						(surf->sort.sort_key1 & ~uint64_t(0xF0FFu)) != old_key1_masked ||
 						surf->sort.sort_key2 != old_key2) {
 					gdr_layout_generation++;
+					if (layout_changed) {
+						// Changed surface descriptor fields (for example a new
+						// skeleton atlas uniform set RID) must invalidate
+						// persistent command streams even when the sort order is
+						// unchanged.
+						gdr_render_state_generation++;
+					}
 				}
 			}
 
@@ -8567,11 +8615,13 @@ void RenderForwardClustered::_geometry_instance_update(RenderGeometryInstance *p
 	} else if (ginstance->data->base_type == RSE::INSTANCE_MESH) {
 		if (mesh_storage->skeleton_is_valid(ginstance->data->skeleton)) {
 			ginstance->transforms_uniform_set = mesh_storage->skeleton_get_3d_uniform_set(ginstance->data->skeleton, scene_shader.default_shader_rd, TRANSFORMS_UNIFORM_SET);
+			ginstance->skeleton_uniform_set_generation = mesh_storage->get_skeleton_atlas_buffer_generation();
 			if (ginstance->data->dirty_dependencies) {
 				mesh_storage->skeleton_update_dependency(ginstance->data->skeleton, &ginstance->data->dependency_tracker);
 			}
 		} else {
 			ginstance->transforms_uniform_set = RID();
+			ginstance->skeleton_uniform_set_generation = 0;
 		}
 	}
 

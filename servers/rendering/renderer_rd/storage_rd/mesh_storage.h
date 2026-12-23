@@ -964,6 +964,25 @@ public:
 		return s->cache_generation;
 	}
 
+	/**
+	 * Returns the process-wide mesh surface cache generation counter.
+	 *
+	 * Purpose: Lets renderers invalidate persistent command streams that hold
+	 * vertex-array RIDs when any surface cache generation is bumped (skinning
+	 * pool resizes, batch-version releases, surface changes).
+	 * Parameters: None.
+	 * Returns: Monotonic counter advanced whenever a surface cache_generation is
+	 * assigned. Comparing it across frames detects any invalidation without
+	 * scanning surfaces.
+	 * Side effects: None.
+	 * Thread safety: Read-only; atomic load, safe from the render thread.
+	 * Performance: O(1) relaxed atomic load; intended for coarse per-frame or
+	 * per-render-list checks, not per-element loops.
+	 * Limitations: Global rather than per-surface; may invalidate persistent
+	 * streams more often than strictly necessary when unrelated surfaces change.
+	 */
+	uint64_t mesh_surface_cache_generation_global() const;
+
 	_FORCE_INLINE_ void mesh_surface_get_vertex_arrays_and_format(void *p_surface, uint64_t p_input_mask, bool p_input_motion_vectors, bool p_point_size_emulated, RID &r_vertex_array_rd, RD::VertexFormatID &r_vertex_format) {
 		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
 

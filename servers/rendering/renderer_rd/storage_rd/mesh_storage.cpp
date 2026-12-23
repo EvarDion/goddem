@@ -2667,6 +2667,23 @@ void MeshStorage::_mesh_surface_get_batch_version(Mesh::Surface *s, uint64_t p_i
 	s->version_lock.unlock();
 }
 
+/**
+ * Returns the process-wide mesh surface cache generation counter.
+ *
+ * Purpose: Exposes the atomic counter bumped by every surface cache
+ * invalidation so renderers can invalidate cached draw streams that hold
+ * vertex-array RIDs.
+ * Parameters: None.
+ * Returns: Current monotonic global generation value.
+ * Side effects: None.
+ * Thread safety: Atomic relaxed load; callable from the render thread.
+ * Performance: O(1).
+ * Limitations: Global granularity; unrelated surface updates advance it too.
+ */
+uint64_t MeshStorage::mesh_surface_cache_generation_global() const {
+	return s_surface_cache_generation.load(std::memory_order_relaxed);
+}
+
 void MeshStorage::_mesh_surface_release_batch_versions(Mesh::Surface *s) {
 	s->cache_generation = s_surface_cache_generation.fetch_add(1, std::memory_order_relaxed);
 	if (s->batch_versions == nullptr) {
