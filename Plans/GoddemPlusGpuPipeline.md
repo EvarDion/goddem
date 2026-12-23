@@ -1,7 +1,7 @@
 # Goddem+GPU Pipeline — Preparation and Planning
 
 **Date:** 2026-12-23  
-**Status:** Phase 1 in progress - Stage 1 (`gpu_indirect_draw`), Stage 2 (`gpu_instance_prep`), Stage 3 (`gpu_culling`), the opaque command-bin fast path (`gpu_command_bins`) and its construction optimisation implemented on `feature/gdr`; default mode remains `Disabled`.
+**Status:** Phase 1 in progress - Stage 1 (`gpu_indirect_draw`), Stage 2 (`gpu_instance_prep`), Stage 3 (`gpu_culling`), the opaque command-bin fast path (`gpu_command_bins`), its construction optimisation and `gpu_spatial_processing`/parallel dirty-instance updates implemented on `feature/gdr`; default mode remains `Disabled`.
 **Canonical CPU baseline:** code `91c34b52088483` (`skeleton: batch and parallelize deferred FK updates`), benchmark docs `987f608b188138`, planning docs `02d6022fb182a1`.  
 **GDR Stage 1 results:** see `benchmarks.md` "GDR Stage 1 — GPU multi-draw indirect draw (2026-12-23)" and `docs/gdr.md`.  
 **Revision:** incorporates the best ideas from the GDR (GPU-Driven Renderer) second-opinion specification after critical review.
@@ -563,16 +563,32 @@ regression.
   `rendering_fill_instance_data` 6.81 -> 9.73 ms (bin construction ~2.9 ms,
   down from ~7.5 ms), `rendering_render_list` 22.28 -> 2.75 ms. Details in
   `docs/gdr.md` and `benchmarks.md`.
-- **Remaining Phase 1 work (next target):** `gpu_spatial_processing` /
-  dirty-instance work (largest remaining CPU block ~59 ms at 10K; hybrid GPU
-  AABB/bounds classification with CPU BVH/resource ownership authoritative),
-  then Phase 2 GPU animation/FK with GPU-resident AABBs/spatial culling.
-  `gpu_culling` is neutral on the animated 10K benchmark because all instances
-  are visible and LOD/depth ordering changes each frame; it is active and
-  parity-exact on stable/static layouts.
-- Note: `gpu_indirect_draw`, `gpu_instance_prep`, `gpu_culling` and
-  `gpu_command_bins` report `supported=true` (float builds); other stage
-  switches exist but are no-ops until their backends land.
+- **GPU spatial bounds + parallel dirty-instance updates landed on
+  `feature/gdr` (`cbc0329d4b9b7b`).** `gpu_spatial_processing` derives GPU
+  world AABBs from local AABB + transform (`instance_prep.glsl` modes 3/4,
+  `cull.glsl` world-AABB fields, compact `GdrDirtyBounds` uploads) while CPU
+  keeps BVH/resource ownership authoritative; tracking is gated to active GPU
+  culling and seeded once on the first active frame. Dirty-instance updates run
+  in up to 32 worker chunks with the serial loop's prefetch pipeline; eligible
+  mesh instances (AABB-only/transform-only) use a shared fast update body while
+  BVH/pairing/light work and unhandled instances are applied serially in list
+  order. Results: static 100-avatar parity `different=0 max_delta=0` with GPU
+  culling/spatial active (`gpi_simd_calls=280`); 10K paired A/B vs previous
+  commit binary (both `--gdr=enabled`, 2 pairs) **+2.93% / +1.37%**, draws
+  82,521 identical, VRAM 3,804.5 -> 3,823.0 MB; 10K profiler
+  `rendering_dirty_instances` **62.2 -> 31.5 ms**, frame 193.2 -> 161.3 ms.
+  Details in `docs/gdr.md` and `benchmarks.md`.
+- **Remaining Phase 1 work (next target):** `gpu_animation` only with
+  GPU-resident AABBs/spatial culling or a non-blocking CPU AABB/pose path;
+  later `gpu_occlusion`/`gpu_lod` research. Remaining dirty-instance CPU work
+  is the skeleton mirror/dependency pass (~5.6 ms) and serial fallback
+  instances. `gpu_culling` is neutral on the animated 10K benchmark because all
+  instances are visible and LOD/depth ordering changes each frame; it is active
+  and parity-exact on stable/static layouts.
+- Note: `gpu_indirect_draw`, `gpu_instance_prep`, `gpu_culling`,
+  `gpu_command_bins` and `gpu_spatial_processing` report `supported=true`
+  (float builds); other stage switches exist but are no-ops until their
+  backends land.
 - **Verification budget:** default verification is one 10K benchmark + one
   static 100-avatar parity check; the full 10K/5K/1K/100 sweep is only run when
   the developer explicitly asks for it.

@@ -3391,3 +3391,48 @@ bin entry per surface and pass:
   `rendering_render_list` 22.28 -> 2.75 ms, frame 205.1 -> 195.4 ms. Logs:
   `W:\Work\Godot\.tmp\gdr-bins-prof\`.
 - Full 5K/1K/100 sweep not run for the final commit per the default budget.
+
+### GDR GPU spatial bounds + parallel dirty-instance updates (2026-12-23)
+
+Branch `feature/gdr`, code commit `cbc0329d4b9b7b`. Adds the
+`gpu_spatial_processing` stage and parallelizes the dirty-instance update pass:
+
+- `gpu_spatial_processing`: `GdrInstanceMeta` carries local AABB (spatial
+  active) plus GPU-computed world AABB fields. `instance_prep.glsl` mode 3
+  scatters compact `GdrDirtyBounds` local-AABB changes and derives world AABBs;
+  mode 4 derives world AABBs for all instances from transform + local bounds.
+  `cull.glsl` uses the GPU world AABBs when `GdrCullParams::flags` bit 0 is set.
+  Bounds tracking is active only while GPU culling is active on the opaque
+  layout, and all live instances are seeded once on the first active frame, so
+  animated layouts that stay on CPU culling pay no per-frame spatial cost.
+- Dirty-instance work: the update list is processed by up to 32 worker chunks
+  (4,096-node chunks, `MODULE_DIRTY_AABB`) with the serial loop's prefetch
+  pipeline. Eligible mesh instances (AABB-only or transform-only) run a shared
+  fast update body; BVH updates, pairing, light-shadow marking and unhandled
+  instances are recorded as per-chunk exceptions and applied serially in list
+  order. `_gdr_mark_instance_dirty` is spinlock-protected for worker calls.
+- New RuntimeProfiler subsystems: `rendering_dirty_loop`,
+  `rendering_dirty_resources`, `rendering_dirty_parallel`,
+  `rendering_scene_cull`.
+
+#### Verification (default budget)
+
+- Static 100-avatar screenshot parity (1280x720, Walk, `--anim=0 --shadows=0
+  --hud=0`): `--gdr=disabled` vs `--gdr=enabled` -> `different=0 max_delta=0`,
+  draws 837 / primitives 515150 identical, `counter_ok=true`, no errors.
+  Stage-isolated parity (`--gdr=enabled --gdr_stage=gpu_culling=disabled
+  --gdr_stage=gpu_command_bins=disabled` vs `--gdr=enabled
+  --gdr_stage=gpu_culling=disabled`): `different=0 max_delta=0`, draws and
+  primitives identical. GPU culling/spatial active in the enabled run
+  (`gpi_simd_calls=280`). Logs/shots: `W:\Work\Godot\.tmp\gdr-bins-parity-100\`.
+- 10K paired A/B against the previous commit binary (both `--gdr=enabled`,
+  native Forward+/Vulkan, 1280x720, Walk, shadows off, SIMD on, 2 pairs):
+  base 6.48 -> 6.67 FPS (**+2.93%**) and 6.57 -> 6.66 FPS (**+1.37%**), draws
+  82,521 identical, VRAM peak 3,804.5 -> 3,823.0 MB. Logs:
+  `W:\Work\Godot\.tmp\engine-ab-gdr-dirty-10000\`.
+- 10K RuntimeProfiler (`--gdr=enabled`, one frame):
+  `rendering_dirty_instances` **62.2 -> 31.5 ms** (previous commit log vs new),
+  `rendering_dirty_parallel` 7.8 ms, frame 193.2 -> 161.3 ms. Logs:
+  `W:\Work\Godot\.tmp\gdr-spatial-prof\` (previous:
+  `W:\Work\Godot\.tmp\gdr-bins-prof\`).
+- Full 5K/1K/100 sweep not run for the final commit per the default budget.

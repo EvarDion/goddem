@@ -124,6 +124,29 @@ Read this first, then `Plans/GoddemPlusGpuPipeline.md` and `benchmarks.md`.
   down from ~7.5 ms), `rendering_render_list` 22.28 -> 2.75 ms, frame 205.1 ->
   195.4 ms (`W:\Work\Godot\.tmp\gdr-bins-prof\`). Details: `docs/gdr.md` and
   `benchmarks.md`.
+- **GPU spatial bounds + parallel dirty-instance updates landed on `feature/gdr`
+  (commit `cbc0329d4b9b7b`):** `gpu_spatial_processing` adds GPU world-AABB
+  derivation from local AABB + transform (`instance_prep.glsl` modes 3/4,
+  `cull.glsl` world-AABB fields, compact `GdrDirtyBounds` uploads) while CPU
+  keeps BVH/resource ownership authoritative; spatial bounds tracking is active
+  only while GPU culling is active on the opaque layout (seeded once on the
+  first active frame), so animated layouts on CPU culling pay no per-frame
+  spatial cost. Dirty-instance updates are processed by up to 32 worker chunks
+  with the serial loop's prefetch pipeline; eligible mesh instances (AABB-only
+  or transform-only) run a shared fast update body, while BVH/pairing/light
+  work and unhandled instances are applied serially in list order.
+  `_gdr_mark_instance_dirty` is spinlock-protected for workers. Default budget
+  results: static 100-avatar parity `different=0 max_delta=0` for disabled vs
+  enabled and stage-isolated bins-vs-nobins with GPU culling/spatial active
+  (`gpi_simd_calls=280`, `W:\Work\Godot\.tmp\gdr-bins-parity-100\`); 10K paired
+  A/B against the previous commit binary (both `--gdr=enabled`, 2 pairs) 6.48
+  -> 6.67 FPS (**+2.93%**) and 6.57 -> 6.66 FPS (**+1.37%**), draws 82,521
+  identical, VRAM peak 3,804.5 -> 3,823.0 MB
+  (`W:\Work\Godot\.tmp\engine-ab-gdr-dirty-10000\`); 10K RuntimeProfiler
+  `rendering_dirty_instances` **62.2 -> 31.5 ms**,
+  `rendering_dirty_parallel` 7.8 ms, frame 193.2 -> 161.3 ms
+  (`W:\Work\Godot\.tmp\gdr-spatial-prof\`). Details: `docs/gdr.md` and
+  `benchmarks.md`.
 - **Coding standards + Stage 1 compliance refactors (2026-12-23):**
   `W:\Work\Godot\AGENTS.md` now includes the full **Goddem Renderer Coding
   Standard** (sections 1-13), **section 14 Complete Function Documentation
@@ -280,18 +303,20 @@ Rejected/reverted experiments to avoid repeating:
   VRAM peak ~5.26 GB -> **Go**.
 - **Branch plan:** `feature/gdr` created from canonical `feature/gpi`; settings
   scaffold + Stage 1 `gpu_indirect_draw` + Stage 2 `gpu_instance_prep` +
-  Stage 3 `gpu_culling` + `gpu_command_bins` + bin construction optimisation
-  implemented, validated and coding-standard compliant (code
-  `24bd2621ed15e3`). Default remains `Disabled`; `gpu_indirect_draw`,
-  `gpu_instance_prep`, `gpu_culling` and `gpu_command_bins` report supported
-  on `feature/gdr` (float builds; culling requires the first two stages,
-  command bins require indirect draw + instance prep). Other stage switches
-  exist as no-ops until their backends land.
-- **Next target:** `gpu_spatial_processing` / dirty-instance work (largest
-  remaining CPU block ~59 ms at 10K; hybrid GPU AABB/bounds classification with
-  CPU BVH/resource ownership authoritative). `gpu_animation` remains blocked on
-  GPU-resident AABBs/spatial culling or a non-blocking CPU AABB/pose path.
-  Validate/A/B behind its switch with the default verification budget.
+  Stage 3 `gpu_culling` + `gpu_command_bins` + bin construction optimisation +
+  `gpu_spatial_processing`/parallel dirty-instance updates implemented,
+  validated and coding-standard compliant (code `cbc0329d4b9b7b`). Default
+  remains `Disabled`; `gpu_indirect_draw`, `gpu_instance_prep`, `gpu_culling`,
+  `gpu_command_bins` and `gpu_spatial_processing` report supported on
+  `feature/gdr` (float builds; culling requires the first two stages, command
+  bins require indirect draw + instance prep, spatial requires culling
+  prerequisites). Other stage switches exist as no-ops until their backends
+  land.
+- **Next target:** `gpu_animation` only with GPU-resident AABBs/spatial culling
+  or a non-blocking CPU AABB/pose path (synchronous readback remains rejected),
+  or later `gpu_occlusion`/`gpu_lod` research. Remaining dirty-instance CPU
+  work is the skeleton dependency/mirror pass (~5.6 ms) and generic fallback
+  instances; CPU BVH stays authoritative.
 - Keep `experimental/prototype-renderer` separate; do not merge the whole branch.
 
 ## GDR Stage 2 - `gpu_instance_prep` (landed `044710657816dc`)
@@ -486,14 +511,18 @@ switch; optimisation of the existing `gpu_command_bins` stage.
 
 ### Next-target context for the next agent
 
-- High-value remaining CPU costs at 10K after `24bd2621ed15e3`:
-  `dirty_instances` ~59 ms, `AnimationMixer` ~37 ms, `Skeleton3D` ~30 ms
-  (`skeleton_emit_updated` ~17 ms, `skin_write` ~8.6 ms), `fill_instance_data`
-  ~9.7 ms (Stage 2 GPU prep ~6.8 ms + opaque bin construction ~2.9 ms), and
-  `fill_render_list` ~6 ms. `rendering_render_list` is only ~2.7 ms.
-  Next target: `gpu_spatial_processing` / dirty-instance work; then
-  `gpu_animation` only with GPU-resident AABBs/spatial culling or a
-  non-blocking CPU AABB/pose path.
+- High-value remaining CPU costs at 10K after `cbc0329d4b9b7b`:
+  `AnimationMixer` ~38 ms + `Skeleton3D` ~30 ms in scene tree,
+  `dirty_instances` ~31.5 ms profiled (parallel workers ~7.8 ms; remaining
+  `dirty_resources` skeleton mirror/dependency notify ~5.6 ms and serial
+  exception/unhandled instances), `fill_instance_data` ~10.6 ms (Stage 2 GPU
+  prep ~6.8 ms + opaque bin construction ~2.9 ms), `fill_render_list` ~6 ms,
+  `rendering_render_list` ~2.2 ms.
+  Next targets: `gpu_animation` only with GPU-resident AABBs/spatial culling or
+  a non-blocking CPU AABB/pose path; later `gpu_occlusion`/`gpu_lod` research.
+  `gpu_spatial_processing` currently derives GPU world AABBs only while GPU
+  culling is active on the opaque layout (animated 10K layouts on CPU culling
+  skip it, so it is neutral there and parity-exact on stable/static layouts).
 - Keep CPU BVH/resource ownership authoritative; avoid steady-state GPU->CPU
   readbacks; preserve exact CPU fallbacks and the adaptive stability guard.
 - **Rejected experiment (2026-12-23): synchronous `gpu_animation` readback.**
@@ -522,9 +551,10 @@ switch; optimisation of the existing `gpu_command_bins` stage.
    Standard**), `Plans/handover.md`, `Plans/GoddemPlusGpuPipeline.md`,
    `docs/gdr.md`, and `benchmarks.md`.
 2. Check `git status` / branch; active branch is `feature/gdr` clean at
-   `24bd2621ed15e3` (bin construction optimisation; from `feature/gpi` at
-   `759a1466b4fac2`). Old WIP `wip/gdr-instance-prep` (`3bcfb66dbbceab`) and
-   `wip/gdr-instance-prep-v2` are superseded/merged. Push only if the owner asks.
+   `cbc0329d4b9b7b` (GPU spatial bounds + parallel dirty-instance updates; from
+   `feature/gpi` at `759a1466b4fac2`). Old WIP `wip/gdr-instance-prep`
+   (`3bcfb66dbbceab`) and `wip/gdr-instance-prep-v2` are superseded/merged.
+   Push only if the owner asks.
 3. Ask the owner to confirm the GPU is free before any benchmark/capture; close
    unrelated Godot/browser/GPU processes. The other agent's stock
    `Godot_v4.8-rc3_mono_win64` Test Runner processes can appear and contaminate
@@ -532,16 +562,17 @@ switch; optimisation of the existing `gpu_command_bins` stage.
    windows.
 4. GDR Stages 1-3 (`gpu_indirect_draw`, `gpu_instance_prep`, `gpu_culling`),
    the animated-layout fast path (`fa0bf71ac0c298`), opaque command bins
-   (`2c5d7429286deb`) and the bin construction optimisation
-   (`24bd2621ed15e3`) are complete, validated and coding-standard compliant.
+   (`2c5d7429286deb`), bin construction optimisation (`24bd2621ed15e3`) and
+   `gpu_spatial_processing`/parallel dirty-instance updates
+   (`cbc0329d4b9b7b`) are complete, validated and coding-standard compliant.
    Stage 3 is neutral on animated 10K by itself; the resolved-cache fast path
    and command bins remove almost all per-element render-list cost
-   (`rendering_render_list` ~22 ms -> ~2.7 ms; bin construction ~7.5 -> ~2.9
-   ms; combined +35.18% vs disabled before the bin construction optimisation).
-   Next: `gpu_spatial_processing` / dirty-instance work; then `gpu_animation`
-   with GPU-resident AABBs/non-blocking CPU path. Default verification budget:
-   one 10K benchmark + one static 100-avatar parity check; full 10K/5K/1K/100
-   suite only when the developer explicitly asks.
+   (`rendering_render_list` ~22 ms -> ~2.2 ms; bin construction ~7.5 -> ~2.9
+   ms); dirty-instance work ~62 -> ~31.5 ms profiled (A/B +1.4-2.9% vs previous
+   commit). Next: `gpu_animation` only with GPU-resident AABBs/non-blocking CPU
+   path, or later `gpu_occlusion`/`gpu_lod`. Default verification budget: one
+   10K benchmark + one static 100-avatar parity check; full 10K/5K/1K/100 suite
+   only when the developer explicitly asks.
 5. Keep `feature/gpi` as the frozen canonical CPU baseline; do not mix routine
    CPU micro-optimisations into `feature/gdr` unless needed for correctness or
    the GDR pipeline.
