@@ -30,6 +30,7 @@
 
 #pragma once
 
+#include "core/goddem/gdr/gdr.h"
 #include "core/templates/local_vector.h"
 #include "core/templates/rid_owner.h"
 #include "core/templates/self_list.h"
@@ -145,6 +146,10 @@ private:
 			uint32_t index_buffer_size = 0;
 			RID index_array;
 			uint32_t index_count = 0;
+			/// Combined index buffer holding the base LOD followed by every generated LOD.
+			RID combined_index_buffer;
+			RID combined_index_array;
+			uint32_t combined_index_count = 0;
 
 			struct LOD {
 				float edge_length = 0.0;
@@ -692,6 +697,79 @@ public:
 			return s->lods[p_lod - 1].index_count;
 		}
 	}
+
+	/**
+	 * Returns whether a mesh surface has a combined GPU-LOD index array.
+	 *
+	 * Purpose: Reports whether the GPU LOD selector can switch this surface's
+	 * LOD inside one indirect command using the combined index buffer.
+	 * Parameters: p_surface - opaque Mesh::Surface pointer; must be non-null.
+	 * Returns: true when the surface has generated LODs within the profile limit
+	 * and a valid combined index array.
+	 * Side effects: None.
+	 * Thread safety: Read-only; surface lifetime is render-thread owned.
+	 * Performance: O(1) field checks.
+	 * Limitations: Surfaces with more than GDR::LOD_PROFILE_MAX_LEVELS levels
+	 * or without generated LODs return false.
+	 */
+	_FORCE_INLINE_ bool mesh_surface_has_gpu_lod(void *p_surface) const {
+		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+		return s->combined_index_array.is_valid() && s->lod_count > 0 && (s->lod_count + 1u) <= GDR::LOD_PROFILE_MAX_LEVELS;
+	}
+
+	/**
+	 * Returns the combined GPU-LOD index array of a surface.
+	 *
+	 * Purpose: Supplies the single index-array binding used by indirect draw
+	 * items whose per-instance LOD is selected on the GPU.
+	 * Parameters: p_surface - opaque Mesh::Surface pointer; must be non-null.
+	 * Returns: Combined index array RID, or invalid when not available.
+	 * Side effects: None.
+	 * Thread safety: Read-only.
+	 * Performance: O(1) field read.
+	 * Limitations: Only valid while the owning mesh surface is alive.
+	 */
+	_FORCE_INLINE_ RID mesh_surface_get_gpu_lod_index_array(void *p_surface) const {
+		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+		return s->combined_index_array;
+	}
+
+	/**
+	 * Returns the base LOD index count of a surface.
+	 *
+	 * Purpose: Fills the command template's fallback index count for GPU-LOD
+	 * surfaces; the culling compute shader overwrites it per selected LOD.
+	 * Parameters: p_surface - opaque Mesh::Surface pointer; must be non-null.
+	 * Returns: Number of indices in the base LOD.
+	 * Side effects: None.
+	 * Thread safety: Read-only.
+	 * Performance: O(1) field read.
+	 * Limitations: None.
+	 */
+	_FORCE_INLINE_ uint32_t mesh_surface_get_gpu_lod_base_index_count(void *p_surface) const {
+		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+		return s->index_count;
+	}
+
+	/**
+	 * Fills the GPU LOD profile for a mesh surface.
+	 *
+	 * Purpose: Copies the static per-level edge lengths, index counts and
+	 * combined-index-buffer first indices used by the culling compute shader
+	 * to perform the same LOD selection as mesh_surface_get_lod().
+	 * Parameters: p_surface - opaque Mesh::Surface pointer; r_level_count -
+	 * number of levels (base + generated LODs); r_edge_length - output array
+	 * of size GDR::LOD_PROFILE_MAX_LEVELS (level 0 unused); r_index_count -
+	 * output per-level index counts; r_first_index - output per-level first
+	 * index in the combined index buffer. Callers must size outputs to
+	 * GDR::LOD_PROFILE_MAX_LEVELS.
+	 * Returns: true when the profile was filled.
+	 * Side effects: Writes the output arrays.
+	 * Thread safety: Read-only over the surface; caller owns output memory.
+	 * Performance: Linear in the number of generated LODs (small).
+	 * Limitations: Returns false for unsupported surfaces; output untouched.
+	 */
+	bool mesh_surface_get_gpu_lod_profile(void *p_surface, uint32_t &r_level_count, float *r_edge_length, uint32_t *r_index_count, uint32_t *r_first_index) const;
 
 	/**
 	 * Returns the cache generation of a mesh surface.

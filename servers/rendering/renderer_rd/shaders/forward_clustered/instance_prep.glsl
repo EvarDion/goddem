@@ -18,7 +18,7 @@ struct InstanceMeta {
 	float world_aabb_min[4];
 	float world_aabb_max[4];
 	uint cull_flags;
-	uint pad;
+	float lod_model_scale;
 };
 
 struct SurfaceMeta {
@@ -40,9 +40,19 @@ struct DirtyInstance {
 	InstanceMeta meta;
 };
 
+// Keep in sync with GdrLodProfile (max levels = 16).
+struct LodProfile {
+	uint level_count;
+	uint pad[3];
+	float edge_length[16];
+	uint index_count[16];
+	uint first_index[16];
+};
+
 struct DirtySurface {
 	uint id;
 	SurfaceMeta meta;
+	LodProfile lod;
 };
 
 struct DirtyBounds {
@@ -100,6 +110,11 @@ layout(set = 0, binding = 6, std430) readonly buffer DirtyBoundsBuffer {
 	DirtyBounds data[];
 }
 dirty_bounds;
+
+layout(set = 0, binding = 7, std430) buffer LodProfileBuffer {
+	LodProfile data[];
+}
+lod_profiles;
 
 layout(push_constant, std430) uniform Params {
 	uint mode; // 0 = scatter dirty instances, 1 = scatter dirty surfaces, 2 = build instance data, 3 = scatter dirty bounds, 4 = compute world AABBs
@@ -160,6 +175,7 @@ void main() {
 	} else if (params.mode == 1u) {
 		uint id = dirty_surfaces.data[idx].id;
 		surface_meta.data[id] = dirty_surfaces.data[idx].meta;
+		lod_profiles.data[id] = dirty_surfaces.data[idx].lod;
 	} else if (params.mode == 3u) {
 		DirtyBounds b = dirty_bounds.data[idx];
 		InstanceMeta im = instance_meta.data[b.id];

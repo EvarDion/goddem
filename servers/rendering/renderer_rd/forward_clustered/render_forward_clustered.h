@@ -30,6 +30,7 @@
 
 #pragma once
 
+#include "core/goddem/gdr/gdr.h"
 #include "core/os/spin_lock.h"
 #include "core/templates/paged_allocator.h"
 #include "servers/rendering/multi_uma_buffer.h"
@@ -247,6 +248,8 @@ private:
 		// exact CPU-culled path.
 		float gdr_frustum_planes[24] = {};
 		bool gdr_frustum_valid = false;
+		// GPU LOD: main camera origin matching _fill_render_list's LOD distance.
+		Vector3 gdr_lod_camera_pos;
 
 		RenderListParameters(GeometryInstanceSurfaceDataCache **p_elements, RenderElementInfo *p_element_info, int p_element_count, bool p_reverse_cull, PassMode p_pass_mode, uint32_t p_color_pass_flags, bool p_no_gi, bool p_use_directional_soft_shadows, RID p_render_pass_uniform_set, bool p_force_wireframe = false, const Vector2 &p_uv_offset = Vector2(), float p_lod_distance_multiplier = 0.0, float p_screen_mesh_lod_threshold = 0.0, uint32_t p_view_count = 1, uint32_t p_element_offset = 0, SceneShaderForwardClustered::ShaderSpecialization p_base_specialization = {}, bool p_use_material_feedback = false) {
 			elements = p_elements;
@@ -1069,6 +1072,42 @@ private:
 	bool _gdr_use_gpu_culling(uint32_t p_element_count) const;
 
 	/**
+	 * Returns whether GPU LOD selection is available for the current view.
+	 *
+	 * Purpose: Single gate combining the gpu_lod stage switch, float-build
+	 * support, the culling/spatial prerequisites and the perspective-camera
+	 * requirement shared with mesh_surface_get_lod().
+	 * Parameters: None (reads GDR atomics and the per-fill camera flag).
+	 * Returns: true when GPU LOD profiles may replace CPU index-range selection.
+	 * Side effects: None.
+	 * Thread safety: Render-thread only.
+	 * Performance: O(1).
+	 * Limitations: Orthogonal cameras and disabled prerequisite stages fall
+	 * back to the exact CPU LOD path.
+	 */
+	bool _gdr_gpu_lod_ready() const;
+
+	/**
+	 * Returns whether one surface cache element is safe for GPU LOD selection.
+	 *
+	 * Purpose: Conservatively verifies that an element whose mesh surface has
+	 * generated LODs will take the indirect command stream path (single
+	 * instance, no multimesh/particles/indirect multimesh, no emulated point
+	 * size, combined index array available) so GPU-selected LOD replaces the
+	 * only CPU-LOD-dependent draw state.
+	 * Parameters: p_surface - surface cache element to test (non-const; caches
+	 * the policy key/result on the cache).
+	 * Returns: true when the element may participate in a GPU-LOD list.
+	 * Side effects: Updates the surface cache's cached policy key/result.
+	 * Thread safety: Render-thread only.
+	 * Performance: Cached key compare on the hot path; recomputes only when
+	 * the surface/shader/owner policy inputs change.
+	 * Limitations: Returns false for unsupported/fallback element types,
+	 * which disables GPU LOD for the whole render list.
+	 */
+	bool _gdr_gpu_lod_element_safe(GeometryInstanceSurfaceDataCache *p_surface);
+
+	/**
 	 * Maps render-list parameter element storage to a render-list slot.
 	 *
 	 * Purpose: Lets the indirect path find its persistent command cache and
@@ -1149,8 +1188,9 @@ private:
 	/**
 	 * Returns a cached compute uniform set for GPU culling.
 	 *
-	 * Purpose: Binds instance metadata, element descriptors, command templates
-	 * and the output command buffer without recreating uniform sets per frame.
+	 * Purpose: Binds instance metadata, element descriptors, command templates,
+	 * GPU LOD profiles and the output command buffer without recreating
+	 * uniform sets per frame.
 	 * Parameters: p_render_list - render-list slot; p_template_buffer - GPU
 	 * template buffer; p_template_generation - template generation; p_output_buffer
 	 * - output command buffer.
@@ -1179,17 +1219,20 @@ private:
 	/**
 	 * Dispatches the GPU culling compute pass for one cached command stream.
 	 *
-	 * Purpose: Reads persistent metadata/descriptors/templates and writes the
-	 * per-frame indirect command buffer with culled instance counts.
+	 * Purpose: Reads persistent metadata/descriptors/templates/profiles and
+	 * writes the per-frame indirect command buffer with culled instance counts
+	 * and (when GPU LOD is active for the list) per-element index range/LOD
+	 * selection.
 	 * Parameters: p_render_list - render-list slot; r_entry - cache entry;
-	 * p_params - render-list parameters with frustum planes; p_output_buffer
-	 * - destination indirect command buffer.
+	 * p_params - render-list parameters with frustum planes, camera origin and
+	 * LOD thresholds; p_output_buffer - destination indirect command buffer.
 	 * Returns: true when compute was recorded; false when the caller must
 	 * fall back to uploading CPU commands.
 	 * Side effects: Records a compute dispatch and invalidates dependent state.
 	 * Thread safety: Render-thread only.
 	 * Performance: One dispatch per cached render-list pass; O(1) CPU.
-	 * Limitations: Requires valid template/uniform buffers and frustum planes.
+	 * Limitations: Requires valid template/uniform/profile buffers and frustum
+	 * planes.
 	 */
 	bool _gdr_dispatch_cull(int p_render_list, GdrRenderListCacheEntry &r_entry, const RenderListParameters *p_params, const RID &p_output_buffer);
 
@@ -1249,15 +1292,16 @@ private:
 	/**
 	 * Queues an instance's local AABB for the GPU spatial bounds upload.
 	 *
-	 * Purpose: Deduplicates per-frame bounds changes while GPU spatial bounds
-	 * tracking is active so skinned-mesh AABB changes reach the GPU without a
-	 * full instance metadata upload.
+	 * Purpose: Stages per-frame bounds changes directly as GdrDirtyBounds
+	 * records while GPU spatial bounds tracking is active so skinned-mesh AABB
+	 * changes reach the GPU without a full instance metadata upload or a
+	 * second scattered instance lookup.
 	 * Parameters: p_instance - instance whose local AABB changed.
 	 * Returns: Nothing.
-	 * Side effects: Appends the instance id to gdr_dirty_bounds_ids when valid
-	 * and not already flagged.
+	 * Side effects: Appends a GdrDirtyBounds entry to gdr_dirty_bounds_upload
+	 * when valid; the upload array is cleared after the spatial dispatch.
 	 * Thread safety: Render-thread only.
-	 * Performance: O(1) branch.
+	 * Performance: O(1) record write from the hot instance already in cache.
 	 * Limitations: No-op before the instance has a GDR id.
 	 */
 	void _gdr_queue_bounds_dirty(GeometryInstanceForwardClustered *p_instance);
@@ -1280,14 +1324,15 @@ private:
 	/**
 	 * Collects dirty local-AABB entries into the upload array.
 	 *
-	 * Purpose: Packs changed local AABBs into GdrDirtyBounds records and clears
-	 * the dirty bounds id list.
+	 * Purpose: Appends entries for seeded instance ids (spatial activation) to
+	 * the pre-staged GdrDirtyBounds upload array and clears the id list.
 	 * Parameters: None.
 	 * Returns: Nothing.
-	 * Side effects: Clears gdr_dirty_bounds_ids and fills
-	 * gdr_dirty_bounds_upload.
+	 * Side effects: Appends seeded entries to gdr_dirty_bounds_upload and
+	 * clears gdr_dirty_bounds_ids.
 	 * Thread safety: Render-thread only.
-	 * Performance: Linear in dirty bounds count; skips stale/freed ids.
+	 * Performance: Linear in seeded ids only; steady-state direct entries skip
+	 * this path entirely.
 	 * Limitations: Caller must have ensured dirty bounds buffer capacity.
 	 */
 	void _gdr_collect_dirty_bounds();
@@ -1384,19 +1429,23 @@ private:
 	/**
 	 * Submits a cached or freshly built GDR render list with optional GPU culling.
 	 *
-	 * Purpose: Handles cache upload, GPU cull dispatch, command buffer fallback
-	 * and replay so _render_list_indirect stays small.
+	 * Purpose: Handles cache upload, GPU cull/LOD dispatch, command buffer
+	 * fallback and replay so _render_list_indirect stays small.
 	 * Parameters: p_draw_list - target draw list; p_params - render-list
 	 * parameters; r_entry - cache entry holding the stream; p_buffer_slot -
-	 * per-call indirect buffer slot; p_gpu_cull - whether to dispatch culling.
-	 * Returns: Nothing.
+	 * per-call indirect buffer slot; p_gpu_cull - whether to dispatch culling;
+	 * p_gpu_lod - true when the stream selects LOD on the GPU (requires the
+	 * culling dispatch to succeed; returns false so the caller can fall back
+	 * to the exact non-cached path when it cannot run).
+	 * Returns: true when the list was submitted or had no draws; false when a
+	 * GPU-LOD stream could not dispatch its culling compute.
 	 * Side effects: Uploads templates/commands, dispatches compute and records
-	 * draw commands.
+	 * draw commands unless returning false.
 	 * Thread safety: Render-thread only.
 	 * Performance: On cache hit skips the per-element CPU loop entirely.
 	 * Limitations: p_gpu_cull requires valid frustum planes and templates.
 	 */
-	void _gdr_submit_cached_render_list(RenderingDevice::DrawListID p_draw_list, RenderListParameters *p_params, GdrRenderListCacheEntry &r_entry, uint32_t p_buffer_slot, bool p_gpu_cull);
+	bool _gdr_submit_cached_render_list(RenderingDevice::DrawListID p_draw_list, RenderListParameters *p_params, GdrRenderListCacheEntry &r_entry, uint32_t p_buffer_slot, bool p_gpu_cull, bool p_gpu_lod);
 
 	/**
 	 * Direct (original Forward+) render-list implementation.
@@ -1602,6 +1651,9 @@ private:
 		uint32_t gdr_desc_gi_offset = 0; ///< Cached GI offset for descriptor building.
 		bool gdr_desc_cant_repeat = false; ///< Cached repeat eligibility flag.
 		bool gdr_desc_mirror = false; ///< Cached instance mirror flag.
+		uint64_t gdr_gpu_lod_safe_key = 0; ///< Cached policy key for gdr_gpu_lod_safe_value.
+		bool gdr_gpu_lod_safe_value = false; ///< Cached _gdr_gpu_lod_element_safe() result.
+		bool gdr_gpu_lod_safe_valid = false; ///< True when gdr_gpu_lod_safe_key/value are populated.
 
 		void *surface_shadow = nullptr;
 		RID material_uniform_set_shadow;
@@ -2030,6 +2082,7 @@ private:
 
 		virtual void set_transform(const Transform3D &p_transform, const AABB &p_aabb, const AABB &p_transformed_aabb) override;
 		virtual void set_aabb(const AABB &p_aabb, const AABB &p_transformed_aabb) override;
+		virtual void set_lod_bias(float p_lod_bias) override;
 		virtual void set_layer_mask(uint32_t p_layer_mask) override;
 		virtual void set_instance_shader_uniforms_offset(int32_t p_offset) override;
 		virtual void reset_motion_vectors() override;
@@ -2072,7 +2125,7 @@ private:
 		float world_aabb_min[4]; ///< GPU-computed world-space AABB minimum (spatial stage only).
 		float world_aabb_max[4]; ///< GPU-computed world-space AABB maximum (spatial stage only).
 		uint32_t cull_flags; ///< Bit 0: ignore all culling.
-		uint32_t pad; ///< Padding.
+		float lod_model_scale; ///< Cached lod_model_scale * lod_bias product for GPU LOD selection.
 	};
 
 	/** Persistent per-surface metadata mirrored on the GPU (48 bytes). */
@@ -2081,6 +2134,28 @@ private:
 		float compressed_aabb_size[3]; ///< Compressed AABB size.
 		uint32_t material_feedback_index; ///< Texture-streaming feedback index or UINT32_MAX.
 		float uv_scale[4]; ///< Compressed UV scale.
+	};
+
+	/**
+	 * Static GPU LOD selection profile for one surface metadata slot.
+	 *
+	 * Purpose: Lets the culling compute shader select the same LOD level as
+	 * mesh_surface_get_lod() and rewrite the indirect command's index range
+	 * into the combined index buffer, so animated LOD changes do not
+	 * invalidate the persistent command stream.
+	 * Parameters: N/A (plain data record indexed by surface metadata id).
+	 * Returns: N/A.
+	 * Side effects: Uploaded with dirty surface metadata; read by cull.glsl.
+	 * Thread safety: Render-thread only.
+	 * Performance: Fixed 208-byte record; written once per surface creation.
+	 * Limitations: Level count must not exceed GDR::LOD_PROFILE_MAX_LEVELS.
+	 */
+	struct GdrLodProfile {
+		uint32_t level_count = 0; ///< Number of levels (base + generated LODs).
+		uint32_t pad[3] = {}; ///< Padding to 16-byte header.
+		float edge_length[GDR::LOD_PROFILE_MAX_LEVELS] = {}; ///< Per-level edge length (level 0 unused).
+		uint32_t index_count[GDR::LOD_PROFILE_MAX_LEVELS] = {}; ///< Per-level index count.
+		uint32_t first_index[GDR::LOD_PROFILE_MAX_LEVELS] = {}; ///< Per-level first index in the combined index buffer.
 	};
 
 	/** Per-element descriptor expanded into SceneState::InstanceData (16 bytes). */
@@ -2097,10 +2172,11 @@ private:
 		GdrInstanceMeta meta; ///< New metadata contents.
 	};
 
-	/** One dirty surface metadata entry uploaded to the compute scatter pass (52 bytes). */
+	/** One dirty surface metadata entry uploaded to the compute scatter pass (260 bytes). */
 	struct GdrDirtySurface {
 		uint32_t id; ///< Target metadata slot.
-		GdrSurfaceMeta meta; ///< New metadata contents.
+		GdrSurfaceMeta meta; ///< New surface metadata contents.
+		GdrLodProfile lod; ///< New GPU LOD profile for the same surface slot.
 	};
 
 	/**
@@ -2125,13 +2201,14 @@ private:
 		uint32_t pad; ///< Padding to 16 bytes.
 	};
 
-	/** Push constants for the GPU culling compute shader (112 bytes). */
+	/** Push constants for the GPU culling/LOD compute shader (128 bytes). */
 	struct GdrCullParams {
 		float planes[24]; ///< Six camera planes as (nx, ny, nz, d).
+		float camera_pos[4]; ///< Main camera origin (xyz) and pad for GPU LOD distance.
 		uint32_t command_count; ///< Number of commands to process.
-		uint32_t flags; ///< Bit 0: test GPU-computed world AABBs (spatial stage active).
-		uint32_t pad0; ///< Padding.
-		uint32_t pad1; ///< Padding.
+		uint32_t flags; ///< Bit 0: spatial world AABBs active; bit 1: GPU LOD selection active.
+		float lod_distance_multiplier; ///< LOD distance multiplier matching _fill_render_list.
+		float screen_mesh_lod_threshold; ///< Screen-space mesh LOD threshold in pixels.
 	};
 
 	/** Cached GDR render-list command stream for a render list/pass. */
@@ -2167,18 +2244,20 @@ private:
 
 	static_assert(sizeof(GdrInstanceMeta) == 196);
 	static_assert(sizeof(GdrSurfaceMeta) == 48);
+	static_assert(sizeof(GdrLodProfile) == 208);
 	static_assert(sizeof(GdrElementDesc) == 16);
 	static_assert(sizeof(GdrDirtyInstance) == 200);
-	static_assert(sizeof(GdrDirtySurface) == 52);
+	static_assert(sizeof(GdrDirtySurface) == 260);
 	static_assert(sizeof(GdrDirtyBounds) == 32);
 	static_assert(sizeof(GdrCullCommandTemplate) == 32);
-	static_assert(sizeof(GdrCullParams) == 112);
+	static_assert(sizeof(GdrCullParams) == 128);
 
 	InstancePrepShaderRD gdr_prep_shader;
 	RID gdr_prep_shader_version;
 	RID gdr_prep_pipeline;
 	RID gdr_instance_meta_buffer;
 	RID gdr_surface_meta_buffer;
+	RID gdr_lod_profile_buffer;
 	RID gdr_element_desc_buffers[RENDER_LIST_MAX];
 	RID gdr_dirty_instance_buffer;
 	RID gdr_dirty_surface_buffer;
@@ -2205,7 +2284,7 @@ private:
 	LocalVector<uint8_t> gdr_surface_alive;
 	LocalVector<GdrDirtyInstance> gdr_dirty_instance_upload;
 	LocalVector<GdrDirtySurface> gdr_dirty_surface_upload;
-	LocalVector<GdrDirtyBounds> gdr_dirty_bounds_upload;
+	LocalVector<GdrDirtyBounds> gdr_dirty_bounds_upload; ///< Staged dirty local-AABB entries for the GPU spatial pass.
 	bool gdr_spatial_bounds_tracking = false; ///< True while dirty-instance updates should record local-AABB changes for the GPU spatial stage.
 	bool gdr_spatial_bounds_prev_tracking = false; ///< Previous frame's tracking state for one-shot seeding.
 	LocalVector<GdrElementDesc> gdr_element_desc_upload;
@@ -2217,7 +2296,20 @@ private:
 	uint64_t gdr_render_list_prev_signature[RENDER_LIST_MAX] = {}; ///< Previous frame's layout signature.
 	uint64_t gdr_render_list_prev_generation[RENDER_LIST_MAX] = {}; ///< Generation paired with prev signature.
 	bool gdr_render_list_signature_stable[RENDER_LIST_MAX] = {}; ///< True when layout matched the previous frame.
+	bool gdr_render_list_gpu_lod_active[RENDER_LIST_MAX] = {}; ///< True when the list used GPU LOD selection and LOD-masked layout hashing.
+	bool gdr_gpu_lod_announced[RENDER_LIST_MAX] = {}; ///< One-shot debug-validation log guard for activated GPU LOD lists.
+	bool gdr_gpu_lod_reject_announced[RENDER_LIST_MAX] = {}; ///< Temporary one-shot log guard for GPU LOD list rejection.
+	bool gdr_scene_camera_orthogonal = false; ///< True when the current render list uses an orthogonal camera (GPU LOD fallback).
+	bool gdr_gpu_lod_build = false; ///< True while building a cached stream whose commands select LOD on the GPU.
+	bool gdr_lod_stream_unsafe = false; ///< Debug/validation guard: cached GPU-LOD stream contained a LOD-bearing fallback item.
 	bool gdr_gpu_culling_scene_active = false; ///< True when the opaque layout is stable enough to bypass CPU culling.
+	uint64_t gdr_layout_generation = 1; ///< Bumped when per-surface layout/descriptor-affecting fields change.
+	uint64_t gdr_layout_generation_cached[RENDER_LIST_MAX] = {}; ///< Layout generation used for each cached GPU-LOD layout.
+	uint64_t gdr_layout_state_generation_cached[RENDER_LIST_MAX] = {}; ///< Draw-state generation used for each cached layout.
+	LocalVector<GeometryInstanceSurfaceDataCache *> gdr_layout_elements_shadow[RENDER_LIST_MAX]; ///< Cached sorted element order per GPU-LOD list.
+	uint32_t gdr_layout_draw_calls[RENDER_LIST_MAX] = {}; ///< Cached draw-group count per GPU-LOD list.
+	bool gdr_layout_cache_valid[RENDER_LIST_MAX] = {}; ///< True when a list's cached GPU-LOD layout is reusable.
+	bool gdr_descriptor_build_reused = false; ///< Set when _gdr_build_element_descriptors reused the cached layout.
 	uint32_t gdr_signature_unstable_frames = 0; ///< Consecutive frames with a changing render-list layout.
 	uint64_t gdr_signature_backoff_until_frame = 0; ///< Frame until which layout hashing is paused.
 	uint64_t gdr_render_state_generation = 1; ///< Bumped on structural draw-state changes.
@@ -2349,9 +2441,9 @@ private:
 	 * entries.
 	 * Returns: Nothing.
 	 * Side effects: May free/recreate storage buffers (instance/surface
-	 * metadata, descriptors, dirty instances/surfaces/bounds), invalidate
-	 * per-list uniform sets, bump gdr_prep_buffer_generation and mark live
-	 * metadata dirty.
+	 * metadata, LOD profiles, descriptors, dirty instances/surfaces/bounds),
+	 * invalidate per-list uniform sets, bump gdr_prep_buffer_generation and
+	 * mark live metadata dirty.
 	 * Thread safety: Render-thread only.
 	 * Performance: Early-out when capacities suffice; grows powers of two.
 	 * Limitations: Must be called before collecting dirty uploads so the
@@ -2392,17 +2484,40 @@ private:
 	RID _gdr_get_prep_uniform_set(RenderListType p_render_list, RID p_output_buffer);
 
 	/**
+	 * Attempts to reuse the cached GPU-LOD render-list layout.
+	 *
+	 * Purpose: On stable animated layouts the element order, descriptor fields
+	 * and draw-state generation are unchanged, so the per-element descriptor
+	 * build, repeat grouping and layout hashing can be skipped entirely while
+	 * GPU LOD/culling keeps selecting LOD and visibility per frame.
+	 * Parameters: p_render_list - render-list slot; p_offset - descriptor
+	 * fill offset (must be 0); p_element_total - element count; p_render_info -
+	 * optional render info counters updated with the cached draw-group count.
+	 * Returns: true when the cached layout was reused.
+	 * Side effects: Updates signature-frame/valid/stable flags, scene-active
+	 * state for the opaque list and gdr_descriptor_build_reused.
+	 * Thread safety: Render-thread only.
+	 * Performance: One memcmp over the element pointer array plus a few scalar
+	 * checks; skips the per-element descriptor/hash loop.
+	 * Limitations: Only for full-range lists whose previous build activated
+	 * GPU LOD and whose layout/state generations are unchanged.
+	 */
+	bool _gdr_try_reuse_gpu_lod_layout(RenderListType p_render_list, uint32_t p_offset, uint32_t p_element_total, int *p_render_info);
+
+	/**
 	 * Builds per-element descriptors and repeat counts for a render-list range.
 	 *
 	 * Purpose: Scans the element range, assigns GDR ids, fills the descriptor
 	 * upload array and computes identical element_info/repeat grouping to the
-	 * CPU path.
+	 * CPU path. When GPU LOD is active and the cached layout is unchanged, the
+	 * per-element build and signature hash are skipped and only the cached
+	 * draw-group count is reported.
 	 * Parameters: p_render_list - render list being prepared; p_offset - first
 	 * element offset; p_element_total - number of elements in this fill;
 	 * p_render_info - optional render-info counters to update.
 	 * Returns: Nothing.
 	 * Side effects: Allocates ids, appends dirty ids, writes element_info and
-	 * gdr_element_desc_upload.
+	 * gdr_element_desc_upload; updates GPU-LOD layout/signature caches.
 	 * Thread safety: Render-thread only.
 	 * Performance: Hot path; two-step prefetch pipeline over sorted elements.
 	 * Limitations: Caller must have resized rl->element_info and
@@ -2428,8 +2543,9 @@ private:
 	/**
 	 * Collects dirty surface metadata into the upload array.
 	 *
-	 * Purpose: Packs changed surface state into GdrDirtySurface entries and
-	 * clears dirty flags/lists.
+	 * Purpose: Packs changed surface state into GdrDirtySurface entries
+	 * (surface metadata plus its static GPU LOD profile) and clears dirty
+	 * flags/lists.
 	 * Parameters: None (reads gdr_dirty_surface_ids and owner tables).
 	 * Returns: Nothing.
 	 * Side effects: Clears gdr_dirty_surface_ids, clears surface dirty flags,
@@ -2439,6 +2555,24 @@ private:
 	 * Limitations: Caller must have ensured dirty buffer capacity first.
 	 */
 	void _gdr_collect_dirty_surfaces();
+
+	/**
+	 * Fills the static GPU LOD profile for a surface cache element.
+	 *
+	 * Purpose: Copies the matching Mesh::Surface LOD edge lengths and
+	 * combined-index-buffer ranges into a profile record uploaded alongside
+	 * the surface metadata slot so cull.glsl can reproduce
+	 * mesh_surface_get_lod() on the GPU.
+	 * Parameters: p_surface - surface cache element owning the mesh surface;
+	 * r_profile - destination profile record (zero-filled when unsupported).
+	 * Returns: Nothing.
+	 * Side effects: Writes r_profile; may call MeshStorage accessors.
+	 * Thread safety: Render-thread only.
+	 * Performance: O(number of LODs); only runs when surface metadata is dirty.
+	 * Limitations: Unsupported surfaces store level_count = 0 so the shader
+	 * leaves the command's index range untouched.
+	 */
+	void _gdr_fill_surface_lod_profile(const GeometryInstanceSurfaceDataCache *p_surface, GdrLodProfile &r_profile) const;
 
 	/**
 	 * Uploads collected dirty metadata and element descriptors to the GPU.
@@ -2461,9 +2595,10 @@ private:
 	/**
 	 * Dispatches the instance-prep compute passes for a render-list fill.
 	 *
-	 * Purpose: Runs dirty scatter passes (modes 0/1/3), the optional GPU
-	 * spatial world-AABB pass (mode 4) and the InstanceData build pass
-	 * (mode 2) using the cached compute pipeline/uniform set.
+	 * Purpose: Runs dirty scatter passes (modes 0/1/3), the GPU spatial
+	 * world-AABB passes (mode 3 derives world bounds for changed local AABBs;
+	 * mode 4 runs only when instance metadata changed) and the InstanceData
+	 * build pass (mode 2) using the cached compute pipeline/uniform set.
 	 * Parameters: p_render_list - render list; p_offset - output/descriptor base
 	 * index for mode 2; p_element_total - number of elements to expand.
 	 * Returns: Nothing.
@@ -2480,7 +2615,9 @@ private:
 	 *
 	 * Purpose: Replaces the CPU packing loop with descriptor generation,
 	 * dirty-metadata uploads and compute expansion into the dynamic instance
-	 * buffer, preserving CPU-path element_info/repeat semantics.
+	 * buffer, preserving CPU-path element_info/repeat semantics. Stable
+	 * GPU-LOD layouts reuse their cached descriptors and skip the descriptor
+	 * upload while still streaming dirty metadata and spatial bounds.
 	 * Parameters: p_render_list - target render list; p_render_info - optional
 	 * render info counters; p_offset - first element offset for append fills;
 	 * p_max_elements - element count or -1 for the whole list.
@@ -2589,9 +2726,49 @@ private:
 			}
 		};
 
-		void sort_by_key() {
-			SortArray<GeometryInstanceSurfaceDataCache *, SortByKey> sorter;
-			sorter.sort(elements.ptr(), elements.size());
+		/**
+		 * Sort comparator for GPU-LOD lists.
+		 *
+		 * Purpose: Orders elements by material/shader/geometry while ignoring
+		 * the animated LOD-index and depth-layer bits so the element order and
+		 * repeat grouping stay stable across frames.
+		 * Parameters: A/B - surface cache pointers to compare.
+		 * Returns: true when A sorts before B.
+		 * Side effects: None.
+		 * Thread safety: Render-thread only.
+		 * Performance: Two masks plus the same key compare as SortByKey.
+		 * Limitations: Only used when GPU LOD selection is active.
+		 */
+		struct SortByKeyLodStable {
+			_FORCE_INLINE_ bool operator()(const GeometryInstanceSurfaceDataCache *A, const GeometryInstanceSurfaceDataCache *B) const {
+				const uint64_t mask = ~uint64_t(0xF0FFu);
+				const uint64_t a1 = A->sort.sort_key1 & mask;
+				const uint64_t b1 = B->sort.sort_key1 & mask;
+				return (A->sort.sort_key2 == B->sort.sort_key2) ? (a1 < b1) : (A->sort.sort_key2 < B->sort.sort_key2);
+			}
+		};
+
+		/**
+		 * Sorts the render-list elements by material/geometry key.
+		 *
+		 * Purpose: Establishes draw order for opaque/motion/shadow lists.
+		 * Parameters: p_ignore_lod_depth - use the GPU-LOD stable comparator
+		 * that masks LOD-index and depth-layer bits.
+		 * Returns: Nothing.
+		 * Side effects: Sorts elements in place.
+		 * Thread safety: Render-thread only.
+		 * Performance: O(n log n).
+		 * Limitations: GPU-LOD ordering changes repeat grouping for LOD-bearing
+		 * surfaces, which are kept ungrouped in that mode.
+		 */
+		void sort_by_key(bool p_ignore_lod_depth = false) {
+			if (p_ignore_lod_depth) {
+				SortArray<GeometryInstanceSurfaceDataCache *, SortByKeyLodStable> sorter;
+				sorter.sort(elements.ptr(), elements.size());
+			} else {
+				SortArray<GeometryInstanceSurfaceDataCache *, SortByKey> sorter;
+				sorter.sort(elements.ptr(), elements.size());
+			}
 		}
 
 		void sort_by_key_range(uint32_t p_from, uint32_t p_size) {

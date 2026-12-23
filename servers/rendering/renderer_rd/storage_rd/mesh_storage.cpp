@@ -591,6 +591,38 @@ void MeshStorage::mesh_add_surface(RID p_mesh, const RenderingServerTypes::Surfa
 				s->lods[i].edge_length = new_surface.lods[i].edge_length;
 				s->lods[i].index_count = indices;
 			}
+
+			// GPU LOD: concatenate the base LOD and every generated LOD into one
+			// index buffer so one indirect command can select any level by
+			// writing first_index/index_count. Only generated when levels fit the
+			// fixed GPU LOD profile; otherwise the CPU LOD path is used.
+			if (new_surface.lods.size() + 1u <= GDR::LOD_PROFILE_MAX_LEVELS) {
+				const uint32_t elem_bytes = is_index_16 ? 2u : 4u;
+				uint32_t total_indices = new_surface.index_count;
+				for (int i = 0; i < new_surface.lods.size(); i++) {
+					total_indices += s->lods[i].index_count;
+				}
+				Vector<uint8_t> combined;
+				combined.resize((int)(total_indices * elem_bytes));
+				uint8_t *dst = combined.ptrw();
+				uint32_t written = 0;
+				if (!new_surface.index_data.is_empty()) {
+					memcpy(dst, new_surface.index_data.ptr(), new_surface.index_data.size());
+					written += new_surface.index_data.size();
+				}
+				for (int i = 0; i < new_surface.lods.size(); i++) {
+					const Vector<uint8_t> &lod_data = new_surface.lods[i].index_data;
+					if (!lod_data.is_empty()) {
+						memcpy(dst + written, lod_data.ptr(), lod_data.size());
+						written += lod_data.size();
+					}
+				}
+				if (written == combined.size()) {
+					s->combined_index_buffer = RD::get_singleton()->index_buffer_create(total_indices, is_index_16 ? RD::INDEX_BUFFER_FORMAT_UINT16 : RD::INDEX_BUFFER_FORMAT_UINT32, combined, false, requested_storage_flag);
+					s->combined_index_array = RD::get_singleton()->index_array_create(s->combined_index_buffer, 0, total_indices);
+					s->combined_index_count = total_indices;
+				}
+			}
 		}
 	}
 
@@ -709,6 +741,9 @@ void MeshStorage::_mesh_surface_clear(Mesh *p_mesh, int p_surface) {
 
 	if (s.index_buffer.is_valid()) {
 		RD::get_singleton()->free_rid(s.index_buffer);
+	}
+	if (s.combined_index_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(s.combined_index_buffer);
 	}
 
 	if (s.lod_count) {
@@ -897,6 +932,29 @@ int MeshStorage::mesh_get_surface_count(RID p_mesh) const {
 	Mesh *mesh = mesh_owner.get_or_null(p_mesh);
 	ERR_FAIL_NULL_V(mesh, 0);
 	return mesh->surface_count;
+}
+
+bool MeshStorage::mesh_surface_get_gpu_lod_profile(void *p_surface, uint32_t &r_level_count, float *r_edge_length, uint32_t *r_index_count, uint32_t *r_first_index) const {
+	Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+	if (s == nullptr || !mesh_surface_has_gpu_lod(p_surface)) {
+		return false;
+	}
+	const uint32_t levels = s->lod_count + 1u;
+	if (levels > GDR::LOD_PROFILE_MAX_LEVELS) {
+		return false;
+	}
+	r_level_count = levels;
+	r_edge_length[0] = 0.0f;
+	r_index_count[0] = s->index_count;
+	r_first_index[0] = 0;
+	uint32_t first = s->index_count;
+	for (uint32_t i = 0; i < s->lod_count; i++) {
+		r_edge_length[i + 1] = s->lods[i].edge_length;
+		r_index_count[i + 1] = s->lods[i].index_count;
+		r_first_index[i + 1] = first;
+		first += s->lods[i].index_count;
+	}
+	return true;
 }
 
 void MeshStorage::mesh_set_custom_aabb(RID p_mesh, const AABB &p_aabb) {

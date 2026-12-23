@@ -103,6 +103,7 @@ struct GdrSettingsInit {
 #endif
 			runtime_stage_supported[i].store(i == STAGE_GPU_INDIRECT_DRAW ||
 					(i == STAGE_GPU_INSTANCE_PREP && instance_prep_supported) ||
+					(i == STAGE_GPU_LOD && spatial_supported) ||
 					(i == STAGE_GPU_CULLING && culling_supported) ||
 					(i == STAGE_GPU_COMMAND_BINS && command_bins_supported) ||
 					(i == STAGE_GPU_SPATIAL_PROCESSING && spatial_supported), std::memory_order_relaxed);

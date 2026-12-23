@@ -463,13 +463,14 @@ bool RenderForwardClustered::_gdr_spatial_stage_ready() const {
 /**
  * See render_forward_clustered.h: queues one instance's local AABB change.
  *
- * Purpose: Lets skinned-mesh AABB changes reach the GPU spatial bounds buffer
- * through the compact GdrDirtyBounds path instead of a full instance upload.
+ * Purpose: Stages skinned-mesh AABB changes directly as a compact
+ * GdrDirtyBounds entry for the GPU spatial bounds buffer instead of a full
+ * instance upload or a later scattered instance lookup.
  * Parameters: p_instance - instance whose local AABB changed.
  * Returns: Nothing.
- * Side effects: Appends the instance id to gdr_dirty_bounds_ids.
+ * Side effects: Appends a GdrDirtyBounds entry to gdr_dirty_bounds_upload.
  * Thread safety: Render-thread only.
- * Performance: O(1) push.
+ * Performance: O(1) record write from the hot instance already in cache.
  * Limitations: Caller clears gdr_bounds_dirty before queueing to avoid
  * duplicate entries for the same frame.
  */
@@ -477,7 +478,17 @@ void RenderForwardClustered::_gdr_queue_bounds_dirty(GeometryInstanceForwardClus
 	if (p_instance == nullptr || p_instance->gdr_instance_id == UINT32_MAX) {
 		return;
 	}
-	gdr_dirty_bounds_ids.push_back(p_instance->gdr_instance_id);
+	GdrDirtyBounds entry;
+	entry.id = p_instance->gdr_instance_id;
+	const AABB &aabb = p_instance->aabb;
+	entry.aabb_min[0] = aabb.position.x;
+	entry.aabb_min[1] = aabb.position.y;
+	entry.aabb_min[2] = aabb.position.z;
+	entry.aabb_max[0] = aabb.position.x + aabb.size.x;
+	entry.aabb_max[1] = aabb.position.y + aabb.size.y;
+	entry.aabb_max[2] = aabb.position.z + aabb.size.z;
+	entry.pad = 0u;
+	gdr_dirty_bounds_upload.push_back(entry);
 }
 
 /**
@@ -695,6 +706,86 @@ bool RenderForwardClustered::_gdr_use_gpu_culling(uint32_t p_element_count) cons
 #else
 	return false;
 #endif
+}
+
+/**
+ * See render_forward_clustered.h: gates GPU LOD selection for the current view.
+ *
+ * Purpose: Combines the gpu_lod stage switch, float-build support, GPU
+ * spatial/culling prerequisites and the perspective-camera requirement so the
+ * render-list layout can ignore LOD/depth-layer ordering when the shader
+ * reproduces mesh_surface_get_lod() exactly.
+ * Parameters: None (reads GDR atomics and gdr_scene_camera_orthogonal).
+ * Returns: true when GPU LOD selection may replace CPU index-range selection.
+ * Side effects: None.
+ * Thread safety: Render-thread only.
+ * Performance: O(1) after stage checks.
+ * Limitations: Orthogonal cameras and disabled prerequisite stages fall back
+ * to the exact CPU LOD path.
+ */
+bool RenderForwardClustered::_gdr_gpu_lod_ready() const {
+#ifndef REAL_T_IS_DOUBLE
+	return GDR::is_stage_enabled(GDR::STAGE_GPU_LOD) && _gdr_spatial_stage_ready() && !gdr_scene_camera_orthogonal;
+#else
+	return false;
+#endif
+}
+
+/**
+ * See render_forward_clustered.h: conservative per-element GPU LOD eligibility.
+ *
+ * Purpose: Ensures elements whose mesh surface has generated LODs will draw
+ * through an indirect command whose index array/count can be rewritten by the
+ * culling shader; any fallback element could otherwise freeze a stale LOD in
+ * the cached stream, so its presence disables GPU LOD for the whole list.
+ * Parameters: p_surface - surface cache element to test.
+ * Returns: true when the element is safe for GPU LOD (always true for
+ * surfaces without generated LODs, whose index range never changes).
+ * Side effects: None.
+ * Thread safety: Render-thread only.
+ * Performance: Cached field checks plus one MeshStorage query for LOD surfaces.
+ * Limitations: Conservatively disables GPU LOD for multimesh, particles,
+ * multi-instance and emulated-point-size elements.
+ */
+bool RenderForwardClustered::_gdr_gpu_lod_element_safe(GeometryInstanceSurfaceDataCache *p_surface) {
+	if (p_surface == nullptr || p_surface->owner == nullptr) {
+		return false;
+	}
+	// Cache the eligibility decision per surface cache; the policy inputs only
+	// change on mesh/material/owner changes, so the hot descriptor-build loop
+	// avoids repeated MeshStorage queries on animated scenes.
+	const uint64_t key =
+			(uint64_t(reinterpret_cast<uintptr_t>(p_surface->surface)) * 0x9E3779B97F4A7C15ULL) ^
+			(uint64_t(reinterpret_cast<uintptr_t>(p_surface->shader)) << 1) ^
+			(uint64_t(reinterpret_cast<uintptr_t>(p_surface->shader_shadow)) << 2) ^
+			(uint64_t(p_surface->owner->base_flags) << 3) ^
+			(uint64_t(p_surface->gdr_desc_instance_single ? 1u : 0u) << 4) ^
+			(uint64_t(scene_shader.emulate_point_size ? 1u : 0u) << 5);
+	if (p_surface->gdr_gpu_lod_safe_valid && p_surface->gdr_gpu_lod_safe_key == key) {
+		return p_surface->gdr_gpu_lod_safe_value;
+	}
+	bool safe = true;
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	if (mesh_storage->mesh_surface_has_lod(p_surface->surface)) {
+		if (!mesh_storage->mesh_surface_has_gpu_lod(p_surface->surface)) {
+			safe = false;
+		} else if (!p_surface->gdr_desc_instance_single) {
+			safe = false;
+		} else if (p_surface->owner->base_flags & (INSTANCE_DATA_FLAG_MULTIMESH | INSTANCE_DATA_FLAG_PARTICLES | INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT)) {
+			safe = false;
+		} else if (scene_shader.emulate_point_size) {
+			if (p_surface->shader != nullptr && p_surface->shader->uses_point_size) {
+				safe = false;
+			}
+			if (p_surface->shader_shadow != nullptr && p_surface->shader_shadow->uses_point_size) {
+				safe = false;
+			}
+		}
+	}
+	p_surface->gdr_gpu_lod_safe_key = key;
+	p_surface->gdr_gpu_lod_safe_value = safe;
+	p_surface->gdr_gpu_lod_safe_valid = true;
+	return safe;
 }
 
 /**
@@ -924,7 +1015,7 @@ RID RenderForwardClustered::_gdr_get_cull_uniform_set(int p_render_list, const R
 			return entry.uniform_set;
 		}
 	}
-	if (!gdr_instance_meta_buffer.is_valid() || !gdr_element_desc_buffers[p_render_list].is_valid() || !p_template_buffer.is_valid() || !p_output_buffer.is_valid()) {
+	if (!gdr_instance_meta_buffer.is_valid() || !gdr_surface_meta_buffer.is_valid() || !gdr_lod_profile_buffer.is_valid() || !gdr_element_desc_buffers[p_render_list].is_valid() || !p_template_buffer.is_valid() || !p_output_buffer.is_valid()) {
 		return RID();
 	}
 
@@ -954,6 +1045,7 @@ RID RenderForwardClustered::_gdr_get_cull_uniform_set(int p_render_list, const R
 	add_uniform(1, gdr_element_desc_buffers[p_render_list]);
 	add_uniform(2, p_template_buffer);
 	add_uniform(3, p_output_buffer);
+	add_uniform(4, gdr_lod_profile_buffer);
 	const RID shader = gdr_cull_shader.version_get_shader(gdr_cull_shader_version, 0);
 	if (!shader.is_valid()) {
 		return RID();
@@ -974,14 +1066,14 @@ RID RenderForwardClustered::_gdr_get_cull_uniform_set(int p_render_list, const R
 }
 
 /**
- * See render_forward_clustered.h: dispatches the GPU culling compute pass.
+ * See render_forward_clustered.h: dispatches the GPU culling/LOD compute pass.
  *
- * Purpose: Reads persistent instance metadata, element descriptors and command
- * templates, then writes the output indirect command buffer with culled
- * instance counts.
+ * Purpose: Reads persistent instance metadata, element descriptors, command
+ * templates and GPU LOD profiles, then writes the output indirect command
+ * buffer with culled instance counts and per-element index range/LOD choices.
  * Parameters: p_render_list - render-list slot; r_entry - cache entry;
- * p_params - render-list parameters with frustum planes; p_output_buffer -
- * destination indirect command buffer.
+ * p_params - render-list parameters with frustum planes, camera origin and
+ * LOD thresholds; p_output_buffer - destination indirect command buffer.
  * Returns: true when the compute pass was recorded; false on fallback.
  * Side effects: Records one compute dispatch.
  * Thread safety: Render-thread only.
@@ -1000,10 +1092,14 @@ bool RenderForwardClustered::_gdr_dispatch_cull(int p_render_list, GdrRenderList
 	for (int i = 0; i < 24; i++) {
 		params.planes[i] = p_params->gdr_frustum_planes[i];
 	}
+	params.camera_pos[0] = p_params->gdr_lod_camera_pos.x;
+	params.camera_pos[1] = p_params->gdr_lod_camera_pos.y;
+	params.camera_pos[2] = p_params->gdr_lod_camera_pos.z;
+	params.camera_pos[3] = 0.0f;
 	params.command_count = r_entry.templates.size();
-	params.flags = _gdr_spatial_stage_ready() ? 1u : 0u;
-	params.pad0 = 0;
-	params.pad1 = 0;
+	params.flags = (_gdr_spatial_stage_ready() ? 1u : 0u) | ((gdr_render_list_gpu_lod_active[p_render_list] && _gdr_spatial_stage_ready()) ? 2u : 0u);
+	params.lod_distance_multiplier = p_params->lod_distance_multiplier;
+	params.screen_mesh_lod_threshold = p_params->screen_mesh_lod_threshold;
 
 	RD::ComputeListID compute_list = RD::get_singleton()->compute_list_begin();
 	RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, gdr_cull_pipeline);
@@ -1535,13 +1631,22 @@ _FORCE_INLINE_ bool RenderForwardClustered::_gdr_try_fast_cached_element(const G
 
 	// Cache hit: mirror _resolve_element_material's usage mark and append the
 	// indirect command with the cached per-element fields. Index array/count
-	// are LOD-dependent and resolved for the current element LOD.
+	// are LOD-dependent and resolved for the current element LOD; GPU LOD
+	// streams instead bind the combined index array and let cull.glsl pick the
+	// element's level into first_index/index_count.
 	p_surf->material->set_as_used();
 	r_uses_time = cache.uses_time;
 	SceneState::PushConstant pc = SceneState::PushConstant();
 	pc.uv_offset = cache.uv_offset;
-	const RID index_array_rd = mesh_storage->mesh_surface_get_index_array(cache.mesh_surface, p_element_info.lod_index);
-	const uint32_t draw_index_count = mesh_storage->mesh_surface_get_lod_index_count(cache.mesh_surface, p_element_info.lod_index);
+	RID index_array_rd;
+	uint32_t draw_index_count = 0;
+	if (gdr_gpu_lod_build && cache.mesh_surface != nullptr && mesh_storage->mesh_surface_has_gpu_lod(cache.mesh_surface)) {
+		index_array_rd = mesh_storage->mesh_surface_get_gpu_lod_index_array(cache.mesh_surface);
+		draw_index_count = mesh_storage->mesh_surface_get_gpu_lod_base_index_count(cache.mesh_surface);
+	} else {
+		index_array_rd = mesh_storage->mesh_surface_get_index_array(cache.mesh_surface, p_element_info.lod_index);
+		draw_index_count = mesh_storage->mesh_surface_get_lod_index_count(cache.mesh_surface, p_element_info.lod_index);
+	}
 	const uint32_t base_index = p_element_index + p_element_offset;
 	_gdr_append_indirect_item(cache.pipeline_rd, cache.vertex_array_rd, index_array_rd, cache.material_uniform_set, cache.xforms_uniform_set, pc, cache.push_constant_size, cache.base_vertex, draw_index_count, p_element_info.repeat, base_index, p_element_index, p_element_info.repeat);
 	return true;
@@ -2409,11 +2514,23 @@ void RenderForwardClustered::_gdr_queue_element_draw(const GeometryInstanceSurfa
 		pc.base_index = 0;
 		pc.multimesh_motion_vectors_current_offset = 0;
 		pc.multimesh_motion_vectors_previous_offset = 0;
+		RID index_array_rd = p_state.index_array_rd;
 		if (!p_state.resolved_hit) {
 			draw_index_count = mesh_storage->mesh_surface_get_lod_index_count(p_state.mesh_surface, p_element_info.lod_index);
 		}
-		_gdr_append_indirect_item(p_state.resolved_pipeline_rd, p_state.vertex_array_rd, p_state.index_array_rd, p_state.material_uniform_set, p_state.xforms_uniform_set, pc, p_state.push_constant_size, p_state.base_vertex, draw_index_count, p_element_info.repeat, base_index, p_element_index, p_element_info.repeat);
+		if (gdr_gpu_lod_build && p_state.mesh_surface != nullptr && mesh_storage->mesh_surface_has_gpu_lod(p_state.mesh_surface)) {
+			// GPU LOD streams bind the combined index buffer and let the
+			// culling shader select the level's index range per element.
+			index_array_rd = mesh_storage->mesh_surface_get_gpu_lod_index_array(p_state.mesh_surface);
+			draw_index_count = mesh_storage->mesh_surface_get_gpu_lod_base_index_count(p_state.mesh_surface);
+		}
+		_gdr_append_indirect_item(p_state.resolved_pipeline_rd, p_state.vertex_array_rd, index_array_rd, p_state.material_uniform_set, p_state.xforms_uniform_set, pc, p_state.push_constant_size, p_state.base_vertex, draw_index_count, p_element_info.repeat, base_index, p_element_index, p_element_info.repeat);
 	} else {
+		if (gdr_gpu_lod_build && p_state.mesh_surface != nullptr && mesh_storage->mesh_surface_has_lod(p_state.mesh_surface)) {
+			// A LOD-bearing element would freeze its CPU LOD in the cached
+			// stream; flag it so the caller falls back to the exact path.
+			gdr_lod_stream_unsafe = true;
+		}
 		// Exact fallback for ineligible elements (multimesh, particles,
 		// point-size emulation, non-indexed or multi-instance draws).
 		uint8_t flags = 0;
@@ -2754,25 +2871,29 @@ bool RenderForwardClustered::_gdr_build_indirect_render_list_from_bins(Rendering
 /**
  * See render_forward_clustered.h: submits a cached GDR render list.
  *
- * Purpose: Uploads command templates on rebuild, dispatches GPU culling into
- * a per-call command buffer and replays cached draw items. Falls back to
- * uploading cached CPU commands when the GPU cull pass cannot run.
+ * Purpose: Uploads command templates on rebuild, dispatches GPU culling/LOD
+ * into a per-call command buffer and replays cached draw items. Falls back to
+ * uploading cached CPU commands when GPU culling is not used; GPU-LOD streams
+ * return false instead so the caller rebuilds through the exact path.
  * Parameters: p_draw_list - target draw list; p_params - render-list
  * parameters; r_entry - cache entry holding the stream; p_buffer_slot -
- * per-call indirect buffer slot; p_gpu_cull - whether to dispatch culling.
- * Returns: Nothing.
+ * per-call indirect buffer slot; p_gpu_cull - whether to dispatch culling;
+ * p_gpu_lod - whether the cached stream selects LOD on the GPU.
+ * Returns: true when submitted (or empty); false when a GPU-LOD culling
+ * dispatch could not run and the caller must fall back.
  * Side effects: Uploads buffers, records compute/draw commands and may request
- * a redraw.
+ * a redraw unless returning false.
  * Thread safety: Render-thread only.
  * Performance: O(items) replay with no per-element resolution on cache hits.
- * Limitations: Requires a valid cache entry.
+ * Limitations: Requires a valid cache entry; GPU-LOD fallback requires the
+ * caller's exact per-element path.
  */
-void RenderForwardClustered::_gdr_submit_cached_render_list(RenderingDevice::DrawListID p_draw_list, RenderListParameters *p_params, GdrRenderListCacheEntry &r_entry, uint32_t p_buffer_slot, bool p_gpu_cull) {
+bool RenderForwardClustered::_gdr_submit_cached_render_list(RenderingDevice::DrawListID p_draw_list, RenderListParameters *p_params, GdrRenderListCacheEntry &r_entry, uint32_t p_buffer_slot, bool p_gpu_cull, bool p_gpu_lod) {
 	if (r_entry.draw_items.is_empty()) {
 		if (r_entry.requests_redraw) {
 			RenderingServerDefault::redraw_request();
 		}
-		return;
+		return true;
 	}
 
 	RID output_buffer;
@@ -2791,8 +2912,14 @@ void RenderForwardClustered::_gdr_submit_cached_render_list(RenderingDevice::Dra
 	}
 
 	// If GPU culling did not run, upload the cached CPU commands into the
-	// per-call buffer and submit them through the indirect path.
+	// per-call buffer and submit them through the indirect path. GPU LOD
+	// streams only carry combined index buffers and LOD0 counts in those
+	// commands, so without the cull dispatch the caller must rebuild the list
+	// through the exact per-element path instead.
 	if (!force_indirect && !r_entry.indirect_commands.is_empty()) {
+		if (p_gpu_lod) {
+			return false;
+		}
 		_gdr_upload_command_array(p_buffer_slot, r_entry.indirect_commands, output_buffer);
 		force_indirect = output_buffer.is_valid();
 	}
@@ -2801,6 +2928,7 @@ void RenderForwardClustered::_gdr_submit_cached_render_list(RenderingDevice::Dra
 	if (r_entry.requests_redraw) {
 		RenderingServerDefault::redraw_request();
 	}
+	return true;
 }
 
 /**
@@ -2847,24 +2975,43 @@ void RenderForwardClustered::_render_list_indirect(RenderingDevice::DrawListID p
 			gdr_render_list_signature_stable[rl_type] &&
 			gdr_render_list_signature_frame[rl_type] == gdr_frame;
 	if (gdr_gpu_cull) {
+		const bool gdr_gpu_lod = gdr_render_list_gpu_lod_active[rl_type];
 		GdrRenderListCacheEntry *entry = _gdr_get_render_list_cache(rl_type, p_params, gdr_pass_id, p_from_element, p_to_element, gdr_render_list_signature[rl_type], gdr_render_state_generation);
 		if (!entry->valid) {
 			gdr_draw_items.clear();
 			gdr_indirect_commands.clear();
 			gdr_cull_templates.clear();
 			gdr_build_cull_templates = true;
+			gdr_gpu_lod_build = gdr_gpu_lod;
+			gdr_lod_stream_unsafe = false;
 			const bool should_request_redraw = _gdr_build_indirect_render_list<p_pass_mode, p_color_pass_flags>(p_framebuffer_format, p_params, gdr_pass_id, p_from_element, p_to_element);
 			gdr_build_cull_templates = false;
-			entry->draw_items = gdr_draw_items;
-			entry->indirect_commands = gdr_indirect_commands;
-			entry->templates = gdr_cull_templates;
-			entry->requests_redraw = should_request_redraw;
-			entry->has_indirect = !entry->indirect_commands.is_empty();
-			entry->templates_uploaded = false;
-			entry->valid = true;
+			gdr_gpu_lod_build = false;
+			if (gdr_lod_stream_unsafe) {
+				// Safety net: a LOD-bearing element took the fallback item path,
+				// so a GPU-LOD stream would freeze its LOD. Use the exact
+				// per-element path this call and let the next frame's descriptor
+				// build fall back to the full (unmasked) layout signature.
+				gdr_render_list_gpu_lod_active[rl_type] = false;
+				gdr_render_list_signature_stable[rl_type] = false;
+				if (rl_type == RENDER_LIST_OPAQUE) {
+					gdr_gpu_culling_scene_active = false;
+				}
+			} else {
+				entry->draw_items = gdr_draw_items;
+				entry->indirect_commands = gdr_indirect_commands;
+				entry->templates = gdr_cull_templates;
+				entry->requests_redraw = should_request_redraw;
+				entry->has_indirect = !entry->indirect_commands.is_empty();
+				entry->templates_uploaded = false;
+				entry->valid = true;
+				if (_gdr_submit_cached_render_list(draw_list, p_params, *entry, gdr_indirect_buffer_slot, true, gdr_gpu_lod)) {
+					return;
+				}
+			}
+		} else if (_gdr_submit_cached_render_list(draw_list, p_params, *entry, gdr_indirect_buffer_slot, true, gdr_gpu_lod)) {
+			return;
 		}
-		_gdr_submit_cached_render_list(draw_list, p_params, *entry, gdr_indirect_buffer_slot, true);
-		return;
 	}
 
 	gdr_draw_items.clear();
@@ -3243,6 +3390,7 @@ uint32_t RenderForwardClustered::_gdr_ensure_surface_id(GeometryInstanceSurfaceD
 	p_surface->gdr_surface_dirty = false;
 	gdr_surface_owners[id] = p_surface;
 	gdr_surface_alive[id] = 1;
+	gdr_layout_generation++;
 	_gdr_mark_surface_dirty(p_surface);
 	return id;
 }
@@ -3313,9 +3461,14 @@ void RenderForwardClustered::_gdr_ensure_prep_buffers(uint32_t p_instances, uint
 		if (gdr_surface_meta_buffer.is_valid()) {
 			RD::get_singleton()->free_rid(gdr_surface_meta_buffer);
 		}
+		if (gdr_lod_profile_buffer.is_valid()) {
+			RD::get_singleton()->free_rid(gdr_lod_profile_buffer);
+		}
 		gdr_surface_meta_buffer = RD::get_singleton()->storage_buffer_create(new_surface_cap * sizeof(GdrSurfaceMeta));
+		gdr_lod_profile_buffer = RD::get_singleton()->storage_buffer_create(new_surface_cap * sizeof(GdrLodProfile));
 		gdr_surface_meta_capacity = new_surface_cap;
-		// New buffer is uninitialized: queue every live surface for upload.
+		// New buffers are uninitialized: queue every live surface for upload
+		// (surface metadata and its static GPU LOD profile are uploaded together).
 		for (uint32_t i = 0; i < gdr_surface_alive.size(); i++) {
 			if (gdr_surface_alive[i] && gdr_surface_owners[i] != nullptr) {
 				_gdr_mark_surface_dirty(gdr_surface_owners[i]);
@@ -3413,12 +3566,66 @@ RID RenderForwardClustered::_gdr_get_prep_uniform_set(RenderListType p_render_li
 	add_uniform(4, RD::UNIFORM_TYPE_STORAGE_BUFFER, gdr_dirty_instance_buffer);
 	add_uniform(5, RD::UNIFORM_TYPE_STORAGE_BUFFER, gdr_dirty_surface_buffer);
 	add_uniform(6, RD::UNIFORM_TYPE_STORAGE_BUFFER, gdr_dirty_bounds_buffer);
+	add_uniform(7, RD::UNIFORM_TYPE_STORAGE_BUFFER, gdr_lod_profile_buffer);
 
 	const RID shader = gdr_prep_shader.version_get_shader(gdr_prep_shader_version, 0);
 	gdr_prep_uniform_sets[p_render_list] = RD::get_singleton()->uniform_set_create(uniforms, shader, 0);
 	gdr_prep_uniform_set_outputs[p_render_list] = p_output_buffer;
 	gdr_prep_uniform_set_generations[p_render_list] = gdr_prep_buffer_generation;
 	return gdr_prep_uniform_sets[p_render_list];
+}
+
+/**
+ * See render_forward_clustered.h: reuses a cached GPU-LOD layout when unchanged.
+ *
+ * Purpose: Skips the per-element descriptor/repeat/signature build on stable
+ * animated layouts where GPU LOD already owns index-range selection, while
+ * still refreshing the per-frame render-info draw-group count.
+ * Parameters: p_render_list - render-list slot; p_offset - descriptor fill
+ * offset (must be 0); p_element_total - element count; p_render_info - optional
+ * render info counters.
+ * Returns: true when the cached layout was reused.
+ * Side effects: Updates signature-frame/valid/stable flags, scene-active state
+ * for opaque and gdr_descriptor_build_reused.
+ * Thread safety: Render-thread only.
+ * Performance: One memcmp over the element pointer array plus scalar checks.
+ * Limitations: Only for full-range GPU-LOD lists whose generation counters and
+ * element order are unchanged.
+ */
+bool RenderForwardClustered::_gdr_try_reuse_gpu_lod_layout(RenderListType p_render_list, uint32_t p_offset, uint32_t p_element_total, int *p_render_info) {
+	if (p_offset != 0u || p_element_total == 0u) {
+		return false;
+	}
+	if (!gdr_render_list_gpu_lod_active[p_render_list] || !gdr_layout_cache_valid[p_render_list]) {
+		return false;
+	}
+	if (!_gdr_gpu_lod_ready() || !_gdr_use_gpu_culling(p_element_total)) {
+		return false;
+	}
+	if (gdr_layout_generation != gdr_layout_generation_cached[p_render_list] ||
+			gdr_render_state_generation != gdr_layout_state_generation_cached[p_render_list]) {
+		return false;
+	}
+	RenderList *rl = &render_list[p_render_list];
+	const LocalVector<GeometryInstanceSurfaceDataCache *> &shadow = gdr_layout_elements_shadow[p_render_list];
+	if (rl->elements.size() != p_element_total || shadow.size() != p_element_total) {
+		return false;
+	}
+	if (memcmp(rl->elements.ptr(), shadow.ptr(), p_element_total * sizeof(GeometryInstanceSurfaceDataCache *)) != 0) {
+		return false;
+	}
+	const uint64_t signature_frame = RSG::rasterizer->get_frame_number();
+	gdr_render_list_signature_frame[p_render_list] = signature_frame;
+	gdr_render_list_signature_valid[p_render_list] = true;
+	gdr_render_list_signature_stable[p_render_list] = true;
+	if (p_render_list == RENDER_LIST_OPAQUE) {
+		gdr_gpu_culling_scene_active = true;
+	}
+	if (p_render_info) {
+		p_render_info[RSE::VIEWPORT_RENDER_INFO_DRAW_CALLS_IN_FRAME] += gdr_layout_draw_calls[p_render_list];
+	}
+	gdr_descriptor_build_reused = true;
+	return true;
 }
 
 /**
@@ -3439,15 +3646,48 @@ RID RenderForwardClustered::_gdr_get_prep_uniform_set(RenderListType p_render_li
  * gdr_element_desc_upload to cover p_offset + p_element_total.
  */
 void RenderForwardClustered::_gdr_build_element_descriptors(RenderListType p_render_list, uint32_t p_offset, uint32_t p_element_total, int *p_render_info) {
+	if (_gdr_try_reuse_gpu_lod_layout(p_render_list, p_offset, p_element_total, p_render_info)) {
+		return;
+	}
 	RenderList *rl = &render_list[p_render_list];
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 	GeometryInstanceSurfaceDataCache **elements = rl->elements.ptr();
 	RenderElementInfo *element_infos = rl->element_info.ptr();
 	GdrElementDesc *descriptors = gdr_element_desc_upload.ptr();
 	uint32_t repeats = 0;
+	uint32_t draw_groups = 0;
 	GeometryInstanceSurfaceDataCache *prev_surface = nullptr;
-	uint64_t signature = 1469598103934665603ULL ^ gdr_render_state_generation;
 	const uint64_t signature_frame = RSG::rasterizer->get_frame_number();
-	const bool build_signature = p_offset == 0u && p_render_list != RENDER_LIST_SECONDARY && _gdr_culling_stage_ready() && signature_frame >= gdr_signature_backoff_until_frame;
+	const bool gpu_lod_ready = _gdr_gpu_lod_ready();
+	const bool gpu_lod_candidate = gpu_lod_ready && _gdr_use_gpu_culling(p_element_total) && p_render_list != RENDER_LIST_SECONDARY && p_offset == 0u && p_element_total > 0u;
+	const bool build_signature = p_offset == 0u && p_render_list != RENDER_LIST_SECONDARY && _gdr_culling_stage_ready() &&
+			(signature_frame >= gdr_signature_backoff_until_frame || gpu_lod_candidate);
+	uint64_t signature = 1469598103934665603ULL ^ gdr_render_state_generation;
+	// GPU LOD folds the LOD/depth-layer bits out of the layout signature so
+	// animated LOD/depth churn does not invalidate the cached command stream.
+	// The same hash is recomputed without masking if an element turns out to
+	// be unsafe for GPU LOD (rare fallback path).
+	auto fold_layout_hash = [&](uint64_t p_sig, uint32_t p_i, bool p_mask_lod) {
+		const GeometryInstanceSurfaceDataCache *s = elements[p_i + p_offset];
+		const GdrElementDesc &d = descriptors[p_i + p_offset];
+		const RenderElementInfo &ei = element_infos[p_i + p_offset];
+		const uint64_t key1 = p_mask_lod ? (s->sort.sort_key1 & ~uint64_t(0xF0FFu)) : s->sort.sort_key1;
+		const uint32_t value = p_mask_lod ? (ei.value & ~0xFFu) : ei.value;
+		p_sig = (p_sig ^ uint64_t(reinterpret_cast<uintptr_t>(s))) * 1099511628211ULL;
+		p_sig = (p_sig ^ key1) * 1099511628211ULL;
+		p_sig = (p_sig ^ s->sort.sort_key2) * 1099511628211ULL;
+		p_sig = (p_sig ^ uint64_t(s->flags)) * 1099511628211ULL;
+		p_sig = (p_sig ^ uint64_t(s->color_pass_inclusion_mask)) * 1099511628211ULL;
+		p_sig = (p_sig ^ uint64_t(s->uses_lightmap_specular ? 1u : 0u)) * 1099511628211ULL;
+		p_sig = (p_sig ^ uint64_t(s->gdr_desc_flags)) * 1099511628211ULL;
+		p_sig = (p_sig ^ uint64_t(s->gdr_desc_gi_offset)) * 1099511628211ULL;
+		p_sig = (p_sig ^ uint64_t((s->gdr_desc_mirror ? 1u : 0u) | (s->gdr_desc_cant_repeat ? 2u : 0u))) * 1099511628211ULL;
+		p_sig = (p_sig ^ uint64_t(d.instance_id)) * 1099511628211ULL;
+		p_sig = (p_sig ^ uint64_t(d.surface_id)) * 1099511628211ULL;
+		p_sig = (p_sig ^ uint64_t(value)) * 1099511628211ULL;
+		return p_sig;
+	};
+	bool lod_ok = gpu_lod_candidate;
 	// When the previous frame used the persistent GPU-culled stream, this
 	// frame is expected to reuse it; skip bin construction so stable layouts
 	// pay no extra descriptor-build cost. Animated layouts (unstable or in
@@ -3507,9 +3747,16 @@ void RenderForwardClustered::_gdr_build_element_descriptors(RenderListType p_ren
 		desc.gi_offset = surface->gdr_desc_gi_offset;
 
 		// 2. Group consecutive identical elements into repeat counts.
+		// GPU LOD lists cannot share one GPU-selected LOD across repeated
+		// instances of a LOD-bearing surface, so those elements stay single.
+		// LOD-less surfaces group on the LOD/depth-masked key so grouping and
+		// element order remain stable while animated bounds change.
 		const bool cant_repeat = surface->gdr_desc_cant_repeat;
-		const bool same_as_prev = prev_surface != nullptr && !cant_repeat &&
-				prev_surface->sort.sort_key1 == surface->sort.sort_key1 &&
+		const bool gpu_lod_lod_surface = gpu_lod_candidate && mesh_storage->mesh_surface_has_lod(surface->surface);
+		const uint64_t repeat_key1 = gpu_lod_candidate ? (surface->sort.sort_key1 & ~uint64_t(0xF0FFu)) : surface->sort.sort_key1;
+		const uint64_t prev_key1 = (prev_surface != nullptr && gpu_lod_candidate) ? (prev_surface->sort.sort_key1 & ~uint64_t(0xF0FFu)) : (prev_surface != nullptr ? prev_surface->sort.sort_key1 : 0);
+		const bool same_as_prev = prev_surface != nullptr && !cant_repeat && !gpu_lod_lod_surface &&
+				prev_key1 == repeat_key1 &&
 				prev_surface->sort.sort_key2 == surface->sort.sort_key2 &&
 				prev_surface->uses_lightmap_specular == surface->uses_lightmap_specular &&
 				surface->gdr_desc_mirror == prev_surface->gdr_desc_mirror &&
@@ -3523,8 +3770,13 @@ void RenderForwardClustered::_gdr_build_element_descriptors(RenderListType p_ren
 				}
 			}
 			repeats = 1;
-			if (p_render_info) {
-				p_render_info[RSE::VIEWPORT_RENDER_INFO_DRAW_CALLS_IN_FRAME]++;
+			draw_groups++;
+		}
+		if (lod_ok && !_gdr_gpu_lod_element_safe(surface)) {
+			lod_ok = false;
+			if (!gdr_gpu_lod_reject_announced[p_render_list] && GDR::is_debug_validation_enabled()) {
+				gdr_gpu_lod_reject_announced[p_render_list] = true;
+				print_line("GDR: GPU LOD reject list=" + itos(int(p_render_list)) + " reason=safe has_lod=" + (mesh_storage->mesh_surface_has_lod(surface->surface) ? "1" : "0") + " has_gpu_lod=" + (mesh_storage->mesh_surface_has_gpu_lod(surface->surface) ? "1" : "0") + " single=" + (surface->gdr_desc_instance_single ? "1" : "0") + " flags=" + itos(surface->owner ? int(surface->owner->base_flags) : 0) + " meshi=" + ((surface->owner && surface->owner->mesh_instance.is_valid()) ? "1" : "0") + " icount=" + itos(surface->owner ? int(surface->owner->instance_count) : 0));
 			}
 		}
 
@@ -3536,20 +3788,9 @@ void RenderForwardClustered::_gdr_build_element_descriptors(RenderListType p_ren
 		if (build_signature) {
 			// Hash the complete per-element draw layout so the persistent
 			// render-list command stream can be reused when unchanged.
-			signature = (signature ^ uint64_t(reinterpret_cast<uintptr_t>(surface))) * 1099511628211ULL;
-			signature = (signature ^ surface->sort.sort_key1) * 1099511628211ULL;
-			signature = (signature ^ surface->sort.sort_key2) * 1099511628211ULL;
-			signature = (signature ^ uint64_t(surface->flags)) * 1099511628211ULL;
-			signature = (signature ^ uint64_t(surface->color_pass_inclusion_mask)) * 1099511628211ULL;
-			signature = (signature ^ uint64_t(surface->uses_lightmap_specular ? 1u : 0u)) * 1099511628211ULL;
-			signature = (signature ^ uint64_t(surface->gdr_desc_flags)) * 1099511628211ULL;
-			signature = (signature ^ uint64_t(surface->gdr_desc_gi_offset)) * 1099511628211ULL;
-			signature = (signature ^ uint64_t((surface->gdr_desc_mirror ? 1u : 0u) | (surface->gdr_desc_cant_repeat ? 2u : 0u))) * 1099511628211ULL;
-			signature = (signature ^ uint64_t(desc.instance_id)) * 1099511628211ULL;
-			signature = (signature ^ uint64_t(desc.surface_id)) * 1099511628211ULL;
-			signature = (signature ^ uint64_t(element_info.value)) * 1099511628211ULL;
+			signature = fold_layout_hash(signature, i, gpu_lod_candidate);
 		}
-		prev_surface = cant_repeat ? nullptr : surface;
+		prev_surface = (cant_repeat || gpu_lod_lod_surface) ? nullptr : surface;
 	}
 
 	if (repeats > 0) {
@@ -3557,9 +3798,42 @@ void RenderForwardClustered::_gdr_build_element_descriptors(RenderListType p_ren
 			element_infos[p_offset + p_element_total - j].repeat = j;
 		}
 	}
+	if (p_render_info) {
+		p_render_info[RSE::VIEWPORT_RENDER_INFO_DRAW_CALLS_IN_FRAME] += draw_groups;
+	}
 
 	if (build_signature) {
+		const bool gpu_lod_active = gpu_lod_candidate && lod_ok;
+		if (gpu_lod_candidate && !gpu_lod_active) {
+			// An element needed the exact CPU LOD path: rebuild the untouched
+			// full layout signature so LOD/depth changes keep invalidating.
+			signature = 1469598103934665603ULL ^ gdr_render_state_generation;
+			for (uint32_t i = 0; i < p_element_total; i++) {
+				signature = fold_layout_hash(signature, i, false);
+			}
+		}
+		// Fold the GPU LOD mode into the signature so entries built with and
+		// without GPU-selected LOD never alias even when all LOD indices are 0.
+		signature = (signature ^ (gpu_lod_active ? 0x9E3779B97F4A7C15ULL : 0x243F6A8885A308D3ULL)) * 1099511628211ULL;
+		gdr_render_list_gpu_lod_active[p_render_list] = gpu_lod_active;
+		if (gpu_lod_active && !gdr_gpu_lod_announced[p_render_list]) {
+			gdr_gpu_lod_announced[p_render_list] = true;
+			if (GDR::is_debug_validation_enabled()) {
+				print_line("GDR: GPU LOD active list=" + itos(int(p_render_list)) + " elements=" + itos(p_element_total));
+			}
+		}
 		gdr_render_list_signature[p_render_list] = signature;
+		if (gpu_lod_active) {
+			LocalVector<GeometryInstanceSurfaceDataCache *> &shadow = gdr_layout_elements_shadow[p_render_list];
+			shadow.resize(p_element_total);
+			memcpy(shadow.ptr(), elements + p_offset, p_element_total * sizeof(GeometryInstanceSurfaceDataCache *));
+			gdr_layout_generation_cached[p_render_list] = gdr_layout_generation;
+			gdr_layout_state_generation_cached[p_render_list] = gdr_render_state_generation;
+			gdr_layout_draw_calls[p_render_list] = draw_groups;
+			gdr_layout_cache_valid[p_render_list] = true;
+		} else {
+			gdr_layout_cache_valid[p_render_list] = false;
+		}
 		gdr_render_list_signature_frame[p_render_list] = signature_frame;
 		gdr_render_list_signature_valid[p_render_list] = true;
 		const bool stable = gdr_render_list_prev_generation[p_render_list] == gdr_render_state_generation &&
@@ -3571,7 +3845,9 @@ void RenderForwardClustered::_gdr_build_element_descriptors(RenderListType p_ren
 		if (p_render_list == RENDER_LIST_OPAQUE) {
 			if (stable) {
 				gdr_signature_unstable_frames = 0;
-			} else {
+			} else if (!gpu_lod_ready) {
+				// The adaptive guard only pauses hashing when GPU LOD cannot
+				// decouple animated LOD/depth churn from the layout signature.
 				gdr_signature_unstable_frames++;
 				if (gdr_signature_unstable_frames >= 8u) {
 					// Animated scenes change LOD/depth order every frame; pause
@@ -3589,11 +3865,14 @@ void RenderForwardClustered::_gdr_build_element_descriptors(RenderListType p_ren
 						_gdr_mark_instance_dirty(gdr_instance_owners[i]);
 					}
 				}
+				gdr_spatial_bounds_prev_tracking = true;
 			}
 		}
 	} else {
 		gdr_render_list_signature_valid[p_render_list] = false;
 		gdr_render_list_signature_stable[p_render_list] = false;
+		gdr_render_list_gpu_lod_active[p_render_list] = false;
+		gdr_layout_cache_valid[p_render_list] = false;
 		if (p_render_list == RENDER_LIST_OPAQUE) {
 			gdr_gpu_culling_scene_active = false;
 		}
@@ -3658,7 +3937,7 @@ void RenderForwardClustered::_gdr_collect_dirty_instances() {
 		m.world_aabb_max[2] = 0.0f;
 		m.world_aabb_max[3] = 0.0f;
 		m.cull_flags = inst->ignore_all_culling ? 1u : 0u;
-		m.pad = 0u;
+		m.lod_model_scale = inst->lod_model_scale * inst->lod_bias;
 		gdr_dirty_instance_upload.push_back(entry);
 	}
 	gdr_dirty_instance_ids.clear();
@@ -3667,18 +3946,20 @@ void RenderForwardClustered::_gdr_collect_dirty_instances() {
 /**
  * See render_forward_clustered.h: collects dirty local-AABB entries.
  *
- * Purpose: Packs queued local-AABB changes into GdrDirtyBounds entries for the
- * GPU spatial compute pass and clears the dirty id list.
+ * Purpose: Appends seeded local-AABB ids (spatial activation) to the
+ * pre-staged GdrDirtyBounds upload array for the GPU spatial compute pass.
  * Parameters: None.
  * Returns: Nothing.
- * Side effects: Clears gdr_dirty_bounds_ids and fills
- * gdr_dirty_bounds_upload.
+ * Side effects: Appends seeded entries to gdr_dirty_bounds_upload and clears
+ * gdr_dirty_bounds_ids.
  * Thread safety: Render-thread only.
- * Performance: Linear in dirty bounds count; skips stale/freed ids.
+ * Performance: Linear in seeded ids only; steady-state staged entries skip
+ * this pass entirely.
  * Limitations: Caller must have ensured dirty bounds buffer capacity first.
  */
 void RenderForwardClustered::_gdr_collect_dirty_bounds() {
-	gdr_dirty_bounds_upload.clear();
+	// Entries staged directly during _fill_render_list are already in the
+	// upload array; append any seeded ids from the spatial activation pass.
 	for (uint32_t id : gdr_dirty_bounds_ids) {
 		if (id >= gdr_instance_alive.size() || !gdr_instance_alive[id]) {
 			continue;
@@ -3761,9 +4042,38 @@ void RenderForwardClustered::_gdr_collect_dirty_surfaces() {
 		}
 #endif
 		surface->gdr_desc_material_feedback_valid = m.material_feedback_index != UINT32_MAX;
+		_gdr_fill_surface_lod_profile(surface, entry.lod);
 		gdr_dirty_surface_upload.push_back(entry);
 	}
 	gdr_dirty_surface_ids.clear();
+}
+
+/**
+ * See render_forward_clustered.h: fills the static GPU LOD profile for one
+ * surface cache element.
+ *
+ * Purpose: Copies Mesh::Surface LOD edge lengths and combined-index-buffer
+ * ranges into the profile uploaded with the surface metadata slot; unsupported
+ * surfaces store level_count = 0 so cull.glsl leaves their command unchanged.
+ * Parameters: p_surface - surface cache element; r_profile - destination
+ * profile record.
+ * Returns: Nothing.
+ * Side effects: Overwrites r_profile.
+ * Thread safety: Render-thread only.
+ * Performance: O(number of LODs); only runs when surface metadata is uploaded.
+ * Limitations: Mirrors the supported-level limit in mesh_surface_has_gpu_lod().
+ */
+void RenderForwardClustered::_gdr_fill_surface_lod_profile(const GeometryInstanceSurfaceDataCache *p_surface, GdrLodProfile &r_profile) const {
+	r_profile = GdrLodProfile();
+	if (p_surface == nullptr || p_surface->surface == nullptr) {
+		return;
+	}
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	uint32_t level_count = 0;
+	if (!mesh_storage->mesh_surface_get_gpu_lod_profile(p_surface->surface, level_count, r_profile.edge_length, r_profile.index_count, r_profile.first_index)) {
+		return;
+	}
+	r_profile.level_count = level_count;
 }
 
 /**
@@ -3853,9 +4163,11 @@ void RenderForwardClustered::_gdr_dispatch_prep_compute(RenderListType p_render_
 		RD::get_singleton()->compute_list_end();
 	}
 
-	// 2. GPU spatial bounds: scatter dirty local AABBs and derive world AABBs
-	// for every instance while GPU culling is active on the opaque layout.
-	if (_gdr_spatial_stage_ready() && gdr_gpu_culling_scene_active && p_render_list == RENDER_LIST_OPAQUE && (has_dirty_bounds || !gdr_instance_owners.is_empty())) {
+	// 2. GPU spatial bounds: scatter dirty local AABBs (mode 3) and derive
+	// world AABBs. Mode 4 is only needed when instance metadata (transform or
+	// local AABB) changed; bounds-only animation updates derive world AABBs in
+	// mode 3 and skip the per-frame all-instance pass.
+	if (_gdr_spatial_stage_ready() && gdr_gpu_culling_scene_active && p_render_list == RENDER_LIST_OPAQUE && (has_dirty_bounds || has_dirty_instances)) {
 		RD::ComputeListID compute_list = RD::get_singleton()->compute_list_begin();
 		RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, gdr_prep_pipeline);
 		RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set, 0);
@@ -3863,9 +4175,11 @@ void RenderForwardClustered::_gdr_dispatch_prep_compute(RenderListType p_render_
 			GdrPrepParams params = { 3u, uint32_t(gdr_dirty_bounds_upload.size()), 0u, 0u };
 			RD::get_singleton()->compute_list_set_push_constant(compute_list, &params, sizeof(params));
 			RD::get_singleton()->compute_list_dispatch_threads(compute_list, params.count, 1, 1);
-			RD::get_singleton()->compute_list_add_barrier(compute_list);
+			if (has_dirty_instances && !gdr_instance_owners.is_empty()) {
+				RD::get_singleton()->compute_list_add_barrier(compute_list);
+			}
 		}
-		if (!gdr_instance_owners.is_empty()) {
+		if (has_dirty_instances && !gdr_instance_owners.is_empty()) {
 			GdrPrepParams params = { 4u, uint32_t(gdr_instance_owners.size()), 0u, 0u };
 			RD::get_singleton()->compute_list_set_push_constant(compute_list, &params, sizeof(params));
 			RD::get_singleton()->compute_list_dispatch_threads(compute_list, params.count, 1, 1);
@@ -3931,6 +4245,7 @@ void RenderForwardClustered::_gdr_instance_prep_fill(RenderListType p_render_lis
 	if (gdr_element_desc_upload.size() < p_offset + element_total) {
 		gdr_element_desc_upload.resize(p_offset + element_total);
 	}
+	gdr_descriptor_build_reused = false;
 	_gdr_build_element_descriptors(p_render_list, p_offset, element_total, p_render_info);
 
 	// Grow persistent buffers before collecting dirty metadata so reallocation
@@ -3941,13 +4256,14 @@ void RenderForwardClustered::_gdr_instance_prep_fill(RenderListType p_render_lis
 			MAX(gdr_element_desc_upload.size(), p_offset + element_total),
 			MAX(gdr_dirty_instance_ids.size(), gdr_instance_alive.size()),
 			MAX(gdr_dirty_surface_ids.size(), gdr_surface_alive.size()),
-			MAX(gdr_dirty_bounds_ids.size(), gdr_instance_alive.size()));
+			MAX(gdr_dirty_bounds_upload.size() + gdr_dirty_bounds_ids.size(), gdr_instance_alive.size()));
 
 	_gdr_collect_dirty_instances();
 	_gdr_collect_dirty_surfaces();
 	_gdr_collect_dirty_bounds();
-	_gdr_upload_prep_inputs(p_render_list, p_offset + element_total);
+	_gdr_upload_prep_inputs(p_render_list, gdr_descriptor_build_reused ? 0u : (p_offset + element_total));
 	_gdr_dispatch_prep_compute(p_render_list, p_offset, element_total);
+	gdr_dirty_bounds_upload.clear();
 }
 
 /**
@@ -4151,7 +4467,10 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 	float z_max = p_render_data->scene_data->cam_projection.get_z_far() - p_render_data->scene_data->cam_projection.get_z_near();
 
 	RenderList *rl = &render_list[p_render_list];
+	gdr_scene_camera_orthogonal = p_render_data->scene_data->cam_orthogonal;
+	const bool gdr_track_lod_layout = p_render_list != RENDER_LIST_SECONDARY && _gdr_gpu_lod_ready();
 	if (p_render_list == RENDER_LIST_OPAQUE && !p_append) {
+		gdr_dirty_bounds_upload.clear();
 		// GPU spatial bounds tracking for the next frame's dirty-instance
 		// update is enabled while GPU culling is active on the opaque layout.
 		// Capture the previous frame's stability before it is reset below.
@@ -4353,11 +4672,31 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 		const RID gdr_desc_xforms_uniform_set = inst->transforms_uniform_set;
 
 		while (surf) {
+			const uint32_t new_owner_flags = gdr_desc_owner_flags_base | ((surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_DOUBLE_SIDED_SHADOWS) ? (1u << 16) : 0u);
+			bool layout_changed = false;
+			uint32_t old_uses_flags = 0;
+			uint32_t old_color_mask = 0;
+			uint64_t old_key1_masked = 0;
+			uint64_t old_key2 = 0;
+			if (gdr_track_lod_layout) {
+				layout_changed = surf->gdr_desc_flags != gdr_desc_flags ||
+						surf->gdr_desc_gi_offset != gdr_desc_gi_offset ||
+						surf->gdr_desc_cant_repeat != gdr_desc_cant_repeat ||
+						surf->gdr_desc_mirror != gdr_desc_mirror ||
+						surf->gdr_desc_owner_flags != new_owner_flags ||
+						surf->gdr_desc_xforms_uniform_set != gdr_desc_xforms_uniform_set ||
+						surf->gdr_desc_instance_empty != gdr_desc_instance_empty ||
+						surf->gdr_desc_instance_single != gdr_desc_instance_single;
+				old_uses_flags = uint32_t(surf->sort.uses_forward_gi) | (uint32_t(surf->sort.uses_lightmap) << 1) | (uint32_t(surf->uses_lightmap_specular ? 1u : 0u) << 2);
+				old_color_mask = surf->color_pass_inclusion_mask;
+				old_key1_masked = surf->sort.sort_key1 & ~uint64_t(0xF0FFu);
+				old_key2 = surf->sort.sort_key2;
+			}
 			surf->gdr_desc_flags = gdr_desc_flags;
 			surf->gdr_desc_gi_offset = gdr_desc_gi_offset;
 			surf->gdr_desc_cant_repeat = gdr_desc_cant_repeat;
 			surf->gdr_desc_mirror = gdr_desc_mirror;
-			surf->gdr_desc_owner_flags = gdr_desc_owner_flags_base | ((surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_DOUBLE_SIDED_SHADOWS) ? (1u << 16) : 0u);
+			surf->gdr_desc_owner_flags = new_owner_flags;
 			surf->gdr_desc_xforms_uniform_set = gdr_desc_xforms_uniform_set;
 			surf->gdr_desc_instance_empty = gdr_desc_instance_empty;
 			surf->gdr_desc_instance_single = gdr_desc_instance_single;
@@ -4457,6 +4796,19 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 			}
 
 			surf->sort.depth_layer = depth_layer;
+
+			// Track every layout-affecting field so a stable GPU-LOD list can
+			// skip the per-element descriptor/hash build while unchanged.
+			if (gdr_track_lod_layout) {
+				const uint32_t new_uses_flags = uint32_t(surf->sort.uses_forward_gi) | (uint32_t(surf->sort.uses_lightmap) << 1) | (uint32_t(surf->uses_lightmap_specular ? 1u : 0u) << 2);
+				if (layout_changed ||
+						new_uses_flags != old_uses_flags ||
+						surf->color_pass_inclusion_mask != old_color_mask ||
+						(surf->sort.sort_key1 & ~uint64_t(0xF0FFu)) != old_key1_masked ||
+						surf->sort.sort_key2 != old_key2) {
+					gdr_layout_generation++;
+				}
+			}
 
 			surf = surf->next;
 		}
@@ -5237,8 +5589,9 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 	_update_render_base_uniform_set();
 
 	_fill_render_list(RENDER_LIST_OPAQUE, p_render_data, PASS_MODE_COLOR, using_sdfgi, using_sdfgi || using_voxelgi, using_motion_pass);
-	render_list[RENDER_LIST_OPAQUE].sort_by_key();
-	render_list[RENDER_LIST_MOTION].sort_by_key();
+	const bool gdr_lod_sort = _gdr_gpu_lod_ready();
+	render_list[RENDER_LIST_OPAQUE].sort_by_key(gdr_lod_sort);
+	render_list[RENDER_LIST_MOTION].sort_by_key(gdr_lod_sort);
 	render_list[RENDER_LIST_ALPHA].sort_by_reverse_depth_and_priority();
 
 	int *render_info = p_render_data->render_info ? p_render_data->render_info->info[RSE::VIEWPORT_RENDER_INFO_TYPE_VISIBLE] : (int *)nullptr;
@@ -5463,6 +5816,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 
 		bool finish_depth = using_ssao || using_ssil || using_sdfgi || using_voxelgi || ce_pre_opaque_resolved_depth || ce_post_opaque_resolved_depth;
 		RenderListParameters render_list_params(render_list[RENDER_LIST_OPAQUE].elements.ptr(), render_list[RENDER_LIST_OPAQUE].element_info.ptr(), render_list[RENDER_LIST_OPAQUE].elements.size(), reverse_cull, depth_pass_mode, 0, rb_data.is_null(), p_render_data->directional_light_soft_shadows, rp_uniform_set, get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_WIREFRAME, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count, 0, base_specialization, !is_reflection_probe);
+		render_list_params.gdr_lod_camera_pos = p_render_data->scene_data->main_cam_transform.origin;
 		_gdr_fill_render_list_frustum(&render_list_params, p_render_data->scene_data->cam_projection, p_render_data->scene_data->cam_transform);
 		_render_list_with_draw_list(&render_list_params, depth_framebuffer, RD::DrawFlags(needs_pre_resolve ? RD::DRAW_DEFAULT_ALL : RD::DRAW_CLEAR_ALL), depth_pass_clear, 0.0f, 0u, p_render_data->render_region);
 
@@ -5555,6 +5909,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			uint32_t opaque_color_pass_flags = using_motion_pass ? (color_pass_flags & ~uint32_t(COLOR_PASS_FLAG_MOTION_VECTORS)) : color_pass_flags;
 			RID opaque_framebuffer = using_motion_pass ? rb_data->get_color_pass_fb(opaque_color_pass_flags) : color_framebuffer;
 			RenderListParameters render_list_params(render_list[RENDER_LIST_OPAQUE].elements.ptr(), render_list[RENDER_LIST_OPAQUE].element_info.ptr(), render_list[RENDER_LIST_OPAQUE].elements.size(), reverse_cull, PASS_MODE_COLOR, opaque_color_pass_flags, rb_data.is_null(), p_render_data->directional_light_soft_shadows, rp_uniform_set, get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_WIREFRAME, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count, 0, base_specialization, !is_reflection_probe);
+			render_list_params.gdr_lod_camera_pos = p_render_data->scene_data->main_cam_transform.origin;
 			_gdr_fill_render_list_frustum(&render_list_params, p_render_data->scene_data->cam_projection, p_render_data->scene_data->cam_transform);
 			_render_list_with_draw_list(&render_list_params, opaque_framebuffer, RD::DrawFlags(load_color ? RD::DRAW_DEFAULT_ALL : RD::DRAW_CLEAR_COLOR_ALL) | (depth_pre_pass ? RD::DRAW_DEFAULT_ALL : RD::DRAW_CLEAR_DEPTH), c, 0.0f, 0u, p_render_data->render_region);
 		}
@@ -5582,6 +5937,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 			rp_uniform_set = _setup_render_pass_uniform_set(RENDER_LIST_MOTION, p_render_data, is_multiview, radiance_texture, samplers, opaque_pass_uniform_buffer_index, true);
 
 			RenderListParameters render_list_params(render_list[RENDER_LIST_MOTION].elements.ptr(), render_list[RENDER_LIST_MOTION].element_info.ptr(), render_list[RENDER_LIST_MOTION].elements.size(), reverse_cull, PASS_MODE_COLOR, color_pass_flags, rb_data.is_null(), p_render_data->directional_light_soft_shadows, rp_uniform_set, get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_WIREFRAME, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count, 0, base_specialization, !is_reflection_probe);
+			render_list_params.gdr_lod_camera_pos = p_render_data->scene_data->main_cam_transform.origin;
 			_gdr_fill_render_list_frustum(&render_list_params, p_render_data->scene_data->cam_projection, p_render_data->scene_data->cam_transform);
 			_render_list_with_draw_list(&render_list_params, color_framebuffer);
 
@@ -5759,6 +6115,7 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 
 		RID alpha_framebuffer = rb_data.is_valid() ? rb_data->get_color_pass_fb(transparent_color_pass_flags) : color_only_framebuffer;
 		RenderListParameters render_list_params(render_list[RENDER_LIST_ALPHA].elements.ptr(), render_list[RENDER_LIST_ALPHA].element_info.ptr(), render_list[RENDER_LIST_ALPHA].elements.size(), reverse_cull, PASS_MODE_COLOR, transparent_color_pass_flags, rb_data.is_null(), p_render_data->directional_light_soft_shadows, rp_uniform_set, get_debug_draw_mode() == RSE::VIEWPORT_DEBUG_DRAW_WIREFRAME, Vector2(), p_render_data->scene_data->lod_distance_multiplier, p_render_data->scene_data->screen_mesh_lod_threshold, p_render_data->scene_data->view_count, 0, base_specialization, !is_reflection_probe);
+		render_list_params.gdr_lod_camera_pos = p_render_data->scene_data->main_cam_transform.origin;
 		_gdr_fill_render_list_frustum(&render_list_params, p_render_data->scene_data->cam_projection, p_render_data->scene_data->cam_transform);
 		_render_list_with_draw_list(&render_list_params, alpha_framebuffer, RD::DRAW_DEFAULT_ALL, Vector<Color>(), 0.0f, 0u, p_render_data->render_region);
 	}
@@ -8314,6 +8671,30 @@ void RenderForwardClustered::GeometryInstanceForwardClustered::set_aabb(const AA
 	}
 }
 
+/**
+ * See render_forward_clustered.h: marks an instance dirty when its LOD bias
+ * changes so the GPU LOD model scale in GdrInstanceMeta is refreshed.
+ *
+ * Purpose: Keeps the GPU-selected LOD consistent with mesh_surface_get_lod()
+ * when gameplay changes an instance's LOD bias.
+ * Parameters: p_lod_bias - new LOD bias forwarded to the base implementation.
+ * Returns: Nothing.
+ * Side effects: Updates lod_bias and queues the instance metadata for upload.
+ * Thread safety: Render-thread/main-thread setter; dirty marking is spinlock
+ * protected for parallel dirty-update workers.
+ * Performance: O(1) branch plus dirty list push.
+ * Limitations: No-op before the instance has a GDR id.
+ */
+void RenderForwardClustered::GeometryInstanceForwardClustered::set_lod_bias(float p_lod_bias) {
+	RenderGeometryInstanceBase::set_lod_bias(p_lod_bias);
+	if (gdr_instance_id != UINT32_MAX) {
+		RenderForwardClustered *renderer = RenderForwardClustered::get_singleton();
+		if (renderer != nullptr) {
+			renderer->_gdr_mark_instance_dirty(this);
+		}
+	}
+}
+
 void RenderForwardClustered::GeometryInstanceForwardClustered::set_transform(const Transform3D &p_transform, const AABB &p_aabb, const AABB &p_transformed_aabb) {
 	uint64_t frame = RSG::rasterizer->get_frame_number();
 	if (frame != prev_transform_change_frame) {
@@ -8808,6 +9189,9 @@ RenderForwardClustered::~RenderForwardClustered() {
 	}
 	if (gdr_surface_meta_buffer.is_valid()) {
 		RD::get_singleton()->free_rid(gdr_surface_meta_buffer);
+	}
+	if (gdr_lod_profile_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(gdr_lod_profile_buffer);
 	}
 	for (int i = 0; i < RENDER_LIST_MAX; i++) {
 		if (gdr_element_desc_buffers[i].is_valid()) {

@@ -14,6 +14,9 @@
 
 namespace GDR {
 
+/** Maximum number of mesh-surface LOD levels (base plus generated LODs) the GPU LOD profile supports. */
+constexpr uint32_t LOD_PROFILE_MAX_LEVELS = 16;
+
 /**
  * Master mode for the Goddem GPU-Driven Rendering pipeline.
  *
