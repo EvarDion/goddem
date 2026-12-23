@@ -1,10 +1,11 @@
 # GDR — Goddem GPU-Driven Rendering
 
-**Status (2026-12-23):** Stage 1 (`gpu_indirect_draw`), Stage 2
+**Status (2026-12-24):** Stage 1 (`gpu_indirect_draw`), Stage 2
 (`gpu_instance_prep`), Stage 3 (`gpu_culling`), GPU LOD selection (`gpu_lod`),
-the opaque command-bin fast path (`gpu_command_bins`) and GPU spatial bounds
-(`gpu_spatial_processing`) implemented on `feature/gdr`. Master mode default is
-still `Disabled` (pure CPU Forward+).
+the opaque command-bin fast path (`gpu_command_bins`), GPU spatial bounds
+(`gpu_spatial_processing`) and GPU animation + GPU skinned AABBs
+(`gpu_animation`) implemented on `feature/gdr`. Master mode default is still
+`Disabled` (pure CPU Forward+).
 
 GDR is the opt-in GPU-driven frame-preparation path inside the existing
 Forward+ renderer. It is not a separate renderer and never removes the CPU
@@ -23,7 +24,7 @@ benchmarking.
 | `goddem/gdr/gpu_instance_prep` | `Inherit`, `Disabled`, `Enabled` | `Inherit` | GPU instance-data preparation via persistent metadata + compute. **Implemented** (float builds). |
 | `goddem/gdr/gpu_culling` | `Inherit`, `Disabled`, `Enabled` | `Inherit` | GPU frustum culling/visibility compaction + persistent command stream. **Implemented** (float builds; requires `gpu_indirect_draw` and `gpu_instance_prep`). |
 | `goddem/gdr/gpu_command_bins` | `Inherit`, `Disabled`, `Enabled` | `Inherit` | Compact per-element opaque command bins for depth/color passes. **Implemented** (float builds; requires `gpu_indirect_draw` and `gpu_instance_prep`). |
-| `goddem/gdr/gpu_animation` | `Inherit`, `Disabled`, `Enabled` | `Inherit` | GPU animation/FK + M4 pose integration (planned). |
+| `goddem/gdr/gpu_animation` | `Inherit`, `Disabled`, `Enabled` | `Inherit` | GPU animation sampling/FK/skin compose into the skeleton atlas plus GPU skinned-AABB derivation for GPU culling/LOD. **Implemented** (float builds; requires skeleton atlas mode, the `gpu_culling` prerequisites, `gpu_spatial_processing` and active GPU culling on the opaque list; shadow passes and unsupported rigs keep exact CPU animation). |
 | `goddem/gdr/gpu_skinning` | `Inherit`, `Disabled`, `Enabled` | `Inherit` | Reserved; existing M4 `rendering/skinning/skeleton_atlas_mode` remains separate. |
 | `goddem/gdr/gpu_spatial_processing` | `Inherit`, `Disabled`, `Enabled` | `Inherit` | GPU world-AABB derivation from local bounds + transform for GPU culling, plus compact dirty-bounds upload. **Implemented** (float builds; requires `gpu_culling` prerequisites). |
 | `goddem/gdr/gpu_occlusion` | `Inherit`, `Disabled`, `Enabled` | `Inherit` | Reserved for later research. |
@@ -516,12 +517,101 @@ Default verification budget (one static 100-avatar parity check + one paired
   `W:\Work\Godot\.tmp\gdr-spatial-prof\enabled.log`).
 - Full 5K/1K/100 sweep not run for the final commit per the default budget.
 
+## GPU animation and GPU skinned AABBs - `gpu_animation`
+
+Implemented on `feature/gdr` (float builds only; requires skeleton atlas mode,
+the `gpu_culling` prerequisites `gpu_indirect_draw` + `gpu_instance_prep`,
+`gpu_spatial_processing` and active GPU culling on the opaque list; shadow
+passes keep exact CPU animation).
+
+### Design
+
+- **Shared GPU clip tables:** `Animation::get_or_update_gdr_animation_clip()`
+  validates that every track is an uncompressed, enabled, linear transform
+  track (single-key constant tracks allowed) and builds a compact shared clip
+  (per-track headers + `[time, x, y, z, w]` keys) cached on the Animation
+  resource and uploaded once to `RendererRD::MeshStorage`. Non-linear,
+  compressed, non-transform or out-of-range tracks return an invalid clip and
+  keep the exact CPU path.
+- **GPU sampling/FK/skin compose:** `gdr_animation.glsl` (one workgroup per
+  skeleton, 64 bones max) samples position/rotation/scale tracks with CPU
+  linear/slerp semantics, builds local affines, composes FK chains and writes
+  `global * bind_pose` skin transforms directly into the skeleton atlas
+  (`GdrAnimationShaderRD` in `MeshStorage`). CPU `skin_write` and the CPU atlas
+  mirror upload are skipped for GPU-owned skeletons; `_update_dirty_skeletons`
+  still bumps the skeleton version and notifies dependencies so M4 batched
+  skinning dispatches from the updated GPU atlas. One compute dispatch covers
+  all queued skeletons per frame (`gdr_animation_evaluate_batch`).
+- **Safe subset / CPU warm-up:** `Skeleton3D::_gdr_can_use_gpu_animation()`
+  requires `<= 64` bones, one identity skin binding, no modifiers, no global
+  pose overrides, no skin scaling, all bones enabled, no `pose_updated` /
+  `skeleton_updated` connections, non-override BoneAttachments and two CPU
+  warm-up frames before GPU takeover. Non-animated pose components are cached
+  at setup and external pose edits are detected through a pose-change serial.
+- **BoneAttachment chains:** `AnimationMixer::_try_fast_single_animation()`
+  still samples only bones in the attachment-chain mask on CPU;
+  `Skeleton3D::_gdr_compute_cpu_chain_globals()` computes their global poses
+  in parallel worker chunks so `BoneAttachment3D` transforms remain exact.
+  Skeletons without attachments skip the CPU sampling loop entirely.
+- **GPU skinned AABBs:** `gdr_anim_aabb.glsl` derives local/world AABBs for
+  skinned instances from the skeleton atlas and per-mesh-surface active-bone
+  AABB profiles (`GdrAabbSurfaceProfile` 96 B, `GdrAabbBoneEntry` 32 B),
+  reproducing `mesh_get_aabb()`'s active-bone/fallback arithmetic and extra
+  visibility margin. `GdrDirtyInstance` grows to 232 bytes to carry
+  `GdrAabbInstanceInfo` (32 B); `instance_prep.glsl` binding 8 scatters it.
+  The AABB pass writes `GdrInstanceMeta` local/world bounds so GPU culling and
+  GPU LOD consume exact GPU-animated bounds without CPU readback.
+- **Skipping CPU dirty-instance work:** `Instance::dependency_changed` skips
+  queueing pure skeleton-bone AABB updates when GPU animation owns the
+  skeleton, and `RendererSceneCull` skips any stale pure-AABB entries
+  (`_should_skip_dirty_aabb_for_gpu_animation()`). Transform, dependency,
+  custom-AABB and non-GPU-animated instances stay on the exact CPU path.
+- **Exact fallbacks/limitations:** shadow passes (`render_shadow_count > 0`),
+  unsupported clips/rigs, skeletons without atlas mode, custom-AABB instances
+  and the pure CPU mode keep CPU animation/skinning. GPU animation is gated on
+  active GPU culling/spatial processing (with GPU LOD keeping animated layouts
+  stable). CPU `Skeleton3D` pose arrays are only updated for attachment chains
+  while GPU-owned; gameplay code reading arbitrary bone poses should keep CPU
+  animation. Fixed-pose visual parity differs by 14 pixels at delta 1 due to
+  float-vs-double sampling rounding; animated primitive counts can differ
+  slightly from CPU sampling. BoneAttachment prop transforms remain a CPU cost.
+
+### Validation and results (2026-12-24)
+
+Default verification budget (one static 100-avatar parity check + one paired
+10K A/B; full multi-count sweep only on request):
+
+- Static 1280x720 100-avatar parity (`--anim=0 --shadows=0 --hud=0`):
+  - `--gdr=disabled` vs `--gdr=enabled`: `different=0 max_delta=0`, primitives
+    515150 identical, draws 837 vs 1003, `counter_ok=true`, no errors.
+  - Stage-isolated `--gdr=enabled --gdr_stage=gpu_animation=disabled` vs
+    `--gdr=enabled`: `different=0 max_delta=0`. Logs/shots:
+    `W:\Work\Godot\.tmp\gdr-anim-parity-100\`.
+- Fixed-pose 100-avatar animated check (Walk at time 0.37, `speed_scale=0`,
+  4 models): `--gdr=disabled` vs `--gdr=enabled` -> `different=14 max_delta=1
+  mean_delta=0.0000` (float-vs-double sampling rounding). Logs/shots:
+  `W:\Work\Godot\.tmp\gdr-anim-fixed\`.
+- 10K paired A/B stage-isolated (`--gdr=enabled
+  --gdr_stage=gpu_animation=disabled` vs `--gdr=enabled`, native
+  Forward+/Vulkan, 1280x720, Walk, shadows off, SIMD on, 2 pairs):
+  6.85 -> 8.65 FPS (**+26.28%**) and 6.85 -> 8.95 FPS (**+30.66%**), draws
+  100,003 identical, primitives 22,008,588 off vs 22,006,152 on (animated
+  sampling/float pose rounding), VRAM peak 3,923.3 -> 3,960.4 MB (+37.1 MB for
+  animation setup/clip and AABB profile buffers). Logs:
+  `W:\Work\Godot\.tmp\engine-ab-gdr-anim-10000\`.
+- 10K RuntimeProfiler (`--gdr=enabled` vs stage-off, one frame):
+  `rendering_dirty_instances` **33.6 -> 14.7 ms**,
+  `rendering_dirty_parallel` 8.9 -> 3.1 ms,
+  `scene_tree_skeleton_update` 33.7 -> 22.7 ms,
+  `animation_mixer` 39.3 -> 33.9 ms, `skeleton_global_pose` 8.7 -> 5.3 ms
+  (chain globals parallelized), frame 161.4 -> 126.2 ms. Logs:
+  `W:\Work\Godot\.tmp\gdr-anim-prof\off.log` and `on5.log`.
+- Full 5K/1K/100 sweep not run for the final commit per the default budget.
+
 ## Next stages
 
-1. `gpu_animation` - GPU animation/FK + M4 pose integration. With `gpu_lod`,
-   `gpu_culling` and `gpu_spatial_processing` active on animated layouts, the
-   GPU-resident AABB/LOD/culling half of the blocker is now in place; remaining
-   work is GPU pose/skinning evaluation (or a non-blocking CPU AABB/pose path)
-   and feeding GPU-computed skinned AABBs into the spatial bounds path.
-2. Later: `gpu_occlusion`, `gpu_lod` shadow/secondary list support, and further
-   GPU skinning/dispatch-list work.
+1. `gpu_occlusion` - GPU occlusion culling research, or `gpu_animation`
+   generalisation (multi-animation/blending, more rigs, GPU BoneAttachment
+   transforms) and further reduction of BoneAttachment CPU updates.
+2. Later: `gpu_lod` shadow/secondary list support, GPU skinning dispatch-list
+   work, and GPU command-buffer/state batching beyond current stages.

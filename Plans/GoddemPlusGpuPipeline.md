@@ -1,7 +1,7 @@
 # Goddem+GPU Pipeline — Preparation and Planning
 
 **Date:** 2026-12-23  
-**Status:** Phase 1 in progress - Stage 1 (`gpu_indirect_draw`), Stage 2 (`gpu_instance_prep`), Stage 3 (`gpu_culling`), GPU LOD selection (`gpu_lod`), the opaque command-bin fast path (`gpu_command_bins`), its construction optimisation and `gpu_spatial_processing`/parallel dirty-instance updates implemented on `feature/gdr`; default mode remains `Disabled`.
+**Status:** Phase 1 in progress - Stage 1 (`gpu_indirect_draw`), Stage 2 (`gpu_instance_prep`), Stage 3 (`gpu_culling`), GPU LOD selection (`gpu_lod`), the opaque command-bin fast path (`gpu_command_bins`), its construction optimisation, `gpu_spatial_processing`/parallel dirty-instance updates and `gpu_animation`/GPU skinned AABBs implemented on `feature/gdr`; default mode remains `Disabled`.
 **Canonical CPU baseline:** code `91c34b52088483` (`skeleton: batch and parallelize deferred FK updates`), benchmark docs `987f608b188138`, planning docs `02d6022fb182a1`.  
 **GDR Stage 1 results:** see `benchmarks.md` "GDR Stage 1 — GPU multi-draw indirect draw (2026-12-23)" and `docs/gdr.md`.  
 **Revision:** incorporates the best ideas from the GDR (GPU-Driven Renderer) second-opinion specification after critical review.
@@ -605,18 +605,44 @@ regression.
   `rendering_fill_instance_data` **10.6 -> 4.0 ms**, `rendering_render_list`
   **2.2 -> <0.5 ms**, `rendering_fill_render_list` 6.0 -> 7.7 ms, frame
   161.3 -> 155.0 ms. Details in `docs/gdr.md` and `benchmarks.md`.
-- **Remaining Phase 1 work (next target):** `gpu_animation` with
-  GPU-resident AABBs/LOD/culling (now active on animated layouts via `gpu_lod`
-  + `gpu_spatial_processing` + `gpu_culling`) or a non-blocking CPU AABB/pose
-  path; later `gpu_occlusion` research and shadow/secondary GPU LOD. Remaining
-  dirty-instance CPU work is the skeleton mirror/dependency pass (~6 ms) and
-  serial fallback instances. `gpu_lod` currently covers main-view lists and
-  ungroups LOD-bearing repeated elements (draw-group count rises; primitives
-  and pixels unchanged).
+- **GPU animation + GPU skinned AABBs `gpu_animation` landed on `feature/gdr`
+  (`2a30e20892d549`).** Shared `Animation` GPU clip tables, new
+  `gdr_animation.glsl` compute shader (linear/slerp sampling, FK and
+  `global * bind_pose` skin transforms written directly into the skeleton
+  atlas; 64-bone workgroups; CPU skin_write/atlas mirror upload skipped for
+  GPU-owned skeletons), safe-subset gating + CPU warm-up, parallel CPU
+  attachment-chain globals for BoneAttachment3D, and new `gdr_anim_aabb.glsl`
+  deriving local/world AABBs from skeleton atlas + per-surface active-bone AABB
+  profiles (`GdrAabbSurfaceProfile` 96 B, `GdrAabbBoneEntry` 32 B;
+  `GdrDirtyInstance` 232 B with `GdrAabbInstanceInfo` 32 B, prep binding 8)
+  into `GdrInstanceMeta` for GPU culling/LOD. `Instance::dependency_changed`
+  skips pure skeleton-bone AABB updates for GPU-owned skeletons; shadow passes
+  and unsupported rigs keep exact CPU animation. Results: static 100-avatar
+  parity `different=0 max_delta=0` (disabled vs enabled and
+  `gpu_animation=disabled` vs enabled), primitives 515150 identical; fixed-pose
+  100-avatar animated check `different=14 max_delta=1` float-rounding; 10K
+  paired stage-isolated A/B (2 pairs) 6.85 -> 8.65 FPS **+26.28%** and 6.85 ->
+  8.95 FPS **+30.66%**, draws 100,003 identical, primitives 22,008,588 off vs
+  22,006,152 on, VRAM 3,923.3 -> 3,960.4 MB (+37.1 MB); 10K RuntimeProfiler
+  `rendering_dirty_instances` **33.6 -> 14.7 ms**,
+  `rendering_dirty_parallel` 8.9 -> 3.1 ms, `scene_tree_skeleton_update`
+  33.7 -> 22.7 ms, `animation_mixer` 39.3 -> 33.9 ms, `skeleton_global_pose`
+  8.7 -> 5.3 ms, frame 161.4 -> 126.2 ms. Details in `docs/gdr.md` and
+  `benchmarks.md`.
+- **Remaining Phase 1 work (next target):** `gpu_occlusion` research or GPU
+  BoneAttachment/prop transform path (the ~20 ms CPU attachment update and
+  attachment-prop dirty work remain), `gpu_animation` generalisation
+  (multi-animation/blending/more rigs) and later `gpu_lod` shadow/secondary
+  list support plus GPU skinning dispatch-list work. GPU animation covers the
+  main view without shadows; shadow passes keep exact CPU animation, CPU pose
+  arrays only update attachment chains while GPU-owned, and fixed-pose parity
+  has 14 pixels at delta 1 from float-vs-double sampling. `gpu_lod` currently
+  covers main-view lists and ungroups LOD-bearing repeated elements
+  (draw-group count rises; primitives and pixels unchanged).
 - Note: `gpu_indirect_draw`, `gpu_instance_prep`, `gpu_culling`, `gpu_lod`,
-  `gpu_command_bins` and `gpu_spatial_processing` report `supported=true`
-  (float builds); other stage switches exist but are no-ops until their
-  backends land.
+  `gpu_command_bins`, `gpu_spatial_processing` and `gpu_animation` report
+  `supported=true` (float builds); other stage switches exist but are no-ops
+  until their backends land.
 - **Verification budget:** default verification is one 10K benchmark + one
   static 100-avatar parity check; the full 10K/5K/1K/100 sweep is only run when
   the developer explicitly asks for it.

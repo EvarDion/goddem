@@ -3502,3 +3502,75 @@ stream:
   161.3 -> 155.0 ms. Logs: `W:\Work\Godot\.tmp\gdr-lod-prof\enabled3.log`
   (previous: `W:\Work\Godot\.tmp\gdr-spatial-prof\enabled.log`).
 - Full 5K/1K/100 sweep not run for the final commit per the default budget.
+
+### GDR GPU animation + GPU skinned AABBs - `gpu_animation` (2026-12-24)
+
+Branch `feature/gdr` (code `2a30e20892d549`). Moves the safe single-clip
+skeleton animation fast path onto the GPU and feeds GPU-computed skinned bounds
+into the existing GPU spatial/LOD/culling pipeline without readback:
+
+- **Shared clip cache:** `Animation::get_or_update_gdr_animation_clip()` builds
+  compact linear-transform clip tables (track headers + `[time,x,y,z,w]` keys),
+  shared across all AnimationMixers using the resource. Unsupported tracks
+  (non-transform, compressed, non-linear, out-of-range) return an invalid clip
+  and keep exact CPU animation.
+- **GPU sampling/FK/skin compose:** new `gdr_animation.glsl`
+  (`GdrAnimationShaderRD` in `RendererRD::MeshStorage`) evaluates one
+  workgroup per skeleton (64 bones max): linear/slerp sampling, local affine
+  build, FK chain compose and `global * bind_pose` skin transforms written
+  directly into the skeleton atlas. CPU `skin_write` and atlas mirror upload
+  are skipped for GPU-owned skeletons; skeleton version/dependency notification
+  still drives M4 batched skinning. One compute dispatch covers all queued
+  skeletons (`gdr_animation_evaluate_batch`).
+- **Safe subset + attachment chains:** requires atlas mode, <=64 bones, one
+  identity skin binding, no modifiers/overrides/rest-only/skin scaling, all
+  bones enabled, no pose/skeleton signal connections, non-override
+  BoneAttachments and two CPU warm-up frames. AnimationMixer still samples
+  attachment-chain bones on CPU; `_gdr_compute_cpu_chain_globals()` computes
+  their globals in parallel worker chunks so `BoneAttachment3D` transforms stay
+  exact. Skeletons without attachments skip CPU sampling entirely.
+- **GPU skinned AABBs:** new `gdr_anim_aabb.glsl` computes local/world AABBs
+  from the skeleton atlas plus per-surface active-bone AABB profiles
+  (`GdrAabbSurfaceProfile` 96 B, `GdrAabbBoneEntry` 32 B) with the same
+  active-bone/fallback arithmetic and extra visibility margin as
+  `mesh_get_aabb()`. `GdrDirtyInstance` grows to 232 bytes with
+  `GdrAabbInstanceInfo` (32 B), scattered by `instance_prep.glsl` binding 8;
+  the AABB pass writes `GdrInstanceMeta` local/world bounds for GPU culling and
+  LOD.
+- **Skipping CPU dirty updates:** `Instance::dependency_changed` skips queueing
+  pure skeleton-bone AABB updates for GPU-owned skeletons, and
+  `RendererSceneCull` skips any remaining pure-AABB entries; transform,
+  dependency, custom-AABB and non-GPU-animated instances stay on the exact CPU
+  path.
+- **Exact fallbacks/limitations:** shadow passes (`render_shadow_count > 0`),
+  unsupported clips/rigs, atlas-off and custom-AABB instances use exact CPU
+  animation. CPU `Skeleton3D` pose arrays are only updated for attachment
+  chains while GPU-owned; BoneAttachment prop transform updates remain CPU.
+
+#### Verification (default budget)
+
+- Static 100-avatar screenshot parity (1280x720, Walk, `--anim=0 --shadows=0
+  --hud=0`): `--gdr=disabled` vs `--gdr=enabled` -> `different=0 max_delta=0`,
+  primitives 515150 identical, draws 837 vs 1003, `counter_ok=true`, no errors;
+  stage-isolated `--gdr=enabled --gdr_stage=gpu_animation=disabled` vs
+  `--gdr=enabled` -> `different=0 max_delta=0`. Logs/shots:
+  `W:\Work\Godot\.tmp\gdr-anim-parity-100\`.
+- Fixed-pose 100-avatar animated check (Walk at time 0.37, `speed_scale=0`,
+  4 models): disabled vs enabled -> `different=14 max_delta=1
+  mean_delta=0.0000` (float-vs-double sampling rounding). Logs/shots:
+  `W:\Work\Godot\.tmp\gdr-anim-fixed\`.
+- 10K paired A/B stage-isolated (`--gdr=enabled
+  --gdr_stage=gpu_animation=disabled` vs `--gdr=enabled`, native
+  Forward+/Vulkan, 1280x720, Walk, shadows off, SIMD on, 2 pairs):
+  6.85 -> 8.65 FPS (**+26.28%**) and 6.85 -> 8.95 FPS (**+30.66%**), draws
+  100,003 identical, primitives 22,008,588 off vs 22,006,152 on (animated
+  sampling/float pose rounding), VRAM peak 3,923.3 -> 3,960.4 MB (+37.1 MB).
+  Logs: `W:\Work\Godot\.tmp\engine-ab-gdr-anim-10000\`.
+- 10K RuntimeProfiler (`--gdr=enabled` vs stage-off, one frame):
+  `rendering_dirty_instances` **33.6 -> 14.7 ms**,
+  `rendering_dirty_parallel` 8.9 -> 3.1 ms,
+  `scene_tree_skeleton_update` 33.7 -> 22.7 ms,
+  `animation_mixer` 39.3 -> 33.9 ms, `skeleton_global_pose` 8.7 -> 5.3 ms,
+  frame 161.4 -> 126.2 ms. Logs: `W:\Work\Godot\.tmp\gdr-anim-prof\off.log`
+  and `on5.log`.
+- Full 5K/1K/100 sweep not run for the final commit per the default budget.
