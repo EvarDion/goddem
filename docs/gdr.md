@@ -1,10 +1,10 @@
 # GDR — Goddem GPU-Driven Rendering
 
 **Status (2026-12-23):** Stage 1 (`gpu_indirect_draw`), Stage 2
-(`gpu_instance_prep`), Stage 3 (`gpu_culling`), the opaque command-bin fast
-path (`gpu_command_bins`) and GPU spatial bounds (`gpu_spatial_processing`)
-implemented on `feature/gdr`. Master mode default is still `Disabled` (pure
-CPU Forward+).
+(`gpu_instance_prep`), Stage 3 (`gpu_culling`), GPU LOD selection (`gpu_lod`),
+the opaque command-bin fast path (`gpu_command_bins`) and GPU spatial bounds
+(`gpu_spatial_processing`) implemented on `feature/gdr`. Master mode default is
+still `Disabled` (pure CPU Forward+).
 
 GDR is the opt-in GPU-driven frame-preparation path inside the existing
 Forward+ renderer. It is not a separate renderer and never removes the CPU
@@ -27,7 +27,7 @@ benchmarking.
 | `goddem/gdr/gpu_skinning` | `Inherit`, `Disabled`, `Enabled` | `Inherit` | Reserved; existing M4 `rendering/skinning/skeleton_atlas_mode` remains separate. |
 | `goddem/gdr/gpu_spatial_processing` | `Inherit`, `Disabled`, `Enabled` | `Inherit` | GPU world-AABB derivation from local bounds + transform for GPU culling, plus compact dirty-bounds upload. **Implemented** (float builds; requires `gpu_culling` prerequisites). |
 | `goddem/gdr/gpu_occlusion` | `Inherit`, `Disabled`, `Enabled` | `Inherit` | Reserved for later research. |
-| `goddem/gdr/gpu_lod` | `Inherit`, `Disabled`, `Enabled` | `Inherit` | Reserved for later research. |
+| `goddem/gdr/gpu_lod` | `Inherit`, `Disabled`, `Enabled` | `Inherit` | GPU per-element mesh LOD selection in the culling shader using combined index buffers and static LOD profiles; keeps animated layouts stable. **Implemented** (float builds; requires the `gpu_culling` prerequisites and `gpu_spatial_processing`). |
 | `goddem/gdr/debug_validation` | bool | `true` | Debug/validation toggle for GDR stages. |
 
 `Inherit` follows `goddem/gdr/mode`; explicit `Enabled`/`Disabled` overrides
@@ -431,8 +431,97 @@ Default verification budget (one static 100-avatar parity check + one paired
   `W:\Work\Godot\.tmp\gdr-bins-prof\`).
 - Full 5K/1K/100 sweep not run for the final commit per the default budget.
 
+## GPU LOD selection - `gpu_lod`
+
+Implemented on `feature/gdr` (float builds only; requires the `gpu_culling`
+prerequisites `gpu_indirect_draw` + `gpu_instance_prep` plus
+`gpu_spatial_processing`).
+
+### Design
+
+- **Combined index buffers:** `Mesh::Surface` gets a `combined_index_buffer` /
+  `combined_index_array` containing the base LOD followed by every generated
+  LOD when the surface has generated LODs within
+  `GDR::LOD_PROFILE_MAX_LEVELS` (16 levels). Non-GPU-LOD paths keep using the
+  original per-LOD index arrays unchanged.
+- **Static GPU LOD profile:** each surface metadata slot carries a
+  `GdrLodProfile` (208 bytes: level count, per-level edge length, index count
+  and first index in the combined buffer). Profiles are uploaded together with
+  dirty surface metadata (mode 1 writes both surface metadata and the profile)
+  into `gdr_lod_profile_buffer`; they are refreshed only when a surface cache
+  is created or its mesh surface changes.
+- **GPU selection in `cull.glsl`:** the culling compute shader now also reads
+  the element's instance metadata (`lod_model_scale * lod_bias` cached in
+  `GdrInstanceMeta.lod_model_scale`) and surface profile, reproduces
+  `mesh_surface_get_lod()`'s screen-size rule from the GPU world AABB and
+  camera origin (push constants carry `camera_pos`, `lod_distance_multiplier`
+  and `screen_mesh_lod_threshold`), and rewrites the indirect command's
+  `index_count`/`first_index` for the selected LOD. `flags` bit 1 enables LOD
+  selection; bit 0 selects the spatial world AABBs.
+- **Stable animated layouts:** when `gpu_lod` is ready for a non-secondary
+  render list, the layout signature hashes `sort_key1`/`element_info.value`
+  with the LOD and depth-layer bits masked, and opaque/motion lists are sorted
+  with `SortByKeyLodStable` (same material/geometry ordering, LOD/depth-layer
+  ignored). The adaptive 600-frame hashing backoff is bypassed while GPU LOD is
+  ready, so early pipeline-compilation instability does not disable the stage.
+- **Repeat grouping:** LOD-bearing surfaces are kept as single-element draws
+  under GPU LOD (repeated instances can select different LODs and cannot share
+  one GPU-selected index range); LOD-less surfaces still group on the masked
+  key. This raises the reported draw-call group count on scenes with
+  LOD-bearing repeated props (100-avatar static: 837 -> 1003; 10K animated:
+  82,521 -> 100,003) while primitives and pixels remain identical.
+- **Cached layout reuse:** `_gdr_try_reuse_gpu_lod_layout()` skips the
+  per-element descriptor/repeat/signature build when the element pointer order,
+  per-surface layout-affecting fields, and `gdr_render_state_generation` are
+  unchanged, reporting the cached draw-group count instead; descriptor uploads
+  are skipped for reused lists while dirty instance/surface/bounds metadata
+  still streams each frame.
+- **Cheaper spatial bounds updates:** dirty local AABBs are staged directly as
+  `GdrDirtyBounds` entries during `_fill_render_list` (no id-list second pass),
+  mode 3 derives world AABBs for changed bounds, and mode 4 only runs when
+  instance metadata changed (transform/local-AABB uploads); the first active
+  frame is seeded once.
+- **Exact fallbacks/limitations:** orthogonal cameras, lists containing
+  unsupported LOD surfaces or LOD-bearing fallback items (multimesh, particles,
+  indirect multimesh, emulated point size, multi-instance), and shadow/secondary
+  lists keep the exact CPU LOD path. GPU LOD requires spatial processing and
+  float builds; double builds report the stage unsupported.
+
+### Validation and results (2026-12-24)
+
+Default verification budget (one static 100-avatar parity check + one paired
+10K A/B; full multi-count sweep only on request):
+
+- Static 1280x720 100-avatar parity (`--anim=0 --shadows=0 --hud=0`):
+  - `--gdr=disabled` vs `--gdr=enabled`: `different=0 max_delta=0`, primitives
+    515150 identical, `counter_ok=true`, no errors; GPU LOD active on the
+    opaque list (1026 elements) and alpha list (25 elements).
+  - Stage-isolated `--gdr=enabled --gdr_stage=gpu_lod=disabled` vs
+    `--gdr=enabled`: `different=0 max_delta=0`. Logs/shots:
+    `W:\Work\Godot\.tmp\gdr-lod-parity-100\`.
+- 10K paired A/B against the previous commit binary (both `--gdr=enabled`,
+  native Forward+/Vulkan, 1280x720, Walk, shadows off, SIMD on, one pair):
+  6.54 -> 6.86 FPS (**+4.89%**), GPU LOD active on the 10K animated opaque
+  list (102,501 elements) and alpha list (2,500 elements), primitives
+  22,007,239 -> 22,008,588 (animated frame sampling), reported draw groups
+  82,521 -> 100,003 (LOD-bearing repeated props drawn individually), VRAM peak
+  3,823.0 -> 3,915.3 MB (+92.3 MB for LOD profiles/dirty-surface buffers).
+  Logs: `W:\Work\Godot\.tmp\engine-ab-gdr-lod-10000\`.
+- 10K RuntimeProfiler (`--gdr=enabled`, one frame):
+  `rendering_fill_instance_data` **10.6 -> 4.0 ms** (bins skipped and cached
+  descriptor layout reused), `rendering_render_list` **2.2 -> <0.5 ms**,
+  `rendering_fill_render_list` 6.0 -> 7.7 ms (dirty bounds staging and layout
+  change tracking), frame 161.3 -> 155.0 ms. Logs:
+  `W:\Work\Godot\.tmp\gdr-lod-prof\enabled3.log` (previous:
+  `W:\Work\Godot\.tmp\gdr-spatial-prof\enabled.log`).
+- Full 5K/1K/100 sweep not run for the final commit per the default budget.
+
 ## Next stages
 
-1. `gpu_animation` - GPU animation/FK + M4 pose integration (needs GPU-resident
-   AABBs/spatial culling or a non-blocking CPU AABB/pose path; see handover).
-2. Later: `gpu_occlusion`, `gpu_lod`.
+1. `gpu_animation` - GPU animation/FK + M4 pose integration. With `gpu_lod`,
+   `gpu_culling` and `gpu_spatial_processing` active on animated layouts, the
+   GPU-resident AABB/LOD/culling half of the blocker is now in place; remaining
+   work is GPU pose/skinning evaluation (or a non-blocking CPU AABB/pose path)
+   and feeding GPU-computed skinned AABBs into the spatial bounds path.
+2. Later: `gpu_occlusion`, `gpu_lod` shadow/secondary list support, and further
+   GPU skinning/dispatch-list work.

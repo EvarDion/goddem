@@ -3436,3 +3436,69 @@ Branch `feature/gdr`, code commit `cbc0329d4b9b7b`. Adds the
   `W:\Work\Godot\.tmp\gdr-spatial-prof\` (previous:
   `W:\Work\Godot\.tmp\gdr-bins-prof\`).
 - Full 5K/1K/100 sweep not run for the final commit per the default budget.
+
+### GDR GPU LOD selection - `gpu_lod` (2026-12-24)
+
+Branch `feature/gdr`. Adds GPU per-element mesh LOD selection so animated
+LOD/depth-layer churn no longer invalidates the persistent GPU-driven command
+stream:
+
+- **Combined index buffers:** each `Mesh::Surface` with generated LODs within
+  `GDR::LOD_PROFILE_MAX_LEVELS` (16 levels) gets a combined index buffer
+  (base LOD + every generated LOD) and a matching index array. CPU/fallback
+  paths keep using the original per-LOD index arrays unchanged.
+- **Static GPU LOD profile:** `GdrLodProfile` (208 bytes: level count, per-level
+  edge length, index count and combined-buffer first index) is uploaded with
+  dirty surface metadata into `gdr_lod_profile_buffer` (new binding 7 in the
+  prep shader; binding 4 in the cull shader). `GdrInstanceMeta` replaces its
+  trailing pad with `lod_model_scale = lod_model_scale * lod_bias` (still 196
+  bytes); `GdrDirtySurface` grows to 260 bytes and `GdrCullParams` to 128 bytes.
+- **GPU selection in `cull.glsl`:** when `GdrCullParams::flags` bit 1 is set,
+  the cull compute shader reproduces `mesh_surface_get_lod()`'s screen-size
+  rule from the GPU world AABB, camera origin, `lod_distance_multiplier` and
+  `screen_mesh_lod_threshold`, then rewrites the indirect command's
+  `index_count` and `first_index` for the selected LOD in the combined index
+  buffer. Orthogonal cameras and unsupported elements keep the exact CPU LOD.
+- **Stable animated layouts:** with GPU LOD ready on a non-secondary list the
+  layout signature masks the LOD/depth-layer bits (`sort_key1 & ~0xF0FF`,
+  `element_info.value & ~0xFF`) and opaque/motion lists sort with
+  `SortByKeyLodStable` (same material/geometry ordering). The 600-frame
+  adaptive hashing backoff is bypassed while GPU LOD is ready. LOD-bearing
+  surfaces are kept as single-element draws (repeated instances cannot share
+  one GPU-selected LOD); LOD-less surfaces still group on the masked key.
+- **Cached layout reuse:** `_gdr_try_reuse_gpu_lod_layout()` skips the
+  per-element descriptor/repeat/signature build (and descriptor upload) when
+  the element pointer order, layout-affecting surface fields and
+  `gdr_render_state_generation` are unchanged, adding the cached draw-group
+  count to render info instead. Per-surface GPU-LOD eligibility is cached by a
+  policy key; layout change tracking in `_fill_render_list` is gated to GPU-LOD
+  readiness so the pure CPU path keeps its original comparator and cost.
+- **Spatial bounds follow-ups:** dirty local AABBs are staged directly as
+  `GdrDirtyBounds` entries in `_fill_render_list` (no second scattered instance
+  lookup), mode 3 derives world AABBs for changed bounds, mode 4 runs only when
+  instance metadata changed, and the spatial activation seed no longer repeats
+  on the following frame.
+
+#### Verification (default budget)
+
+- Static 100-avatar screenshot parity (1280x720, Walk, `--anim=0 --shadows=0
+  --hud=0`): `--gdr=disabled` vs `--gdr=enabled` -> `different=0 max_delta=0`,
+  primitives 515150 identical, `counter_ok=true`, no errors; GPU LOD active on
+  the opaque list (1026 elements) and alpha list (25 elements). Stage-isolated
+  parity (`--gdr=enabled --gdr_stage=gpu_lod=disabled` vs `--gdr=enabled`) ->
+  `different=0 max_delta=0`. Reported draw groups on the enabled arm rise from
+  837 to 1003 because LOD-bearing repeated props are drawn individually; pixels
+  and primitives are identical. Logs/shots: `W:\Work\Godot\.tmp\gdr-lod-parity-100\`.
+- 10K paired A/B against the previous commit binary (both `--gdr=enabled`,
+  native Forward+/Vulkan, 1280x720, Walk, shadows off, SIMD on, one pair):
+  6.54 -> 6.86 FPS (**+4.89%**), GPU LOD active on the 10K animated opaque list
+  (102,501 elements) and alpha list (2,500 elements), primitives 22,007,239 ->
+  22,008,588 (animated frame sampling), reported draw groups 82,521 -> 100,003,
+  VRAM peak 3,823.0 -> 3,915.3 MB (+92.3 MB for LOD profile/dirty-surface
+  buffers). Logs: `W:\Work\Godot\.tmp\engine-ab-gdr-lod-10000\`.
+- 10K RuntimeProfiler (`--gdr=enabled`, one frame):
+  `rendering_fill_instance_data` **10.6 -> 4.0 ms**, `rendering_render_list`
+  **2.2 -> <0.5 ms**, `rendering_fill_render_list` 6.0 -> 7.7 ms, frame
+  161.3 -> 155.0 ms. Logs: `W:\Work\Godot\.tmp\gdr-lod-prof\enabled3.log`
+  (previous: `W:\Work\Godot\.tmp\gdr-spatial-prof\enabled.log`).
+- Full 5K/1K/100 sweep not run for the final commit per the default budget.
