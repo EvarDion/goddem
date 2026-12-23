@@ -295,6 +295,53 @@ Implemented on `feature/gdr` (float builds only; requires Stage 1
 - Dependencies: `gpu_indirect_draw` + `gpu_instance_prep`; double builds keep
   the exact per-element fallback.
 
+### Bin construction optimisation (commit `24bd2621ed15e3`)
+
+- Each surface cache keeps a compact per-pass `GdrOpaqueBinTemplate` (64 bytes,
+  exactly one cache line for color and one for depth) holding the static part of
+  the bin entry: pipeline, vertex array, material uniform set, pass id,
+  base vertex, push-constant size/uv_offset, owner flags and flags. It is
+  written or invalidated together with the resolved cache in
+  `_gdr_update_resolved_cache()`.
+- `_gdr_bin_validation_key()` folds every mutable resolved-cache key input
+  (element flags without LOD, owner flags without the feedback bit, transforms
+  set, shader, mesh surface, material set, mesh cache generation, pipeline map
+  version, point-size emulation) into one 64-bit key. Both the resolved-cache
+  store path and the bin-build path compute the same key.
+- `_gdr_fill_opaque_bin_pass()` validates a template with one key compare,
+  copies the static template fields and resolves only the LOD-dependent index
+  array/count per frame; any mismatch marks the pass entry `GDR_BIN_FALLBACK`
+  for the exact generic per-element resolver.
+- `GdrResolvedCache` now stores only the push-constant `uv_offset` (base index,
+  motion offsets and ubershader fields are always zero for cached state),
+  shrinking the fallback-path cache.
+- When building bins, the descriptor loop prefetches the template and
+  material/shader lines four elements ahead to hide the cache misses.
+
+#### Validation and results (2026-12-23)
+
+Default verification budget (one static 100-avatar parity check + one paired
+10K A/B; full multi-count sweep only on request):
+
+- Static 1280x720 100-avatar parity (`--anim=0 --shadows=0 --hud=0`):
+  - `--gdr=disabled` vs `--gdr=enabled`: `different=0 max_delta=0`, draws 837 /
+    primitives 515150 identical, `counter_ok=true`, no errors.
+  - Stage-isolated parity (`--gdr=enabled --gdr_stage=gpu_culling=disabled
+    --gdr_stage=gpu_command_bins=disabled` vs `--gdr=enabled
+    --gdr_stage=gpu_culling=disabled`): `different=0 max_delta=0`, draws and
+    primitives identical. Logs/shots: `W:\Work\Godot\.tmp\gdr-bins-parity-100\`.
+- 10K paired A/B against the previous commit binary (both `--gdr=enabled`,
+  native Forward+/Vulkan, 1280x720, Walk, shadows off, SIMD on, 2 pairs):
+  6.38 -> 6.58 FPS (**+3.13%**) and 6.25 -> 6.57 FPS (**+5.12%**), draws
+  82,521 identical, VRAM peak 3,804.5 MB unchanged. Logs:
+  `W:\Work\Godot\.tmp\engine-ab-gdr-binopt-10000\`.
+- 10K RuntimeProfiler (one frame each, `--gdr=enabled` with bins disabled vs
+  enabled): `rendering_fill_instance_data` 6.81 -> 9.73 ms (bin construction
+  ~2.9 ms, down from ~7.5 ms before this change; previously 6.33 -> 13.85 ms),
+  `rendering_render_list` 22.28 -> 2.75 ms, frame 205.1 -> 195.4 ms. Logs:
+  `W:\Work\Godot\.tmp\gdr-bins-prof\`.
+- Full 5K/1K/100 sweep not run for the final commit per the default budget.
+
 ### Validation and results (2026-12-23)
 
 Default verification budget (one static 100-avatar parity check + one paired

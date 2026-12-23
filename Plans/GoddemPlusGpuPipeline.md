@@ -1,7 +1,7 @@
 # Goddem+GPU Pipeline — Preparation and Planning
 
 **Date:** 2026-12-23  
-**Status:** Phase 1 in progress - Stage 1 (`gpu_indirect_draw`), Stage 2 (`gpu_instance_prep`), Stage 3 (`gpu_culling`) and the opaque command-bin fast path (`gpu_command_bins`) implemented on `feature/gdr`; default mode remains `Disabled`.
+**Status:** Phase 1 in progress - Stage 1 (`gpu_indirect_draw`), Stage 2 (`gpu_instance_prep`), Stage 3 (`gpu_culling`), the opaque command-bin fast path (`gpu_command_bins`) and its construction optimisation implemented on `feature/gdr`; default mode remains `Disabled`.
 **Canonical CPU baseline:** code `91c34b52088483` (`skeleton: batch and parallelize deferred FK updates`), benchmark docs `987f608b188138`, planning docs `02d6022fb182a1`.  
 **GDR Stage 1 results:** see `benchmarks.md` "GDR Stage 1 — GPU multi-draw indirect draw (2026-12-23)" and `docs/gdr.md`.  
 **Revision:** incorporates the best ideas from the GDR (GPU-Driven Renderer) second-opinion specification after critical review.
@@ -550,9 +550,23 @@ regression.
   **+35.18%** (1 pair); `rendering_render_list` **21.98 -> 2.29 ms**,
   `rendering_fill_instance_data` 6.33 -> 13.85 ms. Details in `docs/gdr.md`
   and `benchmarks.md`.
-- **Remaining Phase 1 work (next target):** further reduce animated-layout
-  CPU work (bin construction overhead, dirty-instance/spatial processing) or
-  move to Phase 2 GPU animation/FK with GPU-resident AABBs/spatial culling.
+- **Opaque bin construction optimisation landed on `feature/gdr`
+  (`24bd2621ed15e3`).** Each surface cache keeps a 64-byte
+  `GdrOpaqueBinTemplate` per pass plus a folded 64-bit validation key,
+  written/invalidated together with the resolved cache; bin construction does
+  one key compare, copies the template and resolves only the LOD-dependent
+  index array/count. `GdrResolvedCache` now stores only the push-constant
+  `uv_offset`. Descriptor build prefetches template/shader/shadow lines four
+  elements ahead. Results: static 100-avatar parity `different=0`; 10K paired
+  A/B vs previous commit binary (both `--gdr=enabled`, 2 pairs) **+3.13% /
+  +5.12%**, draws 82,521 identical, VRAM unchanged; 10K profiler
+  `rendering_fill_instance_data` 6.81 -> 9.73 ms (bin construction ~2.9 ms,
+  down from ~7.5 ms), `rendering_render_list` 22.28 -> 2.75 ms. Details in
+  `docs/gdr.md` and `benchmarks.md`.
+- **Remaining Phase 1 work (next target):** `gpu_spatial_processing` /
+  dirty-instance work (largest remaining CPU block ~59 ms at 10K; hybrid GPU
+  AABB/bounds classification with CPU BVH/resource ownership authoritative),
+  then Phase 2 GPU animation/FK with GPU-resident AABBs/spatial culling.
   `gpu_culling` is neutral on the animated 10K benchmark because all instances
   are visible and LOD/depth ordering changes each frame; it is active and
   parity-exact on stable/static layouts.
