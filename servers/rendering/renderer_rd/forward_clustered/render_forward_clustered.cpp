@@ -439,6 +439,68 @@ bool RenderForwardClustered::_gdr_command_bins_ready() const {
 }
 
 /**
+ * See render_forward_clustered.h: reports whether GPU spatial bounds can run.
+ *
+ * Purpose: Single capability/switch gate for the GPU world-AABB computation
+ * and its use by the GPU culling shader. Requires the spatial stage switch
+ * plus the culling stage prerequisites (indirect draw and instance prep), and
+ * is supported only in float builds.
+ * Parameters: None.
+ * Returns: true when the stage switch and prerequisites are active.
+ * Side effects: None.
+ * Thread safety: Render-thread only; reads GDR atomics.
+ * Performance: O(1); called at fill/render-list boundaries.
+ * Limitations: Double-precision builds always return false.
+ */
+bool RenderForwardClustered::_gdr_spatial_stage_ready() const {
+#ifndef REAL_T_IS_DOUBLE
+	return GDR::is_stage_enabled(GDR::STAGE_GPU_SPATIAL_PROCESSING) && _gdr_culling_stage_ready();
+#else
+	return false;
+#endif
+}
+
+/**
+ * See render_forward_clustered.h: queues one instance's local AABB change.
+ *
+ * Purpose: Lets skinned-mesh AABB changes reach the GPU spatial bounds buffer
+ * through the compact GdrDirtyBounds path instead of a full instance upload.
+ * Parameters: p_instance - instance whose local AABB changed.
+ * Returns: Nothing.
+ * Side effects: Appends the instance id to gdr_dirty_bounds_ids.
+ * Thread safety: Render-thread only.
+ * Performance: O(1) push.
+ * Limitations: Caller clears gdr_bounds_dirty before queueing to avoid
+ * duplicate entries for the same frame.
+ */
+void RenderForwardClustered::_gdr_queue_bounds_dirty(GeometryInstanceForwardClustered *p_instance) {
+	if (p_instance == nullptr || p_instance->gdr_instance_id == UINT32_MAX) {
+		return;
+	}
+	gdr_dirty_bounds_ids.push_back(p_instance->gdr_instance_id);
+}
+
+/**
+ * See render_forward_clustered.h: queues all live instances' local AABBs.
+ *
+ * Purpose: Seeds the GPU local-AABB mirror when spatial bounds tracking
+ * becomes active so the spatial compute pass has valid input bounds.
+ * Parameters: None.
+ * Returns: Nothing.
+ * Side effects: Appends every live instance id to gdr_dirty_bounds_ids.
+ * Thread safety: Render-thread only.
+ * Performance: Linear in live instance count; rare transition only.
+ * Limitations: Requires the owner table to be current.
+ */
+void RenderForwardClustered::_gdr_queue_all_bounds_dirty() {
+	for (uint32_t id = 0; id < gdr_instance_alive.size(); id++) {
+		if (gdr_instance_alive[id] && gdr_instance_owners[id] != nullptr) {
+			gdr_dirty_bounds_ids.push_back(id);
+		}
+	}
+}
+
+/**
  * See render_forward_clustered.h: invalidates the opaque command bins.
  *
  * Purpose: Prevents stale bin entries from being reused when the opaque list
@@ -939,7 +1001,7 @@ bool RenderForwardClustered::_gdr_dispatch_cull(int p_render_list, GdrRenderList
 		params.planes[i] = p_params->gdr_frustum_planes[i];
 	}
 	params.command_count = r_entry.templates.size();
-	params.flags = 0;
+	params.flags = _gdr_spatial_stage_ready() ? 1u : 0u;
 	params.pad0 = 0;
 	params.pad1 = 0;
 
@@ -3118,19 +3180,22 @@ void RenderForwardClustered::_gdr_free_surface_id(uint32_t p_id) {
  * are ignored.
  * Returns: Nothing.
  * Side effects: Sets gdr_instance_dirty and appends its id when not already
- * dirty.
- * Thread safety: Render-thread only.
- * Performance: O(1) branch.
+ * dirty (spinlock-protected so parallel dirty-update workers can call it).
+ * Thread safety: Thread-safe for distinct instances; the shared dirty id list
+ * is protected by gdr_dirty_instance_lock.
+ * Performance: O(1) branch plus one uncontended spinlock on first mark.
  * Limitations: No-op until the instance has a GDR id.
  */
 void RenderForwardClustered::_gdr_mark_instance_dirty(GeometryInstanceForwardClustered *p_instance) {
 	if (p_instance == nullptr || p_instance->gdr_instance_id == UINT32_MAX) {
 		return;
 	}
+	gdr_dirty_instance_lock.lock();
 	if (!p_instance->gdr_instance_dirty) {
 		p_instance->gdr_instance_dirty = true;
 		gdr_dirty_instance_ids.push_back(p_instance->gdr_instance_id);
 	}
+	gdr_dirty_instance_lock.unlock();
 }
 
 /**
@@ -3200,7 +3265,7 @@ uint32_t RenderForwardClustered::_gdr_ensure_surface_id(GeometryInstanceSurfaceD
  * Limitations: Must be called before collecting dirty uploads so reallocation
  * marking is included.
  */
-void RenderForwardClustered::_gdr_ensure_prep_buffers(uint32_t p_instances, uint32_t p_surfaces, uint32_t p_elements, uint32_t p_dirty_instances, uint32_t p_dirty_surfaces) {
+void RenderForwardClustered::_gdr_ensure_prep_buffers(uint32_t p_instances, uint32_t p_surfaces, uint32_t p_elements, uint32_t p_dirty_instances, uint32_t p_dirty_surfaces, uint32_t p_dirty_bounds) {
 	auto grow_cap = [](uint32_t p_required, uint32_t p_current) {
 		uint32_t n = p_current ? p_current : 256u;
 		while (n < p_required) {
@@ -3213,11 +3278,13 @@ void RenderForwardClustered::_gdr_ensure_prep_buffers(uint32_t p_instances, uint
 	const uint32_t new_desc_cap = grow_cap(p_elements, gdr_element_desc_capacity);
 	const uint32_t new_dirty_instance_cap = grow_cap(p_dirty_instances, gdr_dirty_instance_capacity);
 	const uint32_t new_dirty_surface_cap = grow_cap(p_dirty_surfaces, gdr_dirty_surface_capacity);
+	const uint32_t new_dirty_bounds_cap = grow_cap(p_dirty_bounds, gdr_dirty_bounds_capacity);
 	const bool changed = new_instance_cap != gdr_instance_meta_capacity ||
 			new_surface_cap != gdr_surface_meta_capacity ||
 			new_desc_cap != gdr_element_desc_capacity ||
 			new_dirty_instance_cap != gdr_dirty_instance_capacity ||
-			new_dirty_surface_cap != gdr_dirty_surface_capacity;
+			new_dirty_surface_cap != gdr_dirty_surface_capacity ||
+			new_dirty_bounds_cap != gdr_dirty_bounds_capacity;
 	if (!changed) {
 		return;
 	}
@@ -3280,6 +3347,13 @@ void RenderForwardClustered::_gdr_ensure_prep_buffers(uint32_t p_instances, uint
 		gdr_dirty_surface_buffer = RD::get_singleton()->storage_buffer_create(new_dirty_surface_cap * sizeof(GdrDirtySurface));
 		gdr_dirty_surface_capacity = new_dirty_surface_cap;
 	}
+	if (new_dirty_bounds_cap != gdr_dirty_bounds_capacity) {
+		if (gdr_dirty_bounds_buffer.is_valid()) {
+			RD::get_singleton()->free_rid(gdr_dirty_bounds_buffer);
+		}
+		gdr_dirty_bounds_buffer = RD::get_singleton()->storage_buffer_create(new_dirty_bounds_cap * sizeof(GdrDirtyBounds));
+		gdr_dirty_bounds_capacity = new_dirty_bounds_cap;
+	}
 	gdr_prep_buffer_generation++;
 }
 
@@ -3338,6 +3412,7 @@ RID RenderForwardClustered::_gdr_get_prep_uniform_set(RenderListType p_render_li
 	add_uniform(3, RD::UNIFORM_TYPE_STORAGE_BUFFER_DYNAMIC, p_output_buffer);
 	add_uniform(4, RD::UNIFORM_TYPE_STORAGE_BUFFER, gdr_dirty_instance_buffer);
 	add_uniform(5, RD::UNIFORM_TYPE_STORAGE_BUFFER, gdr_dirty_surface_buffer);
+	add_uniform(6, RD::UNIFORM_TYPE_STORAGE_BUFFER, gdr_dirty_bounds_buffer);
 
 	const RID shader = gdr_prep_shader.version_get_shader(gdr_prep_shader_version, 0);
 	gdr_prep_uniform_sets[p_render_list] = RD::get_singleton()->uniform_set_create(uniforms, shader, 0);
@@ -3489,6 +3564,7 @@ void RenderForwardClustered::_gdr_build_element_descriptors(RenderListType p_ren
 		gdr_render_list_signature_valid[p_render_list] = true;
 		const bool stable = gdr_render_list_prev_generation[p_render_list] == gdr_render_state_generation &&
 				gdr_render_list_prev_signature[p_render_list] == signature;
+		const bool was_stable = gdr_render_list_signature_stable[p_render_list];
 		gdr_render_list_signature_stable[p_render_list] = stable;
 		gdr_render_list_prev_generation[p_render_list] = gdr_render_state_generation;
 		gdr_render_list_prev_signature[p_render_list] = signature;
@@ -3505,6 +3581,15 @@ void RenderForwardClustered::_gdr_build_element_descriptors(RenderListType p_ren
 				}
 			}
 			gdr_gpu_culling_scene_active = stable;
+			if (stable && !was_stable && _gdr_spatial_stage_ready()) {
+				// Seed the GPU local-AABB mirror on the first active frame so the
+				// spatial pass computes exact world bounds for every instance.
+				for (uint32_t i = 0; i < gdr_instance_alive.size(); i++) {
+					if (gdr_instance_alive[i] && gdr_instance_owners[i] != nullptr) {
+						_gdr_mark_instance_dirty(gdr_instance_owners[i]);
+					}
+				}
+			}
 		}
 	} else {
 		gdr_render_list_signature_valid[p_render_list] = false;
@@ -3530,6 +3615,7 @@ void RenderForwardClustered::_gdr_build_element_descriptors(RenderListType p_ren
  */
 void RenderForwardClustered::_gdr_collect_dirty_instances() {
 	gdr_dirty_instance_upload.clear();
+	const bool spatial = _gdr_spatial_stage_ready();
 	for (uint32_t id : gdr_dirty_instance_ids) {
 		if (id >= gdr_instance_alive.size() || !gdr_instance_alive[id]) {
 			continue;
@@ -3552,7 +3638,9 @@ void RenderForwardClustered::_gdr_collect_dirty_instances() {
 		m.lightmap_uv_scale[2] = lm.size.x;
 		m.lightmap_uv_scale[3] = lm.size.y;
 		m.store_transform_cache = inst->store_transform_cache ? 1u : 0u;
-		const AABB &aabb = inst->transformed_aabb;
+		// With GPU spatial processing active the metadata carries the local
+		// AABB; the spatial compute pass derives the world AABB on the GPU.
+		const AABB &aabb = spatial ? inst->aabb : inst->transformed_aabb;
 		m.aabb_min[0] = aabb.position.x;
 		m.aabb_min[1] = aabb.position.y;
 		m.aabb_min[2] = aabb.position.z;
@@ -3561,11 +3649,57 @@ void RenderForwardClustered::_gdr_collect_dirty_instances() {
 		m.aabb_max[1] = aabb.position.y + aabb.size.y;
 		m.aabb_max[2] = aabb.position.z + aabb.size.z;
 		m.aabb_max[3] = 0.0f;
+		m.world_aabb_min[0] = 0.0f;
+		m.world_aabb_min[1] = 0.0f;
+		m.world_aabb_min[2] = 0.0f;
+		m.world_aabb_min[3] = 0.0f;
+		m.world_aabb_max[0] = 0.0f;
+		m.world_aabb_max[1] = 0.0f;
+		m.world_aabb_max[2] = 0.0f;
+		m.world_aabb_max[3] = 0.0f;
 		m.cull_flags = inst->ignore_all_culling ? 1u : 0u;
 		m.pad = 0u;
 		gdr_dirty_instance_upload.push_back(entry);
 	}
 	gdr_dirty_instance_ids.clear();
+}
+
+/**
+ * See render_forward_clustered.h: collects dirty local-AABB entries.
+ *
+ * Purpose: Packs queued local-AABB changes into GdrDirtyBounds entries for the
+ * GPU spatial compute pass and clears the dirty id list.
+ * Parameters: None.
+ * Returns: Nothing.
+ * Side effects: Clears gdr_dirty_bounds_ids and fills
+ * gdr_dirty_bounds_upload.
+ * Thread safety: Render-thread only.
+ * Performance: Linear in dirty bounds count; skips stale/freed ids.
+ * Limitations: Caller must have ensured dirty bounds buffer capacity first.
+ */
+void RenderForwardClustered::_gdr_collect_dirty_bounds() {
+	gdr_dirty_bounds_upload.clear();
+	for (uint32_t id : gdr_dirty_bounds_ids) {
+		if (id >= gdr_instance_alive.size() || !gdr_instance_alive[id]) {
+			continue;
+		}
+		GeometryInstanceForwardClustered *inst = gdr_instance_owners[id];
+		if (inst == nullptr) {
+			continue;
+		}
+		GdrDirtyBounds entry;
+		entry.id = id;
+		const AABB &aabb = inst->aabb;
+		entry.aabb_min[0] = aabb.position.x;
+		entry.aabb_min[1] = aabb.position.y;
+		entry.aabb_min[2] = aabb.position.z;
+		entry.aabb_max[0] = aabb.position.x + aabb.size.x;
+		entry.aabb_max[1] = aabb.position.y + aabb.size.y;
+		entry.aabb_max[2] = aabb.position.z + aabb.size.z;
+		entry.pad = 0u;
+		gdr_dirty_bounds_upload.push_back(entry);
+	}
+	gdr_dirty_bounds_ids.clear();
 }
 
 /**
@@ -3654,6 +3788,9 @@ void RenderForwardClustered::_gdr_upload_prep_inputs(RenderListType p_render_lis
 	if (!gdr_dirty_surface_upload.is_empty()) {
 		RD::get_singleton()->buffer_update(gdr_dirty_surface_buffer, 0, gdr_dirty_surface_upload.size() * sizeof(GdrDirtySurface), gdr_dirty_surface_upload.ptr());
 	}
+	if (!gdr_dirty_bounds_upload.is_empty()) {
+		RD::get_singleton()->buffer_update(gdr_dirty_bounds_buffer, 0, gdr_dirty_bounds_upload.size() * sizeof(GdrDirtyBounds), gdr_dirty_bounds_upload.ptr());
+	}
 	if (p_descriptor_count > 0) {
 		const uint32_t descriptor_bytes = p_descriptor_count * sizeof(GdrElementDesc);
 		LocalVector<GdrElementDesc> &shadow = gdr_element_desc_gpu_shadows[p_render_list];
@@ -3672,21 +3809,23 @@ void RenderForwardClustered::_gdr_upload_prep_inputs(RenderListType p_render_lis
 /**
  * Dispatches the instance-prep compute passes for a render-list fill.
  *
- * Purpose: Runs dirty scatter passes (modes 0/1) and the InstanceData build
- * pass (mode 2) using the cached compute pipeline and uniform set.
+ * Purpose: Runs dirty scatter passes (modes 0/1/3), the optional GPU spatial
+ * world-AABB pass (mode 4), and the InstanceData build pass (mode 2) using the
+ * cached compute pipeline and uniform set.
  * Parameters: p_render_list - render list; p_offset - output/descriptor base
  * index for mode 2; p_element_total - number of elements to expand.
  * Returns: Nothing.
- * Side effects: Records compute dispatches writing metadata and output
- * instance buffers.
+ * Side effects: Records compute dispatches writing metadata, spatial bounds
+ * and output instance buffers.
  * Thread safety: Render-thread only.
- * Performance: Up to three dispatches per fill; zero when nothing to do.
+ * Performance: Up to five dispatches per fill; zero when nothing to do.
  * Limitations: Requires prep buffers, pipeline and uniform set valid.
  */
 void RenderForwardClustered::_gdr_dispatch_prep_compute(RenderListType p_render_list, uint32_t p_offset, uint32_t p_element_total) {
 	const bool has_dirty_instances = !gdr_dirty_instance_upload.is_empty();
 	const bool has_dirty_surfaces = !gdr_dirty_surface_upload.is_empty();
-	if (!has_dirty_instances && !has_dirty_surfaces && p_element_total == 0) {
+	const bool has_dirty_bounds = !gdr_dirty_bounds_upload.is_empty();
+	if (!has_dirty_instances && !has_dirty_surfaces && !has_dirty_bounds && p_element_total == 0) {
 		return;
 	}
 
@@ -3714,7 +3853,27 @@ void RenderForwardClustered::_gdr_dispatch_prep_compute(RenderListType p_render_
 		RD::get_singleton()->compute_list_end();
 	}
 
-	// 2. Expand element descriptors into the dynamic instance buffer.
+	// 2. GPU spatial bounds: scatter dirty local AABBs and derive world AABBs
+	// for every instance while GPU culling is active on the opaque layout.
+	if (_gdr_spatial_stage_ready() && gdr_gpu_culling_scene_active && p_render_list == RENDER_LIST_OPAQUE && (has_dirty_bounds || !gdr_instance_owners.is_empty())) {
+		RD::ComputeListID compute_list = RD::get_singleton()->compute_list_begin();
+		RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, gdr_prep_pipeline);
+		RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set, 0);
+		if (has_dirty_bounds) {
+			GdrPrepParams params = { 3u, uint32_t(gdr_dirty_bounds_upload.size()), 0u, 0u };
+			RD::get_singleton()->compute_list_set_push_constant(compute_list, &params, sizeof(params));
+			RD::get_singleton()->compute_list_dispatch_threads(compute_list, params.count, 1, 1);
+			RD::get_singleton()->compute_list_add_barrier(compute_list);
+		}
+		if (!gdr_instance_owners.is_empty()) {
+			GdrPrepParams params = { 4u, uint32_t(gdr_instance_owners.size()), 0u, 0u };
+			RD::get_singleton()->compute_list_set_push_constant(compute_list, &params, sizeof(params));
+			RD::get_singleton()->compute_list_dispatch_threads(compute_list, params.count, 1, 1);
+		}
+		RD::get_singleton()->compute_list_end();
+	}
+
+	// 3. Expand element descriptors into the dynamic instance buffer.
 	if (p_element_total > 0) {
 		RD::ComputeListID compute_list = RD::get_singleton()->compute_list_begin();
 		RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, gdr_prep_pipeline);
@@ -3781,10 +3940,12 @@ void RenderForwardClustered::_gdr_instance_prep_fill(RenderListType p_render_lis
 			gdr_surface_owners.size(),
 			MAX(gdr_element_desc_upload.size(), p_offset + element_total),
 			MAX(gdr_dirty_instance_ids.size(), gdr_instance_alive.size()),
-			MAX(gdr_dirty_surface_ids.size(), gdr_surface_alive.size()));
+			MAX(gdr_dirty_surface_ids.size(), gdr_surface_alive.size()),
+			MAX(gdr_dirty_bounds_ids.size(), gdr_instance_alive.size()));
 
 	_gdr_collect_dirty_instances();
 	_gdr_collect_dirty_surfaces();
+	_gdr_collect_dirty_bounds();
 	_gdr_upload_prep_inputs(p_render_list, p_offset + element_total);
 	_gdr_dispatch_prep_compute(p_render_list, p_offset, element_total);
 }
@@ -3991,6 +4152,15 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 
 	RenderList *rl = &render_list[p_render_list];
 	if (p_render_list == RENDER_LIST_OPAQUE && !p_append) {
+		// GPU spatial bounds tracking for the next frame's dirty-instance
+		// update is enabled while GPU culling is active on the opaque layout.
+		// Capture the previous frame's stability before it is reset below.
+		gdr_spatial_bounds_tracking = _gdr_spatial_stage_ready() && gdr_gpu_culling_scene_active;
+		if (gdr_spatial_bounds_tracking && !gdr_spatial_bounds_prev_tracking) {
+			// Seed the GPU local-AABB mirror when tracking turns on.
+			_gdr_queue_all_bounds_dirty();
+		}
+		gdr_spatial_bounds_prev_tracking = gdr_spatial_bounds_tracking;
 		// Recomputed by _gdr_build_element_descriptors once the layout is
 		// known; reset so an empty opaque list cannot keep the guard open.
 		gdr_gpu_culling_scene_active = false;
@@ -4012,6 +4182,12 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 
 	for (int i = 0; i < (int)p_render_data->instances->size(); i++) {
 		GeometryInstanceForwardClustered *inst = static_cast<GeometryInstanceForwardClustered *>((*p_render_data->instances)[i]);
+		if (p_render_list == RENDER_LIST_OPAQUE && gdr_spatial_bounds_tracking && inst->gdr_bounds_dirty) {
+			// Queue local-AABB changes recorded during dirty-instance updates
+			// for the compact GPU spatial bounds upload.
+			inst->gdr_bounds_dirty = false;
+			_gdr_queue_bounds_dirty(inst);
+		}
 
 		Vector3 center = inst->transform.origin;
 		if (p_render_data->scene_data->cam_orthogonal) {
@@ -8130,6 +8306,14 @@ RenderGeometryInstance *RenderForwardClustered::geometry_instance_create(RID p_b
 	return ginstance;
 }
 
+void RenderForwardClustered::GeometryInstanceForwardClustered::set_aabb(const AABB &p_aabb, const AABB &p_transformed_aabb) {
+	RenderGeometryInstanceBase::set_aabb(p_aabb, p_transformed_aabb);
+	RenderForwardClustered *renderer = RenderForwardClustered::get_singleton();
+	if (gdr_instance_id != UINT32_MAX && renderer != nullptr && renderer->gdr_spatial_bounds_tracking) {
+		gdr_bounds_dirty = true;
+	}
+}
+
 void RenderForwardClustered::GeometryInstanceForwardClustered::set_transform(const Transform3D &p_transform, const AABB &p_aabb, const AABB &p_transformed_aabb) {
 	uint64_t frame = RSG::rasterizer->get_frame_number();
 	if (frame != prev_transform_change_frame) {
@@ -8635,6 +8819,9 @@ RenderForwardClustered::~RenderForwardClustered() {
 	}
 	if (gdr_dirty_surface_buffer.is_valid()) {
 		RD::get_singleton()->free_rid(gdr_dirty_surface_buffer);
+	}
+	if (gdr_dirty_bounds_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(gdr_dirty_bounds_buffer);
 	}
 	if (gdr_prep_pipeline.is_valid()) {
 		RD::get_singleton()->free_rid(gdr_prep_pipeline);

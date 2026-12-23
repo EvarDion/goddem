@@ -18,6 +18,8 @@ struct InstanceMeta {
 	uint store_transform_cache;
 	float aabb_min[4];
 	float aabb_max[4];
+	float world_aabb_min[4];
+	float world_aabb_max[4];
 	uint cull_flags;
 	uint pad;
 };
@@ -114,8 +116,15 @@ void main() {
 		ElementDesc desc = element_desc.data[t.element_index];
 		InstanceMeta im = instance_meta.data[desc.instance_id];
 		if ((im.cull_flags & 1u) == 0u) {
-			vec3 aabb_min = vec3(im.aabb_min[0], im.aabb_min[1], im.aabb_min[2]);
-			vec3 aabb_max = vec3(im.aabb_max[0], im.aabb_max[1], im.aabb_max[2]);
+			vec3 aabb_min;
+			vec3 aabb_max;
+			if ((params.flags & 1u) != 0u) {
+				aabb_min = vec3(im.world_aabb_min[0], im.world_aabb_min[1], im.world_aabb_min[2]);
+				aabb_max = vec3(im.world_aabb_max[0], im.world_aabb_max[1], im.world_aabb_max[2]);
+			} else {
+				aabb_min = vec3(im.aabb_min[0], im.aabb_min[1], im.aabb_min[2]);
+				aabb_max = vec3(im.aabb_max[0], im.aabb_max[1], im.aabb_max[2]);
+			}
 			if (!aabb_in_frustum(aabb_min, aabb_max)) {
 				cmd.instance_count = 0u;
 			}

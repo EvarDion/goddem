@@ -445,6 +445,7 @@ public:
 		DynamicBVH::ID indexer_id;
 		int32_t array_index = -1;
 		int32_t visibility_index = -1;
+		int32_t dirty_aabb_index = -1; ///< Index into parallel_aabb_results while batching dirty updates, or -1.
 		AABB *custom_aabb = nullptr; // <Zylann> would using aabb directly with a bool be better?
 		float extra_margin;
 		uint64_t version; // changes to this, and changes to base increase version
@@ -1087,8 +1088,256 @@ public:
 	mutable LocalVector<ParallelAABBPrecompute> parallel_aabb_precompute;
 	mutable LocalVector<RendererMeshStorage::MeshAABBBatchRequest> parallel_aabb_requests;
 	mutable LocalVector<AABB> parallel_aabb_results;
-	void _prepare_parallel_dirty_aabbs() const;
-	_FORCE_INLINE_ void _update_dirty_instance(Instance *p_instance, int p_precomputed_index = -1) const;
+
+	/** Maximum worker chunks for the parallel dirty-instance update. */
+	static constexpr uint32_t PARALLEL_DIRTY_CHUNK_COUNT = 32;
+	/** Maximum list nodes per worker chunk (last chunk covers any remainder). */
+	static constexpr uint32_t PARALLEL_DIRTY_CHUNK_SIZE = 4096;
+
+	/**
+	 * Deferred serial work item from a parallel dirty-instance worker chunk.
+	 *
+	 * Purpose: Records either a non-candidate instance that needs the full
+	 * generic update or a handled fast-path instance that needs serial
+	 * BVH/pairing/light-shadow work, without locking in the worker.
+	 * Parameters: N/A (plain data record).
+	 * Returns: N/A.
+	 * Side effects: None by itself; written by _parallel_dirty_update_chunk().
+	 * Thread safety: Each chunk owns its own vector.
+	 * Performance: Only exceptions are recorded (typically a small fraction).
+	 * Limitations: Instance pointer stays valid until the serial pass finishes.
+	 */
+	struct ParallelDirtyException {
+		Instance *instance = nullptr; ///< Dirty instance needing serial work.
+		uint8_t flags = 0; ///< Bit 0: unhandled; bit 1: needs BVH/pair; bit 2: mark lights shadow dirty.
+		uint8_t pad[3] = {}; ///< Padding.
+		AABB bvh_aabb; ///< Quantized BVH bounds when needs_bvh is set.
+	};
+
+	/** Exception flags for ParallelDirtyException::flags. */
+	enum ParallelDirtyExceptionFlags {
+		PARALLEL_DIRTY_UNHANDLED = 1 << 0, ///< Run the full generic update serially.
+		PARALLEL_DIRTY_NEEDS_BVH = 1 << 1, ///< Update BVH and re-pair serially.
+		PARALLEL_DIRTY_MARK_LIGHTS = 1 << 2, ///< Mark shadow-casting lights dirty serially.
+	};
+
+	/**
+	 * Shared state for the parallel dirty-instance worker chunks.
+	 *
+	 * Purpose: Passes the chunk start nodes and precomputed AABB results plus
+	 * per-chunk exception vectors to _parallel_dirty_update_chunk().
+	 * Parameters: N/A (plain data record).
+	 * Returns: N/A.
+	 * Side effects: None by itself; workers write disjoint exception vectors.
+	 * Thread safety: Read-only list/arrays; each chunk index owns one vector.
+	 * Performance: One struct passed by pointer per parallel update call.
+	 * Limitations: All arrays and the list must stay alive until completion.
+	 */
+	struct ParallelDirtyUpdateData {
+		SelfList<Instance> **chunk_starts = nullptr; ///< Start node of each chunk in list order.
+		const AABB *precomputed_aabbs = nullptr; ///< Precomputed mesh AABB results.
+		uint32_t chunk_count = 0; ///< Number of worker chunks.
+		LocalVector<ParallelDirtyException> *exceptions = nullptr; ///< One vector per chunk.
+	};
+
+	mutable LocalVector<SelfList<Instance> *> dirty_chunk_starts;
+	mutable LocalVector<ParallelDirtyException> dirty_update_exceptions[PARALLEL_DIRTY_CHUNK_COUNT];
+
+	/**
+	 * Records worker chunk starts and builds the parallel mesh-AABB batch.
+	 *
+	 * Purpose: Single prefetched traversal of the dirty-instance list that
+	 * records chunk boundary nodes, assigns each instance's precomputed AABB
+	 * index and fills the mesh AABB batch without copying or removing nodes.
+	 * Parameters: None.
+	 * Returns: Nothing.
+	 * Side effects: Fills dirty_chunk_starts, resets dirty_aabb_index, fills
+	 * the parallel AABB request/result arrays and runs mesh_get_aabb_batch.
+	 * Thread safety: Render-thread only.
+	 * Performance: One prefetched list pass plus one parallel AABB batch.
+	 * Limitations: Caller must hold MODULE_DIRTY_AABB enabled; small batches
+	 * resolve AABBs in the serial fallback.
+	 */
+	void _prepare_dirty_instance_batch() const;
+
+	/**
+	 * Runs the parallel dirty-instance workers and applies deferred serial work.
+	 *
+	 * Purpose: Dispatches worker chunks over the intact update list, detaches
+	 * all processed nodes with a prefetched pass and processes chunk exception
+	 * vectors in list order for BVH/pairing/light-shadow work and unhandled
+	 * instances.
+	 * Parameters: None.
+	 * Returns: Nothing.
+	 * Side effects: Updates dirty instances, removes processed nodes from the
+	 * update list and applies serial BVH/pairing work.
+	 * Thread safety: Render-thread only; worker chunks complete before the
+	 * removal and serial passes.
+	 * Performance: Parallelizes the memory-heavy per-instance updates while
+	 * keeping the list traversal and prefetch locality of the serial loop.
+	 * Limitations: Small batches or missing precomputed AABBs use a serial
+	 * fallback over the intact list.
+	 */
+	void _apply_parallel_dirty_updates() const;
+
+	/**
+	 * Worker chunk for the parallel dirty-instance update.
+	 *
+	 * Purpose: Processes one contiguous list chunk (transform-only and
+	 * AABB-only mesh instances) with the serial loop's prefetch pipeline,
+	 * calling the shared fast update body and recording deferred BVH/pairing/
+	 * light work or unhandled instances in the chunk's exception vector.
+	 * Parameters: p_userdata - ParallelDirtyUpdateData pointer; p_chunk_index
+	 * - worker chunk index.
+	 * Returns: Nothing.
+	 * Side effects: Updates instance/geometry-instance/scenario fields and
+	 * writes the chunk exception vector.
+	 * Thread safety: Worker-safe; each chunk owns disjoint list nodes and one
+	 * exception vector; the list is read-only during the worker pass.
+	 * Performance: Linear over the chunk with software prefetching.
+	 * Limitations: Non-mesh, dependency/lightmap/singular/teleported/unindexed
+	 * instances are recorded as unhandled exceptions for the serial pass.
+	 */
+	static void _parallel_dirty_update_chunk(void *p_userdata, uint32_t p_chunk_index);
+
+	/**
+	 * Processes the dirty-instance update list serially with prefetching.
+	 *
+	 * Purpose: Serial path for builds without worker threads and to drain
+	 * instances queued while the parallel update pass ran.
+	 * Parameters: None.
+	 * Returns: Nothing.
+	 * Side effects: Removes and updates all entries in _instance_update_list.
+	 * Thread safety: Render-thread only.
+	 * Performance: Two/three-entry prefetch pipeline hides object cache misses.
+	 * Limitations: Requires parallel_aabb_results to be empty/cleared.
+	 */
+	void _process_dirty_instances_serial() const;
+
+	/**
+	 * Applies the serial fast path for an AABB-only mesh instance update.
+	 *
+	 * Purpose: Handles the common animated skinned-mesh case (local AABB
+	 * changed, transform/dependencies unchanged, no lightmap work) without the
+	 * generic _update_instance() branches, while preserving exact AABB,
+	 * geometry-instance, scenario bounds, BVH quantization/pairing and flag
+	 * semantics. Removes the instance from the update list on success.
+	 * Parameters: p_instance - dirty instance whose AABB was already updated.
+	 * Returns: true when the fast path completed the full update.
+	 * Side effects: Updates the instance, geometry instance, scenario bounds,
+	 * visibility position, BVH/pairs and clears dirty flags on success.
+	 * Thread safety: Render-thread only.
+	 * Performance: Single pass with the loop's existing prefetch locality.
+	 * Limitations: Returns false for transform/dependency/lightmap/edge cases,
+	 * which fall back to the generic _update_instance() path.
+	 */
+	bool _try_update_dirty_instance_fast(Instance *p_instance) const;
+
+	/**
+	 * Applies the shared AABB-only mesh update body.
+	 *
+	 * Purpose: Centralizes the exact per-instance update used by both the
+	 * serial fast path and the parallel dirty-update workers (transform/AABB
+	 * geometry update, quantized BVH bounds, scenario bounds, visibility
+	 * position, previous bounds and flag clearing), leaving BVH/pairing and
+	 * light-shadow marking to the caller.
+	 * Parameters: p_instance - eligible dirty mesh instance; p_local_aabb -
+	 * precomputed local AABB; p_geom - resolved instance geometry data;
+	 * r_needs_bvh - output true when BVH bounds changed and pairing is needed;
+	 * r_bvh_aabb - output quantized BVH bounds; r_mark_lights - output true
+	 * when shadow-casting lights must be marked dirty.
+	 * Returns: true when the update was applied; false for empty/singular
+	 * instances that must use the generic serial path.
+	 * Side effects: Updates the instance, geometry instance, scenario spatial
+	 * arrays, BVH quantization inputs and clears dirty flags.
+	 * Thread safety: Worker-safe for distinct instances; GDR dirty marking
+	 * inside set_transform is spinlock-protected.
+	 * Performance: Straight-line fast path without generic branches.
+	 * Limitations: Caller must have validated eligibility and resolved p_geom.
+	 */
+	static bool _apply_dirty_instance_mesh_fast(Instance *p_instance, const AABB &p_local_aabb, InstanceGeometryData *p_geom, bool &r_needs_bvh, AABB &r_bvh_aabb, bool &r_mark_lights);
+
+	/**
+	 * Computes an instance's transformed (world-space) AABB from its local AABB.
+	 *
+	 * Purpose: Shared exact AABB transform for the serial dirty-instance update
+	 * and the AABB-only fast path so both produce identical bounds.
+	 * Parameters: p_instance - instance supplying transform and cached
+	 * transform_basis_identity; p_local_aabb - local-space bounds.
+	 * Returns: Transformed world-space AABB.
+	 * Side effects: None.
+	 * Thread safety: Render-thread only.
+	 * Performance: Inline; translation-only fast path skips the basis loop.
+	 * Limitations: p_instance->transform_basis_identity must be current.
+	 */
+	static _FORCE_INLINE_ AABB _compute_instance_transformed_aabb(const Instance *p_instance, const AABB &p_local_aabb);
+
+	/**
+	 * Computes the quantized BVH bounds for a dirty instance.
+	 *
+	 * Purpose: Shared exact fat-bounds/quantization logic for the serial
+	 * dirty-instance update and the AABB-only fast path.
+	 * Parameters: p_instance - instance with current transformed_aabb and
+	 * previous bounds; p_keep_leaf_allowed - whether the existing leaf may be
+	 * kept; r_bvh_aabb - output BVH bounds; r_keep_existing_leaf - output true
+	 * when the previous quantized leaf already encloses the bounds.
+	 * Returns: Nothing.
+	 * Side effects: Writes r_bvh_aabb and r_keep_existing_leaf.
+	 * Thread safety: Render-thread only.
+	 * Performance: Inline; one enclosure test and at most one frexp/ldexp.
+	 * Limitations: Caller must have verified p_instance->indexer_id is valid.
+	 */
+	static _FORCE_INLINE_ void _compute_instance_bvh_bounds(const Instance *p_instance, bool p_keep_leaf_allowed, AABB &r_bvh_aabb, bool &r_keep_existing_leaf);
+
+	/**
+	 * Updates the instance's DynamicBVH entry and previous BVH bounds.
+	 *
+	 * Purpose: Shared serial BVH update for _update_instance() and the
+	 * AABB-only fast path.
+	 * Parameters: p_instance - instance with valid indexer_id and scenario;
+	 * p_bvh_aabb - new quantized BVH bounds.
+	 * Returns: Nothing.
+	 * Side effects: Updates the scenario indexer, prev_bvh_aabb and
+	 * has_prev_bvh_aabb.
+	 * Thread safety: Render-thread only (mutates shared BVH structures).
+	 * Performance: O(log n) BVH update; only called when bounds changed.
+	 * Limitations: Requires p_instance->indexer_id to be valid.
+	 */
+	void _update_instance_bvh_update(Instance *p_instance, const AABB &p_bvh_aabb) const;
+
+	/**
+	 * Re-pairs an instance with lights/probes/decals after a bounds change.
+	 *
+	 * Purpose: Shared serial pairing step for _update_instance() and the
+	 * AABB-only fast path.
+	 * Parameters: p_instance - instance whose transformed_aabb is current.
+	 * Returns: Nothing.
+	 * Side effects: Increments pair_pass, updates instance pairs and allocates
+	 * or frees InstancePair entries.
+	 * Thread safety: Render-thread only (mutates shared pair structures).
+	 * Performance: Queries the scenario BVH for intersecting volumes.
+	 * Limitations: Only call when the instance's BVH bounds changed.
+	 */
+	void _update_instance_pair(Instance *p_instance) const;
+
+	/**
+	 * Updates one dirty instance from the update list.
+	 *
+	 * Purpose: Applies pending AABB/dependency changes, runs the fast path for
+	 * common AABB-only mesh updates or the generic _update_instance() path,
+	 * removes the instance from the update list and clears dirty flags.
+	 * Parameters: p_instance - instance to update; p_precomputed_index - index
+	 * into parallel_aabb_results or -1; p_remove_from_list - whether to remove
+	 * the update-list node here.
+	 * Returns: Nothing.
+	 * Side effects: Updates instance state, scenario spatial data, BVH/pairs
+	 * and clears dirty flags.
+	 * Thread safety: Render-thread only.
+	 * Performance: Hot path; the fast path avoids generic branches and keeps
+	 * the serial loop's prefetch locality.
+	 * Limitations: p_instance must be a valid queued instance.
+	 */
+	_FORCE_INLINE_ void _update_dirty_instance(Instance *p_instance, int p_precomputed_index = -1, bool p_remove_from_list = true) const;
 	_FORCE_INLINE_ void _update_instance_lightmap_captures(Instance *p_instance) const;
 	void _unpair_instance(Instance *p_instance);
 

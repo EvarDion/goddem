@@ -15,6 +15,8 @@ struct InstanceMeta {
 	uint store_transform_cache;
 	float aabb_min[4];
 	float aabb_max[4];
+	float world_aabb_min[4];
+	float world_aabb_max[4];
 	uint cull_flags;
 	uint pad;
 };
@@ -41,6 +43,13 @@ struct DirtyInstance {
 struct DirtySurface {
 	uint id;
 	SurfaceMeta meta;
+};
+
+struct DirtyBounds {
+	uint id;
+	float aabb_min[3];
+	float aabb_max[3];
+	uint pad;
 };
 
 struct InstanceData {
@@ -87,13 +96,57 @@ layout(set = 0, binding = 5, std430) readonly buffer DirtySurfaceBuffer {
 }
 dirty_surfaces;
 
+layout(set = 0, binding = 6, std430) readonly buffer DirtyBoundsBuffer {
+	DirtyBounds data[];
+}
+dirty_bounds;
+
 layout(push_constant, std430) uniform Params {
-	uint mode; // 0 = scatter dirty instances, 1 = scatter dirty surfaces, 2 = build instance data
+	uint mode; // 0 = scatter dirty instances, 1 = scatter dirty surfaces, 2 = build instance data, 3 = scatter dirty bounds, 4 = compute world AABBs
 	uint count;
 	uint base_index;
 	uint pad;
 }
 params;
+
+// Replicates Transform3D::xform(AABB) arithmetic from the transposed 3x4
+// transform stored in InstanceMeta: world min/max corners of a local AABB.
+void compute_world_aabb(vec3 local_min, vec3 local_max, float transform[12], out vec3 out_min, out vec3 out_max) {
+	vec3 origin = vec3(transform[3], transform[7], transform[11]);
+	vec3 tmin = origin;
+	vec3 tmax = origin;
+	for (int i = 0; i < 3; i++) {
+		for (int j = 0; j < 3; j++) {
+			float b = transform[i * 4 + j];
+			float e = b * local_min[j];
+			float f = b * local_max[j];
+			if (e < f) {
+				tmin[i] += e;
+				tmax[i] += f;
+			} else {
+				tmin[i] += f;
+				tmax[i] += e;
+			}
+		}
+	}
+	out_min = tmin;
+	out_max = tmax;
+}
+
+void store_world_aabb(uint id) {
+	InstanceMeta im = instance_meta.data[id];
+	vec3 world_min;
+	vec3 world_max;
+	compute_world_aabb(vec3(im.aabb_min[0], im.aabb_min[1], im.aabb_min[2]), vec3(im.aabb_max[0], im.aabb_max[1], im.aabb_max[2]), im.transform, world_min, world_max);
+	instance_meta.data[id].world_aabb_min[0] = world_min.x;
+	instance_meta.data[id].world_aabb_min[1] = world_min.y;
+	instance_meta.data[id].world_aabb_min[2] = world_min.z;
+	instance_meta.data[id].world_aabb_min[3] = 0.0;
+	instance_meta.data[id].world_aabb_max[0] = world_max.x;
+	instance_meta.data[id].world_aabb_max[1] = world_max.y;
+	instance_meta.data[id].world_aabb_max[2] = world_max.z;
+	instance_meta.data[id].world_aabb_max[3] = 0.0;
+}
 
 void main() {
 	uint idx = gl_GlobalInvocationID.x;
@@ -107,6 +160,31 @@ void main() {
 	} else if (params.mode == 1u) {
 		uint id = dirty_surfaces.data[idx].id;
 		surface_meta.data[id] = dirty_surfaces.data[idx].meta;
+	} else if (params.mode == 3u) {
+		DirtyBounds b = dirty_bounds.data[idx];
+		InstanceMeta im = instance_meta.data[b.id];
+		im.aabb_min[0] = b.aabb_min[0];
+		im.aabb_min[1] = b.aabb_min[1];
+		im.aabb_min[2] = b.aabb_min[2];
+		im.aabb_min[3] = 0.0;
+		im.aabb_max[0] = b.aabb_max[0];
+		im.aabb_max[1] = b.aabb_max[1];
+		im.aabb_max[2] = b.aabb_max[2];
+		im.aabb_max[3] = 0.0;
+		vec3 world_min;
+		vec3 world_max;
+		compute_world_aabb(vec3(b.aabb_min[0], b.aabb_min[1], b.aabb_min[2]), vec3(b.aabb_max[0], b.aabb_max[1], b.aabb_max[2]), im.transform, world_min, world_max);
+		im.world_aabb_min[0] = world_min.x;
+		im.world_aabb_min[1] = world_min.y;
+		im.world_aabb_min[2] = world_min.z;
+		im.world_aabb_min[3] = 0.0;
+		im.world_aabb_max[0] = world_max.x;
+		im.world_aabb_max[1] = world_max.y;
+		im.world_aabb_max[2] = world_max.z;
+		im.world_aabb_max[3] = 0.0;
+		instance_meta.data[b.id] = im;
+	} else if (params.mode == 4u) {
+		store_world_aabb(idx);
 	} else {
 		uint out_index = params.base_index + idx;
 		ElementDesc d = element_desc.data[out_index];

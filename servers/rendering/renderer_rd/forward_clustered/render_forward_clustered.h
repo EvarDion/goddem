@@ -30,6 +30,7 @@
 
 #pragma once
 
+#include "core/os/spin_lock.h"
 #include "core/templates/paged_allocator.h"
 #include "servers/rendering/multi_uma_buffer.h"
 #include "servers/rendering/renderer_rd/cluster_builder_rd.h"
@@ -1228,6 +1229,69 @@ private:
 	 */
 	bool _gdr_command_bins_ready() const;
 
+	class GeometryInstanceForwardClustered;
+
+	/**
+	 * Reports whether the GPU spatial bounds stage can run.
+	 *
+	 * Purpose: Gates the GPU world-AABB computation and its use by the GPU
+	 * culling shader on the stage switch, the culling stage prerequisites
+	 * (indirect draw + instance prep) and float-build support.
+	 * Parameters: None.
+	 * Returns: true when the spatial stage switch and prerequisites are active.
+	 * Side effects: None.
+	 * Thread safety: Render-thread only; reads GDR atomics.
+	 * Performance: O(1); called once per frame/fill boundary.
+	 * Limitations: Double-precision builds always return false.
+	 */
+	bool _gdr_spatial_stage_ready() const;
+
+	/**
+	 * Queues an instance's local AABB for the GPU spatial bounds upload.
+	 *
+	 * Purpose: Deduplicates per-frame bounds changes while GPU spatial bounds
+	 * tracking is active so skinned-mesh AABB changes reach the GPU without a
+	 * full instance metadata upload.
+	 * Parameters: p_instance - instance whose local AABB changed.
+	 * Returns: Nothing.
+	 * Side effects: Appends the instance id to gdr_dirty_bounds_ids when valid
+	 * and not already flagged.
+	 * Thread safety: Render-thread only.
+	 * Performance: O(1) branch.
+	 * Limitations: No-op before the instance has a GDR id.
+	 */
+	void _gdr_queue_bounds_dirty(GeometryInstanceForwardClustered *p_instance);
+
+	/**
+	 * Queues every live instance's current local AABB for upload.
+	 *
+	 * Purpose: Seeds GPU local AABBs when spatial bounds tracking becomes
+	 * active (e.g. after a stable layout enables GPU culling), so the spatial
+	 * pass has valid input bounds for all instances.
+	 * Parameters: None.
+	 * Returns: Nothing.
+	 * Side effects: Appends all live instance ids to gdr_dirty_bounds_ids.
+	 * Thread safety: Render-thread only.
+	 * Performance: Linear in live instance count; rare transition only.
+	 * Limitations: Requires the owner table to be current.
+	 */
+	void _gdr_queue_all_bounds_dirty();
+
+	/**
+	 * Collects dirty local-AABB entries into the upload array.
+	 *
+	 * Purpose: Packs changed local AABBs into GdrDirtyBounds records and clears
+	 * the dirty bounds id list.
+	 * Parameters: None.
+	 * Returns: Nothing.
+	 * Side effects: Clears gdr_dirty_bounds_ids and fills
+	 * gdr_dirty_bounds_upload.
+	 * Thread safety: Render-thread only.
+	 * Performance: Linear in dirty bounds count; skips stale/freed ids.
+	 * Limitations: Caller must have ensured dirty bounds buffer capacity.
+	 */
+	void _gdr_collect_dirty_bounds();
+
 	/**
 	 * Invalidates the opaque command bins before a new render-list fill.
 	 *
@@ -1957,6 +2021,7 @@ private:
 		SelfList<GeometryInstanceForwardClustered> dirty_list_element;
 		uint32_t gdr_instance_id = UINT32_MAX; ///< Persistent GDR instance metadata id (or UINT32_MAX).
 		bool gdr_instance_dirty = false; ///< True when the instance is queued for GPU metadata upload.
+		bool gdr_bounds_dirty = false; ///< True when the local AABB changed while GPU spatial bounds tracking is active.
 
 		GeometryInstanceForwardClustered() :
 				dirty_list_element(this) {}
@@ -1964,6 +2029,7 @@ private:
 		virtual void _mark_dirty() override;
 
 		virtual void set_transform(const Transform3D &p_transform, const AABB &p_aabb, const AABB &p_transformed_aabb) override;
+		virtual void set_aabb(const AABB &p_aabb, const AABB &p_transformed_aabb) override;
 		virtual void set_layer_mask(uint32_t p_layer_mask) override;
 		virtual void set_instance_shader_uniforms_offset(int32_t p_offset) override;
 		virtual void reset_motion_vectors() override;
@@ -1985,7 +2051,15 @@ private:
 	// as compact lists and scattered by compute before the per-element pass
 	// expands them into SceneState::InstanceData.
 
-	/** Persistent per-instance metadata mirrored on the GPU (164 bytes). */
+	/**
+	 * Persistent per-instance metadata mirrored on the GPU (196 bytes).
+	 *
+	 * When gpu_spatial_processing is active, aabb_min/aabb_max hold the
+	 * instance's local-space AABB and world_aabb_min/max hold the GPU-computed
+	 * world-space AABB used by culling. When the stage is inactive,
+	 * aabb_min/aabb_max hold the CPU-computed world AABB as before and the
+	 * world_* fields are unused.
+	 */
 	struct GdrInstanceMeta {
 		float transform[12]; ///< Transposed 3x4 model transform.
 		float prev_transform[12]; ///< Transposed 3x4 previous transform.
@@ -1993,8 +2067,10 @@ private:
 		uint32_t instance_uniforms_ofs; ///< Instance shader uniforms base offset.
 		float lightmap_uv_scale[4]; ///< Lightmap UV rect (position.xy, size.xy).
 		uint32_t store_transform_cache; ///< 1 when transform is stored, 0 for identity.
-		float aabb_min[4]; ///< World-space AABB minimum (w unused).
-		float aabb_max[4]; ///< World-space AABB maximum (w unused).
+		float aabb_min[4]; ///< Local AABB minimum (spatial on) or world AABB minimum (spatial off).
+		float aabb_max[4]; ///< Local AABB maximum (spatial on) or world AABB maximum (spatial off).
+		float world_aabb_min[4]; ///< GPU-computed world-space AABB minimum (spatial stage only).
+		float world_aabb_max[4]; ///< GPU-computed world-space AABB maximum (spatial stage only).
 		uint32_t cull_flags; ///< Bit 0: ignore all culling.
 		uint32_t pad; ///< Padding.
 	};
@@ -2027,9 +2103,23 @@ private:
 		GdrSurfaceMeta meta; ///< New metadata contents.
 	};
 
+	/**
+	 * One dirty local-AABB entry for the GPU spatial stage (32 bytes).
+	 *
+	 * Purpose: Carries local-space bounds for skinned/instance AABB changes
+	 * without re-uploading the full instance metadata; the spatial compute pass
+	 * stores them and recomputes the world-space AABB on the GPU.
+	 */
+	struct GdrDirtyBounds {
+		uint32_t id; ///< Target metadata slot.
+		float aabb_min[3]; ///< Local AABB minimum.
+		float aabb_max[3]; ///< Local AABB maximum.
+		uint32_t pad; ///< Padding to 32 bytes.
+	};
+
 	/** Push constants for the instance-prep compute shader (16 bytes). */
 	struct GdrPrepParams {
-		uint32_t mode; ///< 0 = scatter instances, 1 = scatter surfaces, 2 = build InstanceData.
+		uint32_t mode; ///< 0 = scatter instances, 1 = scatter surfaces, 2 = build InstanceData, 3 = scatter dirty bounds, 4 = compute world AABBs.
 		uint32_t count; ///< Number of invocations.
 		uint32_t base_index; ///< Output/descriptor base index for mode 2.
 		uint32_t pad; ///< Padding to 16 bytes.
@@ -2039,7 +2129,7 @@ private:
 	struct GdrCullParams {
 		float planes[24]; ///< Six camera planes as (nx, ny, nz, d).
 		uint32_t command_count; ///< Number of commands to process.
-		uint32_t flags; ///< Reserved.
+		uint32_t flags; ///< Bit 0: test GPU-computed world AABBs (spatial stage active).
 		uint32_t pad0; ///< Padding.
 		uint32_t pad1; ///< Padding.
 	};
@@ -2075,11 +2165,12 @@ private:
 		uint32_t render_list = 0; ///< Render-list slot selecting the descriptor buffer.
 	};
 
-	static_assert(sizeof(GdrInstanceMeta) == 164);
+	static_assert(sizeof(GdrInstanceMeta) == 196);
 	static_assert(sizeof(GdrSurfaceMeta) == 48);
 	static_assert(sizeof(GdrElementDesc) == 16);
-	static_assert(sizeof(GdrDirtyInstance) == 168);
+	static_assert(sizeof(GdrDirtyInstance) == 200);
 	static_assert(sizeof(GdrDirtySurface) == 52);
+	static_assert(sizeof(GdrDirtyBounds) == 32);
 	static_assert(sizeof(GdrCullCommandTemplate) == 32);
 	static_assert(sizeof(GdrCullParams) == 112);
 
@@ -2091,11 +2182,13 @@ private:
 	RID gdr_element_desc_buffers[RENDER_LIST_MAX];
 	RID gdr_dirty_instance_buffer;
 	RID gdr_dirty_surface_buffer;
+	RID gdr_dirty_bounds_buffer;
 	uint32_t gdr_instance_meta_capacity = 0;
 	uint32_t gdr_surface_meta_capacity = 0;
 	uint32_t gdr_element_desc_capacity = 0;
 	uint32_t gdr_dirty_instance_capacity = 0;
 	uint32_t gdr_dirty_surface_capacity = 0;
+	uint32_t gdr_dirty_bounds_capacity = 0;
 	uint64_t gdr_prep_buffer_generation = 0;
 	RID gdr_prep_uniform_sets[RENDER_LIST_MAX];
 	RID gdr_prep_uniform_set_outputs[RENDER_LIST_MAX];
@@ -2106,10 +2199,15 @@ private:
 	LocalVector<GeometryInstanceSurfaceDataCache *> gdr_surface_owners;
 	LocalVector<uint8_t> gdr_instance_alive;
 	LocalVector<uint32_t> gdr_dirty_instance_ids;
+	SpinLock gdr_dirty_instance_lock; ///< Serialises dirty-instance id pushes from parallel dirty-update workers.
 	LocalVector<uint32_t> gdr_dirty_surface_ids;
+	LocalVector<uint32_t> gdr_dirty_bounds_ids;
 	LocalVector<uint8_t> gdr_surface_alive;
 	LocalVector<GdrDirtyInstance> gdr_dirty_instance_upload;
 	LocalVector<GdrDirtySurface> gdr_dirty_surface_upload;
+	LocalVector<GdrDirtyBounds> gdr_dirty_bounds_upload;
+	bool gdr_spatial_bounds_tracking = false; ///< True while dirty-instance updates should record local-AABB changes for the GPU spatial stage.
+	bool gdr_spatial_bounds_prev_tracking = false; ///< Previous frame's tracking state for one-shot seeding.
 	LocalVector<GdrElementDesc> gdr_element_desc_upload;
 	LocalVector<GdrElementDesc> gdr_element_desc_gpu_shadows[RENDER_LIST_MAX]; ///< Last uploaded descriptors per render list.
 	bool gdr_element_desc_gpu_valid[RENDER_LIST_MAX] = {}; ///< True when each list's GPU descriptor buffer matches its shadow copy.
@@ -2247,17 +2345,19 @@ private:
 	 * Parameters: p_instances - required instance meta slots; p_surfaces -
 	 * required surface meta slots; p_elements - required element descriptors;
 	 * p_dirty_instances - required dirty-instance entries; p_dirty_surfaces -
-	 * required dirty-surface entries.
+	 * required dirty-surface entries; p_dirty_bounds - required dirty-bounds
+	 * entries.
 	 * Returns: Nothing.
-	 * Side effects: May free/recreate storage buffers, invalidate per-list
-	 * uniform sets, bump gdr_prep_buffer_generation and mark live metadata
-	 * dirty.
+	 * Side effects: May free/recreate storage buffers (instance/surface
+	 * metadata, descriptors, dirty instances/surfaces/bounds), invalidate
+	 * per-list uniform sets, bump gdr_prep_buffer_generation and mark live
+	 * metadata dirty.
 	 * Thread safety: Render-thread only.
 	 * Performance: Early-out when capacities suffice; grows powers of two.
 	 * Limitations: Must be called before collecting dirty uploads so the
 	 * reallocation marking is included.
 	 */
-	void _gdr_ensure_prep_buffers(uint32_t p_instances, uint32_t p_surfaces, uint32_t p_elements, uint32_t p_dirty_instances, uint32_t p_dirty_surfaces);
+	void _gdr_ensure_prep_buffers(uint32_t p_instances, uint32_t p_surfaces, uint32_t p_elements, uint32_t p_dirty_instances, uint32_t p_dirty_surfaces, uint32_t p_dirty_bounds);
 
 	/**
 	 * Frees a cached prep uniform set if it is still valid.
@@ -2349,8 +2449,8 @@ private:
 	 * Parameters: p_render_list - render list whose descriptor buffer is
 	 * updated; p_descriptor_count - number of element descriptors to upload.
 	 * Returns: Nothing.
-	 * Side effects: Calls buffer_update on dirty and descriptor buffers when
-	 * non-empty/changed.
+	 * Side effects: Calls buffer_update on dirty-instance, dirty-surface,
+	 * dirty-bounds and descriptor buffers when non-empty/changed.
 	 * Thread safety: Render-thread only.
 	 * Performance: Dirty updates skipped when empty; descriptor upload is one
 	 * memcmp against the previous frame's copy on the fast path.
@@ -2361,15 +2461,16 @@ private:
 	/**
 	 * Dispatches the instance-prep compute passes for a render-list fill.
 	 *
-	 * Purpose: Runs dirty scatter passes (modes 0/1) and the InstanceData build
-	 * pass (mode 2) using the cached compute pipeline/uniform set.
+	 * Purpose: Runs dirty scatter passes (modes 0/1/3), the optional GPU
+	 * spatial world-AABB pass (mode 4) and the InstanceData build pass
+	 * (mode 2) using the cached compute pipeline/uniform set.
 	 * Parameters: p_render_list - render list; p_offset - output/descriptor base
 	 * index for mode 2; p_element_total - number of elements to expand.
 	 * Returns: Nothing.
-	 * Side effects: Records compute dispatches writing metadata and output
-	 * instance buffers.
+	 * Side effects: Records compute dispatches writing metadata, spatial
+	 * bounds and output instance buffers.
 	 * Thread safety: Render-thread only.
-	 * Performance: Up to three dispatches per fill; zero when nothing to do.
+	 * Performance: Up to five dispatches per fill; zero when nothing to do.
 	 * Limitations: Requires prep buffers, pipeline and uniform set valid.
 	 */
 	void _gdr_dispatch_prep_compute(RenderListType p_render_list, uint32_t p_offset, uint32_t p_element_total);

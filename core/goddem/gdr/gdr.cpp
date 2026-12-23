@@ -93,16 +93,19 @@ struct GdrSettingsInit {
 			const bool instance_prep_supported = true;
 			const bool culling_supported = true;
 			const bool command_bins_supported = true;
+			const bool spatial_supported = true;
 #else
 			// The instance-prep compute path packs float InstanceData layouts.
 			const bool instance_prep_supported = false;
 			const bool culling_supported = false;
 			const bool command_bins_supported = false;
+			const bool spatial_supported = false;
 #endif
 			runtime_stage_supported[i].store(i == STAGE_GPU_INDIRECT_DRAW ||
 					(i == STAGE_GPU_INSTANCE_PREP && instance_prep_supported) ||
 					(i == STAGE_GPU_CULLING && culling_supported) ||
-					(i == STAGE_GPU_COMMAND_BINS && command_bins_supported), std::memory_order_relaxed);
+					(i == STAGE_GPU_COMMAND_BINS && command_bins_supported) ||
+					(i == STAGE_GPU_SPATIAL_PROCESSING && spatial_supported), std::memory_order_relaxed);
 		}
 		recompute_enabled_mask();
 	}

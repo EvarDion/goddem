@@ -98,6 +98,10 @@ static const char *subsystem_names[RuntimeProfiler::SUB_MAX] = {
 	"gles3_uniform_world_transform",
 	"gles3_uniform_compressed_aabb",
 	"gles3_uniform_instance_data",
+	"rendering_dirty_loop",
+	"rendering_dirty_resources",
+	"rendering_dirty_parallel",
+	"rendering_scene_cull",
 };
 
 // Static display hierarchy. Runtime exclusive accounting always uses the
@@ -185,6 +189,10 @@ static const int32_t subsystem_parents[RuntimeProfiler::SUB_MAX] = {
 	RuntimeProfiler::SUB_GLES3_DRAW_UNIFORMS, // gles3_uniform_world_transform
 	RuntimeProfiler::SUB_GLES3_DRAW_UNIFORMS, // gles3_uniform_compressed_aabb
 	RuntimeProfiler::SUB_GLES3_DRAW_UNIFORMS, // gles3_uniform_instance_data
+	RuntimeProfiler::SUB_RENDERING_DIRTY_INSTANCES, // rendering_dirty_loop
+	RuntimeProfiler::SUB_RENDERING_DIRTY_INSTANCES, // rendering_dirty_resources
+	RuntimeProfiler::SUB_RENDERING_DIRTY_INSTANCES, // rendering_dirty_parallel
+	RuntimeProfiler::SUB_RENDERING_VIEWPORT_DRAW, // rendering_scene_cull
 };
 
 void RuntimeProfiler::_bind_methods() {

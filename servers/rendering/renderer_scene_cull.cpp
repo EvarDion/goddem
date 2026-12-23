@@ -1791,14 +1791,7 @@ void RendererSceneCull::_update_instance(Instance *p_instance) const {
 	{
 		GodotProfileZone("RendererSceneCull::instance_aabb");
 		RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_UPDATE_INSTANCE_AABB);
-		if (p_instance->transform_basis_identity) {
-			// Translation-only transform: match Transform3D::xform(AABB) arithmetic exactly
-			// without the 3x3 basis multiply/min-max loop.
-			new_aabb.position = p_instance->aabb.position + instance_xform->origin;
-			new_aabb.size = (p_instance->aabb.position + p_instance->aabb.size + instance_xform->origin) - new_aabb.position;
-		} else {
-			new_aabb = instance_xform->xform(p_instance->aabb);
-		}
+		new_aabb = _compute_instance_transformed_aabb(p_instance, p_instance->aabb);
 	}
 	p_instance->transformed_aabb = new_aabb;
 
@@ -1855,30 +1848,12 @@ void RendererSceneCull::_update_instance(Instance *p_instance) const {
 	if (p_instance->indexer_id.is_valid()) {
 		GodotProfileZone("RendererSceneCull::instance_quantize");
 		RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_UPDATE_INSTANCE_QUANTIZE);
-		if (keep_leaf_allowed && p_instance->prev_bvh_aabb.encloses(bvh_aabb)) {
+		_compute_instance_bvh_bounds(p_instance, keep_leaf_allowed, bvh_aabb, keep_existing_leaf);
+		if (keep_existing_leaf) {
 			// Conservative fat-bounds fast path: the existing quantized leaf already covers the
 			// new bounds, so motion resolution and quantization can be skipped entirely; the
 			// leaf stays loose until the bounds escape it.
 			GodotProfileZone("RendererSceneCull::fast_leaf_kept");
-			keep_existing_leaf = true;
-		} else if (bvh_aabb != p_instance->prev_transformed_aabb) {
-			//assume motion, see if bounds need to be quantized
-			AABB motion_aabb = bvh_aabb.merge(p_instance->prev_transformed_aabb);
-			float motion_longest_axis = motion_aabb.get_longest_axis_size();
-			float longest_axis = p_instance->transformed_aabb.get_longest_axis_size();
-
-			if (motion_longest_axis < longest_axis * 2) {
-				//moved but not a lot, use motion aabb quantizing
-				// Exact pow2 ceiling via frexp (this runs per dirty instance per frame;
-				// log/pow measured as a measurable slice of _update_instance on web).
-				// frexp: motion = frac * 2^exp, frac in [0.5, 1), so ceil(log2(motion))
-				// is exp when frac > 0.5 and exp - 1 when frac == 0.5 (exact pow2).
-				int exp = 0;
-				float frac = std::frexp(motion_longest_axis, &exp);
-				int ceil_log2 = (frac > 0.5f) ? exp : (exp - 1);
-				float quantize_size = float(std::ldexp(1.0, ceil_log2)); // full power-of-two cell
-				bvh_aabb.quantize(quantize_size);
-			}
 		}
 	}
 
@@ -1981,15 +1956,7 @@ void RendererSceneCull::_update_instance(Instance *p_instance) const {
 			// Quantized/kept bounds unchanged: the DynamicBVH entry and light/probe pairs are still valid.
 			bvh_changed = false;
 		} else {
-			GodotProfileZone("RendererSceneCull::instance_bvh_update");
-			RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_UPDATE_INSTANCE_BVH);
-			if ((1 << p_instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) {
-				p_instance->scenario->indexers[Scenario::INDEXER_GEOMETRY].update(p_instance->indexer_id, bvh_aabb);
-			} else {
-				p_instance->scenario->indexers[Scenario::INDEXER_VOLUMES].update(p_instance->indexer_id, bvh_aabb);
-			}
-			p_instance->prev_bvh_aabb = bvh_aabb;
-			p_instance->has_prev_bvh_aabb = true;
+			_update_instance_bvh_update(p_instance, bvh_aabb);
 		}
 		p_instance->scenario->instance_aabbs[p_instance->array_index] = InstanceBounds(p_instance->transformed_aabb);
 	}
@@ -2000,60 +1967,171 @@ void RendererSceneCull::_update_instance(Instance *p_instance) const {
 
 	//move instance and repair
 	if (bvh_changed) {
-		GodotProfileZone("RendererSceneCull::instance_pair");
-		RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_UPDATE_INSTANCE_PAIR);
-		pair_pass++;
-
-		PairInstances pair;
-
-		pair.instance = p_instance;
-		pair.pair_allocator = &pair_allocator;
-		pair.pair_pass = pair_pass;
-		pair.pair_mask = 0;
-
-		if ((1 << p_instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) {
-			pair.pair_mask |= 1 << RSE::INSTANCE_LIGHT;
-			pair.pair_mask |= 1 << RSE::INSTANCE_VOXEL_GI;
-			pair.pair_mask |= 1 << RSE::INSTANCE_LIGHTMAP;
-			if (p_instance->base_type == RSE::INSTANCE_PARTICLES) {
-				pair.pair_mask |= 1 << RSE::INSTANCE_PARTICLES_COLLISION;
-			}
-
-			pair.pair_mask |= geometry_instance_pair_mask;
-
-			pair.bvh2 = &p_instance->scenario->indexers[Scenario::INDEXER_VOLUMES];
-		} else if (p_instance->base_type == RSE::INSTANCE_LIGHT) {
-			pair.pair_mask |= RSE::INSTANCE_GEOMETRY_MASK;
-			pair.bvh = &p_instance->scenario->indexers[Scenario::INDEXER_GEOMETRY];
-
-			RSE::LightBakeMode bake_mode = RSG::light_storage->light_get_bake_mode(p_instance->base);
-			if (bake_mode == RSE::LIGHT_BAKE_STATIC || bake_mode == RSE::LIGHT_BAKE_DYNAMIC) {
-				pair.pair_mask |= (1 << RSE::INSTANCE_VOXEL_GI);
-				pair.bvh2 = &p_instance->scenario->indexers[Scenario::INDEXER_VOLUMES];
-			}
-		} else if (p_instance->base_type == RSE::INSTANCE_LIGHTMAP) {
-			pair.pair_mask = RSE::INSTANCE_GEOMETRY_MASK;
-			pair.bvh = &p_instance->scenario->indexers[Scenario::INDEXER_GEOMETRY];
-		} else if (geometry_instance_pair_mask & (1 << RSE::INSTANCE_REFLECTION_PROBE) && (p_instance->base_type == RSE::INSTANCE_REFLECTION_PROBE)) {
-			pair.pair_mask = RSE::INSTANCE_GEOMETRY_MASK;
-			pair.bvh = &p_instance->scenario->indexers[Scenario::INDEXER_GEOMETRY];
-		} else if (geometry_instance_pair_mask & (1 << RSE::INSTANCE_DECAL) && (p_instance->base_type == RSE::INSTANCE_DECAL)) {
-			pair.pair_mask = RSE::INSTANCE_GEOMETRY_MASK;
-			pair.bvh = &p_instance->scenario->indexers[Scenario::INDEXER_GEOMETRY];
-		} else if (p_instance->base_type == RSE::INSTANCE_PARTICLES_COLLISION) {
-			pair.pair_mask = (1 << RSE::INSTANCE_PARTICLES);
-			pair.bvh = &p_instance->scenario->indexers[Scenario::INDEXER_GEOMETRY];
-		} else if (p_instance->base_type == RSE::INSTANCE_VOXEL_GI) {
-			//lights and geometries
-			pair.pair_mask = RSE::INSTANCE_GEOMETRY_MASK | (1 << RSE::INSTANCE_LIGHT);
-			pair.bvh = &p_instance->scenario->indexers[Scenario::INDEXER_GEOMETRY];
-			pair.bvh2 = &p_instance->scenario->indexers[Scenario::INDEXER_VOLUMES];
-		}
-
-		pair.pair();
+		_update_instance_pair(p_instance);
 	}
 
 	p_instance->prev_transformed_aabb = p_instance->transformed_aabb;
+}
+
+/**
+ * See renderer_scene_cull.h: computes transformed (world-space) AABB.
+ *
+ * Purpose: Shared exact AABB transform for the serial and parallel dirty
+ * instance paths, keeping translation-only fast-path arithmetic identical.
+ * Parameters: p_instance - instance supplying transform and cached
+ * transform_basis_identity; p_local_aabb - local-space bounds.
+ * Returns: Transformed world-space AABB.
+ * Side effects: None.
+ * Thread safety: Read-only on p_instance; safe from worker threads.
+ * Performance: Inline; translation-only path skips the basis loop.
+ * Limitations: p_instance->transform_basis_identity must be current.
+ */
+_FORCE_INLINE_ AABB RendererSceneCull::_compute_instance_transformed_aabb(const Instance *p_instance, const AABB &p_local_aabb) {
+	const Transform3D &xform = p_instance->transform;
+	if (p_instance->transform_basis_identity) {
+		// Translation-only transform: match Transform3D::xform(AABB) arithmetic exactly
+		// without the 3x3 basis multiply/min-max loop.
+		AABB new_aabb;
+		new_aabb.position = p_local_aabb.position + xform.origin;
+		new_aabb.size = (p_local_aabb.position + p_local_aabb.size + xform.origin) - new_aabb.position;
+		return new_aabb;
+	}
+	return xform.xform(p_local_aabb);
+}
+
+/**
+ * See renderer_scene_cull.h: computes quantized BVH bounds.
+ *
+ * Purpose: Shared exact fat-bounds/quantization logic for the serial and
+ * parallel dirty instance paths.
+ * Parameters: p_instance - instance with current transformed_aabb and
+ * previous bounds; p_keep_leaf_allowed - whether the existing leaf may be
+ * kept; r_bvh_aabb - output BVH bounds; r_keep_existing_leaf - output true
+ * when the previous quantized leaf already encloses the bounds.
+ * Returns: Nothing.
+ * Side effects: Writes r_bvh_aabb and r_keep_existing_leaf.
+ * Thread safety: Read-only on p_instance; safe from worker threads.
+ * Performance: Inline; one enclosure test and at most one frexp/ldexp.
+ * Limitations: Caller must have verified p_instance->indexer_id is valid.
+ */
+_FORCE_INLINE_ void RendererSceneCull::_compute_instance_bvh_bounds(const Instance *p_instance, bool p_keep_leaf_allowed, AABB &r_bvh_aabb, bool &r_keep_existing_leaf) {
+	r_bvh_aabb = p_instance->transformed_aabb;
+	r_keep_existing_leaf = false;
+	if (p_keep_leaf_allowed && p_instance->prev_bvh_aabb.encloses(r_bvh_aabb)) {
+		r_keep_existing_leaf = true;
+		return;
+	}
+	if (r_bvh_aabb != p_instance->prev_transformed_aabb) {
+		//assume motion, see if bounds need to be quantized
+		AABB motion_aabb = r_bvh_aabb.merge(p_instance->prev_transformed_aabb);
+		float motion_longest_axis = motion_aabb.get_longest_axis_size();
+		float longest_axis = p_instance->transformed_aabb.get_longest_axis_size();
+		if (motion_longest_axis < longest_axis * 2) {
+			//moved but not a lot, use motion aabb quantizing
+			// Exact pow2 ceiling via frexp (this runs per dirty instance per frame;
+			// log/pow measured as a measurable slice of _update_instance on web).
+			// frexp: motion = frac * 2^exp, frac in [0.5, 1), so ceil(log2(motion))
+			// is exp when frac > 0.5 and exp - 1 when frac == 0.5 (exact pow2).
+			int exp = 0;
+			float frac = std::frexp(motion_longest_axis, &exp);
+			int ceil_log2 = (frac > 0.5f) ? exp : (exp - 1);
+			float quantize_size = float(std::ldexp(1.0, ceil_log2)); // full power-of-two cell
+			r_bvh_aabb.quantize(quantize_size);
+		}
+	}
+}
+
+/**
+ * See renderer_scene_cull.h: updates the instance's DynamicBVH entry.
+ *
+ * Purpose: Shared serial BVH update for _update_instance() and the deferred
+ * serial pass of the parallel dirty-instance fast path.
+ * Parameters: p_instance - instance with valid indexer_id and scenario;
+ * p_bvh_aabb - new quantized BVH bounds.
+ * Returns: Nothing.
+ * Side effects: Updates the scenario indexer, prev_bvh_aabb and
+ * has_prev_bvh_aabb.
+ * Thread safety: Render-thread only (mutates shared BVH structures).
+ * Performance: O(log n) BVH update; only called when bounds changed.
+ * Limitations: Requires p_instance->indexer_id to be valid.
+ */
+void RendererSceneCull::_update_instance_bvh_update(Instance *p_instance, const AABB &p_bvh_aabb) const {
+	GodotProfileZone("RendererSceneCull::instance_bvh_update");
+	RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_UPDATE_INSTANCE_BVH);
+	if ((1 << p_instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) {
+		p_instance->scenario->indexers[Scenario::INDEXER_GEOMETRY].update(p_instance->indexer_id, p_bvh_aabb);
+	} else {
+		p_instance->scenario->indexers[Scenario::INDEXER_VOLUMES].update(p_instance->indexer_id, p_bvh_aabb);
+	}
+	p_instance->prev_bvh_aabb = p_bvh_aabb;
+	p_instance->has_prev_bvh_aabb = true;
+}
+
+/**
+ * See renderer_scene_cull.h: re-pairs an instance after a bounds change.
+ *
+ * Purpose: Shared serial pairing step for _update_instance() and the deferred
+ * serial pass of the parallel dirty-instance fast path.
+ * Parameters: p_instance - instance whose transformed_aabb is current.
+ * Returns: Nothing.
+ * Side effects: Increments pair_pass, updates instance pairs and allocates or
+ * frees InstancePair entries.
+ * Thread safety: Render-thread only (mutates shared pair structures).
+ * Performance: Queries the scenario BVH for intersecting volumes.
+ * Limitations: Only call when the instance's BVH bounds changed.
+ */
+void RendererSceneCull::_update_instance_pair(Instance *p_instance) const {
+	GodotProfileZone("RendererSceneCull::instance_pair");
+	RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_UPDATE_INSTANCE_PAIR);
+	pair_pass++;
+
+	PairInstances pair;
+
+	pair.instance = p_instance;
+	pair.pair_allocator = &pair_allocator;
+	pair.pair_pass = pair_pass;
+	pair.pair_mask = 0;
+
+	if ((1 << p_instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) {
+		pair.pair_mask |= 1 << RSE::INSTANCE_LIGHT;
+		pair.pair_mask |= 1 << RSE::INSTANCE_VOXEL_GI;
+		pair.pair_mask |= 1 << RSE::INSTANCE_LIGHTMAP;
+		if (p_instance->base_type == RSE::INSTANCE_PARTICLES) {
+			pair.pair_mask |= 1 << RSE::INSTANCE_PARTICLES_COLLISION;
+		}
+
+		pair.pair_mask |= geometry_instance_pair_mask;
+
+		pair.bvh2 = &p_instance->scenario->indexers[Scenario::INDEXER_VOLUMES];
+	} else if (p_instance->base_type == RSE::INSTANCE_LIGHT) {
+		pair.pair_mask |= RSE::INSTANCE_GEOMETRY_MASK;
+		pair.bvh = &p_instance->scenario->indexers[Scenario::INDEXER_GEOMETRY];
+
+		RSE::LightBakeMode bake_mode = RSG::light_storage->light_get_bake_mode(p_instance->base);
+		if (bake_mode == RSE::LIGHT_BAKE_STATIC || bake_mode == RSE::LIGHT_BAKE_DYNAMIC) {
+			pair.pair_mask |= (1 << RSE::INSTANCE_VOXEL_GI);
+			pair.bvh2 = &p_instance->scenario->indexers[Scenario::INDEXER_VOLUMES];
+		}
+	} else if (p_instance->base_type == RSE::INSTANCE_LIGHTMAP) {
+		pair.pair_mask = RSE::INSTANCE_GEOMETRY_MASK;
+		pair.bvh = &p_instance->scenario->indexers[Scenario::INDEXER_GEOMETRY];
+	} else if (geometry_instance_pair_mask & (1 << RSE::INSTANCE_REFLECTION_PROBE) && (p_instance->base_type == RSE::INSTANCE_REFLECTION_PROBE)) {
+		pair.pair_mask = RSE::INSTANCE_GEOMETRY_MASK;
+		pair.bvh = &p_instance->scenario->indexers[Scenario::INDEXER_GEOMETRY];
+	} else if (geometry_instance_pair_mask & (1 << RSE::INSTANCE_DECAL) && (p_instance->base_type == RSE::INSTANCE_DECAL)) {
+		pair.pair_mask = RSE::INSTANCE_GEOMETRY_MASK;
+		pair.bvh = &p_instance->scenario->indexers[Scenario::INDEXER_GEOMETRY];
+	} else if (p_instance->base_type == RSE::INSTANCE_PARTICLES_COLLISION) {
+		pair.pair_mask = (1 << RSE::INSTANCE_PARTICLES);
+		pair.bvh = &p_instance->scenario->indexers[Scenario::INDEXER_GEOMETRY];
+	} else if (p_instance->base_type == RSE::INSTANCE_VOXEL_GI) {
+		//lights and geometries
+		pair.pair_mask = RSE::INSTANCE_GEOMETRY_MASK | (1 << RSE::INSTANCE_LIGHT);
+		pair.bvh = &p_instance->scenario->indexers[Scenario::INDEXER_GEOMETRY];
+		pair.bvh2 = &p_instance->scenario->indexers[Scenario::INDEXER_VOLUMES];
+	}
+
+	pair.pair();
 }
 
 void RendererSceneCull::_unpair_instance(Instance *p_instance) {
@@ -3029,6 +3107,7 @@ void RendererSceneCull::_scene_cull_threaded(uint32_t p_thread, CullData *cull_d
 
 void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cull_result, uint64_t p_from, uint64_t p_to) {
 	GodotProfileZone("RendererSceneCull::_scene_cull");
+	RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_SCENE_CULL);
 	// GDR GPU culling takes over the main-view frustum test for geometry
 	// instances; layer, visibility, occlusion and shadow culling stay on the
 	// exact CPU path. Auto mode only bypasses the CPU test for large scenes.
@@ -4402,54 +4481,84 @@ void RendererSceneCull::render_particle_colliders() {
 	}
 }
 
-void RendererSceneCull::_prepare_parallel_dirty_aabbs() const {
+/**
+ * Records worker chunk starts and builds the parallel mesh-AABB batch.
+ *
+ * Purpose: Single prefetched traversal of the dirty-instance list that records
+ * chunk boundary nodes for the worker pass, assigns each instance's
+ * precomputed AABB index and fills the mesh AABB batch, without removing or
+ * copying list nodes so the serial loop's locality is preserved.
+ * Parameters: None.
+ * Returns: Nothing.
+ * Side effects: Fills dirty_chunk_starts, resets per-instance dirty_aabb_index,
+ * fills parallel_aabb_precompute/requests/results and runs mesh_get_aabb_batch.
+ * Thread safety: Render-thread only.
+ * Performance: One prefetched pass over the list plus one parallel AABB batch.
+ * Limitations: Caller must hold MODULE_DIRTY_AABB enabled; small batches keep
+ * the list and resolve AABBs in the serial fallback.
+ */
+void RendererSceneCull::_prepare_dirty_instance_batch() const {
 	parallel_aabb_precompute.clear();
 	parallel_aabb_requests.clear();
 	parallel_aabb_results.clear();
-	if (!ParallelExecution::is_enabled(ParallelExecution::MODULE_DIRTY_AABB) || !RSG::mesh_storage->mesh_get_aabb_batch_parallel_supported()) {
-		return;
+	dirty_chunk_starts.clear();
+	for (uint32_t i = 0; i < PARALLEL_DIRTY_CHUNK_COUNT; i++) {
+		dirty_update_exceptions[i].clear();
+	}
+	const bool can_precompute = RSG::mesh_storage->mesh_get_aabb_batch_parallel_supported();
+	uint32_t nodes_since_chunk = PARALLEL_DIRTY_CHUNK_SIZE;
+	SelfList<Instance> *item = _instance_update_list.first();
+	while (item) {
+		SelfList<Instance> *next1 = item->next();
+		SelfList<Instance> *next2 = next1 ? next1->next() : nullptr;
+		SelfList<Instance> *next3 = next2 ? next2->next() : nullptr;
+		if (next3) {
+			_prefetch_cache_lines(next3->self(), 320);
+		}
+		if (nodes_since_chunk >= PARALLEL_DIRTY_CHUNK_SIZE && dirty_chunk_starts.size() < PARALLEL_DIRTY_CHUNK_COUNT) {
+			dirty_chunk_starts.push_back(item);
+			nodes_since_chunk = 0;
+		}
+		nodes_since_chunk++;
+		Instance *instance = item->self();
+		instance->dirty_aabb_index = -1;
+		if (can_precompute && instance->update_aabb && !instance->update_dependencies && instance->base_type == RSE::INSTANCE_MESH &&
+				(instance->custom_aabb != nullptr || instance->base.is_valid())) {
+			RendererMeshStorage::MeshAABBBatchRequest request;
+			request.mesh = instance->base;
+			request.skeleton = instance->skeleton;
+			if (instance->custom_aabb != nullptr) {
+				request.has_custom_aabb = true;
+				request.custom_aabb = *instance->custom_aabb;
+			}
+			ParallelAABBPrecompute precomputed;
+			precomputed.instance = instance;
+			precomputed.extra_margin = instance->extra_margin;
+			instance->dirty_aabb_index = int32_t(parallel_aabb_requests.size());
+			parallel_aabb_requests.push_back(request);
+			parallel_aabb_precompute.push_back(precomputed);
+		}
+		item = next1;
 	}
 
-	for (const Instance &instance : _instance_update_list) {
-		if (!instance.update_aabb || instance.update_dependencies || instance.base_type != RSE::INSTANCE_MESH) {
-			continue;
-		}
-		if (instance.custom_aabb == nullptr && !instance.base.is_valid()) {
-			// Leave invalid-mesh error handling to the serial path.
-			continue;
-		}
-
-		RendererMeshStorage::MeshAABBBatchRequest request;
-		request.mesh = instance.base;
-		request.skeleton = instance.skeleton;
-		if (instance.custom_aabb != nullptr) {
-			request.has_custom_aabb = true;
-			request.custom_aabb = *instance.custom_aabb;
-		}
-
-		ParallelAABBPrecompute precomputed;
-		precomputed.instance = const_cast<Instance *>(&instance);
-		precomputed.extra_margin = instance.extra_margin;
-
-		parallel_aabb_requests.push_back(request);
-		parallel_aabb_precompute.push_back(precomputed);
-	}
-
-	const uint32_t count = parallel_aabb_requests.size();
-	if (count < ParallelExecution::MIN_BATCH_ITEMS) {
+	const uint32_t precompute_count = parallel_aabb_requests.size();
+	if (precompute_count < ParallelExecution::MIN_BATCH_ITEMS) {
 		parallel_aabb_requests.clear();
 		parallel_aabb_precompute.clear();
+		for (SelfList<Instance> *node = _instance_update_list.first(); node; node = node->next()) {
+			node->self()->dirty_aabb_index = -1;
+		}
 		return;
 	}
 
-	parallel_aabb_results.resize(count);
+	parallel_aabb_results.resize(precompute_count);
 	{
 		GodotProfileZone("RendererSceneCull::parallel_dirty_aabbs");
 		RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_INSTANCE_AABB);
-		RSG::mesh_storage->mesh_get_aabb_batch(parallel_aabb_requests.ptr(), parallel_aabb_results.ptr(), count);
+		RSG::mesh_storage->mesh_get_aabb_batch(parallel_aabb_requests.ptr(), parallel_aabb_results.ptr(), precompute_count);
 	}
 
-	for (uint32_t i = 0; i < count; i++) {
+	for (uint32_t i = 0; i < precompute_count; i++) {
 		const float margin = parallel_aabb_precompute[i].extra_margin;
 		if (margin != 0.0f) {
 			parallel_aabb_results[i].grow_by(margin);
@@ -4457,7 +4566,284 @@ void RendererSceneCull::_prepare_parallel_dirty_aabbs() const {
 	}
 }
 
-void RendererSceneCull::_update_dirty_instance(Instance *p_instance, int p_precomputed_index) const {
+/**
+ * See renderer_scene_cull.h: applies the shared AABB-only mesh update body.
+ *
+ * Purpose: Centralizes the exact per-instance update shared by the serial fast
+ * path and parallel dirty-update workers, so both produce identical bounds,
+ * geometry-instance, scenario and flag state.
+ * Parameters: p_instance - eligible dirty mesh instance; p_local_aabb -
+ * precomputed local AABB; p_geom - resolved instance geometry data;
+ * r_needs_bvh - output true when BVH bounds changed; r_bvh_aabb - output
+ * quantized BVH bounds; r_mark_lights - output true when shadow-casting lights
+ * must be marked dirty.
+ * Returns: true when the update was applied; false for empty/singular
+ * instances that must use the generic serial path.
+ * Side effects: Updates the instance, geometry instance, scenario spatial
+ * arrays and clears dirty flags.
+ * Thread safety: Worker-safe for distinct instances; GDR dirty marking inside
+ * set_transform is spinlock-protected.
+ * Performance: Straight-line fast path without generic branches.
+ * Limitations: Caller must have validated eligibility and resolved p_geom.
+ */
+bool RendererSceneCull::_apply_dirty_instance_mesh_fast(Instance *p_instance, const AABB &p_local_aabb, InstanceGeometryData *p_geom, bool &r_needs_bvh, AABB &r_bvh_aabb, bool &r_mark_lights) {
+	if (!p_local_aabb.has_surface()) {
+		return false;
+	}
+	if (p_instance->update_transform) {
+		const Basis &basis = p_instance->transform.basis;
+		p_instance->transform_basis_identity = (basis == Basis());
+		p_instance->transform_singular = (basis.determinant() == 0);
+	}
+	if (p_instance->transform_singular) {
+		return false;
+	}
+
+	// 1. Apply the local AABB and derive the world AABB.
+	p_instance->aabb = p_local_aabb;
+	p_instance->version++;
+	const AABB new_aabb = _compute_instance_transformed_aabb(p_instance, p_local_aabb);
+	p_instance->transformed_aabb = new_aabb;
+
+	// 2. Update the renderer geometry instance (transform or AABB only).
+	if (p_instance->update_transform) {
+		p_geom->geometry_instance->set_transform(p_instance->transform, p_local_aabb, new_aabb);
+	} else {
+		p_geom->geometry_instance->set_aabb(p_local_aabb, new_aabb);
+	}
+
+	// 3. Quantize BVH bounds; caller performs BVH/pairing/light work serially.
+	bool keep_existing_leaf = false;
+	_compute_instance_bvh_bounds(p_instance, true, r_bvh_aabb, keep_existing_leaf);
+	const bool bounds_unchanged = keep_existing_leaf || p_instance->prev_bvh_aabb == r_bvh_aabb;
+	r_needs_bvh = !bounds_unchanged;
+	r_mark_lights = p_geom->can_cast_shadows && !p_geom->lights.is_empty();
+
+	// 4. Publish the new bounds to the scenario spatial arrays.
+	p_instance->scenario->instance_aabbs[p_instance->array_index] = InstanceBounds(new_aabb);
+	if (p_instance->visibility_index != -1) {
+		p_instance->scenario->instance_visibility[p_instance->visibility_index].position = new_aabb.get_center();
+	}
+	p_instance->prev_transformed_aabb = new_aabb;
+	p_instance->teleported = false;
+	p_instance->update_aabb = false;
+	p_instance->update_dependencies = false;
+	p_instance->update_transform = false;
+	return true;
+}
+
+/**
+ * Worker chunk for the parallel dirty-instance update.
+ *
+ * Purpose: Processes one contiguous list chunk (transform-only and AABB-only
+ * mesh instances) directly from the intact intrusive list, mirroring the
+ * serial loop's prefetch pipeline (Instance 3 ahead, base_data 2 ahead,
+ * geometry_instance 1 ahead). Handled instances call the shared fast update
+ * body; deferred BVH/pairing/light work and unhandled instances are appended
+ * to the chunk's exception vector for the ordered serial pass.
+ * Parameters: p_userdata - ParallelDirtyUpdateData pointer; p_chunk_index -
+ * worker chunk index.
+ * Returns: Nothing.
+ * Side effects: Updates instance/geometry-instance/scenario fields and writes
+ * the chunk's exception vector; GDR dirty marking is spinlock-protected.
+ * Thread safety: Worker-safe; each chunk owns disjoint list nodes and one
+ * exception vector; the intrusive list is read-only during the worker pass.
+ * Performance: Linear over the chunk with software prefetching; avoids the
+ * generic _update_instance() branches for eligible mesh instances.
+ * Limitations: Non-mesh, dependency/lightmap/singular/teleported/unindexed
+ * instances are recorded as unhandled exceptions for the serial pass.
+ */
+void RendererSceneCull::_parallel_dirty_update_chunk(void *p_userdata, uint32_t p_chunk_index) {
+	ParallelDirtyUpdateData *data = static_cast<ParallelDirtyUpdateData *>(p_userdata);
+	SelfList<Instance> *node = data->chunk_starts[p_chunk_index];
+	SelfList<Instance> *end_node = (p_chunk_index + 1 < data->chunk_count) ? data->chunk_starts[p_chunk_index + 1] : nullptr;
+	LocalVector<ParallelDirtyException> &exceptions = data->exceptions[p_chunk_index];
+	while (node != end_node) {
+		SelfList<Instance> *next1 = node->next();
+		SelfList<Instance> *next2 = next1 ? next1->next() : nullptr;
+		SelfList<Instance> *next3 = next2 ? next2->next() : nullptr;
+		if (next3) {
+			_prefetch_cache_lines(next3->self(), 320);
+		}
+		if (next2) {
+			Instance *inst2 = next2->self();
+			if (inst2->base_data && ((1 << inst2->base_type) & RSE::INSTANCE_GEOMETRY_MASK)) {
+				_prefetch_cache_lines(inst2->base_data, 128);
+			}
+		}
+		if (next1) {
+			Instance *inst1 = next1->self();
+			if (inst1->base_data && ((1 << inst1->base_type) & RSE::INSTANCE_GEOMETRY_MASK)) {
+				InstanceGeometryData *geom1 = static_cast<InstanceGeometryData *>(inst1->base_data);
+				if (geom1->geometry_instance) {
+					_prefetch_cache_lines(geom1->geometry_instance, 256);
+				}
+			}
+		}
+		Instance *instance = node->self();
+		node = next1;
+		const int32_t precomputed_index = instance->dirty_aabb_index;
+		bool handled = false;
+		if (precomputed_index >= 0 && instance->base_type == RSE::INSTANCE_MESH &&
+				instance->update_aabb && !instance->update_dependencies && !instance->teleported &&
+				instance->scenario != nullptr && instance->visible && instance->array_index >= 0 &&
+				instance->has_prev_bvh_aabb && instance->indexer_id.is_valid() &&
+				instance->lightmap == nullptr && instance->lightmap_sh.is_empty()) {
+			InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(instance->base_data);
+			if (geom != nullptr && geom->geometry_instance != nullptr && geom->lightmap_captures.is_empty()) {
+				bool needs_bvh = false;
+				AABB bvh_aabb;
+				bool mark_lights = false;
+				if (_apply_dirty_instance_mesh_fast(instance, data->precomputed_aabbs[precomputed_index], geom, needs_bvh, bvh_aabb, mark_lights)) {
+					if (needs_bvh || mark_lights) {
+						ParallelDirtyException exception;
+						exception.instance = instance;
+						exception.flags = (needs_bvh ? uint8_t(PARALLEL_DIRTY_NEEDS_BVH) : 0u) | (mark_lights ? uint8_t(PARALLEL_DIRTY_MARK_LIGHTS) : 0u);
+						exception.bvh_aabb = bvh_aabb;
+						exceptions.push_back(exception);
+					}
+					handled = true;
+				}
+			}
+		}
+		if (!handled) {
+			ParallelDirtyException exception;
+			exception.instance = instance;
+			exception.flags = PARALLEL_DIRTY_UNHANDLED;
+			exceptions.push_back(exception);
+		}
+	}
+}
+
+/**
+ * Runs the parallel dirty-instance workers and applies deferred serial work.
+ *
+ * Purpose: Dispatches worker chunks over the intact update list, then detaches
+ * all processed nodes with a prefetched pass and processes chunk exception
+ * vectors in list order so BVH updates, pairing, light shadow marking and
+ * unhandled instances keep the serial semantics.
+ * Parameters: None.
+ * Returns: Nothing.
+ * Side effects: Updates dirty instances, removes processed nodes from the
+ * update list and applies serial BVH/pairing work.
+ * Thread safety: Render-thread only (worker chunks complete before removal and
+ * the serial pass).
+ * Performance: Parallelizes the memory-heavy per-instance updates while
+ * keeping the list traversal and prefetch locality of the serial loop.
+ * Limitations: Requires _prepare_dirty_instance_batch() to have recorded chunk
+ * starts; small batches or missing precomputed AABBs use a serial fallback.
+ */
+void RendererSceneCull::_apply_parallel_dirty_updates() const {
+	const uint32_t chunk_count = dirty_chunk_starts.size();
+	if (chunk_count == 0) {
+		return;
+	}
+#ifdef THREADS_ENABLED
+	const uint32_t workers = uint32_t(WorkerThreadPool::get_singleton()->get_thread_count());
+	if (chunk_count > 1 && workers > 1 && !parallel_aabb_results.is_empty()) {
+		ParallelDirtyUpdateData data;
+		data.chunk_starts = dirty_chunk_starts.ptr();
+		data.precomputed_aabbs = parallel_aabb_results.ptr();
+		data.chunk_count = chunk_count;
+		data.exceptions = dirty_update_exceptions;
+		{
+			RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_DIRTY_PARALLEL);
+			WorkerThreadPool *pool = WorkerThreadPool::get_singleton();
+			const uint32_t task_count = MIN(chunk_count, MAX(workers, 1u));
+			WorkerThreadPool::GroupID id = pool->add_native_group_task(&RendererSceneCull::_parallel_dirty_update_chunk, &data, int(chunk_count), int(task_count), true, "ParallelDirtyUpdate");
+			pool->wait_for_group_task_completion(id);
+		}
+
+		// Detach all processed nodes with a prefetched pass.
+		SelfList<Instance> *node = _instance_update_list.first();
+		while (node) {
+			SelfList<Instance> *next1 = node->next();
+			SelfList<Instance> *next2 = next1 ? next1->next() : nullptr;
+			if (next2) {
+				_prefetch_cache_lines(next2->self(), 64);
+			}
+			_instance_update_list.remove(node);
+			node = next1;
+		}
+
+		// Serial exceptions in chunk order to preserve list ordering.
+		for (uint32_t chunk = 0; chunk < chunk_count; chunk++) {
+			for (const ParallelDirtyException &exception : dirty_update_exceptions[chunk]) {
+				Instance *instance = exception.instance;
+				if (exception.flags & PARALLEL_DIRTY_UNHANDLED) {
+					_update_dirty_instance(instance, instance->dirty_aabb_index, false);
+					continue;
+				}
+				if (exception.flags & PARALLEL_DIRTY_NEEDS_BVH) {
+					_update_instance_bvh_update(instance, exception.bvh_aabb);
+					_update_instance_pair(instance);
+				}
+				if (exception.flags & PARALLEL_DIRTY_MARK_LIGHTS) {
+					InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(instance->base_data);
+					for (const Instance *E : geom->lights) {
+						InstanceLightData *light = static_cast<InstanceLightData *>(E->base_data);
+						light->make_shadow_dirty();
+					}
+				}
+			}
+		}
+		return;
+	}
+#endif
+	// Serial fallback over the intact list (small batches or no worker threads).
+	while (_instance_update_list.first()) {
+		SelfList<Instance> *item = _instance_update_list.first();
+		Instance *instance = item->self();
+		_update_dirty_instance(instance, instance->dirty_aabb_index);
+	}
+}
+
+/**
+ * Processes the dirty-instance update list serially with prefetching.
+ *
+ * Purpose: Serial path for builds without worker threads, and to drain
+ * instances queued while the parallel update pass ran. Each item is updated
+ * through _update_dirty_instance(), which selects the AABB-only fast path when
+ * eligible.
+ * Parameters: None.
+ * Returns: Nothing.
+ * Side effects: Removes and updates all entries in _instance_update_list.
+ * Thread safety: Render-thread only.
+ * Performance: Two/three-entry prefetch pipeline hides object cache misses.
+ * Limitations: Requires parallel_aabb_results to be empty/cleared.
+ */
+void RendererSceneCull::_process_dirty_instances_serial() const {
+	while (_instance_update_list.first()) {
+		SelfList<Instance> *item = _instance_update_list.first();
+		Instance *instance = item->self();
+		{
+			SelfList<Instance> *next1 = item->next();
+			SelfList<Instance> *next2 = next1 ? next1->next() : nullptr;
+			SelfList<Instance> *next3 = next2 ? next2->next() : nullptr;
+			if (next3) {
+				_prefetch_cache_lines(next3, 320);
+			}
+			if (next2) {
+				Instance *inst2 = next2->self();
+				if (inst2->base_data && ((1 << inst2->base_type) & RSE::INSTANCE_GEOMETRY_MASK)) {
+					_prefetch_cache_lines(inst2->base_data, 128);
+				}
+			}
+			if (next1) {
+				Instance *inst1 = next1->self();
+				if (inst1->base_data && ((1 << inst1->base_type) & RSE::INSTANCE_GEOMETRY_MASK)) {
+					InstanceGeometryData *geom1 = static_cast<InstanceGeometryData *>(inst1->base_data);
+					if (geom1->geometry_instance) {
+						_prefetch_cache_lines(geom1->geometry_instance, 256);
+					}
+				}
+			}
+		}
+		_update_dirty_instance(instance);
+	}
+}
+
+void RendererSceneCull::_update_dirty_instance(Instance *p_instance, int p_precomputed_index, bool p_remove_from_list) const {
 	GodotProfileZone("RendererSceneCull::_update_dirty_instance");
 	if (p_instance->update_aabb) {
 		GodotProfileZone("RendererSceneCull::dirty_instance_aabb");
@@ -4669,7 +5055,11 @@ void RendererSceneCull::_update_dirty_instance(Instance *p_instance, int p_preco
 		}
 	}
 
-	{
+	if (p_remove_from_list && _try_update_dirty_instance_fast(p_instance)) {
+		return;
+	}
+
+	if (p_remove_from_list) {
 		GodotProfileZone("RendererSceneCull::dirty_instance_remove");
 		RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_DIRTY_INSTANCE_REMOVE);
 		_instance_update_list.remove(&p_instance->update_item);
@@ -4691,92 +5081,125 @@ void RendererSceneCull::_update_dirty_instance(Instance *p_instance, int p_preco
 	}
 }
 
+/**
+ * See renderer_scene_cull.h: applies the AABB-only mesh update fast path.
+ *
+ * Purpose: Handles the common animated skinned-mesh dirty update (local AABB
+ * changed, transform/dependencies unchanged, no lightmap work) without the
+ * generic _update_instance() branches while preserving exact bounds,
+ * geometry-instance, scenario bounds, visibility position, BVH quantization
+ * and pairing semantics. Runs inside the serial update loop so the existing
+ * prefetch locality is kept.
+ * Parameters: p_instance - dirty instance whose AABB was already updated.
+ * Returns: true when the fast path completed the full update and cleared flags.
+ * Side effects: Removes the update-list node, updates instance and renderer
+ * bounds, scenario spatial data, BVH/pairs and clears dirty flags.
+ * Thread safety: Render-thread only.
+ * Performance: Avoids generic base-type/lightmap/dependency branches for the
+ * dominant skinned-mesh case.
+ * Limitations: Falls back (returns false) for transform, dependency, lightmap,
+ * non-mesh, singular/invisible or unindexed instances.
+ */
+bool RendererSceneCull::_try_update_dirty_instance_fast(Instance *p_instance) const {
+	if (!p_instance->update_aabb || p_instance->update_dependencies || p_instance->update_transform || p_instance->teleported) {
+		return false;
+	}
+	if (p_instance->base_type != RSE::INSTANCE_MESH) {
+		return false;
+	}
+	if (p_instance->scenario == nullptr || !p_instance->visible || p_instance->transform_singular || p_instance->array_index < 0) {
+		return false;
+	}
+	if (!p_instance->has_prev_bvh_aabb || !p_instance->indexer_id.is_valid()) {
+		return false;
+	}
+	if (p_instance->lightmap != nullptr || !p_instance->lightmap_sh.is_empty()) {
+		return false;
+	}
+	InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(p_instance->base_data);
+	if (geom == nullptr || geom->geometry_instance == nullptr || !geom->lightmap_captures.is_empty()) {
+		return false;
+	}
+
+	RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_UPDATE_INSTANCE);
+	bool needs_bvh = false;
+	AABB bvh_aabb;
+	bool mark_lights = false;
+	if (!_apply_dirty_instance_mesh_fast(p_instance, p_instance->aabb, geom, needs_bvh, bvh_aabb, mark_lights)) {
+		return false;
+	}
+
+	{
+		GodotProfileZone("RendererSceneCull::dirty_instance_remove");
+		RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_DIRTY_INSTANCE_REMOVE);
+		_instance_update_list.remove(&p_instance->update_item);
+	}
+
+	if (mark_lights) {
+		for (const Instance *E : geom->lights) {
+			InstanceLightData *light = static_cast<InstanceLightData *>(E->base_data);
+			light->make_shadow_dirty();
+		}
+	}
+	if (needs_bvh) {
+		_update_instance_bvh_update(p_instance, bvh_aabb);
+		_update_instance_pair(p_instance);
+	}
+	return true;
+}
+
+/**
+ * Processes the dirty-instance update list serially with prefetching.
+ *
+ * Purpose: Single-pass dirty-instance update that preserves the look-ahead
+ * prefetch pipeline so scattered Instance/GeometryInstance cache misses
+ * overlap; each item is updated through _update_dirty_instance(), which
+ * selects the AABB-only fast path when eligible.
+ * Parameters: None.
+ * Returns: Nothing.
+ * Side effects: Removes and updates all entries in _instance_update_list.
+ * Thread safety: Render-thread only.
+ * Performance: Two/three-entry prefetch pipeline hides object cache misses.
+ * Limitations: Requires precomputed AABB results to be index-aligned with the
+ * list traversal when MODULE_DIRTY_AABB is active.
+ */
 void RendererSceneCull::update_dirty_instances() const {
 	GodotProfileZone("RendererSceneCull::update_dirty_instances");
 	if (!_instance_update_list.first()) {
 		// No dirty instances; keep the dirty-resource update contract and skip
 		// parallel prep / update-list traversals for this common call shape.
+		RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_DIRTY_RESOURCES);
 		RSG::utilities->update_dirty_resources();
 		return;
 	}
+	RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_DIRTY_LOOP);
 #ifdef THREADS_ENABLED
 	if (ParallelExecution::is_enabled(ParallelExecution::MODULE_DIRTY_AABB)) {
-		_prepare_parallel_dirty_aabbs();
-		uint32_t precomputed_index = 0;
-		const uint32_t precomputed_count = parallel_aabb_precompute.size();
-		while (_instance_update_list.first()) {
-			SelfList<Instance> *item = _instance_update_list.first();
-			Instance *instance = item->self();
-			{
-				SelfList<Instance> *next1 = item->next();
-				SelfList<Instance> *next2 = next1 ? next1->next() : nullptr;
-				SelfList<Instance> *next3 = next2 ? next2->next() : nullptr;
-				if (next3) {
-					_prefetch_cache_lines(next3, 320);
-				}
-				if (next2) {
-					Instance *inst2 = next2->self();
-					if (inst2->base_data && ((1 << inst2->base_type) & RSE::INSTANCE_GEOMETRY_MASK)) {
-						_prefetch_cache_lines(inst2->base_data, 128);
-					}
-				}
-				if (next1) {
-					Instance *inst1 = next1->self();
-					if (inst1->base_data && ((1 << inst1->base_type) & RSE::INSTANCE_GEOMETRY_MASK)) {
-						InstanceGeometryData *geom1 = static_cast<InstanceGeometryData *>(inst1->base_data);
-						if (geom1->geometry_instance) {
-							_prefetch_cache_lines(geom1->geometry_instance, 256);
-						}
-					}
-				}
-			}
-			int precomputed = -1;
-			if (precomputed_index < precomputed_count && parallel_aabb_precompute[precomputed_index].instance == instance) {
-				precomputed = int(precomputed_index);
-				precomputed_index++;
-			}
-			_update_dirty_instance(instance, precomputed);
+		_prepare_dirty_instance_batch();
+		_apply_parallel_dirty_updates();
+		dirty_chunk_starts.clear();
+		for (uint32_t i = 0; i < PARALLEL_DIRTY_CHUNK_COUNT; i++) {
+			dirty_update_exceptions[i].clear();
 		}
 		parallel_aabb_precompute.clear();
 		parallel_aabb_requests.clear();
 		parallel_aabb_results.clear();
-
-		// Update dirty resources after dirty instances as instance updates may affect resources.
-		RSG::utilities->update_dirty_resources();
+		// Drain instances queued while the serial exception pass ran.
+		_process_dirty_instances_serial();
+		{
+			RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_DIRTY_RESOURCES);
+			RSG::utilities->update_dirty_resources();
+		}
 		return;
 	}
 #endif
-	while (_instance_update_list.first()) {
-		SelfList<Instance> *item = _instance_update_list.first();
-		Instance *instance = item->self();
-		{
-			SelfList<Instance> *next1 = item->next();
-			SelfList<Instance> *next2 = next1 ? next1->next() : nullptr;
-			SelfList<Instance> *next3 = next2 ? next2->next() : nullptr;
-			if (next3) {
-				_prefetch_cache_lines(next3, 320);
-			}
-			if (next2) {
-				Instance *inst2 = next2->self();
-				if (inst2->base_data && ((1 << inst2->base_type) & RSE::INSTANCE_GEOMETRY_MASK)) {
-					_prefetch_cache_lines(inst2->base_data, 128);
-				}
-			}
-			if (next1) {
-				Instance *inst1 = next1->self();
-				if (inst1->base_data && ((1 << inst1->base_type) & RSE::INSTANCE_GEOMETRY_MASK)) {
-					InstanceGeometryData *geom1 = static_cast<InstanceGeometryData *>(inst1->base_data);
-					if (geom1->geometry_instance) {
-						_prefetch_cache_lines(geom1->geometry_instance, 256);
-					}
-				}
-			}
-		}
-		_update_dirty_instance(instance);
-	}
+	_process_dirty_instances_serial();
 
 	// Update dirty resources after dirty instances as instance updates may affect resources.
-	RSG::utilities->update_dirty_resources();
+	{
+		RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_DIRTY_RESOURCES);
+		RSG::utilities->update_dirty_resources();
+	}
 }
 
 void RendererSceneCull::update() {
