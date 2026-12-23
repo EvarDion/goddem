@@ -10,6 +10,7 @@
 #include "core/math/quaternion.h"
 #include "core/math/vector3.h"
 #include "core/string/ustring.h"
+#include "core/templates/rid.h"
 #include "core/variant/dictionary.h"
 
 #include <atomic>
@@ -21,6 +22,59 @@ constexpr uint32_t LOD_PROFILE_MAX_LEVELS = 16;
 
 /** Maximum number of skeleton bones supported by the GPU animation compute shader. */
 constexpr uint32_t ANIMATION_MAX_BONES = 64;
+
+/**
+ * Highest animation LOD level present in the built-in proof-of-concept profiles.
+ *
+ * Purpose: Bounds the mesh-LOD -> animation-frequency table and sizes the
+ * off-screen fallback level used by the scheduler.
+ * Parameters: N/A (compile-time constant).
+ * Returns: N/A.
+ * Side effects: None.
+ * Thread safety: Compile-time constant.
+ * Performance: N/A.
+ * Limitations: Existing mesh LOD profiles may contain more levels; the
+ * scheduler clamps higher mesh LOD indices to this level.
+ */
+constexpr uint32_t ANIMATION_LOD_MAX_LEVEL = 5;
+
+/**
+ * Built-in animation LOD frequency profile selection.
+ *
+ * Purpose: Selects the per-mesh-LOD animation update frequency progression
+ * without changing the existing mesh LOD selection.
+ * Parameters: N/A (enum values).
+ * Returns: N/A.
+ * Side effects: None.
+ * Thread safety: Pure value type.
+ * Performance: N/A.
+ * Limitations: Proof of concept; per-skeleton profile overrides are not yet
+ * implemented.
+ */
+enum AnimationLodProfile {
+	ANIMATION_LOD_BALANCED = 0, ///< Moderate throttling for distant mesh LODs.
+	ANIMATION_LOD_AGGRESSIVE = 1, ///< Stronger throttling for distant mesh LODs.
+};
+
+/**
+ * Renderer-published visibility state for one tracked skeleton.
+ *
+ * Purpose: Lets the animation scheduler distinguish a visible skinned skeleton
+ * (with a concrete mesh LOD level) from a known off-screen skeleton that should
+ * keep sampling at the profile's lowest frequency.
+ * Parameters: N/A (enum values).
+ * Returns: N/A.
+ * Side effects: None.
+ * Thread safety: Pure value type.
+ * Performance: N/A.
+ * Limitations: UNKNOWN means the renderer has not published this skeleton
+ * yet; callers must keep the exact full-rate fallback.
+ */
+enum AnimationLodVisibility {
+	ANIMATION_LOD_VISIBILITY_UNKNOWN = 0, ///< Not yet classified by the renderer.
+	ANIMATION_LOD_VISIBILITY_VISIBLE = 1, ///< Visible in the most recent snapshot.
+	ANIMATION_LOD_VISIBILITY_OFFSCREEN = 2, ///< Previously seen but absent from the latest snapshot.
+};
 
 /**
  * One bone's animation track mapping passed from AnimationMixer to Skeleton3D.
@@ -86,6 +140,7 @@ enum Stage {
 	STAGE_GPU_SKINNING, ///< GPU skinning.
 	STAGE_GPU_SPATIAL_PROCESSING, ///< GPU spatial processing.
 	STAGE_GPU_COMMAND_BINS, ///< Compact per-element command bins for opaque passes.
+	STAGE_GPU_ANIMATION_LOD, ///< Mesh-LOD-driven animation update throttling.
 	STAGE_MAX ///< Sentinel; not a valid stage.
 };
 
@@ -350,6 +405,251 @@ bool is_gpu_animation_ready();
  * Limitations: Called at render-list boundaries only.
  */
 void set_gpu_animation_ready(bool p_ready);
+
+/**
+ * Returns the active built-in animation LOD frequency profile.
+ *
+ * Purpose: Lets the skeleton scheduler select the profile table without
+ * re-reading project settings in hot paths.
+ * Parameters: None.
+ * Returns: Active AnimationLodProfile value.
+ * Side effects: None.
+ * Thread safety: Any thread (relaxed atomic load).
+ * Performance: Single atomic load.
+ * Limitations: POC supports only the two built-in profiles.
+ */
+AnimationLodProfile get_animation_lod_profile();
+
+/**
+ * Changes the active built-in animation LOD frequency profile.
+ *
+ * Purpose: Runtime/CLI/API switching between balanced and aggressive POC
+ * profiles without editing project settings.
+ * Parameters: p_profile - requested profile; out-of-range values become
+ * balanced.
+ * Returns: Nothing.
+ * Side effects: Stores the profile for subsequent scheduler queries.
+ * Thread safety: Call at a frame boundary; atomic store is safe for readers.
+ * Performance: Constant time.
+ * Limitations: Does not reset per-skeleton schedules; profile change is
+ * detected and forces an immediate update on each skeleton.
+ */
+void set_animation_lod_profile(AnimationLodProfile p_profile);
+
+/**
+ * Returns the display/CLI name of an animation LOD profile.
+ *
+ * Purpose: Produces stable names for diagnostics and CLI/API round-trips.
+ * Parameters: p_profile - profile value to name.
+ * Returns: "Balanced", "Aggressive" or "Unknown".
+ * Side effects: None.
+ * Thread safety: Pure function.
+ * Performance: Constant time; static string literal.
+ * Limitations: Unknown values report "Unknown".
+ */
+const char *get_animation_lod_profile_name(AnimationLodProfile p_profile);
+
+/**
+ * Parses an animation LOD profile name.
+ *
+ * Purpose: Accepts case-insensitive profile names from CLI/API/project data.
+ * Parameters: p_name - text to parse; r_profile - output on success.
+ * Returns: true when parsed, false otherwise (r_profile untouched on failure).
+ * Side effects: Writes r_profile only on success.
+ * Thread safety: Pure function over inputs.
+ * Performance: Short string comparisons; not for hot paths.
+ * Limitations: Accepts only balanced/aggressive names and numeric aliases.
+ */
+bool parse_animation_lod_profile(const String &p_name, AnimationLodProfile &r_profile);
+
+/**
+ * Returns the highest animation LOD level for the built-in profiles.
+ *
+ * Purpose: Supplies the scheduler's clamp and off-screen fallback level.
+ * Parameters: None.
+ * Returns: ANIMATION_LOD_MAX_LEVEL.
+ * Side effects: None.
+ * Thread safety: Any thread; pure function.
+ * Performance: Constant time.
+ * Limitations: Fixed by the POC profile layout.
+ */
+uint32_t get_animation_lod_max_level();
+
+/**
+ * Returns the configured animation update frequency for a mesh LOD level.
+ *
+ * Purpose: Maps the existing mesh LOD selection level to an animation update
+ * rate using the active profile table; index 0 returns 0 to mean unthrottled
+ * (evaluate every callback, preserving LOD0 parity).
+ * Parameters: p_mesh_lod_level - selected mesh LOD index (0 = highest detail).
+ * Returns: Update frequency in Hz, or 0 for unthrottled/full-rate.
+ * Side effects: None.
+ * Thread safety: Any thread (atomic profile load).
+ * Performance: O(1) table lookup; safe in hot paths.
+ * Limitations: Levels above ANIMATION_LOD_MAX_LEVEL clamp to the last entry.
+ */
+double get_animation_lod_update_hz(uint32_t p_mesh_lod_level);
+
+/**
+ * Publishes the renderer's touched-skeleton animation LOD snapshot.
+ *
+ * Purpose: Makes the latest visible skeletons and their effective mesh LOD
+ * levels available to the main-thread animation scheduler. Entries not in this
+ * batch retain their old epoch and are treated as off-screen until seen again.
+ * Parameters: p_skeletons - array of renderer skeleton RIDs; p_levels - matching
+ * effective mesh LOD levels; p_count - number of entries (may be 0);
+ * p_render_frame - renderer frame number used to merge multiple views/batches
+ * from the same rendered frame.
+ * Returns: Nothing.
+ * Side effects: Replaces/updates entries under an internal spinlock and
+ * increments the snapshot epoch once per renderer frame. Allocates on first
+ * insertion only.
+ * Thread safety: Render thread; protected by an internal spinlock.
+ * Performance: O(p_count) hash operations on the render thread once per main
+ * render-list fill; not intended for per-element calls.
+ * Limitations: Entries are merged across batches sharing p_render_frame so
+ * multi-viewport renders take the most demanding visible level; entries absent
+ * from the latest frame become off-screen.
+ */
+void animation_lod_publish_snapshot(const RID *p_skeletons, const uint8_t *p_levels, uint32_t p_count, uint64_t p_render_frame);
+
+/**
+ * Removes a skeleton from the animation LOD snapshot registry.
+ *
+ * Purpose: Releases map entries when MeshStorage frees a skeleton RID so stale
+ * entries cannot affect future skeleton instances.
+ * Parameters: p_skeleton - renderer skeleton RID to remove.
+ * Returns: Nothing.
+ * Side effects: Erases the entry under the snapshot spinlock.
+ * Thread safety: Render thread; protected by the internal spinlock.
+ * Performance: Expected O(1).
+ * Limitations: No-op when the RID is absent.
+ */
+void animation_lod_unregister_skeleton(RID p_skeleton);
+
+/**
+ * Queries the latest published visibility/LOD state for one skeleton.
+ *
+ * Purpose: Gives the main-thread scheduler the renderer's effective mesh LOD
+ * level and off-screen classification without GPU readback or new distance math.
+ * Parameters: p_skeleton - renderer skeleton RID; r_level - receives the
+ * visible effective mesh LOD level when visible (untouched otherwise).
+ * Returns: UNKNOWN when never published, VISIBLE when present in the latest
+ * epoch, or OFFSCREEN when previously published but absent from the latest epoch.
+ * Side effects: Writes r_level on VISIBLE.
+ * Thread safety: Any thread; protected by the internal spinlock.
+ * Performance: One spinlock acquisition plus hash lookup; POC hot path per
+ * animated skeleton callback.
+ * Limitations: UNKNOWN must be treated as full-rate fallback by the caller.
+ */
+AnimationLodVisibility get_animation_lod_visibility(RID p_skeleton, uint8_t &r_level);
+
+/**
+ * Records one scheduler callback outcome for diagnostics/benchmark logs.
+ *
+ * Purpose: Tracks evaluated vs skipped animation callbacks per LOD level and
+ * visibility class so POC validation can verify throttling actually engages
+ * without adding work to the default stage-disabled path.
+ * Parameters: p_level - animation LOD level; p_visible - true for visible
+ * snapshot classification, false for off-screen/unknown; p_skipped - true when
+ * the callback was skipped.
+ * Returns: Nothing.
+ * Side effects: Increments atomic counters.
+ * Thread safety: Any thread; relaxed atomic increments.
+ * Performance: Few atomic increments per scheduler callback; only invoked when
+ * the animation LOD stage is enabled.
+ * Limitations: Diagnostics only; counters reset on demand.
+ */
+void record_animation_lod_sample(uint8_t p_level, bool p_visible, bool p_skipped);
+
+/**
+ * Returns a diagnostic snapshot of animation LOD scheduler counters.
+ *
+ * Purpose: Exposes evaluated/skipped counts and per-level totals to GDScript
+ * tests and benchmark reporting.
+ * Parameters: None.
+ * Returns: Dictionary with evaluated, skipped, offscreen_evaluated,
+ * offscreen_skipped and eval_lod_0..eval_lod_N / skip_lod_0..skip_lod_N keys.
+ * Side effects: Allocates a Dictionary and nested values.
+ * Thread safety: Any thread; best-effort atomic loads.
+ * Performance: Not a hot path.
+ * Limitations: Counters include all skeletons since last reset.
+ */
+Dictionary get_animation_lod_stats();
+
+/**
+ * Resets animation LOD diagnostic counters to zero.
+ *
+ * Purpose: Lets tests/benchmarks measure one phase or run cleanly.
+ * Parameters: None.
+ * Returns: Nothing.
+ * Side effects: Stores zero to all diagnostic atomics.
+ * Thread safety: Any thread; relaxed atomic stores.
+ * Performance: O(ANIMATION_LOD_MAX_LEVEL).
+ * Limitations: Concurrent callbacks may race with reset; call at phase
+ * boundaries.
+ */
+void reset_animation_lod_stats();
+
+/**
+ * Records that the scheduler was consulted for one animation callback.
+ *
+ * Purpose: Counts total scheduler checks independently of evaluation/skip
+ * outcomes so tests can detect callbacks bypassed by eligibility fallbacks.
+ * Parameters: None.
+ * Returns: Nothing.
+ * Side effects: Increments an atomic counter.
+ * Thread safety: Any thread; relaxed atomic.
+ * Performance: One atomic increment on enabled-stage callbacks.
+ * Limitations: Diagnostics only.
+ */
+void record_animation_lod_check();
+
+/**
+ * Records why the scheduler fell back to full-rate/existing processing.
+ *
+ * Purpose: Diagnostics for eligibility/capability fallbacks so POC tests can
+ * distinguish off-screen throttling gaps from ordinary on-screen updates.
+ * Parameters: p_reason - 1 = stage/callback ineligible, 2 = GPU animation safe
+ * subset/readiness ineligible, 3 = skin binding count/validity ineligible.
+ * Returns: Nothing.
+ * Side effects: Increments one atomic fallback counter.
+ * Thread safety: Any thread; relaxed atomic.
+ * Performance: One atomic increment on fallback.
+ * Limitations: Diagnostics only.
+ */
+void record_animation_lod_fallback(uint8_t p_reason);
+
+/**
+ * Records why a scheduler callback evaluated (did not skip).
+ *
+ * Purpose: Separates interval-due evaluations from forced evaluations so
+ * validation can prove whether 30/15 Hz profiles are cadence-limited.
+ * Parameters: p_reason - 0 uninitialized/first, 1 profile changed, 2 clip
+ * changed, 3 promotion, 4 time discontinuity, 5 interval elapsed, 6 full-rate
+ * level 0.
+ * Returns: Nothing.
+ * Side effects: Increments the matching atomic counter.
+ * Thread safety: Any thread; relaxed atomic.
+ * Performance: One atomic increment on evaluated callbacks.
+ * Limitations: Diagnostics only.
+ */
+void record_animation_lod_due_reason(uint8_t p_reason);
+
+/**
+ * Records renderer inputs used for GPU-animation readiness.
+ *
+ * Purpose: Diagnoses why GPU animation falls back during camera motion.
+ * Parameters: p_spatial_ready - spatial/culling prerequisite state;
+ * p_scene_active - gdr_gpu_culling_scene_active seen by the fill pass;
+ * p_shadow_count - render_shadow_count for the frame.
+ * Returns: Nothing.
+ * Side effects: Increments counters for the frame inputs.
+ * Thread safety: Render thread; relaxed atomics.
+ * Performance: Few atomic increments per main opaque fill.
+ * Limitations: Diagnostics only.
+ */
+void record_gpu_animation_ready_inputs(bool p_spatial_ready, bool p_scene_active, uint32_t p_shadow_count);
 
 /**
  * Sets the GDR debug-validation flag at runtime.

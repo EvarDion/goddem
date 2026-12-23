@@ -746,3 +746,207 @@ Validation (2026-12-24, RTX 3060, native Forward+/Vulkan, 1280x720, no C#):
    (multi-animation/blending/more rigs), persistent/GPU skinning dispatch list,
    then `gpu_occlusion`/render-list work based on measured CPU/GPU balance.
    Defer `gpu_occlusion` and shadow/secondary `gpu_lod` while CPU-bound.
+
+## Animation LOD proof of concept (2026-12-24, uncommitted working tree)
+
+Opt-in GDR stage `gpu_animation_lod` (new `STAGE_GPU_ANIMATION_LOD`, default
+off; profile setting `goddem/gdr/animation_lod_profile` Balanced/Aggressive;
+CLI `--goddem-gdr-animation-lod-profile=<balanced|aggressive>`; Engine
+diagnostics `get_gdr_animation_lod_stats` / `reset_gdr_animation_lod_stats`).
+Animation LOD derives from the existing selected mesh LOD level (minimum
+level across visible bound instances); renderer publishes a previous-frame
+epoch-stamped per-skeleton LOD/visibility snapshot; balanced
+`{0,30,15,8,4,2}` Hz / aggressive `{0,15,4,2,1,0.5}` Hz by mesh LOD level,
+level 0 unthrottled. Off-screen known skeletons sample at the lowest profile
+frequency with continuous playback clock and immediate promotion on return;
+unknown/ineligible skeletons and shadows/physics/manual/generic-blend paths
+keep exact existing fallback. Scheduler gates only idle fast-single-animation
+GPU path, skipping GPU queue, CPU sampling/pose apply, skeleton dirty/version
+and M4 task creation while keeping playback clock/signals/fast-path cleanup;
+`gdr_queue_gpu_animation()` safe subset unchanged. Renderer visibility uses
+local CPU camera-plane test on `transformed_aabb` (no readback; POC single
+view; conservative CPU-AABB limitation). Per-skeleton profile resource and
+benchmark fly-by flag are deferred.
+
+POC validation: 100-avatar static `--gdr=enabled` with
+`gpu_animation_lod=disabled` vs `enabled` PNG `different=0 max_delta=0`,
+draws 1003/primitives 515150 identical, 0 errors. 10-avatar 60 FPS cap
+look-away/look-back: Balanced offscreen eval/skip 26/324, Aggressive 16/334;
+0 errors; pre-existing shutdown code noted. See
+`Plans/UnifiedAnimationLODPlan.md`.
+
+Benchmark harness fly-by flag (2026-12-24): `W:\Work\Godot\animation-bench-webgpu\main.gd`
+supports opt-in `--flyby=1`, `--sample_seconds=N`, `--gdr_anim_lod_profile=...`;
+default benchmark scene/camera/workload unchanged when off. Fly-by path is
+time-based over the sample window (zoom in to 0.35x, close hold, zoom out to
+2.0x, wide hold, 360 degree orbit) and logs `ANIM_BENCH_FLYBY_LINE` JSON with
+phase/camera/draws/primitives and animation-LOD/mesh-LOD snapshot stats;
+`ANIM_BENCH_ANIM_LOD_FINAL` logs final diagnostics.
+
+Clean 10K native Forward+/Vulkan benchmark (`W:\Work\Godot\.tmp\engine-ab-gdr-anim-lod-10000\`,
+`clean_*` logs; GPU-free confirmation; RTX 3060, 1280x720, shadows off,
+Walk, 10000 avatars / 82500 skinned meshes):
+
+| arm | static FPS | static ms | static skipped | flyby FPS | flyby ms | flyby skipped |
+|---|---:|---:|---:|---:|---:|---:|
+| native (`gpu_animation_lod=disabled`) | 9.54 | 104.84 | n/a | 9.31 | 107.39 | n/a |
+| balanced | 9.16 | 109.14 | 0 | 7.94 | 125.87 | 544 |
+| aggressive | 9.28 | 107.79 | 0 | 7.74 | 129.16 | 609 |
+
+Findings:
+
+- Static 10K visible skeleton effective mesh LOD distribution is only
+  LOD0=3352 / LOD1=6648 (no LOD2+). At ~9 FPS (~105-110 ms frames), balanced
+  LOD1 30 Hz and aggressive LOD1 15 Hz are both higher than frame cadence, so
+  every callback is legitimately due (`skipped=0`). Zero throttling means the
+  observed ~3-4% static delta is scheduler/snapshot/statistics overhead (plus
+  host variance), not a throttling benefit; this needs optimisation before
+  promotion.
+- Fly-by timeline confirms dynamic mesh LOD changes: primitives swing
+  ~22.0M -> ~32.3M close -> ~15.0M wide and LOD0/LOD1 visible counts move;
+  off-screen skeletons peak at ~4240 during close zoom. However the existing
+  GDR GPU-animation readiness (`gdr_gpu_culling_scene_active` stability)
+  oscillates while the camera moves (`fallback_not_ready=240000` = 24 of ~80
+  sample frames x 10k skeletons), forcing exact CPU animation fallback on those
+  frames. Visible LOD is still only 0/1, so off-screen low-frequency skips are
+  tiny (544/609 over the run) and fly-by FPS is worse (7.94/7.74 vs 9.31).
+- No runtime errors on any arm; pre-existing shutdown exit `-1073740791`
+  remains. The fly-by DID show meaningful dynamic mesh-LOD/primitives changes
+  and off-screen classification; animation-LOD work reduction is currently
+  limited by profile frequencies vs measured FPS, only 2 mesh LOD levels on the
+  avatar surfaces, and GDR animation-readiness fallback during camera motion.
+
+Next decisions needed: tune/define profiles for the target frame-rate regime,
+optimise snapshot/scheduler path to remove zero-skip overhead, and address
+GPU-animation readiness stability during camera fly-by (or allow controlled
+CPU-path throttling) before claiming performance benefit.
+
+Investigation (2026-12-24; artifacts
+`W:\Work\Godot\.tmp\gdr-anim-lod-investigation\`): static 10K `skipped=0` is
+correct because ~9 FPS frame delta (~109 ms) exceeds LOD1 intervals
+33/67 ms; instrumented 60 FPS LOD1 repro gives ~50% balanced / ~71%
+aggressive skips. Per-part probe (`tests/gdr/avatar_lod_probe.gd`) shows
+low-poly assets generate 0–3 LODs per part; strict min-across-parts pins
+dwarf-knight (garment-belt 122 tris, `lod_count=0`) = 2500 skeletons to LOD0
+and all other models (at least one part with `lod_count=1`) to ≤LOD1 even
+though body/tunic/armour have 2–3 LODs. Fly-by instrumented readiness:
+`gpu_anim_ready_false=16/30` due to `gdr_gpu_culling_scene_active` (spatial
+and shadows fine), causing exact CPU animation fallback; fly-by visual HUD
+forward off-screen hold ~9.02 FPS vs ~9.0–9.5 baseline (CPU animation/skinning
+still runs for all 10K in native/no-throttle mode). `--flyby=1` updated with
+forward 145 m hold and 1.2x orbit zoom-out (half former 2.0x); external
+window-only capture at
+`W:\Work\Godot\.tmp\gdr-flyby-10k-visual\flyby_10k_final.mp4`.
+
+## Animation phase-bucket scheduler (2026-12-24, uncommitted working tree)
+
+Separated the animation scheduling concern into
+`core/goddem/gdr/animation_scheduler.{h,cpp}` (`GDR::AnimationScheduler`)
+with an algorithm selector so future schedulers can replace the policy without
+touching AnimationMixer, Skeleton3D, GPU animation dispatch or M4 skinning.
+The default policy is deterministic 16-phase buckets; `Disabled` bypasses the
+scheduler entirely (exact full-rate path).
+
+Settings / API / CLI (all independently toggleable):
+- `goddem/gdr/animation_scheduler_mode` (`Disabled,PhaseBuckets`, default
+  `PhaseBuckets`); Engine `set/get_gdr_animation_scheduler_mode`;
+  `--goddem-gdr-animation-scheduler=<disabled|phase_buckets>`.
+- `goddem/gdr/animation_lod_buckets` (`Auto,1,2,4,8,16`, default `Auto`);
+  Engine `set/get_gdr_animation_lod_buckets`;
+  `--goddem-gdr-animation-lod-buckets=<auto|1|2|4|8|16>`.
+- `goddem/gdr/animation_lod_lod0_policy` (`Bucket,Preserve`, default
+  `Bucket`); Engine `set/get_gdr_animation_lod0_policy`;
+  `--goddem-gdr-animation-lod-lod0=<bucket|preserve>`.
+- `goddem/gdr/animation_lod_budget_ms` (default `8.0`), controller alpha and
+  up/down/cooldown/warmup frame settings; Engine
+  `set/get_gdr_animation_lod_budget_ms`;
+  `--goddem-gdr-animation-lod-budget-ms=<ms>`.
+- `goddem/gdr/animation_lod_diagnostics` (default `false`); Engine
+  `set_gdr_animation_lod_diagnostics_enabled` /
+  `is_gdr_animation_lod_diagnostics_enabled`;
+  `--goddem-gdr-animation-lod-diagnostics=<0|1>`. Diagnostic counters,
+  per-phase counters and legacy due/skip recording are gated so release hot
+  paths stay cheap when diagnostics are off; cost EWMA measurement remains on
+  while the scheduler is active.
+
+Scheduling design:
+- Every skeleton gets a permanent 4-bit phase from a stable instance-id hash
+  (low 4 bits) and an independent fractional deadline-phase hash; no skeleton
+  arrays, no per-frame allocations and no movement between buckets.
+- Bucket counts are nested powers of two: `active_bucket = phase >> shift`
+  with precomputed `shift` (4,3,2,1,0); active frame bucket =
+  `frame_index & (bucket_count - 1)`. `Bucket` includes LOD0; `Preserve`
+  bypasses the bucket gate for LOD0 while keeping its zero interval.
+- Existing Animation LOD profile intervals remain independent and are checked
+  after phase eligibility using a monotonic process-time clock and seeded
+  fractional due bias. Playback time is only used for sampling and clip/seek
+  discontinuity detection; playback clock/signals still advance every frame
+  and accepted evaluations sample the current absolute playback time with no
+  backlog replay.
+- Forced updates: first evaluation, profile change, clip/revision change, LOD
+  promotion, playback discontinuity and explicit `force_update` bypass the
+  bucket/interval gates. Demotions keep the last valid pose; skipped callbacks
+  do not dirty the skeleton, bump pose/skeleton versions or queue M4 work.
+- Starvation guard: a skeleton may be promoted out-of-phase only after
+  exceeding `2 * max(lod_interval, bucket_cycle) + 50 ms`, and only one quarter
+  of overdue skeletons per frame via a permanent secondary lane. Normal phase
+  rotation already bounds waiting to `bucket_count` frames.
+- Adaptive controller: measures full `AnimationMixer::_process_animation`
+  callback time using a scoped monotonic tick accumulator; EWMA with
+  configurable alpha, budget in ms, 1.10x increase / 0.65x decrease
+  thresholds, dwell frame streaks, one-level steps, cooldown and 1..16 clamp.
+  Fixed bucket settings bypass controller changes; changing bucket count or
+  resetting stats never forces skeleton updates. `reset_gdr_animation_lod_stats`
+  resets controller EWMA/streaks and returns Auto to bucket count 1.
+- Frame clock hook: `GDR::animation_scheduler_begin_frame()` runs once at the
+  start of `SceneTree::process`.
+- Snapshot changes: `GDR::animation_lod_publish_snapshot(..., render_frame)`
+  merges batches sharing the rasterizer frame number so multiple views within
+  a frame take the minimum (most demanding) LOD and stay visible; per-level
+  visible counts update incrementally and unregistering a skeleton updates the
+  visible counts.
+- GDR descriptor stability fix: skeleton-bound instances are treated as
+  dynamic, and recently transformed instances (including BoneAttachment prop
+  meshes driven by throttled skeletons) stay dynamic for 60 frames. This
+  prevents staggered animation updates from flipping `INSTANCE_DATA_FLAGS_DYNAMIC`
+  every few frames, which previously invalidated GPU-LOD layout caches and
+  forced GPU animation onto the CPU fallback path.
+- M4 integration: accepted GPU animation batch entries still mark skeleton
+  dirty and drive M4 batched skinning; skipped skeletons are absent from that
+  path. `MeshStorage::update_mesh_instances()` now also records per-frame
+  skinning dispatch and task counts for diagnostics
+  (`m4_skinning_tasks_last/peak/total`).
+- Diagnostics additions include scheduler mode, bucket request/current/shift,
+  LOD0 policy, animation cost last/EWMA ms, controller state/action/streaks/
+  cooldown/transitions, per-frame and cumulative eval/skip/bucket-skip/
+  interval-skip/forced/overdue counts, per-phase eval/skip `eval_phase_N` /
+  `skip_phase_N`, and M4 dispatch/task counters.
+
+Verification (native Forward+/Vulkan, RTX 3060, 1280x720, Walk, shadows off,
+10000 avatars / 82500 skinned meshes; artifacts
+`W:\Work\Godot\.tmp\gdr-anim-scheduler-10k\`,
+`W:\Work\Godot\.tmp\gdr-anim-scheduler-correctness\`,
+`W:\Work\Godot\.tmp\gdr-anim-lod-scheduler-parity-100-final\`):
+
+- Static 100-avatar `anim=0` disabled vs enabled stage: PNG identical
+  (SHA-256 match), no errors; 100-avatar live B=4 and spawn-100 lifecycle tests
+  pass without errors.
+- 10K static forced buckets (4 s sample): B=1 8.89 FPS / 112.5 ms, B=2 11.55
+  FPS, B=4 14.60 FPS, B=8 16.54 FPS, B=16 18.17 FPS; measured animation
+  callback time EWMA 30.2 / 34.4 / 18.6 / 15.9 / 14.7 ms; evaluated/skipped
+  counts and per-phase distributions confirm the 1/B rotation (e.g. B=16
+  `evaluated=82101`, `skipped=637899` over 73 frames). M4 skinned task records
+  in the last frame drop from 82,500 (B=1) to ~8,200 (B=16), with one startup
+  readiness fallback frame per B>=2 run (`fallback_not_ready=10000`).
+- LOD0 Preserve at B=4: 12.40 FPS, `skip_lod_0=0`, `skip_lod_1=173354`,
+  confirming LOD0 bypass while LOD1 rotates.
+- Auto controller: budget 20 ms settled from B=1 to B=4 (2 up transitions,
+  steady, 12.96 FPS over 10 s); budget 8 ms climbed to B=16 (4 up transitions)
+  with `animation_cost_avg_ms≈14.7`; budget switched from 8 ms to 1000 ms at
+  sample frame 100 produced 4 down transitions back to B=1 over 18 s. 100/1000
+  avatar Auto runs stayed at B=1 (animation cost 0.11 / 2.45 ms).
+- 10-avatar 60 FPS look-away/look-back tests: offscreen classification and
+  immediate promotion work, no runtime errors; pre-existing shutdown exit
+  `-1073740791` remains. Fly-by camera-motion readiness (`gdr_gpu_culling_scene_active`
+  instability) is still a separate open item; the static staggered-update
+  readiness fix above does not claim to close camera-motion fallback.

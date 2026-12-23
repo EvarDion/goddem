@@ -701,6 +701,177 @@ public:
 	 */
 	bool is_gdr_debug_validation_enabled() const;
 
+	/**
+	 * Sets the built-in animation LOD frequency profile from a string.
+	 * Purpose: GDScript-facing runtime/CLI-equivalent switch for balanced vs
+	 * aggressive POC profiles without editing project settings.
+	 * Parameters: p_profile - "balanced"/"aggressive" (case-insensitive).
+	 * Returns: true on success; false (with ERR_PRINT) on invalid input.
+	 * Side effects: Updates the GDR profile atomic.
+	 * Thread safety: Call at a frame boundary; not safe during active render.
+	 * Performance: Constant time.
+	 * Limitations: Only the two POC profiles are supported.
+	 */
+	bool set_gdr_animation_lod_profile(const String &p_profile);
+
+	/**
+	 * Returns the active animation LOD profile name.
+	 * Purpose: Exposes effective profile for tests/diagnostics.
+	 * Parameters: None.
+	 * Returns: "Balanced" or "Aggressive".
+	 * Side effects: None.
+	 * Thread safety: Any thread (atomic load).
+	 * Performance: Constant time.
+	 * Limitations: Display name only.
+	 */
+	String get_gdr_animation_lod_profile() const;
+
+	/**
+	 * Sets the animation scheduler algorithm from a string.
+	 * Purpose: Lets scripts/tests switch between disabled and phase-bucket
+	 * scheduling independently of the GDR stage toggle and future policies.
+	 * Parameters: p_mode - "disabled"/"phase_buckets" (case-insensitive).
+	 * Returns: true on success; false with ERR_PRINT on invalid input.
+	 * Side effects: Stores the scheduler mode atomic; applied next frame.
+	 * Thread safety: Call at a frame boundary.
+	 * Performance: Constant time.
+	 * Limitations: Only implemented scheduler policies are accepted.
+	 */
+	bool set_gdr_animation_scheduler_mode(const String &p_mode);
+
+	/**
+	 * Returns the active animation scheduler mode name.
+	 * Purpose: Diagnostic/test getter without allocating policy internals.
+	 * Parameters: None.
+	 * Returns: "Disabled" or "PhaseBuckets".
+	 * Side effects: None.
+	 * Thread safety: Any thread (atomic load).
+	 * Performance: Constant time.
+	 * Limitations: Display name only.
+	 */
+	String get_gdr_animation_scheduler_mode() const;
+
+	/**
+	 * Sets the requested animation bucket count.
+	 * Purpose: Runtime/CLI switch for forced 1/2/4/8/16 buckets or Auto.
+	 * Parameters: p_buckets - "auto", "1", "2", "4", "8" or "16".
+	 * Returns: true on success; false with ERR_PRINT on invalid input.
+	 * Side effects: Stores bucket request; applied at next frame boundary.
+	 * Thread safety: Call at a frame boundary.
+	 * Performance: Constant time.
+	 * Limitations: Does not immediately move skeleton phases.
+	 */
+	bool set_gdr_animation_lod_buckets(const String &p_buckets);
+
+	/**
+	 * Returns the configured bucket setting name.
+	 * Purpose: Diagnostics/CLI round-trip for the current bucket request.
+	 * Parameters: None.
+	 * Returns: "Auto", "1", "2", "4", "8" or "16".
+	 * Side effects: Allocates a short String.
+	 * Thread safety: Any thread (atomic load).
+	 * Performance: Not a hot path.
+	 * Limitations: Does not report the active auto controller bucket count.
+	 */
+	String get_gdr_animation_lod_buckets() const;
+
+	/**
+	 * Sets the LOD0 bucket policy.
+	 * Purpose: Lets tests compare uniform bucketing with LOD0 preservation.
+	 * Parameters: p_policy - "bucket" or "preserve".
+	 * Returns: true on success; false with ERR_PRINT on invalid input.
+	 * Side effects: Stores LOD0 policy atomic.
+	 * Thread safety: Call at a frame boundary.
+	 * Performance: Constant time.
+	 * Limitations: Only bucket/preserve policies exist.
+	 */
+	bool set_gdr_animation_lod0_policy(const String &p_policy);
+
+	/**
+	 * Returns the LOD0 bucket policy name.
+	 * Purpose: Diagnostic getter for active LOD0 behavior.
+	 * Parameters: None.
+	 * Returns: "Bucket" or "Preserve".
+	 * Side effects: None.
+	 * Thread safety: Any thread.
+	 * Performance: Constant time.
+	 * Limitations: Display name only.
+	 */
+	String get_gdr_animation_lod0_policy() const;
+
+	/**
+	 * Sets the animation processing budget used by adaptive bucketing.
+	 * Purpose: Runtime tuning of the animation milliseconds budget.
+	 * Parameters: p_budget_ms - positive budget in milliseconds.
+	 * Returns: true on success; false for non-positive input.
+	 * Side effects: Stores budget atomic.
+	 * Thread safety: Any thread.
+	 * Performance: Constant time.
+	 * Limitations: Does not reset controller EWMA immediately.
+	 */
+	bool set_gdr_animation_lod_budget_ms(double p_budget_ms);
+
+	/**
+	 * Returns the animation processing budget in milliseconds.
+	 * Purpose: Diagnostics/test getter for the controller budget.
+	 * Parameters: None.
+	 * Returns: Current budget.
+	 * Side effects: None.
+	 * Thread safety: Any thread.
+	 * Performance: Constant time.
+	 * Limitations: None.
+	 */
+	double get_gdr_animation_lod_budget_ms() const;
+
+	/**
+	 * Enables or disables animation LOD diagnostic counters.
+	 * Purpose: Keeps hot-path instrumentation gated for clean performance runs.
+	 * Parameters: p_enabled - requested state.
+	 * Returns: Nothing.
+	 * Side effects: Stores diagnostics atomic.
+	 * Thread safety: Any thread.
+	 * Performance: Constant time.
+	 * Limitations: Existing counters are not cleared.
+	 */
+	void set_gdr_animation_lod_diagnostics_enabled(bool p_enabled);
+
+	/**
+	 * Returns whether animation LOD diagnostic counters are enabled.
+	 * Purpose: Test/benchmark diagnostics toggle query.
+	 * Parameters: None.
+	 * Returns: Current diagnostics flag.
+	 * Side effects: None.
+	 * Thread safety: Any thread.
+	 * Performance: Constant time.
+	 * Limitations: None.
+	 */
+	bool is_gdr_animation_lod_diagnostics_enabled() const;
+
+	/**
+	 * Returns animation LOD scheduler diagnostic counters.
+	 * Purpose: GDScript-facing POC validation/benchmark diagnostics.
+	 * Parameters: None.
+	 * Returns: Dictionary of evaluated/skipped counts per LOD and off-screen
+	 * totals.
+	 * Side effects: Allocates a Dictionary.
+	 * Thread safety: Any thread; best-effort atomic snapshot.
+	 * Performance: Not a hot path.
+	 * Limitations: Counters are process-wide since reset.
+	 */
+	Dictionary get_gdr_animation_lod_stats() const;
+
+	/**
+	 * Resets animation LOD scheduler diagnostic counters.
+	 * Purpose: Clears counters between test phases.
+	 * Parameters: None.
+	 * Returns: Nothing.
+	 * Side effects: Resets diagnostic atomics.
+	 * Thread safety: Any thread; atomic stores.
+	 * Performance: Constant size loop.
+	 * Limitations: Call at phase boundaries.
+	 */
+	void reset_gdr_animation_lod_stats();
+
 	double get_frames_per_second() const;
 	uint64_t get_physics_frames() const;
 	uint64_t get_process_frames() const;

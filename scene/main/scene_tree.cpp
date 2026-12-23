@@ -34,6 +34,7 @@ STATIC_ASSERT_INCOMPLETE_TYPE(class, RenderingServer);
 
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
+#include "core/goddem/gdr/animation_scheduler.h"
 #include "core/input/input.h"
 #include "core/io/image_loader.h"
 #include "core/io/resource_loader.h"
@@ -700,6 +701,7 @@ void SceneTree::iteration_end() {
 bool SceneTree::process(double p_time) {
 	GodotProfileZone("SceneTree::process");
 	RuntimeProfileZone(RuntimeProfiler::SUB_SCENE_TREE_PROCESS);
+	GDR::animation_scheduler_begin_frame();
 	// First pass of scene tree fixed timestep interpolation.
 	if (get_scene_tree_fti().is_enabled()) {
 		// Special, we need to ensure RenderingServer is up to date

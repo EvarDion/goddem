@@ -33,6 +33,7 @@
 
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
+#include "core/goddem/gdr/animation_scheduler.h"
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
 #include "core/profiling/profiling.h"
@@ -1170,6 +1171,7 @@ void AnimationMixer::_reset_root_motion_outputs() {
 void AnimationMixer::_process_animation(double p_delta, bool p_update_only) {
 	GodotProfileZone("AnimationMixer::_process_animation");
 	RuntimeProfileZone(RuntimeProfiler::SUB_ANIMATION_MIXER);
+	GDR::AnimationSchedulerCostScope gdr_animation_cost_scope;
 	_reset_root_motion_outputs();
 	if (!cache_valid) {
 		if (!_update_caches()) {
@@ -1191,7 +1193,8 @@ void AnimationMixer::_process_animation(double p_delta, bool p_update_only) {
 		const bool fast_single_animation = _can_fast_single_animation_blend(t_cache);
 #ifndef _3D_DISABLED
 		if (fast_single_animation && !deterministic) {
-			if (t_cache != nullptr && t_cache->fast_single_skeleton && _try_fast_single_animation(t_cache)) {
+			const bool allow_animation_lod = idle_process_active && callback_mode_process == ANIMATION_CALLBACK_MODE_PROCESS_IDLE;
+			if (t_cache != nullptr && t_cache->fast_single_skeleton && _try_fast_single_animation(t_cache, p_delta, allow_animation_lod)) {
 				clear_animation_instances();
 				{
 					RuntimeProfileZone(RuntimeProfiler::SUB_ANIMATION_BLEND_POST_PROCESS);
@@ -1480,17 +1483,22 @@ bool AnimationMixer::_can_fast_single_animation_blend(AnimationTrackCache *&r_t_
  * active, the CPU bone subset is cached per animation cache and invalidated by
  * the skeleton's CPU mask serial so only attachment-chain tracks are visited.
  * Parameters: p_t_cache - animation track cache for the current single
- * animation, supplied by _can_fast_single_animation_blend().
- * Returns: true when the fast path completed (including GPU queue success);
- * false when the caller must fall back to the generic blend path.
- * Side effects: Queues GPU animation or applies bone pose updates to the bound
- * skeleton, updates key interpolation hints and the cached CPU entry subset.
+ * animation, supplied by _can_fast_single_animation_blend(); p_delta - current
+ * animation callback delta in seconds; p_allow_animation_lod - true only for
+ * idle internal process callbacks eligible for scheduler throttling.
+ * Returns: true when the fast path completed (including a skipped LOD frame
+ * where playback/lifecycle bookkeeping remains intact); false when the caller
+ * must fall back to the generic blend path.
+ * Side effects: Queues GPU animation, applies CPU bone updates, or skips pose
+ * sampling/queueing when the animation LOD scheduler says the update is not
+ * due for this callback. Updates key hints and the cached CPU entry subset.
  * Thread safety: Main thread only.
  * Performance: O(CPU attachment-chain tracks) when GPU animation is queued;
- * O(all fast tracks) on the CPU path.
+ * O(all fast tracks) on the CPU path; scheduler adds O(1) plus one snapshot
+ * query when the animation LOD stage is enabled.
  * Limitations: Requires a single Skeleton3D target and transform-only tracks.
  */
-bool AnimationMixer::_try_fast_single_animation(AnimationTrackCache *p_t_cache) {
+bool AnimationMixer::_try_fast_single_animation(AnimationTrackCache *p_t_cache, double p_delta, bool p_allow_animation_lod) {
 #ifndef _3D_DISABLED
 	const AnimationInstance &ai = animation_instances[0];
 	const Ref<Animation> &a = ai.animation;
@@ -1517,8 +1525,26 @@ bool AnimationMixer::_try_fast_single_animation(AnimationTrackCache *p_t_cache) 
 	const ObjectID skeleton_id = t_cache->fast_skeleton_id;
 	bool gpu_queued = false;
 #ifndef REAL_T_IS_DOUBLE
-	if (t_cache->gdr_clip.is_valid() && GDR::is_stage_enabled(GDR::STAGE_GPU_ANIMATION)) {
-		gpu_queued = skeleton->gdr_queue_gpu_animation(t_cache->gdr_clip, t_cache->gdr_clip_revision, time, t_cache->fast_entries);
+	if (t_cache->gdr_clip.is_valid()) {
+		if (!GDR::is_stage_enabled(GDR::STAGE_GPU_ANIMATION)) {
+			// Leaving GPU animation must not leave stale scheduler timers.
+			if (skeleton->gdr_animation_lod_is_active()) {
+				skeleton->gdr_animation_lod_reset();
+			}
+		} else {
+			if (!GDR::is_stage_enabled(GDR::STAGE_GPU_ANIMATION_LOD) || !p_allow_animation_lod) {
+				if (skeleton->gdr_animation_lod_is_active()) {
+					skeleton->gdr_animation_lod_reset();
+				}
+			} else if (skeleton->gdr_animation_lod_should_skip(t_cache->gdr_clip, t_cache->gdr_clip_revision, time, p_delta, true)) {
+				// Playback time/signals were already advanced by pre-process; the
+				// caller still performs fast-path cleanup/post-process/mixer_applied.
+				// Skip GPU queueing, CPU sampling/pose apply and animation-driven
+				// skeleton dirtying for this callback.
+				return true;
+			}
+			gpu_queued = skeleton->gdr_queue_gpu_animation(t_cache->gdr_clip, t_cache->gdr_clip_revision, time, t_cache->fast_entries);
+		}
 	}
 #endif
 	if (gpu_queued && !skeleton->gdr_has_cpu_bone_mask()) {
@@ -2968,7 +2994,9 @@ void AnimationMixer::_notification(int p_what) {
 
 		case NOTIFICATION_INTERNAL_PROCESS: {
 			if (active && callback_mode_process == ANIMATION_CALLBACK_MODE_PROCESS_IDLE) {
+				idle_process_active = true;
 				_process_animation(get_process_delta_time());
+				idle_process_active = false;
 			}
 		} break;
 

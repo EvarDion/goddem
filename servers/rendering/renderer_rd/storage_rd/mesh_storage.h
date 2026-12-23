@@ -633,9 +633,19 @@ private:
 
 		bool gpu_animated = false; ///< True when GPU animation owns this skeleton's atlas slot.
 		uint64_t version = 1;
+		uint32_t animation_lod_publish_frame = 0; ///< Publish frame stamp for renderer LOD tracking.
+		uint8_t animation_lod_level = 0; ///< Min selected mesh LOD level seen this publish frame.
+		uint32_t animation_lod_touched_index = UINT32_MAX; ///< Index in the publish batch scratch arrays.
 
 		Dependency dependency;
 	};
+
+	// Per-frame animation LOD snapshot accumulation (render thread only).
+	// Renderer touches each visible skinned skeleton with its min selected mesh
+	// LOD level; end_publish sends the batch to GDR::animation_lod_publish_snapshot().
+	uint32_t animation_lod_publish_frame = 0;
+	LocalVector<RID> animation_lod_touched_rids;
+	LocalVector<uint8_t> animation_lod_touched_levels;
 
 	mutable RID_Owner<Skeleton, true> skeleton_owner;
 	RID last_bone_skeleton_rid;
@@ -1437,6 +1447,52 @@ public:
 	uint64_t mesh_get_gpu_aabb_version(RID p_mesh) const;
 
 	void _update_dirty_skeletons();
+
+	/**
+	 * Begins accumulating renderer-published animation LOD levels for one frame.
+	 *
+	 * Purpose: Clears the touched-skeleton scratch list and bumps the publish
+	 * frame stamp before the main render list walks visible instances.
+	 * Parameters: None.
+	 * Returns: Nothing.
+	 * Side effects: Clears touch vectors; updates frame stamp.
+	 * Thread safety: Render thread only.
+	 * Performance: O(1) plus clearing vector sizes (capacity retained).
+	 * Limitations: Must be paired with skeleton_animation_lod_end_publish().
+	 */
+	void skeleton_animation_lod_begin_publish();
+
+	/**
+	 * Records one visible skinned skeleton's selected mesh LOD level.
+	 *
+	 * Purpose: Aggregates the minimum (highest detail) selected mesh LOD level
+	 * across mesh instances/surfaces sharing a skeleton for this publish frame.
+	 * Parameters: p_skeleton - renderer skeleton RID; p_lod_level - selected
+	 * existing mesh LOD index for this visible instance/surface.
+	 * Returns: Nothing.
+	 * Side effects: Inserts/updates the skeleton in the frame batch; updates the
+	 * Skeleton mirror fields.
+	 * Thread safety: Render thread only.
+	 * Performance: One RID lookup on first touch per skeleton per frame;
+	 * subsequent touches update in place.
+	 * Limitations: Invalid skeleton RIDs are ignored.
+	 */
+	void skeleton_animation_lod_touch(RID p_skeleton, uint32_t p_lod_level);
+
+	/**
+	 * Publishes the frame's touched skeleton LOD levels to GDR.
+	 *
+	 * Purpose: Makes the batch visible to the main-thread animation scheduler;
+	 * skeletons absent from this batch become off-screen in the new epoch.
+	 * Parameters: None.
+	 * Returns: Nothing.
+	 * Side effects: Calls GDR snapshot publish under its spinlock; clears batch
+	 * vectors while retaining capacity.
+	 * Thread safety: Render thread only.
+	 * Performance: O(touched skeletons) hash updates once per main list fill.
+	 * Limitations: Must follow begin_publish/touch calls.
+	 */
+	void skeleton_animation_lod_end_publish();
 
 	_FORCE_INLINE_ bool skeleton_is_valid(RID p_skeleton) {
 		return skeleton_owner.get_or_null(p_skeleton) != nullptr;

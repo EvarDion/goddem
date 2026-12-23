@@ -2181,6 +2181,121 @@ bool Skeleton3D::gdr_queue_gpu_animation(RID p_clip, uint64_t p_clip_revision, d
 }
 
 /**
+ * See skeleton_3d.h: clears the animation LOD scheduler state.
+ *
+ * Purpose: Forces the next eligible callback to evaluate immediately after a
+ * fallback/disable transition or stage change, preventing stale schedule state
+ * from suppressing required pose updates.
+ * Parameters: None.
+ * Returns: Nothing.
+ * Side effects: Resets scheduler schedule state in the scheduler module while
+ * preserving the permanent phase identity.
+ * Thread safety: Main thread only.
+ * Performance: O(1).
+ * Limitations: Does not modify playback time, pose data or GPU animation setup.
+ */
+void Skeleton3D::gdr_animation_lod_reset() {
+	GDR::animation_scheduler_reset_state(gdr_anim_lod_sched);
+}
+
+/**
+ * See skeleton_3d.h: decides whether to skip GPU animation evaluation this
+ * callback.
+ *
+ * Purpose: Implements the proof-of-concept scheduler: animation LOD is driven
+ * by the renderer-published effective mesh LOD level (minimum selected mesh LOD
+ * across visible instances bound to this skeleton); off-screen mapped
+ * skeletons use the profile's lowest frequency, level 0 stays unthrottled, and
+ * unknown/ineligible paths keep the exact existing full-rate behaviour.
+ * Parameters: p_clip - registered GPU clip RID; p_clip_revision - clip revision;
+ * p_time - current absolute playback time; p_delta - callback delta; p_allow_lod
+ * - true only for idle internal process callbacks.
+ * Returns: true to skip GPU animation queueing/pose apply for this callback;
+ * false when evaluation is due or exact fallback is required.
+ * Side effects: Updates scheduler timers/state for this skeleton.
+ * Thread safety: Main thread only.
+ * Performance: O(1) plus one snapshot lookup; no allocation.
+ * Limitations: POC fast path only; requires _gdr_can_use_gpu_animation() and
+ * single skin binding; does not weaken any existing eligibility guard.
+ */
+bool Skeleton3D::gdr_animation_lod_should_skip(RID p_clip, uint64_t p_clip_revision, double p_time, double p_delta, bool p_allow_lod) {
+#ifndef REAL_T_IS_DOUBLE
+	GDR::record_animation_lod_check();
+	if (!GDR::is_stage_enabled(GDR::STAGE_GPU_ANIMATION_LOD) || !p_allow_lod ||
+			!GDR::is_stage_enabled(GDR::STAGE_GPU_ANIMATION) || !GDR::animation_scheduler_is_enabled()) {
+		GDR::record_animation_lod_fallback(1);
+		gdr_animation_lod_reset();
+		return false;
+	}
+	if (!GDR::is_gpu_animation_ready()) {
+		// Transient renderer readiness loss falls back to exact existing
+		// full-rate processing, but keep the last schedule so a brief
+		// readiness flicker does not force every returning frame due.
+		GDR::record_animation_lod_fallback(4);
+		return false;
+	}
+	if (!_gdr_can_use_gpu_animation()) {
+		GDR::record_animation_lod_fallback(2);
+		gdr_animation_lod_reset();
+		return false;
+	}
+	if (skin_bindings.size() != 1) {
+		GDR::record_animation_lod_fallback(3);
+		gdr_animation_lod_reset();
+		return false;
+	}
+	RID skeleton_rid;
+	for (SkinReference *E : skin_bindings) {
+		skeleton_rid = E->skeleton;
+		break;
+	}
+	if (!skeleton_rid.is_valid()) {
+		gdr_animation_lod_reset();
+		return false;
+	}
+
+	const GDR::AnimationLodProfile profile = GDR::get_animation_lod_profile();
+	const uint8_t profile_id = uint8_t(profile);
+	const uint8_t max_level = uint8_t(GDR::get_animation_lod_max_level());
+	uint8_t snapshot_level = 0;
+	const GDR::AnimationLodVisibility visibility = GDR::get_animation_lod_visibility(skeleton_rid, snapshot_level);
+	uint8_t level = 0;
+	if (visibility == GDR::ANIMATION_LOD_VISIBILITY_VISIBLE) {
+		level = MIN(snapshot_level, max_level);
+	} else if (visibility == GDR::ANIMATION_LOD_VISIBILITY_OFFSCREEN) {
+		// Keep off-screen animations alive at the profile's lowest frequency so
+		// playback remains temporally consistent when the camera looks back.
+		level = max_level;
+	} else {
+		// Not yet classified by the renderer: conservative full-rate fallback.
+		level = 0;
+	}
+	const bool is_offscreen = visibility == GDR::ANIMATION_LOD_VISIBILITY_OFFSCREEN;
+
+	const double hz = GDR::get_animation_lod_update_hz(level);
+	const double interval = hz > 0.0 ? 1.0 / hz : 0.0;
+
+	GDR::AnimationSchedulerRequest req;
+	req.stable_id = uint64_t(get_instance_id());
+	req.playback_time = p_time;
+	req.lod_interval = interval;
+	req.level = level;
+	req.profile = profile_id;
+	req.clip = p_clip;
+	req.clip_revision = p_clip_revision;
+	req.is_offscreen = is_offscreen;
+	// p_delta is intentionally not used for scheduling intervals: the module
+	// uses the monotonic frame clock and current playback time for sampling.
+	(void)p_delta;
+
+	const GDR::AnimationSchedulerDecision decision = GDR::animation_scheduler_should_skip(gdr_anim_lod_sched, req);
+	return decision != GDR::ANIMATION_SCHEDULER_EVALUATE;
+#else
+	return false;
+#endif
+}
+
+/**
  * Computes CPU global affines for bones in the attachment-chain mask.
  *
  * Purpose: Replaces full CPU FK for GPU-animated skeletons while keeping exact

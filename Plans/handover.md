@@ -645,6 +645,115 @@ Full Tracy + RuntimeProfiler assessment at `c3a717e6fea0e5` is recorded in
    Updated pin: tag `goddem-gdr-2026-12-24.1`, PC pin
    `W:\Work\Godot\pinned\goddem-gdr\2026-12-24.1\` (`current` retargeted; old
    `2026-12-24` pin preserved). Workspace/GPU left free; not pushed.
+
+### Animation LOD POC - uncommitted working tree (2026-12-24, over `4023b337743667`)
+
+Opt-in GDR animation LOD proof of concept is implemented and validated in the
+working tree (not committed/tagged/pinned). It adds:
+- New independently switchable GDR stage `STAGE_GPU_ANIMATION_LOD`
+  (`goddem/gdr/gpu_animation_lod`, default Inherit/off; capability matches
+  `gpu_animation`), `goddem/gdr/animation_lod_profile` (`Balanced,Aggressive`),
+  `Engine.set/get_gdr_animation_lod_profile`, CLI
+  `--goddem-gdr-animation-lod-profile=balanced|aggressive`, plus diagnostics
+  `Engine.get_gdr_animation_lod_stats()` /
+  `reset_gdr_animation_lod_stats()`. Fixed GDR CLI override ordering: flags
+  previously never matched because `_apply_gdr_cmdline_overrides()` ran before
+  `OS::set_cmdline()`; now applied after it.
+- Built-in profiles indexed by existing selected mesh LOD level: Balanced
+  `{0,30,15,8,4,2}` Hz / Aggressive `{0,15,4,2,1,0.5}` Hz; level 0 = 0
+  (unthrottled every callback for exact LOD0 parity); higher levels clamp 5.
+  No new animation thresholds/reference height; mesh LOD selection untouched.
+- Renderer publishes a previous-frame epoch-stamped snapshot of visible
+  effective mesh LOD per renderer skeleton RID (`_fill_render_list` main opaque
+  color pass; CPU frustum check on `transformed_aabb`, no GPU readback; no new
+  `GdrInstanceMeta` fields). `MeshStorage` aggregates min selected LOD across
+  visible instances/surfaces; GDR registry holds entries + visibility epochs.
+  Skeletons absent from latest epoch are OFFSCREEN; never-seen are UNKNOWN ->
+  full-rate fallback.
+- Scheduler in `Skeleton3D::gdr_animation_lod_should_skip()` with time-based
+  interval, deterministic instance-id phase, promotion/clip/profile/seek
+  invalidation, off-screen sampling at lowest profile frequency, and fallback
+  on stage/readiness/eligibility. `AnimationMixer::_try_fast_single_animation()`
+  gates only idle fast-single-animation GPU path after playback clock/signals/
+  lifecycle bookkeeping; skip preserves fast-path cleanup/post-process/
+  `mixer_applied`, suppresses GPU queue, CPU sampling/pose apply, skeleton
+  dirty/version bump and M4 task creation. Existing `_gdr_can_use_gpu_animation`
+  safe subset unchanged; physics/manual/deterministic/generic blends/shadows
+  etc excluded.
+- Diagnostics due-reason counters (`due_uninit/profile/clip/promotion/time/
+  interval/full_rate`), GPU-animation readiness-input counters
+  (`ready_frames/false/spatial_false/shadow_false/flips_false/true`), snapshot
+  skeleton-visible counts/histogram, fallback counters. Added
+  `RenderingServer.mesh_surface_get_lods` binding and read-only probe
+  `tests/gdr/avatar_lod_probe.gd`. Test repro gained `--camera_zoom`,
+  `--fpscap`, look-away/back, stats.
+- Benchmark harness outside git (`animation-bench-webgpu/main.gd`) gained
+  opt-in `--flyby=1`, `--sample_seconds=N`, `--gdr_anim_lod_profile=...`,
+  `--flyby_record=<dir>` (visual only; slow in-game readback), timeline JSON
+  `ANIM_BENCH_FLYBY_LINE`, final stats `ANIM_BENCH_ANIM_LOD_FINAL`. Final
+  flyby path: zoom-in to 0.35x -> close hold -> forward move 145 m along the
+  view (camera traverses grid, almost all avatars off-screen) -> forward hold
+  -> back -> zoom-out to 1.2x (half former 2.0x) -> wide hold -> 360 orbit.
+  Default benchmark/workload/camera unchanged when flags absent.
+
+Validation and findings (native Vulkan Forward+, RTX 3060, 1280x720, shadows
+off, 10K avatars / 82500 skinned meshes; artifacts
+`W:\Work\Godot\.tmp\gdr-anim-lod-poc\`,
+`W:\Work\Godot\.tmp\engine-ab-gdr-anim-lod-10000\`,
+`W:\Work\Godot\.tmp\gdr-anim-lod-investigation\`,
+`W:\Work\Godot\.tmp\gdr-flyby-10k-visual\`):
+- Static 100-avatar `anim=0` disabled vs enabled stage: PNG `different=0`,
+  draws 1003/primitives 515150 identical, 0 errors.
+- Static 10K clean round (`clean_*`): native 9.54 FPS/104.84 ms, balanced
+  9.16/109.14, aggressive 9.28/107.79; visible effective LOD `LOD0=3352`,
+  `LOD1=6648`; `skipped=0` on both profiles. Instrumented run confirms
+  280,000 checks = 28 frames x 10k: `due_full_rate=93,856` (3352x28),
+  `due_interval=170,980` + `due_time=15,164` = 186,144 (6648x28). At ~9 FPS
+  (~109 ms frames) LOD1 intervals 33.3/66.7 ms are shorter than frame time, so
+  every callback is legitimately due. Static delta is scheduler/snapshot/stats
+  overhead (~4-5 ms process time at 10K) + host variance, not throttling.
+- 60 FPS visible LOD1 repro (10 avatars, `camera_zoom=15`, `fpscap=60`,
+  `repro_lod1_*`): Balanced `skip_lod_1=316 / eval_lod_1=321` (~50%);
+  Aggressive `skip_lod_1=245 / eval_lod_1=98` (~71%). Confirms scheduler
+  honours half/three-quarter LOD1 skip behaviour when frame rate exceeds Hz.
+- Why only LOD0/LOD1 (`avatar_lod_probe.log`): assets are low-poly, split into
+  6-11 skinned parts (45-2250 tris). Godot generates 0-3 LODs per part.
+  Skeleton effective LOD takes strict minimum across all skinned parts:
+  `dwarf-knight garment-belt` (122 tris) has `lod_count=0` -> all 2500
+  dwarf-knight skeletons always LOD0; every model has at least one part with
+  `lod_count=1` (elf armour/belt/capelet; berserker mantle/cape/boots; priest
+  belt) -> caps other 7500 at LOD1 even though body/tunic/armour have 2-3
+  LODs. Home 3352/6648; wide 2x 2500/7500; no LOD2 possible.
+- Fly-by clean round (`clean_flyby_*`): native 9.31 FPS/107.39 ms, balanced
+  7.94/125.87, aggressive 7.74/129.16; timeline shows dynamic primitives
+  ~22.0M -> 32.3M close -> 15.0M wide, off-screen peak ~4240 at close zoom.
+  Instrumented 4s flyby (`flyby10k_bal_inst.log`): `readyFrames=30`,
+  `readyFalse=16`, `spatialFalse=0`, `shadowFalse=0`, `flipsF=2/flipsT=2`;
+  existing `gdr_gpu_culling_scene_active` stability drops when camera moves
+  and off-screen count grows, forcing exact CPU animation fallback on 16/30
+  frames (240k callbacks in 80-frame run). Fly-by slowdown dominated by that
+  fallback; only 544/609 skips occur.
+- Visual flyby HUD capture: final video
+  `W:\Work\Godot\.tmp\gdr-flyby-10k-visual\flyby_10k_final.mp4` (external
+  game-window capture keeps HUD FPS realistic; recording avg 8.79 FPS, live
+  ~9.0-9.5). Forward off-screen hold HUD FPS ~9.02 (no rise): native/no-throttle
+  still evaluates/skins all 10k avatars (CPU-bound), GPU draw savings don't cut
+  animation CPU; enabled flyby readiness fallback also blocks skips.
+- No runtime errors beyond pre-existing shutdown exit `-1073740791`.
+
+Open decisions / next work:
+1. Skeleton animation LOD aggregation: strict min-across-parts is overly
+   conservative for multi-part low-poly rigs; consider primary/dominant surface
+   (body/largest screen contribution) or ignore tiny non-LOD accessory parts.
+2. Decide time-based Hz (needs LOD1 rates below ~9 Hz or frame-relative
+   throttling to help 10K static) vs keeping profile specs and testing at target
+   FPS; remove zero-skip scheduler/snapshot/stats overhead (~4-5 ms at 10K).
+3. Stabilise GPU-animation readiness during camera motion (or decide controlled
+   CPU-path throttling) before fly-by gains; separate pre-existing
+   `gdr_gpu_culling_scene_active` oscillation investigation.
+4. Commit/pin only after owner review; old release tag/pin remain current.
+5. Per-skeleton profile resource and generalised CPU/generic paths deferred.
+
 2. **M2 - GPU BoneAttachment/prop transform path:** opt-in eligible visual-only
    attachment props computed from the skeleton atlas in GDR instance prep, GPU
    AABB bounds, skip CPU attachment callbacks/transform flush/dirty prop updates
@@ -756,7 +865,11 @@ shadow/secondary `gpu_lod` while CPU-bound.
   `W:\Work\Godot\animation-bench-webgpu\compare-png.ps1` with 1280x720 200-avatar
   shots, `--anim=0 --shadows=0|1 --hud=0`; in-game `--screenshot=<path>` or F12.
 - Benchmark harness (outside git): `W:\Work\Godot\animation-bench-webgpu\main.gd`;
-  HUD shows Godot version + LIVE FPS/frame time and RAM/VRAM peaks.
+  HUD shows Godot version + LIVE FPS/frame time and RAM/VRAM peaks. Accepts
+  `--flyby=1`, `--sample_seconds=N`, `--gdr_anim_lod_profile=balanced|aggressive`,
+  `--flyby_record=<dir>` (visual only), logs `ANIM_BENCH_FLYBY_LINE` and
+  `ANIM_BENCH_ANIM_LOD_FINAL`. Final flyby path includes forward 145 m hold and
+  1.2x orbit zoom-out.
 - Stock-vs-fork sweep script: `W:\Work\Godot\.tmp\full-sweep-ab.ps1`.
 - `W:\Work\Godot\.tmp\tracy-10k\` has previous captures/CSVs; latest relevant:
   `head-2026-12-23-simd1/simd0`, `fkbatch-2026-12-23-simd1`.
@@ -788,6 +901,7 @@ shadow/secondary `gpu_lod` while CPU-bound.
 ## Plans directory contents
 
 - `Plans/handover.md` — this file
+- `Plans/UnifiedAnimationLODPlan.md` — animation LOD POC plan/findings
 - `Plans/GoddemPlusGpuPipeline.md` — Goddem+GPU/GDR plan and decisions
 - `Plans/ForwardPlusOptimizationPlan.MD` — Forward+ optimisation plan/progress
 - `Plans/projectplan.md` — project plan/checklist
@@ -795,3 +909,46 @@ shadow/secondary `gpu_lod` while CPU-bound.
   `Plans/ParallelExecutionOptimizationPlan.MD` — historical/related plans
 - Root: `benchmarks.md` (findings), `README.md` (project overview),
   `docs/webgpu-port.md` (WebGPU port notes)
+
+## Animation phase-bucket scheduler (2026-12-24, uncommitted working tree)
+
+Implemented the reviewed phase-bucket scheduler on top of the Animation LOD
+POC (still uncommitted over `4023b337743667`):
+- New separated module `core/goddem/gdr/animation_scheduler.{h,cpp}` with
+  toggleable mode (`Disabled`/`PhaseBuckets`), permanent 16-phase hash
+  assignment, nested bucket counts 1/2/4/8/16 (direct phase-bit check, no
+  skeleton arrays or movement), independent fractional deadline phase,
+  monotonic process-time intervals, bounded overdue lane, and adaptive
+  controller (measured AnimationMixer callback time EWMA, budget ms,
+  1.10x/0.65x thresholds, dwell/cooldown, one-level steps, clamp 1..16).
+- New settings/API/CLI: `goddem/gdr/animation_scheduler_mode`,
+  `animation_lod_buckets`, `animation_lod_lod0_policy`,
+  `animation_lod_budget_ms`, controller alpha/dwell/cooldown/warmup,
+  `animation_lod_diagnostics`. Benchmark/repro args:
+  `gdr_anim_scheduler`, `gdr_anim_lod_buckets`, `gdr_anim_lod_lod0`,
+  `gdr_anim_lod_budget_ms`, `gdr_anim_lod_diagnostics`; benchmark harness also
+  has opt-in `gdr_anim_lod_budget_switch_frame/ms` for decrease testing.
+- Frame clock hook in `SceneTree::process`; per-skeleton state refactored into
+  `GDR::AnimationScheduleState`; diagnostics gated for release overhead.
+  M4 task counters added (`m4_skinning_tasks_*`). Snapshot publishing now
+  merges batches sharing a renderer frame (multi-view min LOD).
+- Fixed a GDR layout-cache/GPU-animation readiness instability exposed by
+  staggered animation: BoneAttachment prop meshes flipping dynamic flags
+  invalidated layout signatures; skeleton-bound and recently transformed
+  instances now remain dynamic. Static 10K B=4..16 now run without recurring
+  readiness fallback; camera-motion fly-by fallback remains open.
+- Verification evidence: parity SHA-256 identical (100 static anim=0);
+  10K static B=1 8.89 / B=2 11.55 / B=4 14.60 / B=8 16.54 / B=16 18.17 FPS;
+  animation callback EWMA 30.2 → 14.7 ms; M4 tasks/frame 82,500 → ~8,200;
+  LOD0 preserve B=4 12.40 FPS; Auto 20 ms settles B=4, Auto 8 ms reaches B=16,
+  budget switch 8→1000 ms descends 4 steps to B=1; 100/1000 avatars Auto stay
+  B=1; look-away/back, disabled toggle, spawn lifecycle, live 100-avatar B=4
+  no errors. Full details/logs: `docs/gdr.md`, `benchmarks.md`,
+  `Plans/UnifiedAnimationLODPlan.md`, artifacts
+  `W:\Work\Godot\.tmp\gdr-anim-scheduler-10k\`,
+  `W:\Work\Godot\.tmp\gdr-anim-scheduler-correctness\`,
+  `W:\Work\Godot\.tmp\gdr-anim-lod-scheduler-parity-100-final\`.
+- No commit/tag/pin/push performed; release pin/tag unchanged; working tree
+  remains clean-buildable with `build_number.txt` restored. Fly-by readiness,
+  pose interpolation, per-skeleton profiles, mesh-LOD aggregation and release
+  promotion remain next-owner decisions.

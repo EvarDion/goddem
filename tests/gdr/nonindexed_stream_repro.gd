@@ -52,6 +52,12 @@ var _aux_visible := false
 var _shot := ""
 var _gdr_mode := ""
 var _gdr_stage_specs: Array[String] = []
+var _gdr_anim_lod_profile := ""
+var _gdr_anim_scheduler := ""
+var _gdr_anim_lod_buckets := ""
+var _gdr_anim_lod_lod0 := ""
+var _gdr_anim_lod_budget := ""
+var _gdr_anim_lod_diagnostics := ""
 var _world: Node3D
 var _scenes: Array[PackedScene] = []
 var _frame := 0
@@ -62,6 +68,13 @@ var _skeletons := 0
 var _skinned_meshes := 0
 var _animated_players := 0
 var _clips: Array[String] = []
+var _camera: Camera3D
+var _camera_home := Transform3D()
+var _look_away_frame := 0
+var _look_back_frame := 0
+var _camera_away := false
+var _fps_cap := 0
+var _camera_zoom := 1.0
 
 
 func _initialize() -> void:
@@ -91,8 +104,18 @@ func _initialize() -> void:
 			"anim": _anim = value != "0"
 			"aux_visible": _aux_visible = value != "0"
 			"shot": _shot = value
+			"look_away_frame": _look_away_frame = maxi(0, int(value))
+			"look_back_frame": _look_back_frame = maxi(0, int(value))
+			"fpscap": _fps_cap = maxi(0, int(value))
+			"camera_zoom": _camera_zoom = maxf(0.05, float(value))
 			"gdr": _gdr_mode = value
 			"gdr_stage": _gdr_stage_specs.append(value)
+			"gdr_anim_lod_profile": _gdr_anim_lod_profile = value
+			"gdr_anim_scheduler": _gdr_anim_scheduler = value
+			"gdr_anim_lod_buckets": _gdr_anim_lod_buckets = value
+			"gdr_anim_lod_lod0": _gdr_anim_lod_lod0 = value
+			"gdr_anim_lod_budget": _gdr_anim_lod_budget = value
+			"gdr_anim_lod_diagnostics": _gdr_anim_lod_diagnostics = value
 	if _gdr_mode != "" and Engine.has_method("set_gdr_mode"):
 		Engine.call("set_gdr_mode", _gdr_mode)
 	for spec in _gdr_stage_specs:
@@ -101,6 +124,19 @@ func _initialize() -> void:
 		var parts := spec.split("=", true, 1)
 		if Engine.has_method("set_gdr_stage_override"):
 			Engine.call("set_gdr_stage_override", parts[0], parts[1])
+	if _gdr_anim_lod_profile != "" and Engine.has_method("set_gdr_animation_lod_profile"):
+		Engine.call("set_gdr_animation_lod_profile", _gdr_anim_lod_profile)
+	if _gdr_anim_scheduler != "" and Engine.has_method("set_gdr_animation_scheduler_mode"):
+		Engine.call("set_gdr_animation_scheduler_mode", _gdr_anim_scheduler)
+	if _gdr_anim_lod_buckets != "" and Engine.has_method("set_gdr_animation_lod_buckets"):
+		Engine.call("set_gdr_animation_lod_buckets", _gdr_anim_lod_buckets)
+	if _gdr_anim_lod_lod0 != "" and Engine.has_method("set_gdr_animation_lod0_policy"):
+		Engine.call("set_gdr_animation_lod0_policy", _gdr_anim_lod_lod0)
+	if _gdr_anim_lod_budget != "" and Engine.has_method("set_gdr_animation_lod_budget_ms"):
+		Engine.call("set_gdr_animation_lod_budget_ms", float(_gdr_anim_lod_budget))
+	if _gdr_anim_lod_diagnostics != "" and Engine.has_method("set_gdr_animation_lod_diagnostics_enabled"):
+		Engine.call("set_gdr_animation_lod_diagnostics_enabled", _gdr_anim_lod_diagnostics != "0")
+	Engine.max_fps = _fps_cap
 	_world = Node3D.new()
 	_world.name = "ReproWorld"
 	root.add_child(_world)
@@ -136,11 +172,13 @@ func _build_environment() -> void:
 	camera.fov = 50.0
 	_world.add_child(camera)
 	camera.look_at_from_position(
-		Vector3(0.0, grid_dim * 0.638889, grid_dim * 0.972222),
+		Vector3(0.0, grid_dim * 0.638889 * _camera_zoom, grid_dim * 0.972222 * _camera_zoom),
 		Vector3(0.0, 0.8, 0.0),
 		Vector3.UP
 	)
 	camera.current = true
+	_camera = camera
+	_camera_home = camera.transform
 
 	var sun := DirectionalLight3D.new()
 	sun.rotation_degrees = Vector3(-50.0, -30.0, 0.0)
@@ -568,15 +606,66 @@ func _gdr_string() -> String:
 	var stages: Dictionary = Engine.call("get_gdr_effective_stages")
 	var mode := str(stages.get("mode", "n/a"))
 	var enabled: Array[String] = []
-	for key in ["gpu_culling", "gpu_occlusion", "gpu_lod", "gpu_instance_prep", "gpu_indirect_draw", "gpu_animation", "gpu_skinning", "gpu_spatial_processing", "gpu_command_bins"]:
+	for key in ["gpu_culling", "gpu_occlusion", "gpu_lod", "gpu_instance_prep", "gpu_indirect_draw", "gpu_animation", "gpu_skinning", "gpu_spatial_processing", "gpu_command_bins", "gpu_animation_lod"]:
 		var info: Variant = stages.get(key, {})
 		if info is Dictionary and bool((info as Dictionary).get("enabled", false)):
 			enabled.append(key)
-	return "%s:%s" % [mode, ",".join(enabled)]
+	var profile := ""
+	if Engine.has_method("get_gdr_animation_lod_profile"):
+		profile = str(Engine.call("get_gdr_animation_lod_profile"))
+	return "%s:%s[%s]" % [mode, ",".join(enabled), profile]
+
+
+func _print_anim_lod_stats(tag: String) -> void:
+	if not Engine.has_method("get_gdr_animation_lod_stats"):
+		return
+	var s: Dictionary = Engine.call("get_gdr_animation_lod_stats")
+	var phase_entries := PackedStringArray()
+	for p in range(16):
+		var pe := int(s.get("eval_phase_%d" % p, 0))
+		var ps := int(s.get("skip_phase_%d" % p, 0))
+		if pe + ps > 0:
+			phase_entries.append("%d:%d/%d" % [p, pe, ps])
+	var phases := ",".join(phase_entries)
+	var levels := ""
+	for i in 6:
+		levels += " l%d=%d/%d" % [i, int(s.get("eval_lod_%d" % i, 0)), int(s.get("skip_lod_%d" % i, 0))]
+	print("REPRO_ANIM_LOD_STATS frame=%d ms=%d fps=%.1f tag=%s checks=%d evaluated=%d skipped=%d fallback=%d/%d/%d offscreen_evaluated=%d offscreen_skipped=%d dueInt=%d dueFull=%d dueTime=%d meshLod=%d/%d/%d/%d%s sched=%s buckets=%s cur=%d avgMs=%.3f lastMs=%.3f ctrl=%s up=%d down=%d bskip=%d iskip=%d forced=%d overdue=%d m4last=%d m4peak=%d m4tasks=%d phases=%s" % [
+		_frame, Time.get_ticks_msec(), Engine.get_frames_per_second(), tag, int(s.get("checks", 0)), int(s.get("evaluated", 0)), int(s.get("skipped", 0)),
+		int(s.get("fallback_ineligible", 0)), int(s.get("fallback_not_ready", 0)), int(s.get("fallback_binding", 0)),
+		int(s.get("offscreen_evaluated", 0)), int(s.get("offscreen_skipped", 0)),
+		int(s.get("due_interval", 0)), int(s.get("due_full_rate", 0)), int(s.get("due_time", 0)),
+		int(s.get("mesh_lod_vis_0", 0)), int(s.get("mesh_lod_vis_1", 0)), int(s.get("mesh_lod_vis_2", 0)), int(s.get("mesh_lod_vis_3", 0)), levels,
+		str(s.get("scheduler_mode", "n/a")), str(s.get("bucket_request", "n/a")), int(s.get("bucket_count", 0)),
+		float(s.get("animation_cost_avg_ms", 0.0)), float(s.get("animation_cost_last_ms", 0.0)), str(s.get("controller_state", "n/a")),
+		int(s.get("controller_transitions_up", 0)), int(s.get("controller_transitions_down", 0)),
+		int(s.get("bucket_skips", 0)), int(s.get("interval_skips", 0)), int(s.get("forced_updates", 0)), int(s.get("overdue_updates", 0)),
+		int(s.get("m4_skinning_dispatches_last", 0)), int(s.get("m4_skinning_dispatches_peak", 0)), int(s.get("m4_skinning_tasks_last", 0)),
+		phases
+	])
+
+
+func _update_animation_lod_camera() -> void:
+	if _camera == null:
+		return
+	if _look_away_frame > 0 and _frame == _look_away_frame:
+		_camera_away = true
+		# Look away from the avatars but keep ground in view so the GDR
+		# GPU-culling scene stays active and off-screen animation throttling is
+		# tested without disabling the GPU animation stage.
+		_camera.look_at_from_position(Vector3(0.0, 3.0, 25.0), Vector3(0.0, 0.0, 35.0), Vector3.UP)
+		print("REPRO_CAMERA_AWAY frame=%d" % _frame)
+		_print_anim_lod_stats("look_away")
+	elif _look_back_frame > 0 and _frame == _look_back_frame:
+		_camera_away = false
+		_camera.transform = _camera_home
+		print("REPRO_CAMERA_BACK frame=%d" % _frame)
+		_print_anim_lod_stats("look_back")
 
 
 func _process(_delta: float) -> bool:
 	_frame += 1
+	_update_animation_lod_camera()
 	if _frame == _spawn_frame and not _spawned:
 		_spawned = true
 		print("REPRO_SPAWN_BEGIN frame=%d spawn=%d" % [_frame, _spawn])
@@ -608,6 +697,7 @@ func _process(_delta: float) -> bool:
 	if _water_mat != null:
 		_water_mat.set_shader_parameter("sim_time", float(_frame) * 0.016)
 	if _frame >= _frames + 2:
+		_print_anim_lod_stats("final")
 		print("REPRO_DONE frame=%d instances=%d skeletons=%d skinned_meshes=%d animated=%d gdr=%s" % [
 			_frame, _instance_count, _skeletons, _skinned_meshes, _animated_players, _gdr_string()
 		])

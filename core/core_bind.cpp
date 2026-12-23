@@ -36,6 +36,7 @@
 #include "core/crypto/crypto_core.h"
 #include "core/goddem/gpi/gpi.h"
 #include "core/goddem/gdr/gdr.h"
+#include "core/goddem/gdr/animation_scheduler.h"
 #include "core/debugger/engine_debugger.h"
 #include "core/debugger/script_debugger.h"
 #include "core/io/file_access.h"
@@ -2126,6 +2127,131 @@ bool Engine::is_gdr_debug_validation_enabled() const {
 	return GDR::is_debug_validation_enabled();
 }
 
+/**
+ * See core_bind.h: sets the animation LOD profile from a string.
+ * Purpose: GDScript-facing selection of balanced/aggressive profiles.
+ * Parameters: p_profile - profile name.
+ * Returns: true on success; false with error on invalid name.
+ * Side effects: Updates the GDR profile atomic.
+ * Thread safety: Call at a frame boundary.
+ * Performance: Constant time.
+ * Limitations: POC profiles only.
+ */
+bool Engine::set_gdr_animation_lod_profile(const String &p_profile) {
+	GDR::AnimationLodProfile profile = GDR::ANIMATION_LOD_BALANCED;
+	if (!GDR::parse_animation_lod_profile(p_profile, profile)) {
+		ERR_PRINT(vformat("Unknown animation LOD profile '%s' (expected balanced or aggressive).", p_profile));
+		return false;
+	}
+	GDR::set_animation_lod_profile(profile);
+	return true;
+}
+
+/**
+ * See core_bind.h: returns the active animation LOD profile name.
+ * Purpose: Diagnostic/test getter for the effective profile.
+ * Parameters: None.
+ * Returns: "Balanced", "Aggressive" or "Unknown".
+ * Side effects: None.
+ * Thread safety: Any thread (atomic load).
+ * Performance: Constant time.
+ * Limitations: Display name only.
+ */
+String Engine::get_gdr_animation_lod_profile() const {
+	return String(GDR::get_animation_lod_profile_name(GDR::get_animation_lod_profile()));
+}
+
+bool Engine::set_gdr_animation_scheduler_mode(const String &p_mode) {
+	GDR::AnimationSchedulerMode mode = GDR::ANIMATION_SCHEDULER_PHASE_BUCKETS;
+	if (!GDR::parse_animation_scheduler_mode(p_mode, mode)) {
+		ERR_PRINT(vformat("Unknown animation scheduler mode '%s' (expected disabled or phase_buckets).", p_mode));
+		return false;
+	}
+	GDR::set_animation_scheduler_mode(mode);
+	return true;
+}
+
+String Engine::get_gdr_animation_scheduler_mode() const {
+	return String(GDR::get_animation_scheduler_mode_name(GDR::get_animation_scheduler_mode()));
+}
+
+bool Engine::set_gdr_animation_lod_buckets(const String &p_buckets) {
+	int buckets = 0;
+	if (!GDR::parse_animation_lod_buckets(p_buckets, buckets)) {
+		ERR_PRINT(vformat("Unknown animation LOD bucket setting '%s' (expected auto, 1, 2, 4, 8 or 16).", p_buckets));
+		return false;
+	}
+	GDR::set_animation_lod_buckets_request(buckets);
+	return true;
+}
+
+String Engine::get_gdr_animation_lod_buckets() const {
+	return GDR::get_animation_lod_buckets_name();
+}
+
+bool Engine::set_gdr_animation_lod0_policy(const String &p_policy) {
+	GDR::AnimationLod0Policy policy = GDR::ANIMATION_LOD0_BUCKET;
+	if (!GDR::parse_animation_lod0_policy(p_policy, policy)) {
+		ERR_PRINT(vformat("Unknown animation LOD0 policy '%s' (expected bucket or preserve).", p_policy));
+		return false;
+	}
+	GDR::set_animation_lod0_policy(policy);
+	return true;
+}
+
+String Engine::get_gdr_animation_lod0_policy() const {
+	return String(GDR::get_animation_lod0_policy_name(GDR::get_animation_lod0_policy()));
+}
+
+bool Engine::set_gdr_animation_lod_budget_ms(double p_budget_ms) {
+	if (!(p_budget_ms > 0.0)) {
+		ERR_PRINT(vformat("Animation LOD budget must be positive (got %f ms).", p_budget_ms));
+		return false;
+	}
+	GDR::set_animation_lod_budget_ms(p_budget_ms);
+	return true;
+}
+
+double Engine::get_gdr_animation_lod_budget_ms() const {
+	return GDR::get_animation_lod_budget_ms();
+}
+
+void Engine::set_gdr_animation_lod_diagnostics_enabled(bool p_enabled) {
+	GDR::set_animation_lod_diagnostics_enabled(p_enabled);
+}
+
+bool Engine::is_gdr_animation_lod_diagnostics_enabled() const {
+	return GDR::is_animation_lod_diagnostics_enabled();
+}
+
+/**
+ * See core_bind.h: exposes animation LOD diagnostics to GDScript.
+ * Purpose: Lets tests/benchmarks verify scheduler activity.
+ * Parameters: None.
+ * Returns: Diagnostic Dictionary snapshot.
+ * Side effects: Allocates dictionary.
+ * Thread safety: Best-effort atomic snapshot.
+ * Performance: Not a hot path.
+ * Limitations: Diagnostics only.
+ */
+Dictionary Engine::get_gdr_animation_lod_stats() const {
+	return GDR::get_animation_lod_stats();
+}
+
+/**
+ * See core_bind.h: resets animation LOD diagnostics.
+ * Purpose: Clears scheduler counters between test phases.
+ * Parameters: None.
+ * Returns: Nothing.
+ * Side effects: Resets diagnostic atomics.
+ * Thread safety: Atomic stores.
+ * Performance: Constant size loop.
+ * Limitations: Phase boundaries only.
+ */
+void Engine::reset_gdr_animation_lod_stats() {
+	GDR::reset_animation_lod_stats();
+}
+
 double Engine::get_frames_per_second() const {
 	return ::Engine::get_singleton()->get_frames_per_second();
 }
@@ -2319,6 +2445,20 @@ void Engine::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_gdr_effective_stages"), &Engine::get_gdr_effective_stages);
 	ClassDB::bind_method(D_METHOD("set_gdr_debug_validation", "enabled"), &Engine::set_gdr_debug_validation);
 	ClassDB::bind_method(D_METHOD("is_gdr_debug_validation_enabled"), &Engine::is_gdr_debug_validation_enabled);
+	ClassDB::bind_method(D_METHOD("set_gdr_animation_lod_profile", "profile"), &Engine::set_gdr_animation_lod_profile);
+	ClassDB::bind_method(D_METHOD("get_gdr_animation_lod_profile"), &Engine::get_gdr_animation_lod_profile);
+	ClassDB::bind_method(D_METHOD("set_gdr_animation_scheduler_mode", "mode"), &Engine::set_gdr_animation_scheduler_mode);
+	ClassDB::bind_method(D_METHOD("get_gdr_animation_scheduler_mode"), &Engine::get_gdr_animation_scheduler_mode);
+	ClassDB::bind_method(D_METHOD("set_gdr_animation_lod_buckets", "buckets"), &Engine::set_gdr_animation_lod_buckets);
+	ClassDB::bind_method(D_METHOD("get_gdr_animation_lod_buckets"), &Engine::get_gdr_animation_lod_buckets);
+	ClassDB::bind_method(D_METHOD("set_gdr_animation_lod0_policy", "policy"), &Engine::set_gdr_animation_lod0_policy);
+	ClassDB::bind_method(D_METHOD("get_gdr_animation_lod0_policy"), &Engine::get_gdr_animation_lod0_policy);
+	ClassDB::bind_method(D_METHOD("set_gdr_animation_lod_budget_ms", "budget_ms"), &Engine::set_gdr_animation_lod_budget_ms);
+	ClassDB::bind_method(D_METHOD("get_gdr_animation_lod_budget_ms"), &Engine::get_gdr_animation_lod_budget_ms);
+	ClassDB::bind_method(D_METHOD("set_gdr_animation_lod_diagnostics_enabled", "enabled"), &Engine::set_gdr_animation_lod_diagnostics_enabled);
+	ClassDB::bind_method(D_METHOD("is_gdr_animation_lod_diagnostics_enabled"), &Engine::is_gdr_animation_lod_diagnostics_enabled);
+	ClassDB::bind_method(D_METHOD("get_gdr_animation_lod_stats"), &Engine::get_gdr_animation_lod_stats);
+	ClassDB::bind_method(D_METHOD("reset_gdr_animation_lod_stats"), &Engine::reset_gdr_animation_lod_stats);
 
 	ClassDB::bind_method(D_METHOD("set_time_scale", "time_scale"), &Engine::set_time_scale);
 	ClassDB::bind_method(D_METHOD("get_time_scale"), &Engine::get_time_scale);

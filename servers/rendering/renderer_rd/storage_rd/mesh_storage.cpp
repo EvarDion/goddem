@@ -33,6 +33,7 @@
 #include <atomic>
 
 #include "core/config/project_settings.h"
+#include "core/goddem/gdr/animation_scheduler.h"
 #include "core/profiling/profiling.h"
 #include "main/runtime_profiler.h"
 #include "main/gpu_transaction_profiler.h"
@@ -2094,6 +2095,7 @@ void MeshStorage::update_mesh_instances() {
 	GpuTxnPassScope gpu_txn_skinning_scope(GpuTxnPass::SKINNING);
 #endif
 	uint32_t skinning_dispatches = 0;
+	uint32_t skinning_tasks = 0;
 	while (dirty_mesh_instance_weights.first()) {
 		MeshInstance *mi = dirty_mesh_instance_weights.first()->self();
 
@@ -2104,6 +2106,8 @@ void MeshStorage::update_mesh_instances() {
 		mi->weights_dirty = false;
 	}
 	if (dirty_mesh_instance_arrays.first() == nullptr) {
+		GDR::record_animation_skinning_dispatches(0);
+		GDR::record_animation_skinning_tasks(0);
 		return; //nothing to do
 	}
 
@@ -2166,6 +2170,7 @@ void MeshStorage::update_mesh_instances() {
 						skinning_batched_surfaces.push_back(mesh_surface);
 					}
 					mesh_surface->batch_task_data.push_back({ mi_surf.batch_slot * (mesh_surface->batch_slice_bytes / sizeof(uint32_t)), sk->atlas_offset });
+					skinning_tasks++;
 					mi_surf.previous_buffer = mi_surf.current_buffer;
 					mi_surf.last_change = frame;
 					continue;
@@ -2287,6 +2292,7 @@ void MeshStorage::update_mesh_instances() {
 			task.vertex_count = vertex_count;
 			skinning_batches[batch_index].tasks.push_back(task);
 			skinning_dispatches++;
+			skinning_tasks++;
 		}
 
 		mi->dirty = false;
@@ -2344,6 +2350,8 @@ void MeshStorage::update_mesh_instances() {
 		skinning_dispatches++;
 	}
 	RD::get_singleton()->compute_list_end();
+	GDR::record_animation_skinning_dispatches(skinning_dispatches);
+	GDR::record_animation_skinning_tasks(skinning_tasks);
 
 	RuntimeProfiler *runtime_profiler = RuntimeProfiler::get_singleton();
 	if (runtime_profiler != nullptr && runtime_profiler->is_enabled()) {
@@ -3515,6 +3523,7 @@ void MeshStorage::skeleton_initialize(RID p_rid) {
 void MeshStorage::skeleton_free(RID p_rid) {
 	_update_dirty_skeletons();
 	skeleton_allocate_data(p_rid, 0);
+	GDR::animation_lod_unregister_skeleton(p_rid);
 	Skeleton *skeleton = skeleton_owner.get_or_null(p_rid);
 	skeleton->dependency.deleted_notify(p_rid);
 	if (last_bone_skeleton_rid == p_rid) {
@@ -3522,6 +3531,84 @@ void MeshStorage::skeleton_free(RID p_rid) {
 		last_bone_skeleton = nullptr;
 	}
 	skeleton_owner.free(p_rid);
+}
+
+/**
+ * See mesh_storage.h: begins one frame's animation LOD snapshot batch.
+ * Purpose: Resets per-frame touch scratch without freeing retained capacity.
+ * Parameters: None.
+ * Returns: Nothing.
+ * Side effects: Advances publish frame stamp and clears touched vectors.
+ * Thread safety: Render thread only.
+ * Performance: O(1).
+ * Limitations: Pair with skeleton_animation_lod_end_publish().
+ */
+void MeshStorage::skeleton_animation_lod_begin_publish() {
+	animation_lod_publish_frame++;
+	if (animation_lod_publish_frame == 0) {
+		animation_lod_publish_frame = 1;
+	}
+	animation_lod_touched_rids.clear();
+	animation_lod_touched_levels.clear();
+}
+
+/**
+ * See mesh_storage.h: records one visible skinned skeleton's mesh LOD level.
+ * Purpose: Accumulates the highest-detail (minimum) mesh LOD level across all
+ * visible instances/surfaces touching a skeleton this publish frame.
+ * Parameters: p_skeleton - renderer skeleton RID; p_lod_level - selected mesh
+ * LOD index (0 = base/highest detail).
+ * Returns: Nothing.
+ * Side effects: Updates Skeleton touch fields and the frame batch vectors.
+ * Thread safety: Render thread only.
+ * Performance: One RID lookup on first touch; O(1) subsequent updates.
+ * Limitations: Invalid skeleton RIDs are ignored; level clamps to uint8.
+ */
+void MeshStorage::skeleton_animation_lod_touch(RID p_skeleton, uint32_t p_lod_level) {
+	if (!p_skeleton.is_valid()) {
+		return;
+	}
+	Skeleton *skeleton = skeleton_owner.get_or_null(p_skeleton);
+	if (skeleton == nullptr) {
+		return;
+	}
+	const uint8_t level = uint8_t(MIN(p_lod_level, uint32_t(255)));
+	if (skeleton->animation_lod_publish_frame != animation_lod_publish_frame) {
+		skeleton->animation_lod_publish_frame = animation_lod_publish_frame;
+		skeleton->animation_lod_level = level;
+		skeleton->animation_lod_touched_index = animation_lod_touched_rids.size();
+		animation_lod_touched_rids.push_back(p_skeleton);
+		animation_lod_touched_levels.push_back(level);
+		return;
+	}
+	if (level < skeleton->animation_lod_level) {
+		skeleton->animation_lod_level = level;
+		if (skeleton->animation_lod_touched_index < animation_lod_touched_levels.size()) {
+			animation_lod_touched_levels[skeleton->animation_lod_touched_index] = level;
+		}
+	}
+}
+
+/**
+ * See mesh_storage.h: publishes the accumulated animation LOD batch to GDR.
+ * Purpose: Hands visible skeleton/LOD levels to the scheduler snapshot and
+ * advances the epoch so untouched known skeletons read as off-screen.
+ * Parameters: None.
+ * Returns: Nothing.
+ * Side effects: GDR snapshot map update under lock; clears batch vectors.
+ * Thread safety: Render thread only.
+ * Performance: O(touched skeletons) hash updates once per main fill.
+ * Limitations: Must follow begin/touch calls.
+ */
+void MeshStorage::skeleton_animation_lod_end_publish() {
+	const uint32_t count = animation_lod_touched_rids.size();
+	GDR::animation_lod_publish_snapshot(
+			count > 0 ? animation_lod_touched_rids.ptr() : nullptr,
+			count > 0 ? animation_lod_touched_levels.ptr() : nullptr,
+			count,
+			RSG::rasterizer->get_frame_number());
+	animation_lod_touched_rids.clear();
+	animation_lod_touched_levels.clear();
 }
 
 void MeshStorage::_skeleton_make_dirty(Skeleton *skeleton) {

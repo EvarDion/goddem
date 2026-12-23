@@ -6,8 +6,12 @@
 /**************************************************************************/
 
 #include "core/goddem/gdr/gdr.h"
+#include "core/goddem/gdr/animation_scheduler.h"
 
 #include "core/config/project_settings.h"
+#include "core/goddem/gdr/animation_scheduler.h"
+#include "core/os/spin_lock.h"
+#include "core/templates/hash_map.h"
 
 namespace GDR {
 
@@ -23,6 +27,7 @@ constexpr const char *STAGE_KEYS[STAGE_MAX] = {
 	"gpu_skinning",
 	"gpu_spatial_processing",
 	"gpu_command_bins",
+	"gpu_animation_lod",
 };
 
 std::atomic<int> runtime_mode{ MODE_DISABLED };
@@ -31,6 +36,45 @@ std::atomic<bool> runtime_stage_supported[STAGE_MAX];
 std::atomic<uint32_t> runtime_enabled_mask{ 0 };
 std::atomic<bool> runtime_debug_validation{ true };
 std::atomic<bool> runtime_gpu_animation_ready{ false };
+std::atomic<int> runtime_animation_lod_profile{ ANIMATION_LOD_BALANCED };
+
+// Built-in proof-of-concept profile tables indexed by selected mesh LOD level.
+// Index 0 is explicitly 0 (unthrottled every callback) so LOD0 preserves exact
+// full-rate parity even above 60 FPS.
+constexpr double ANIMATION_LOD_UPDATE_HZ[2][ANIMATION_LOD_MAX_LEVEL + 1] = {
+	{ 0.0, 30.0, 15.0, 8.0, 4.0, 2.0 }, // Balanced.
+	{ 0.0, 15.0, 4.0, 2.0, 1.0, 0.5 }, // Aggressive.
+};
+
+struct AnimationLodSnapshotEntry {
+	uint64_t epoch = 0; ///< Snapshot epoch in which this skeleton was visible.
+	uint8_t level = 0; ///< Effective selected mesh LOD level while visible.
+};
+
+SpinLock animation_lod_lock;
+HashMap<RID, AnimationLodSnapshotEntry> animation_lod_entries;
+uint64_t animation_lod_epoch = 0; ///< Last published snapshot epoch.
+uint64_t animation_lod_publish_frame = 0; ///< Renderer frame id for latest epoch.
+bool animation_lod_publish_frame_valid = false; ///< True once a frame id was seen.
+uint32_t animation_lod_visible_count = 0; ///< Visible skeleton count in latest epoch.
+uint32_t animation_lod_visible_levels[ANIMATION_LOD_MAX_LEVEL + 1] = {}; ///< Per-level visible counts.
+std::atomic<uint64_t> runtime_anim_lod_checks{ 0 };
+std::atomic<uint64_t> runtime_anim_lod_fallback_ineligible{ 0 };
+std::atomic<uint64_t> runtime_anim_lod_fallback_binding{ 0 };
+std::atomic<uint64_t> runtime_anim_lod_fallback_not_ready{ 0 };
+std::atomic<uint32_t> runtime_anim_lod_mesh_lod_visible[ANIMATION_LOD_MAX_LEVEL + 1] = {};
+std::atomic<uint32_t> runtime_anim_lod_mesh_lod_offscreen{ 0 };
+std::atomic<uint32_t> runtime_anim_lod_snapshot_visible{ 0 };
+std::atomic<uint32_t> runtime_anim_lod_snapshot_known{ 0 };
+std::atomic<uint64_t> runtime_anim_lod_due_reasons[7] = {};
+std::atomic<uint64_t> runtime_gpu_anim_ready_frames{ 0 };
+std::atomic<uint64_t> runtime_gpu_anim_ready_false{ 0 };
+std::atomic<uint64_t> runtime_gpu_anim_ready_spatial_false{ 0 };
+std::atomic<uint64_t> runtime_gpu_anim_ready_shadow_false{ 0 };
+std::atomic<uint64_t> runtime_gpu_anim_ready_flips_false{ 0 };
+std::atomic<uint64_t> runtime_gpu_anim_ready_flips_true{ 0 };
+std::atomic<bool> runtime_gpu_anim_ready_prev{ false };
+std::atomic<bool> runtime_gpu_anim_ready_prev_valid{ false };
 
 /**
  * Recomputes the cached effective-stage bitmask from the current master mode,
@@ -110,7 +154,8 @@ struct GdrSettingsInit {
 					(i == STAGE_GPU_CULLING && culling_supported) ||
 					(i == STAGE_GPU_COMMAND_BINS && command_bins_supported) ||
 					(i == STAGE_GPU_SPATIAL_PROCESSING && spatial_supported) ||
-					(i == STAGE_GPU_ANIMATION && animation_supported), std::memory_order_relaxed);
+					(i == STAGE_GPU_ANIMATION && animation_supported) ||
+					(i == STAGE_GPU_ANIMATION_LOD && animation_supported), std::memory_order_relaxed);
 		}
 		recompute_enabled_mask();
 	}
@@ -155,6 +200,17 @@ void initialize() {
 	if (ProjectSettings::get_singleton() && ProjectSettings::get_singleton()->has_setting("goddem/gdr/debug_validation")) {
 		runtime_debug_validation.store(bool(GLOBAL_GET("goddem/gdr/debug_validation")), std::memory_order_relaxed);
 	}
+
+	int lod_profile = ANIMATION_LOD_BALANCED;
+	if (ProjectSettings::get_singleton() && ProjectSettings::get_singleton()->has_setting("goddem/gdr/animation_lod_profile")) {
+		lod_profile = GLOBAL_GET("goddem/gdr/animation_lod_profile");
+	}
+	if (lod_profile < ANIMATION_LOD_BALANCED || lod_profile > ANIMATION_LOD_AGGRESSIVE) {
+		lod_profile = ANIMATION_LOD_BALANCED;
+	}
+	runtime_animation_lod_profile.store(lod_profile, std::memory_order_relaxed);
+
+	animation_scheduler_initialize();
 
 	recompute_enabled_mask();
 }
@@ -489,7 +545,405 @@ bool is_gpu_animation_ready() {
  * Limitations: Call at render-list boundaries.
  */
 void set_gpu_animation_ready(bool p_ready) {
+	const bool prev_valid = runtime_gpu_anim_ready_prev_valid.load(std::memory_order_relaxed);
+	const bool prev = runtime_gpu_anim_ready_prev.load(std::memory_order_relaxed);
+	if (prev_valid) {
+		if (prev && !p_ready) {
+			runtime_gpu_anim_ready_flips_false.fetch_add(1, std::memory_order_relaxed);
+		} else if (!prev && p_ready) {
+			runtime_gpu_anim_ready_flips_true.fetch_add(1, std::memory_order_relaxed);
+		}
+	}
+	runtime_gpu_anim_ready_prev_valid.store(true, std::memory_order_relaxed);
+	runtime_gpu_anim_ready_prev.store(p_ready, std::memory_order_relaxed);
 	runtime_gpu_animation_ready.store(p_ready, std::memory_order_relaxed);
+}
+
+/**
+ * See gdr.h: returns the active built-in animation LOD profile.
+ * Purpose: Supplies the profile table selection to the scheduler.
+ * Parameters: None.
+ * Returns: Active profile enum.
+ * Side effects: None.
+ * Thread safety: Relaxed atomic load.
+ * Performance: Constant time.
+ * Limitations: POC only supports the built-in profiles.
+ */
+AnimationLodProfile get_animation_lod_profile() {
+	return AnimationLodProfile(runtime_animation_lod_profile.load(std::memory_order_relaxed));
+}
+
+/**
+ * See gdr.h: selects the active built-in animation LOD profile.
+ * Purpose: Switches balanced/aggressive schedules at runtime.
+ * Parameters: p_profile - requested profile; invalid becomes balanced.
+ * Returns: Nothing.
+ * Side effects: Stores the profile atomic.
+ * Thread safety: Atomic store; call at a frame boundary.
+ * Performance: Constant time.
+ * Limitations: In-flight schedules detect the change on their next callback.
+ */
+void set_animation_lod_profile(AnimationLodProfile p_profile) {
+	if (p_profile < ANIMATION_LOD_BALANCED || p_profile > ANIMATION_LOD_AGGRESSIVE) {
+		p_profile = ANIMATION_LOD_BALANCED;
+	}
+	runtime_animation_lod_profile.store(p_profile, std::memory_order_relaxed);
+}
+
+/**
+ * See gdr.h: returns the display name of an animation LOD profile.
+ * Purpose: Formats profile names for diagnostics/CLI.
+ * Parameters: p_profile - profile value.
+ * Returns: "Balanced", "Aggressive" or "Unknown".
+ * Side effects: None.
+ * Thread safety: Pure function.
+ * Performance: Constant time.
+ * Limitations: Unknown values map to "Unknown".
+ */
+const char *get_animation_lod_profile_name(AnimationLodProfile p_profile) {
+	switch (p_profile) {
+		case ANIMATION_LOD_BALANCED:
+			return "Balanced";
+		case ANIMATION_LOD_AGGRESSIVE:
+			return "Aggressive";
+		default:
+			return "Unknown";
+	}
+}
+
+/**
+ * See gdr.h: parses a profile name.
+ * Purpose: Accepts case-insensitive names/numeric aliases.
+ * Parameters: p_name - input text; r_profile - output on success.
+ * Returns: true when parsed, false otherwise.
+ * Side effects: Writes r_profile only on success.
+ * Thread safety: Pure function.
+ * Performance: Short comparisons.
+ * Limitations: Accepts only balanced/aggressive and numeric aliases.
+ */
+bool parse_animation_lod_profile(const String &p_name, AnimationLodProfile &r_profile) {
+	const String name = p_name.to_lower();
+	if (name == "balanced" || name == "0") {
+		r_profile = ANIMATION_LOD_BALANCED;
+		return true;
+	}
+	if (name == "aggressive" || name == "1") {
+		r_profile = ANIMATION_LOD_AGGRESSIVE;
+		return true;
+	}
+	return false;
+}
+
+/**
+ * See gdr.h: returns the highest POC animation LOD level.
+ * Purpose: Provides clamp/offscreen fallback level.
+ * Parameters: None.
+ * Returns: ANIMATION_LOD_MAX_LEVEL.
+ * Side effects: None.
+ * Thread safety: Pure function.
+ * Performance: Constant time.
+ * Limitations: Fixed by POC profile layout.
+ */
+uint32_t get_animation_lod_max_level() {
+	return ANIMATION_LOD_MAX_LEVEL;
+}
+
+/**
+ * See gdr.h: maps a selected mesh LOD level to animation update frequency.
+ * Purpose: Reuses the existing mesh LOD selection as the single measure and
+ * maps levels to the active profile's update frequencies.
+ * Parameters: p_mesh_lod_level - existing mesh LOD index (0 = highest detail).
+ * Returns: Update rate in Hz, or 0 for unthrottled level 0.
+ * Side effects: None.
+ * Thread safety: Atomic profile load; pure table lookup.
+ * Performance: O(1), no allocation.
+ * Limitations: Levels above the table clamp to the last entry.
+ */
+double get_animation_lod_update_hz(uint32_t p_mesh_lod_level) {
+	const int profile = runtime_animation_lod_profile.load(std::memory_order_relaxed);
+	const int profile_index = (profile >= ANIMATION_LOD_BALANCED && profile <= ANIMATION_LOD_AGGRESSIVE) ? profile : 0;
+	const uint32_t level = MIN(p_mesh_lod_level, ANIMATION_LOD_MAX_LEVEL);
+	return ANIMATION_LOD_UPDATE_HZ[profile_index][level];
+}
+
+/**
+ * See gdr.h: publishes touched skeleton visibility/LOD entries.
+ * Purpose: Updates the epoch-stamped snapshot for the next main-thread
+ * scheduler pass; entries not touched this batch become off-screen.
+ * Parameters: p_skeletons/p_levels/p_count - batch data; p_render_frame -
+ * renderer frame id used to merge multiple views/batches in the same frame.
+ * Returns: Nothing.
+ * Side effects: Locks the snapshot, starts a new epoch at most once per
+ * renderer frame, updates/inserts touched entries and takes the most detailed
+ * (minimum) level across batches in the same frame.
+ * Thread safety: SpinLock-protected against main-thread queries.
+ * Performance: One lock acquisition plus O(p_count) hash operations per batch.
+ * Limitations: Entries not touched during the latest renderer frame become
+ * off-screen; incomplete multi-view frames remain conservative only for
+ * skeletons touched by at least one published view.
+ */
+void animation_lod_publish_snapshot(const RID *p_skeletons, const uint8_t *p_levels, uint32_t p_count, uint64_t p_render_frame) {
+	animation_lod_lock.lock();
+	if (!animation_lod_publish_frame_valid || animation_lod_publish_frame != p_render_frame) {
+		animation_lod_publish_frame = p_render_frame;
+		animation_lod_publish_frame_valid = true;
+		animation_lod_epoch++;
+		if (animation_lod_epoch == 0) {
+			animation_lod_epoch = 1;
+		}
+		animation_lod_visible_count = 0;
+		for (uint32_t i = 0; i <= ANIMATION_LOD_MAX_LEVEL; i++) {
+			animation_lod_visible_levels[i] = 0;
+		}
+	}
+	for (uint32_t i = 0; i < p_count; i++) {
+		AnimationLodSnapshotEntry &entry = animation_lod_entries[p_skeletons[i]];
+		const uint8_t level = p_levels[i];
+		if (entry.epoch != animation_lod_epoch) {
+			entry.epoch = animation_lod_epoch;
+			entry.level = level;
+			animation_lod_visible_count++;
+			animation_lod_visible_levels[MIN(uint32_t(level), ANIMATION_LOD_MAX_LEVEL)]++;
+		} else if (level < entry.level) {
+			const uint32_t old_level = MIN(uint32_t(entry.level), ANIMATION_LOD_MAX_LEVEL);
+			const uint32_t new_level = MIN(uint32_t(level), ANIMATION_LOD_MAX_LEVEL);
+			if (old_level != new_level) {
+				animation_lod_visible_levels[old_level]--;
+				animation_lod_visible_levels[new_level]++;
+			}
+			entry.level = level;
+		}
+	}
+	for (uint32_t i = 0; i <= ANIMATION_LOD_MAX_LEVEL; i++) {
+		runtime_anim_lod_mesh_lod_visible[i].store(animation_lod_visible_levels[i], std::memory_order_relaxed);
+	}
+	const uint32_t known = uint32_t(animation_lod_entries.size());
+	runtime_anim_lod_snapshot_known.store(known, std::memory_order_relaxed);
+	runtime_anim_lod_snapshot_visible.store(animation_lod_visible_count, std::memory_order_relaxed);
+	runtime_anim_lod_mesh_lod_offscreen.store(known > animation_lod_visible_count ? known - animation_lod_visible_count : 0u, std::memory_order_relaxed);
+	animation_lod_lock.unlock();
+}
+
+/**
+ * See gdr.h: removes a skeleton from the snapshot map.
+ * Purpose: Prevents stale entries after MeshStorage frees a skeleton RID.
+ * Parameters: p_skeleton - skeleton RID to remove.
+ * Returns: Nothing.
+ * Side effects: Erases the map entry under lock.
+ * Thread safety: SpinLock-protected.
+ * Performance: O(1) expected.
+ * Limitations: No-op when absent.
+ */
+void animation_lod_unregister_skeleton(RID p_skeleton) {
+	animation_lod_lock.lock();
+	HashMap<RID, AnimationLodSnapshotEntry>::Iterator it = animation_lod_entries.find(p_skeleton);
+	if (it && it->value.epoch == animation_lod_epoch) {
+		if (animation_lod_visible_count > 0) {
+			animation_lod_visible_count--;
+		}
+		const uint32_t level = MIN(uint32_t(it->value.level), ANIMATION_LOD_MAX_LEVEL);
+		if (animation_lod_visible_levels[level] > 0) {
+			animation_lod_visible_levels[level]--;
+		}
+		runtime_anim_lod_mesh_lod_visible[level].store(animation_lod_visible_levels[level], std::memory_order_relaxed);
+	}
+	animation_lod_entries.erase(p_skeleton);
+	const uint32_t known = uint32_t(animation_lod_entries.size());
+	runtime_anim_lod_snapshot_known.store(known, std::memory_order_relaxed);
+	runtime_anim_lod_snapshot_visible.store(animation_lod_visible_count, std::memory_order_relaxed);
+	runtime_anim_lod_mesh_lod_offscreen.store(known > animation_lod_visible_count ? known - animation_lod_visible_count : 0u, std::memory_order_relaxed);
+	animation_lod_lock.unlock();
+}
+
+/**
+ * See gdr.h: queries skeleton visibility/LOD from the latest snapshot.
+ * Purpose: Lets the scheduler consume renderer-published effective mesh LOD
+ * levels and off-screen classification without GPU readback.
+ * Parameters: p_skeleton - skeleton RID; r_level - visible level output.
+ * Returns: UNKNOWN/VISIBLE/OFFSCREEN classification.
+ * Side effects: Writes r_level when visible.
+ * Thread safety: SpinLock-protected.
+ * Performance: One lock/hash lookup per call; POC hot path.
+ * Limitations: RIDs absent from the map are UNKNOWN and must stay full-rate.
+ */
+AnimationLodVisibility get_animation_lod_visibility(RID p_skeleton, uint8_t &r_level) {
+	animation_lod_lock.lock();
+	HashMap<RID, AnimationLodSnapshotEntry>::Iterator it = animation_lod_entries.find(p_skeleton);
+	if (!it) {
+		animation_lod_lock.unlock();
+		return ANIMATION_LOD_VISIBILITY_UNKNOWN;
+	}
+	if (it->value.epoch == animation_lod_epoch) {
+		r_level = it->value.level;
+		animation_lod_lock.unlock();
+		return ANIMATION_LOD_VISIBILITY_VISIBLE;
+	}
+	animation_lod_lock.unlock();
+	return ANIMATION_LOD_VISIBILITY_OFFSCREEN;
+}
+
+/**
+ * See gdr.h: records one scheduler callback outcome.
+ * Purpose: Provides lightweight POC diagnostics for evaluated/skipped callbacks.
+ * Parameters: p_level - LOD level; p_visible - visibility classification;
+ * p_skipped - whether the callback was skipped.
+ * Returns: Nothing.
+ * Side effects: Increments atomic counters.
+ * Thread safety: Any thread; relaxed atomics.
+ * Performance: One or two atomic increments per enabled-stage callback.
+ * Limitations: Diagnostics only.
+ */
+/**
+ * See gdr.h: returns animation LOD scheduler diagnostic counters.
+ * Purpose: Formats evaluated/skipped totals plus renderer snapshot/readiness
+ * diagnostics for tests and benchmark logs.
+ * Parameters: None.
+ * Returns: Dictionary of counters.
+ * Side effects: Allocates a Dictionary.
+ * Thread safety: Best-effort snapshot; scheduler counters are main-thread,
+ * renderer counters are atomics.
+ * Performance: Not a hot path.
+ * Limitations: Diagnostics only.
+ */
+Dictionary get_animation_lod_stats() {
+	Dictionary d;
+	animation_scheduler_append_stats(d);
+	d["checks"] = (int64_t)runtime_anim_lod_checks.load(std::memory_order_relaxed);
+	d["fallback_ineligible"] = (int64_t)runtime_anim_lod_fallback_ineligible.load(std::memory_order_relaxed);
+	d["fallback_binding"] = (int64_t)runtime_anim_lod_fallback_binding.load(std::memory_order_relaxed);
+	d["fallback_not_ready"] = (int64_t)runtime_anim_lod_fallback_not_ready.load(std::memory_order_relaxed);
+	d["skeleton_visible_count"] = (int64_t)runtime_anim_lod_snapshot_visible.load(std::memory_order_relaxed);
+	d["skeleton_known_count"] = (int64_t)runtime_anim_lod_snapshot_known.load(std::memory_order_relaxed);
+	d["mesh_lod_offscreen"] = (int64_t)runtime_anim_lod_mesh_lod_offscreen.load(std::memory_order_relaxed);
+	const char *due_keys[7] = { "due_uninit", "due_profile", "due_clip", "due_promotion", "due_time", "due_interval", "due_full_rate" };
+	for (uint32_t i = 0; i < 7; i++) {
+		d[due_keys[i]] = (int64_t)runtime_anim_lod_due_reasons[i].load(std::memory_order_relaxed);
+	}
+	d["gpu_anim_ready_frames"] = (int64_t)runtime_gpu_anim_ready_frames.load(std::memory_order_relaxed);
+	d["gpu_anim_ready_false"] = (int64_t)runtime_gpu_anim_ready_false.load(std::memory_order_relaxed);
+	d["gpu_anim_ready_spatial_false"] = (int64_t)runtime_gpu_anim_ready_spatial_false.load(std::memory_order_relaxed);
+	d["gpu_anim_ready_shadow_false"] = (int64_t)runtime_gpu_anim_ready_shadow_false.load(std::memory_order_relaxed);
+	d["gpu_anim_ready_flips_false"] = (int64_t)runtime_gpu_anim_ready_flips_false.load(std::memory_order_relaxed);
+	d["gpu_anim_ready_flips_true"] = (int64_t)runtime_gpu_anim_ready_flips_true.load(std::memory_order_relaxed);
+	for (uint32_t i = 0; i <= ANIMATION_LOD_MAX_LEVEL; i++) {
+		d["mesh_lod_vis_" + itos(i)] = (int64_t)runtime_anim_lod_mesh_lod_visible[i].load(std::memory_order_relaxed);
+	}
+	return d;
+}
+
+/**
+ * See gdr.h: counts one scheduler check.
+ * Purpose: Tracks total scheduler invocations for diagnostics.
+ * Parameters: None.
+ * Returns: Nothing.
+ * Side effects: Increments check counter.
+ * Thread safety: Relaxed atomic.
+ * Performance: One increment.
+ * Limitations: Diagnostics only.
+ */
+void record_animation_lod_check() {
+	if (!is_animation_lod_diagnostics_enabled()) {
+		return;
+	}
+	runtime_anim_lod_checks.fetch_add(1, std::memory_order_relaxed);
+}
+
+/**
+ * See gdr.h: counts one scheduler eligibility fallback.
+ * Purpose: Differentiates fallback causes in POC stats.
+ * Parameters: p_reason - 1 stage/callback, 2 safe-subset/readiness, 3 binding.
+ * Returns: Nothing.
+ * Side effects: Increments matching atomics.
+ * Thread safety: Relaxed atomic.
+ * Performance: One increment.
+ * Limitations: Diagnostics only.
+ */
+void record_animation_lod_fallback(uint8_t p_reason) {
+	if (!is_animation_lod_diagnostics_enabled()) {
+		return;
+	}
+	if (p_reason == 1) {
+		runtime_anim_lod_fallback_ineligible.fetch_add(1, std::memory_order_relaxed);
+	} else if (p_reason == 3) {
+		runtime_anim_lod_fallback_binding.fetch_add(1, std::memory_order_relaxed);
+	} else if (p_reason == 4) {
+		runtime_anim_lod_fallback_not_ready.fetch_add(1, std::memory_order_relaxed);
+	} else {
+		runtime_anim_lod_fallback_ineligible.fetch_add(1, std::memory_order_relaxed);
+	}
+}
+
+/**
+ * See gdr.h: records one scheduler evaluation due reason.
+ * Purpose: Distinguishes interval-driven evaluations from forced ones.
+ * Parameters: p_reason - reason index 0..6.
+ * Returns: Nothing.
+ * Side effects: Increments matching atomic counter.
+ * Thread safety: Relaxed atomic.
+ * Performance: One increment.
+ * Limitations: Diagnostics only.
+ */
+void record_animation_lod_due_reason(uint8_t p_reason) {
+	const uint32_t reason = MIN(uint32_t(p_reason), uint32_t(6));
+	runtime_anim_lod_due_reasons[reason].fetch_add(1, std::memory_order_relaxed);
+}
+
+/**
+ * See gdr.h: records renderer readiness inputs.
+ * Purpose: Helps diagnose GPU-animation fallback during camera movement.
+ * Parameters: p_spatial_ready - prerequisite stage state; p_scene_active -
+ * scene-active flag; p_shadow_count - shadow passes for the frame.
+ * Returns: Nothing.
+ * Side effects: Increments per-frame input counters.
+ * Thread safety: Relaxed atomics.
+ * Performance: Few increments per main opaque fill.
+ * Limitations: Diagnostics only.
+ */
+void record_gpu_animation_ready_inputs(bool p_spatial_ready, bool p_scene_active, uint32_t p_shadow_count) {
+	runtime_gpu_anim_ready_frames.fetch_add(1, std::memory_order_relaxed);
+	if (!p_spatial_ready) {
+		runtime_gpu_anim_ready_spatial_false.fetch_add(1, std::memory_order_relaxed);
+	}
+	if (p_shadow_count > 0) {
+		runtime_gpu_anim_ready_shadow_false.fetch_add(1, std::memory_order_relaxed);
+	}
+	if (!p_spatial_ready || !p_scene_active || p_shadow_count > 0) {
+		runtime_gpu_anim_ready_false.fetch_add(1, std::memory_order_relaxed);
+	}
+}
+
+/**
+ * See gdr.h: resets animation LOD diagnostics counters.
+ * Purpose: Clears per-level evaluator/skip counters between test phases.
+ * Parameters: None.
+ * Returns: Nothing.
+ * Side effects: Resets all diagnostic atomics to zero.
+ * Thread safety: Relaxed atomic stores.
+ * Performance: O(ANIMATION_LOD_MAX_LEVEL).
+ * Limitations: Concurrent scheduler callbacks may race with reset.
+ */
+void reset_animation_lod_stats() {
+	animation_scheduler_reset_stats();
+	runtime_anim_lod_checks.store(0, std::memory_order_relaxed);
+	runtime_anim_lod_fallback_ineligible.store(0, std::memory_order_relaxed);
+	runtime_anim_lod_fallback_binding.store(0, std::memory_order_relaxed);
+	runtime_anim_lod_fallback_not_ready.store(0, std::memory_order_relaxed);
+	for (uint32_t i = 0; i <= ANIMATION_LOD_MAX_LEVEL; i++) {
+		runtime_anim_lod_mesh_lod_visible[i].store(0, std::memory_order_relaxed);
+	}
+	runtime_anim_lod_mesh_lod_offscreen.store(0, std::memory_order_relaxed);
+	runtime_anim_lod_snapshot_visible.store(0, std::memory_order_relaxed);
+	runtime_anim_lod_snapshot_known.store(0, std::memory_order_relaxed);
+	for (uint32_t i = 0; i < 7; i++) {
+		runtime_anim_lod_due_reasons[i].store(0, std::memory_order_relaxed);
+	}
+	runtime_gpu_anim_ready_frames.store(0, std::memory_order_relaxed);
+	runtime_gpu_anim_ready_false.store(0, std::memory_order_relaxed);
+	runtime_gpu_anim_ready_spatial_false.store(0, std::memory_order_relaxed);
+	runtime_gpu_anim_ready_shadow_false.store(0, std::memory_order_relaxed);
+	runtime_gpu_anim_ready_flips_false.store(0, std::memory_order_relaxed);
+	runtime_gpu_anim_ready_flips_true.store(0, std::memory_order_relaxed);
+	runtime_gpu_anim_ready_prev_valid.store(false, std::memory_order_relaxed);
 }
 
 /**

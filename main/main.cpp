@@ -37,6 +37,7 @@
 #include "core/debugger/engine_debugger.h"
 #include "core/goddem/gpi/gpi.h"
 #include "core/goddem/gdr/gdr.h"
+#include "core/goddem/gdr/animation_scheduler.h"
 #include "core/extension/extension_api_dump.h"
 #include "core/extension/gdextension_interface_dump.gen.h"
 #include "core/extension/gdextension_interface_header_generator.h"
@@ -1228,21 +1229,24 @@ int Main::test_entrypoint(int argc, char *argv[], bool &tests_need_run) {
  */
 
 /**
- * Applies --goddem-gdr and --goddem-gdr-stage command-line overrides.
+ * Applies --goddem-gdr, --goddem-gdr-stage and
+ * --goddem-gdr-animation-lod-profile command-line overrides.
  *
  * Purpose: Lets benchmark and debugging runs override the project-configured
- * GDR mode and per-stage switches without editing project settings.
+ * GDR mode, per-stage switches and animation LOD profile without editing
+ * project settings.
  * Parameters: None (reads OS::get_singleton()->get_cmdline_args()).
  * Returns: Nothing.
- * Side effects: Calls GDR::set_mode() / GDR::set_stage_override() for each
- * recognised argument, recomputing the cached stage mask. Unknown or
- * malformed arguments are ignored.
- * Thread safety: Startup-only; must run on the main thread before rendering
- * or worker threads query GDR state.
+ * Side effects: Calls GDR::set_mode(), GDR::set_stage_override() and
+ * GDR::set_animation_lod_profile() for each recognised argument, recomputing
+ * the cached stage mask. Unknown or malformed arguments are ignored.
+ * Thread safety: Startup-only; must run on the main thread after
+ * OS::set_cmdline() has published the parsed arguments.
  * Performance: Linear scan over command-line arguments once per process.
- * Limitations: Only the forms --goddem-gdr=<mode> and
- * --goddem-gdr-stage=<stage>=<inherit|disabled|enabled> are recognised;
- * later duplicate arguments win.
+ * Limitations: Recognises --goddem-gdr=<mode>,
+ * --goddem-gdr-stage=<stage>=<inherit|disabled|enabled> and
+ * --goddem-gdr-animation-lod-profile=<balanced|aggressive>; later duplicate
+ * arguments win.
  */
 static void _apply_gdr_cmdline_overrides() {
 	const List<String> args = OS::get_singleton()->get_cmdline_args();
@@ -1259,6 +1263,38 @@ static void _apply_gdr_cmdline_overrides() {
 			GDR::StageOverride override_value = GDR::STAGE_INHERIT;
 			if (spec.contains("=") && GDR::find_stage(spec.get_slice("=", 0), stage) && GDR::parse_stage_override(spec.get_slice("=", 1), override_value)) {
 				GDR::set_stage_override(stage, override_value);
+			}
+		} else if (arg.begins_with("--goddem-gdr-animation-lod-profile=")) {
+			GDR::AnimationLodProfile profile = GDR::ANIMATION_LOD_BALANCED;
+			if (GDR::parse_animation_lod_profile(arg.get_slice("=", 1), profile)) {
+				GDR::set_animation_lod_profile(profile);
+			}
+		} else if (arg.begins_with("--goddem-gdr-animation-scheduler=")) {
+			GDR::AnimationSchedulerMode scheduler_mode = GDR::ANIMATION_SCHEDULER_PHASE_BUCKETS;
+			if (GDR::parse_animation_scheduler_mode(arg.get_slice("=", 1), scheduler_mode)) {
+				GDR::set_animation_scheduler_mode(scheduler_mode);
+			}
+		} else if (arg.begins_with("--goddem-gdr-animation-lod-buckets=")) {
+			int buckets = 0;
+			if (GDR::parse_animation_lod_buckets(arg.get_slice("=", 1), buckets)) {
+				GDR::set_animation_lod_buckets_request(buckets);
+			}
+		} else if (arg.begins_with("--goddem-gdr-animation-lod-lod0=")) {
+			GDR::AnimationLod0Policy lod0_policy = GDR::ANIMATION_LOD0_BUCKET;
+			if (GDR::parse_animation_lod0_policy(arg.get_slice("=", 1), lod0_policy)) {
+				GDR::set_animation_lod0_policy(lod0_policy);
+			}
+		} else if (arg.begins_with("--goddem-gdr-animation-lod-budget-ms=")) {
+			const double budget = arg.get_slice("=", 1).to_float();
+			if (budget > 0.0) {
+				GDR::set_animation_lod_budget_ms(budget);
+			}
+		} else if (arg.begins_with("--goddem-gdr-animation-lod-diagnostics=")) {
+			const String value = arg.get_slice("=", 1).to_lower();
+			if (value == "1" || value == "true" || value == "on") {
+				GDR::set_animation_lod_diagnostics_enabled(true);
+			} else if (value == "0" || value == "false" || value == "off") {
+				GDR::set_animation_lod_diagnostics_enabled(false);
 			}
 		}
 	}
@@ -2441,7 +2477,6 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 		GPI::set_simd_enabled(GLOBAL_GET("goddem/gpi/simd"));
 		// Project Goddem: GDR stage switches (default Disabled / pure CPU path).
 		GDR::initialize();
-		_apply_gdr_cmdline_overrides();
 #ifdef TOOLS_ENABLED
 		found_project = true;
 #endif
@@ -2592,6 +2627,9 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 #endif
 
 	OS::get_singleton()->set_cmdline(execpath, main_args, user_args);
+	// Project Goddem: apply GDR CLI overrides after set_cmdline() publishes
+	// main_args; previously the lookup ran before args existed and never matched.
+	_apply_gdr_cmdline_overrides();
 
 	Engine::get_singleton()->set_physics_ticks_per_second(GLOBAL_DEF_BASIC(PropertyInfo(Variant::INT, "physics/common/physics_ticks_per_second", PROPERTY_HINT_RANGE, "1,1000,1"), 60));
 	Engine::get_singleton()->set_max_physics_steps_per_frame(GLOBAL_DEF_BASIC(PropertyInfo(Variant::INT, "physics/common/max_physics_steps_per_frame", PROPERTY_HINT_RANGE, "1,100,1"), 8));

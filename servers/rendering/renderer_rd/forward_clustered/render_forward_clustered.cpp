@@ -4814,6 +4814,18 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 	RenderList *rl = &render_list[p_render_list];
 	gdr_scene_camera_orthogonal = p_render_data->scene_data->cam_orthogonal;
 	const bool gdr_track_lod_layout = p_render_list != RENDER_LIST_SECONDARY && _gdr_gpu_lod_ready();
+	const bool gdr_track_animation_lod = p_render_list == RENDER_LIST_OPAQUE && p_pass_mode == PASS_MODE_COLOR && !p_append &&
+			GDR::is_stage_enabled(GDR::STAGE_GPU_ANIMATION) && GDR::is_stage_enabled(GDR::STAGE_GPU_ANIMATION_LOD);
+	Vector<Plane> gdr_animation_lod_planes;
+	bool gdr_animation_lod_frustum_valid = false;
+	if (gdr_track_animation_lod) {
+		mesh_storage->skeleton_animation_lod_begin_publish();
+		// GPU culling keeps out-of-frustum geometry instances in the CPU list.
+		// Classify skinned visibility against the main camera plane set locally
+		// so off-screen skeletons can be throttled without GPU readbacks.
+		gdr_animation_lod_planes = p_render_data->scene_data->cam_projection.get_projection_planes(p_render_data->scene_data->cam_transform);
+		gdr_animation_lod_frustum_valid = gdr_animation_lod_planes.size() == 6;
+	}
 	if (p_render_list == RENDER_LIST_OPAQUE && !p_append) {
 		gdr_dirty_bounds_upload.clear();
 		// GPU spatial bounds tracking for the next frame's dirty-instance
@@ -4828,8 +4840,12 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 		// Publish last frame's readiness for Skeleton3D GPU animation before
 		// resetting the per-frame scene-active flag below. Shadow passes keep
 		// exact CPU animation because shadow culling uses CPU bounds.
-		GDR::set_gpu_animation_ready(GDR::is_stage_enabled(GDR::STAGE_GPU_ANIMATION) && _gdr_spatial_stage_ready() &&
-				gdr_gpu_culling_scene_active && p_render_data->render_shadow_count == 0);
+		const bool ready_spatial = _gdr_spatial_stage_ready();
+		const bool ready_scene = gdr_gpu_culling_scene_active;
+		const uint32_t ready_shadows = p_render_data->render_shadow_count;
+		GDR::record_gpu_animation_ready_inputs(ready_spatial, ready_scene, ready_shadows);
+		GDR::set_gpu_animation_ready(GDR::is_stage_enabled(GDR::STAGE_GPU_ANIMATION) && ready_spatial &&
+				ready_scene && ready_shadows == 0);
 		// Recomputed by _gdr_build_element_descriptors once the layout is
 		// known; reset so an empty opaque list cannot keep the guard open.
 		gdr_gpu_culling_scene_active = false;
@@ -4997,9 +5013,19 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 			if (p_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS || p_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS_VOXEL_GI || p_pass_mode == PASS_MODE_COLOR) {
 				bool transform_changed = inst->transform_status == GeometryInstanceForwardClustered::TransformStatus::MOVED;
 				bool has_mesh_instance = inst->mesh_instance.is_valid();
+				bool has_skeleton = inst->data->skeleton.is_valid();
+				const bool recently_transformed = inst->prev_transform_change_frame != 0xFFFFFFFFULL &&
+						frame >= inst->prev_transform_change_frame &&
+						frame - inst->prev_transform_change_frame < 60;
 				bool uses_particles = inst->base_flags & INSTANCE_DATA_FLAG_PARTICLES;
 				bool is_multimesh_with_motion = !uses_particles && (inst->base_flags & INSTANCE_DATA_FLAG_MULTIMESH) && mesh_storage->_multimesh_uses_motion_vectors_offsets(inst->data->base);
-				bool is_dynamic = transform_changed || has_mesh_instance || uses_particles || is_multimesh_with_motion;
+				// Skeleton-bound and recently transformed instances (including
+				// BoneAttachment props driven in lockstep with throttled skeletons)
+				// stay dynamic regardless of transient transform-status bookkeeping.
+				// Keeping this stable prevents staggered animation updates from
+				// flipping descriptor flags and invalidating GPU-LOD layout caches /
+				// GPU-animation readiness.
+				bool is_dynamic = transform_changed || has_mesh_instance || has_skeleton || recently_transformed || uses_particles || is_multimesh_with_motion;
 				if (p_pass_mode == PASS_MODE_COLOR && p_using_motion_pass) {
 					uses_motion = is_dynamic;
 				} else if (is_dynamic) {
@@ -5010,6 +5036,7 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 		inst->flags_cache = flags;
 
 		GeometryInstanceSurfaceDataCache *surf = inst->surface_caches;
+		uint32_t gdr_instance_animation_lod = UINT32_MAX;
 
 		float lod_distance = 0.0;
 
@@ -5105,6 +5132,10 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 				}
 			}
 
+			if (gdr_track_animation_lod && inst->data->skeleton.is_valid()) {
+				gdr_instance_animation_lod = MIN(gdr_instance_animation_lod, uint32_t(surf->sort.lod_index));
+			}
+
 			// ADD Element
 			if (p_pass_mode == PASS_MODE_COLOR) {
 #ifdef DEBUG_ENABLED
@@ -5193,10 +5224,38 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 
 			surf = surf->next;
 		}
+
+		if (gdr_track_animation_lod && gdr_instance_animation_lod != UINT32_MAX && inst->data->skeleton.is_valid()) {
+			bool gdr_instance_anim_lod_visible = true;
+			if (gdr_animation_lod_frustum_valid) {
+				const AABB &aabb = inst->transformed_aabb;
+				const Vector3 half_extents = aabb.size * 0.5f;
+				const Vector3 center = aabb.position + half_extents;
+				const Plane *planes = gdr_animation_lod_planes.ptr();
+				for (uint32_t plane_index = 0; plane_index < 6; plane_index++) {
+					const Plane &plane = planes[plane_index];
+					const Vector3 test_point(
+							center.x + (plane.normal.x > 0.0f ? -half_extents.x : half_extents.x),
+							center.y + (plane.normal.y > 0.0f ? -half_extents.y : half_extents.y),
+							center.z + (plane.normal.z > 0.0f ? -half_extents.z : half_extents.z));
+					if (plane.is_point_over(test_point)) {
+						gdr_instance_anim_lod_visible = false;
+						break;
+					}
+				}
+			}
+			if (gdr_instance_anim_lod_visible) {
+				mesh_storage->skeleton_animation_lod_touch(inst->data->skeleton, gdr_instance_animation_lod);
+			}
+		}
 	}
 
 	if (p_render_list == RENDER_LIST_OPAQUE && lightmap_captures_used) {
 		RD::get_singleton()->buffer_update(scene_state.lightmap_capture_buffer, 0, sizeof(LightmapCaptureData) * lightmap_captures_used, scene_state.lightmap_captures);
+	}
+
+	if (gdr_track_animation_lod) {
+		mesh_storage->skeleton_animation_lod_end_publish();
 	}
 }
 

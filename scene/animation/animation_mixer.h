@@ -338,6 +338,9 @@ protected:
 		bool gdr_cpu_entries_valid = false;
 	};
 	AHashMap<Ref<Animation>, AnimationTrackCache> animation_track_num_to_track_cache;
+	// True only during the idle NOTIFICATION_INTERNAL_PROCESS callback; kept so
+	// the animation LOD scheduler can exclude manual/advance/physics paths.
+	bool idle_process_active = false;
 	// Per-track interpolation key hints for the compact single-animation fast path,
 	// indexed by animation track index.
 	LocalVector<int> fast_key_hints;
@@ -406,7 +409,7 @@ protected:
 	void _blend_calc_total_weight(); // For indeterministic blending.
 	void _reset_root_motion_outputs();
 	bool _can_fast_single_animation_blend(AnimationTrackCache *&r_t_cache);
-	bool _try_fast_single_animation(AnimationTrackCache *p_t_cache);
+	bool _try_fast_single_animation(AnimationTrackCache *p_t_cache, double p_delta, bool p_allow_animation_lod);
 	void _blend_process(double p_delta, bool p_update_only = false, bool p_fast_single_animation = false);
 	void _blend_apply();
 	virtual void _blend_post_process();

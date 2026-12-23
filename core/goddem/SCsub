@@ -9,6 +9,7 @@ env.add_source_files(env.core_sources, [
     "gpi/dispatch/cpu_features.cpp",
     "gpi/backends/scalar.cpp",
     "gdr/gdr.cpp",
+    "gdr/animation_scheduler.cpp",
 ])
 
 if env["gpi_enable_simd"]:

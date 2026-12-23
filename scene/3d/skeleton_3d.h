@@ -31,6 +31,7 @@
 #pragma once
 
 #include "core/goddem/gdr/gdr.h"
+#include "core/goddem/gdr/animation_scheduler.h"
 #include "core/templates/a_hash_map.h"
 #include "scene/3d/node_3d.h"
 #include "scene/resources/3d/skin.h"
@@ -127,6 +128,8 @@ private:
 	bool gdr_cpu_mask_valid = false; ///< True when the CPU bone mask/order matches attachments.
 	uint32_t gdr_cpu_pose_frames = 0; ///< CPU warm-up frames before GPU animation takes over.
 	double update_delta = 0.0;
+	// Animation LOD scheduler state (phase-bucket scheduler module).
+	GDR::AnimationScheduleState gdr_anim_lod_sched;
 
 	// Authoritative pose storage lives in component-major SoA arrays on
 	// Skeleton3D (see pose_soa / local_affine_soa / global_affine_soa and the
@@ -438,6 +441,60 @@ public:
 	 * ready).
 	 */
 	bool gdr_queue_gpu_animation(RID p_clip, uint64_t p_clip_revision, double p_time, const LocalVector<GDR::AnimationBoneTrack> &p_bindings);
+
+	/**
+	 * Returns whether this callback should be skipped by the animation LOD
+	 * scheduler.
+	 *
+	 * Purpose: Gates the existing GPU animation fast path using the
+	 * renderer-published effective mesh LOD level and the active profile. Off-
+	 * screen mapped skeletons use the profile's lowest frequency; unknown/new
+	 * or ineligible skeletons stay on the exact full-rate path.
+	 * Parameters: p_clip - registered GPU clip RID; p_clip_revision - clip
+	 * revision; p_time - current absolute clip playback time; p_delta -
+	 * animation callback delta in seconds; p_allow_lod - true only for idle
+	 * internal process callbacks eligible for throttling.
+	 * Returns: true when the caller should skip GPU queueing/pose apply for this
+	 * callback (playback clock/signals/lifecycle remain handled by the mixer);
+	 * false when evaluation is due or the exact fallback must run.
+	 * Side effects: Updates per-skeleton scheduler timers/state; may reset the
+	 * schedule when disabled or ineligible.
+	 * Thread safety: Main thread only.
+	 * Performance: O(1) plus one GDR snapshot query; no per-call allocation.
+	 * Limitations: POC fast path only; requires the existing GPU animation
+	 * eligibility rules and does not alter them.
+	 */
+	bool gdr_animation_lod_should_skip(RID p_clip, uint64_t p_clip_revision, double p_time, double p_delta, bool p_allow_lod);
+
+	/**
+	 * Returns whether the animation LOD scheduler currently holds live state.
+	 * Purpose: Lets the mixer avoid touching/resetting scheduler fields when
+	 * the animation LOD stage has always been disabled, keeping the default
+	 * no-throttling path overhead minimal.
+	 * Parameters: None.
+	 * Returns: true when scheduling state has been initialized or is non-zero.
+	 * Side effects: None.
+	 * Thread safety: Main thread only.
+	 * Performance: Inline few-field check.
+	 * Limitations: Only describes scheduler state, not feature enablement.
+	 */
+	_FORCE_INLINE_ bool gdr_animation_lod_is_active() const {
+		return gdr_anim_lod_sched.initialized || gdr_anim_lod_sched.clip.is_valid();
+	}
+
+	/**
+	 * Clears the animation LOD scheduler state.
+	 *
+	 * Purpose: Forces an immediate full-rate evaluation after fallback/disable
+	 * transitions so stale schedule state cannot suppress needed updates.
+	 * Parameters: None.
+	 * Returns: Nothing.
+	 * Side effects: Resets initialization/timers; preserves deterministic phase.
+	 * Thread safety: Main thread only.
+	 * Performance: O(1).
+	 * Limitations: Does not change playback time or pose data.
+	 */
+	void gdr_animation_lod_reset();
 
 	void set_bone_skin_scale(int p_bone, const Vector3 &p_skin_scale);
 	Vector3 get_bone_skin_scale(int p_bone) const;

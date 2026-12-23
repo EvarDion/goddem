@@ -387,6 +387,18 @@ void register_core_settings() {
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "goddem/gdr/gpu_skinning", PROPERTY_HINT_ENUM, "Inherit,Disabled,Enabled"), 0);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "goddem/gdr/gpu_spatial_processing", PROPERTY_HINT_ENUM, "Inherit,Disabled,Enabled"), 0);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "goddem/gdr/gpu_command_bins", PROPERTY_HINT_ENUM, "Inherit,Disabled,Enabled"), 0);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "goddem/gdr/gpu_animation_lod", PROPERTY_HINT_ENUM, "Inherit,Disabled,Enabled"), 0);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "goddem/gdr/animation_lod_profile", PROPERTY_HINT_ENUM, "Balanced,Aggressive"), 0);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "goddem/gdr/animation_scheduler_mode", PROPERTY_HINT_ENUM, "Disabled,PhaseBuckets"), 1);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "goddem/gdr/animation_lod_buckets", PROPERTY_HINT_ENUM, "Auto,1,2,4,8,16"), 0);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "goddem/gdr/animation_lod_lod0_policy", PROPERTY_HINT_ENUM, "Bucket,Preserve"), 0);
+	GLOBAL_DEF("goddem/gdr/animation_lod_budget_ms", 8.0);
+	GLOBAL_DEF("goddem/gdr/animation_lod_controller_alpha", 0.2);
+	GLOBAL_DEF("goddem/gdr/animation_lod_controller_up_frames", 8);
+	GLOBAL_DEF("goddem/gdr/animation_lod_controller_down_frames", 20);
+	GLOBAL_DEF("goddem/gdr/animation_lod_controller_cooldown_frames", 15);
+	GLOBAL_DEF("goddem/gdr/animation_lod_controller_warmup_frames", 20);
+	GLOBAL_DEF("goddem/gdr/animation_lod_diagnostics", false);
 	GLOBAL_DEF("goddem/gdr/debug_validation", true);
 }
 
