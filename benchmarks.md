@@ -3752,3 +3752,49 @@ large cost is the CPU attachment/prop pipeline (M2 GPU BoneAttachment/prop
 transform path), not an easy win. Release pinned as git tag
 `goddem-gdr-2026-12-24` and PC pin
 `W:\Work\Godot\pinned\goddem-gdr\2026-12-24\`.
+
+### GDR release full sweep: stock Godot 4.8-rc3 vs pinned optimised release (2026-12-24)
+
+Post-release full-count sweep requested by the owner. Compared the installed
+stock build `4.8.rc3.mono.official.3977c58c2`
+(`W:\Program Files\Godot_v4.8-rc3_mono_win64\Godot_v4.8-rc3_mono_win64_console.exe`)
+against the pinned release `4.8.stable.mono.2dog.b46.8a8efad4c`
+(`W:\Work\Godot\pinned\goddem-gdr\current\native\...\mono.console.exe`).
+
+Both arms: native Forward+/Vulkan, RTX 3060, 1280x720, `Walk`, `anim=1`,
+`shadows=0`, `models=4`, HUD off (`hud=0`), `profile=0`, uncapped
+(`--disable-vsync --max-fps 0`), SIMD on. Candidate ran with `--gdr=enabled`
+(effective stages `gpu_culling,gpu_lod,gpu_instance_prep,gpu_indirect_draw,
+gpu_animation,gpu_spatial_processing,gpu_command_bins`), GPI AVX2, and default
+M4 atlas/batched skinning (`atlas=2 bone_batch=true`). Stock has no GDR/GPI
+switches. Eight paired/interleaved runs per count; all runs verified
+`counter_ok=true`.
+
+| Avatars | Stock FPS / frame | Optimised FPS / frame | FPS delta | Speedup | Frame delta | Positive pairs |
+|---:|---:|---:|---:|---:|---:|---:|
+| 100 | 227.68 / 4.39 ms | 1,157.34 / 0.86 ms | +409.24% | **5.092x** | -80.39% | 8/8 |
+| 1,000 | 16.665 / 60.00 ms | 151.275 / 6.61 ms | +808.03% | **9.08x** | -88.99% | 8/8 |
+| 5,000 | 2.79 / 358.41 ms | 21.38 / 46.78 ms | +662.63% | **7.626x** | -86.87% | 8/8 |
+| 10,000 | DNF (crash, signal 11) | 10.29 / 97.18 ms | n/a | n/a | n/a | n/a |
+
+- **Stock 10K DNF:** crashed during/after setup with `CrashHandlerException:
+  Program crashed with signal 11` and `BLIT_PASS` breadcrumbs, reproducing the
+  known legacy 16-bit skinning-instance limit (>~65,535 skinned meshes; stock
+  fails between 7,900 and 8,000 avatars). The stock arm was probed once at 10K;
+  the candidate completed all 8/8 runs (10.24-10.34 FPS).
+- **Candidate 10K:** median 10.29 FPS / 97.18 ms, p95 101.04 ms, draws
+  100,003, primitives ~22,007,400, engine VRAM peak 3,960.4 MB, system RAM
+  delta ~1,865 MB.
+- **Memory (median):** candidate vs stock engine VRAM peak: 79.6 vs 69.6 MB
+  (100), 433.5 vs 334.1 MB (1K), 2,018.7 vs 1,503.1 MB (5K), 3,960.4 MB vs DNF
+  (10K). System RAM delta: 74.6 vs 100.4 MB (100), 181.5 vs 339.3 MB (1K),
+  947.1 vs 1,406.8 MB (5K).
+- **Attribution:** this stock-vs-fork ratio includes pre-existing M4 batched
+  compute skinning + skeleton atlas plus GPI/SIMD, GDR stages and the M1/M1.5/
+  M1.6 CPU cleanups. It is not a pure GPI/SIMD result. Static 100-avatar parity
+  remains exact (`different=0 max_delta=0`); animated benchmark primitive counts
+  differ slightly at some counts because GDR culling/LOD changes submitted
+  indirect draws.
+- **Artifacts:** `W:\Work\Godot\.tmp\stock-vs-gdr-release-2026-12-24\`
+  (`sweep.log`, `stock-vs-gdr-20261224-032531.csv`, summary/DNF CSVs, per-run
+  logs); script `W:\Work\Godot\.tmp\stock-vs-gdr-sweep.ps1`.
