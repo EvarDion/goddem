@@ -3996,3 +3996,53 @@ Forward+/Vulkan, RTX 3060, 1280x720; GPU-free; artifacts
   caches) was fixed by keeping skeleton/recently-transformed instances dynamic.
   No commit/tag/pin performed; working tree stays uncommitted over
   `4023b337743667`.
+
+### Spiral fly-by stability — scheduler disabled vs enabled (10K, 2026-12-24)
+
+New deterministic spiral path in `animation-bench-webgpu/main.gd`: 5 s
+stationary top settle facing crowd center, then 2-turn spiral down and back up
+(the default 25 s window = 5 s settle + 10 s down + 10 s up), radius/height
+easing from overview to close center view, angular speed accelerating 4x toward
+the bottom and continuous through turnaround. Motion stats exclude the top
+settle; every frame is classified into `top_settle` / `spiral_down` /
+`spiral_up`. Native Forward+/Vulkan, RTX 3060, 1280x720, Walk, shadows off,
+10000 avatars, diagnostics on, GPU free; logs
+`W:\Work\Godot\.tmp\gdr-spiral-flyby-10k\`:
+
+| Post-settle motion (down+up) | disabled baseline | B=1 enabled | B=4 enabled |
+|---|---:|---:|---:|
+| avg FPS / frame ms | 9.26 / 107.96 | 11.97 / 83.56 | 16.83 / 59.42 |
+| median frame ms | 106.73 | 82.12 | 61.48 |
+| p95 / p99 ms | 114.04 / 125.64 | 112.76 / 117.31 | 65.87 / 67.79 |
+| fastest / slowest FPS | 9.68 / 5.43 | 20.48 / 5.46 | 20.43 / 13.59 |
+| 1% low / 0.1% low FPS | 6.45 / 5.43 | 6.84 / 5.46 | 14.44 / 13.59 |
+| max frame ms | 184.23 | 183.27 | 73.56 |
+| frame-time stddev / CV | 6.73 ms / 6.24% | 24.66 ms / 29.52% | 5.17 ms / 8.71% |
+| spikes >1.5x / >2x median | 1 / 0 | 2 / 1 | 0 / 0 |
+| avg animation cost down/up | n/a (scheduler off) | 25.67 / 23.99 ms | 17.42 / 16.92 ms |
+| avg M4 tasks down/up | 82,500 / 82,500 | 58,171 / 57,021 | 19,366 / 18,901 |
+
+- Spiral-down / spiral-up separately for B=4: down avg 60.18 ms (p95 65.98,
+  p99 67.92, max 73.56, 1% low 14.14, 0.1% low 13.59, stddev 4.60 ms, 0
+  spikes); up avg 58.68 ms (p95 65.44, p99 67.58, max 67.79, 1% low 14.77,
+  0.1% low 14.75, stddev 5.58 ms, 0 spikes). B=1 arms show high frame-time CV
+  (29.52%) and 183 ms slow frames from full-rate/offscreen LOD interactions;
+  B=4 smooths motion and improves post-settle average FPS ~1.82x over disabled
+  while removing motion spikes.
+- Settle phase (excluded from motion): disabled avg 110.20 ms/max 149.02;
+  B=1 avg 113.51/max 155.81; B=4 avg 68.64/max 142.53 with 4 >1.5x and 1 >2x
+  median spikes (startup readiness/controller transient before measurement).
+- Mesh LOD distribution moved with the camera: at top settle 2500 LOD0 / 7500
+  LOD1 / 0 offscreen; during down/up B=4 samples averaged LOD0 ~2362/2379,
+  LOD1 ~4084/4022, offscreen ~3552/3597 (peaking ~9678 at the bottom close-up),
+  matching the disabled baseline distribution (~2365/2376 LOD0, ~4100/4006 LOD1,
+  ~3534/3617 offscreen).
+- B=4 bucket count stayed 4 across all samples; controller transitions 0
+  (fixed override). Baseline and B=1 `animation_cost` values are n/a/measured
+  as shown; scheduler-disabled path intentionally does not run the cost scope.
+- Visual capture (separate from timing runs, HUD visible, external ffmpeg
+  gdigrab client-region only, 1024x576 client at desktop scaling, 25.37 s):
+  `spiral_10k_disabled.mp4` and `spiral_10k_b4_enabled.mp4` in
+  `W:\Work\Godot\.tmp\gdr-spiral-flyby-10k\`; contact sheet
+  `contact_b4.png`. The external capture keeps live FPS realistic; no desktop
+  capture was taken.

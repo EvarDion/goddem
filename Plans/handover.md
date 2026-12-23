@@ -952,3 +952,28 @@ POC (still uncommitted over `4023b337743667`):
   remains clean-buildable with `build_number.txt` restored. Fly-by readiness,
   pose interpolation, per-skeleton profiles, mesh-LOD aggregation and release
   promotion remain next-owner decisions.
+
+### Spiral fly-by and stability metrics (2026-12-24, commit `fed273eaa70b2f` + harness update)
+
+- Committed scheduler POC + 10K static results as `fed273eaa70b2f` on
+  `feature/gdr`; follow-up docs/benchmark results for the spiral fly-by are
+  committed separately.
+- External benchmark harness `W:\Work\Godot\animation-bench-webgpu\main.gd`
+  (not a git repo) now has a spiral fly-by: 5 s top settle facing crowd center,
+  10 s spiral down + 10 s spiral up at default 25 s, 2 turns/leg, angular speed
+  accelerating 4x toward the bottom, radius/height easing from overview to
+  close center view, camera always looking at crowd center. Timeline logs every
+  0.25 s include camera radius/height/speed plus full scheduler stats; result
+  line adds median/p99/min/max/fastest/slowest/1% low/0.1% low/stddev; new
+  `ANIM_BENCH_FLYBY_STABILITY` line reports per-phase and combined post-settle
+  motion distributions and sampled animation cost/M4 tasks/bucket/LOD data.
+- 10K spiral results (post-settle motion, disabled vs B=1 vs B=4):
+  9.26 / 11.97 / 16.83 avg FPS; median 106.73 / 82.12 / 61.48 ms; p95
+  114.04 / 112.76 / 65.87 ms; p99 125.64 / 117.31 / 67.79 ms; max 184.23 /
+  183.27 / 73.56 ms; 1% low 6.45 / 6.84 / 14.44 FPS; 0.1% low 5.43 / 5.46 /
+  13.59 FPS; stddev 6.73 / 24.66 / 5.17 ms; spikes >1.5x median 1/2/0.
+  B=4 has 0 motion spikes and 19.4k/18.9k avg M4 tasks vs 82.5k baseline;
+  details/logs/videos in `benchmarks.md` and
+  `W:\Work\Godot\.tmp\gdr-spiral-flyby-10k\` (`spiral_10k_disabled.mp4`,
+  `spiral_10k_b4_enabled.mp4`, `contact_b4.png`). All test processes closed;
+  GPU free.

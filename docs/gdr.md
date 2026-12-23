@@ -950,3 +950,33 @@ Verification (native Forward+/Vulkan, RTX 3060, 1280x720, Walk, shadows off,
   `-1073740791` remains. Fly-by camera-motion readiness (`gdr_gpu_culling_scene_active`
   instability) is still a separate open item; the static staggered-update
   readiness fix above does not claim to close camera-motion fallback.
+
+### Spiral fly-by and frame-stability reporting (2026-12-24, benchmark harness)
+
+`animation-bench-webgpu/main.gd` (outside git) fly-by path replaced with a
+deterministic spiral around the crowd center `(0, 0.8, 0)`:
+- `top_settle` 5 s: stationary at the top, facing the crowd center, so frame
+  rate can settle before measurement.
+- `spiral_down` / `spiral_up` equal legs (10 s each for the default 25 s
+  flyby window): orbit two turns per leg while radius and height ease from an
+  overview (top height `1.6 * grid_max + 4`, top radius `0.32 * grid_max`) down
+  to a close view (bottom height clamped 2.2-5 m, radius 3-10 m), always
+  looking at the crowd center. Angular speed accelerates 4x from top to bottom
+  and is continuous through the bottom turnaround (fastest at bottom, slowing
+  back to start speed at the top).
+- `ANIM_BENCH_FLYBY_START` logs sample/settle/motion durations and turns.
+  `ANIM_BENCH_FLYBY_LINE` now includes radius, height, spiral progress and
+  angular speed, plus the full scheduler stats snapshot (bucket count,
+  controller transitions, animation cost, M4 tasks, mesh LOD distribution)
+  every 0.25 s.
+- `ANIM_BENCH_RESULT` now appends median, p99, min/max frame time, fastest and
+  slowest FPS, 1% low FPS, 0.1% low FPS and frame-time stddev to the existing
+  average/p95/max fields.
+- `ANIM_BENCH_FLYBY_STABILITY` prints per-phase (`top_settle`, `spiral_down`,
+  `spiral_up`) and combined post-settle `motion` distributions: average,
+  median, p95, p99, fastest/slowest FPS, 1% and 0.1% low FPS, max frame time,
+  stddev/CV, spike counts over 1.5x/2x median, and per-phase sampled animation
+  cost, M4 task counts, bucket counts, controller transitions and mesh LOD
+  visibility distribution. `motion` excludes the 5 s top settle by design.
+- 10K spiral results and visual captures are recorded in `benchmarks.md`;
+  timing logs/video: `W:\Work\Godot\.tmp\gdr-spiral-flyby-10k\`.

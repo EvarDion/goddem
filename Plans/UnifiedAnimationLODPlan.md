@@ -743,7 +743,7 @@ Benchmark protocol:
 
 ---
 
-## 13. Phase-bucket scheduler implementation status (2026-12-24, uncommitted)
+## 13. Phase-bucket scheduler implementation status (2026-12-24, committed `fed273eaa70b2f`)
 
 Implemented per proposal review in the working tree over `4023b337743667`:
 
@@ -810,3 +810,20 @@ Verification summary (artifacts under `W:\Work\Godot\.tmp\gdr-anim-scheduler-*\`
   (`gdr_gpu_culling_scene_active`), visual quality trade-off of hold-pose at
   high B (no interpolation by non-goal), per-skeleton profiles deferred,
   mesh-LOD aggregation fix, release pin/commit pending owner review.
+
+---
+
+## 14. Spiral fly-by follow-up (2026-12-24)
+
+Scheduler code and 10K static results committed as `fed273eaa70b2f`. External
+benchmark harness updated to a deterministic spiral path with 5 s top settle,
+10 s spiral down increasing speed and 10 s spiral up back to top, always facing
+crowd center; post-settle per-phase stability metrics and visual captures are
+recorded in `benchmarks.md` and `docs/gdr.md`. 10K post-settle motion
+comparison: disabled 9.26 FPS / p99 125.64 ms / 1 spike >1.5x median; B=1
+11.97 FPS / high variance; B=4 16.83 FPS / p99 67.79 ms / max 73.56 ms /
+0 spikes / 1.82x FPS vs disabled. Visual captures:
+`W:\Work\Godot\.tmp\gdr-spiral-flyby-10k\spiral_10k_disabled.mp4` and
+`spiral_10k_b4_enabled.mp4`. The external harness is not a git repo; the
+goddem repo commits docs updates with these spiral measurements after the
+scheduler commit.
