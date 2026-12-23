@@ -4053,25 +4053,42 @@ Same 25 s spiral window at 1000 avatars (native Forward+/Vulkan, RTX 3060,
 1280x720, Walk, shadows off, diagnostics on for GDR arms, stock installed
 `4.8.rc3.mono.official.3977c58c2`, GPU free). Artifacts:
 `W:\Work\Godot\.tmp\gdr-spiral-flyby-1k\` (`stock.log`, `disabled.log`,
-`b1.log`, `b4.log`, `auto.log`, `auto2.log`, video
-`spiral_1k_b4_enabled.mp4`, contact sheet `contact_b4_1k.png`). Post-settle
-motion (down + up) metrics:
+`b1.log`, `b2.log`, `b4.log`, `b8.log`, `b16.log`, `auto.log`, `auto2.log`,
+video `spiral_1k_b4_enabled.mp4`, contact sheet `contact_b4_1k.png`).
+Post-settle motion (down + up) metrics:
 
-| Post-settle motion | Stock Godot rc3 | GDR disabled | GDR B=1 | GDR B=4 | GDR Auto (8 ms) |
-|---|---:|---:|---:|---:|---:|
-| avg FPS / ms | 21.28 / 47.00 | 112.25 / 8.91 | 103.27 / 9.68 | **139.68 / 7.16** | 103.61 / 9.65 |
-| median ms | 47.97 | 7.74 | 9.19 | **4.53** | 9.24 |
-| p95 / p99 ms | 63.66 / 70.06 | 14.49 / 17.06 | 14.42 / 17.12 | **13.60 / 15.43** | 13.88 / 15.80 |
-| min / max ms | 29.28 / 83.98 | 6.19 / 23.05 | 5.68 / 27.24 | **3.12 / 18.94** | 5.81 / 22.38 |
-| fastest / slowest FPS | 34.16 / 11.91 | 161.66 / 43.38 | 165.04 / 36.71 | **316.96 / 52.79** | 170.18 / 44.67 |
-| 1% low / 0.1% low FPS | 13.15 / 11.91 | 54.04 / 46.38 | 53.53 / 42.66 | **61.63 / 55.76** | 58.94 / 48.27 |
-| stddev / CV | 13.20 ms / 28.09% | 2.66 ms / 29.91% | 2.63 ms / 27.11% | 3.91 ms / 54.61% | 2.47 ms / 25.54% |
-| spikes >1.5x / >2x median | 3 / 0 | 374 / 65 | 156 / 7 | 1246 / 1097 | 104 / 3 |
-| avg animation cost down/up | n/a | n/a (off) | 2.75 / 2.63 ms | 2.34 / 2.39 ms | 2.62 / 2.54 ms |
-| avg M4 tasks down/up | n/a | 8250 / 8250 | 5188 / 5163 | 3414 / 3465 | 5237 / 5168 |
-| avg bucket count | n/a | 1 | 1 | 4 | 1 |
+![1K spiral fly-by bucket scaling](docs/charts/1k-spiral-bucket-scaling.png)
 
-- **Vs stock, every GDR arm wins every comparable metric**: avg FPS 4.9-6.6x,
+*Chart: 1K spiral post-settle motion average/1% low FPS by arm (left) and
+frame-time tails plus animation cost vs forced bucket count (right). Source
+data below; generated from the logged 25 s runs.*
+
+| Post-settle motion | Stock Godot rc3 | GDR disabled | GDR B=1 | GDR B=2 | GDR B=4 | GDR B=8 | GDR B=16 | GDR Auto (8 ms) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| avg FPS / ms | 21.28 / 47.00 | 112.25 / 8.91 | 103.27 / 9.68 | 115.81 / 8.64 | 139.68 / 7.16 | 154.03 / 6.49 | **164.49 / 6.08** | 103.61 / 9.65 |
+| median ms | 47.97 | 7.74 | 9.19 | 8.78 | 4.53 | 3.57 | **3.14** | 9.24 |
+| p95 / p99 ms | 63.66 / 70.06 | 14.49 / 17.06 | 14.42 / 17.12 | 14.29 / 16.42 | 13.60 / 15.43 | 13.50 / 15.64 | **13.40 / 15.08** | 13.88 / 15.80 |
+| min / max ms | 29.28 / 83.98 | 6.19 / 23.05 | 5.68 / 27.24 | 4.60 / 23.12 | **3.12 / 18.94** | 2.57 / 19.40 | 2.29 / 19.64 | 5.81 / 22.38 |
+| fastest / slowest FPS | 34.16 / 11.91 | 161.66 / 43.38 | 165.04 / 36.71 | 217.44 / 43.25 | 316.96 / 52.79 | 388.65 / 51.54 | **437.06 / 50.91** | 170.18 / 44.67 |
+| 1% low / 0.1% low FPS | 13.15 / 11.91 | 54.04 / 46.38 | 53.53 / 42.66 | 55.38 / 46.20 | 61.63 / 55.76 | 61.21 / **55.90** | **62.52** / 55.02 | 58.94 / 48.27 |
+| stddev / CV | 13.20 ms / 28.09% | 2.66 ms / 29.91% | 2.63 ms / 27.11% | 3.24 ms / 37.50% | 3.91 ms / 54.61% | 4.07 ms / 62.74% | 4.20 ms / 69.14% | 2.47 ms / 25.54% |
+| spikes >1.5x / >2x median | 3 / 0 | 374 / 65 | 156 / 7 | 248 / 12 | 1246 / 1097 | 1289 / 1267 | 1306 / 1277 | 104 / 3 |
+| avg animation cost down/up | n/a | n/a (off) | 2.75 / 2.63 ms | 2.52 / 2.56 ms | 2.34 / 2.39 ms | 2.21 / 2.20 ms | 2.23 / 2.24 ms | 2.62 / 2.54 ms |
+| avg M4 tasks down/up | n/a | 8250 / 8250 | 5188 / 5163 | 3799 / 4074 | 3414 / 3465 | 3091 / 3200 | 2927 / 3043 | 5237 / 5168 |
+| top-settle avg / max ms | 65.58 / 86.52 | 11.84 / 20.47 | 7.34 / 12.13 | 5.52 / 9.29 | 3.89 / 8.57 | 3.40 / 9.03 | 2.96 / 8.00 | 7.64 / 15.25 |
+| avg bucket count | n/a | 1 | 1 | 2 | 4 | 8 | 16 | 1 |
+
+- **Forced bucket scaling at 1K:** average FPS keeps improving through B=16
+  (164.49 FPS vs 112.25 disabled = **+46.5%**, vs stock 21.28 = **7.73x**),
+  median falls to 3.14 ms, and absolute p95/p99/1% low improve to 13.40 /
+  15.08 ms / 62.52 FPS. Animation cost plateaus around 2.2 ms by B=8 while M4
+  tasks fall to 2927-3043 at B=16. Best max frame time is B=4 (18.94 ms) and
+  best 0.1% low is B=8 (55.90 FPS), both effectively tied with B=16 within
+  noise (B=16 max 19.64 ms / 0.1% low 55.02). Median-relative CV/spike counts
+  rise with B because median shrinks to ~3 ms while periodic slow frames stay
+  ~13-15 ms; absolute p95/p99 are lowest at B=16.
+
+- **Vs stock, every GDR arm wins every comparable metric**: avg FPS 4.9-7.7x,
   median ~5.2-10.6x lower, p95 ~4.4-4.7x lower, p99 ~4.4-4.6x lower, max
   ~3.6-4.4x lower, 1% low ~4.1-4.7x higher, 0.1% low ~3.6-4.7x higher and
   frame-time stddev ~3.4-5.3x lower. Stock has no GDR/M4/animation-cost
@@ -4087,7 +4104,8 @@ motion (down + up) metrics:
   ~2.5 ms is below budget; it gives 103.61 FPS with no controller transitions.
   A 2 ms budget caused controller oscillation (10 up / 10 down transitions,
   final bucket 1, 111.12 FPS / 9.00 ms avg, p99 15.60 ms) and is not
-  recommended without retuning. Fixed B=4 is the clear 1K throughput winner;
-  Auto needs a smaller/frame-relative budget to engage at 1K.
+  recommended without retuning. Fixed B=16 is the 1K throughput/median/tail
+  winner; B=4 has the lowest observed single max frame; Auto needs a
+  smaller/frame-relative budget to engage at 1K.
 - 1K B=4 visual capture (HUD visible, external client-region only): 25.37 s,
   `spiral_1k_b4_enabled.mp4`; contact sheet `contact_b4_1k.png`.

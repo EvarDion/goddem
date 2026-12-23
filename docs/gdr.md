@@ -997,5 +997,11 @@ Godot 4.8-rc3 against the GDR build with scheduler disabled, B=1, B=4 and Auto
 - GDR B=1: 103.27 FPS; Auto default stays B=1 (103.61 FPS, animation cost
   2.62/2.54 ms) because 2.5 ms is under the 8 ms budget. A 2 ms Auto budget
   oscillated (10 up / 10 down transitions) and is not recommended as-is.
-Full metrics and interpretation are in `benchmarks.md`; logs and 1K video
-`spiral_1k_b4_enabled.mp4` in `W:\Work\Godot\.tmp\gdr-spiral-flyby-1k\`.
+- Forced bucket follow-up: B=2 115.81 FPS, B=8 154.03, B=16 164.49 FPS /
+  6.08 ms avg / 3.14 ms median / p95 13.40 / p99 15.08 / 1% low 62.52 FPS;
+  B=4 retains the best measured max frame (18.94 ms) and B=8 the best 0.1% low
+  (55.90 FPS); animation cost plateaus ~2.2 ms by B=8. Chart:
+  `docs/charts/1k-spiral-bucket-scaling.png`, full table in `benchmarks.md`.
+- Full metrics and interpretation are in `benchmarks.md`; logs and 1K video
+  `spiral_1k_b4_enabled.mp4` in `W:\Work\Godot\.tmp\gdr-spiral-flyby-1k\`.
+  All test processes closed; GPU free.
