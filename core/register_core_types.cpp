@@ -386,6 +386,7 @@ void register_core_settings() {
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "goddem/gdr/gpu_animation", PROPERTY_HINT_ENUM, "Inherit,Disabled,Enabled"), 0);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "goddem/gdr/gpu_skinning", PROPERTY_HINT_ENUM, "Inherit,Disabled,Enabled"), 0);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "goddem/gdr/gpu_spatial_processing", PROPERTY_HINT_ENUM, "Inherit,Disabled,Enabled"), 0);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "goddem/gdr/gpu_command_bins", PROPERTY_HINT_ENUM, "Inherit,Disabled,Enabled"), 0);
 	GLOBAL_DEF("goddem/gdr/debug_validation", true);
 }
 

@@ -378,6 +378,181 @@ bool RenderForwardClustered::_gdr_use_indirect_draw(uint32_t p_from_element, uin
 }
 
 /**
+ * See render_forward_clustered.h: reports whether opaque command bins can run.
+ *
+ * Purpose: Gates the compact opaque bin path on the command-bin stage switch
+ * and its prerequisite stages (indirect draw and instance-prep descriptor
+ * building). Double builds keep the exact per-element fallback.
+ * Parameters: None.
+ * Returns: true when the stage switch and prerequisites are active.
+ * Side effects: None.
+ * Thread safety: Render-thread only; reads GDR atomics.
+ * Performance: O(1); one atomic bitmask load and a few bit tests.
+ * Limitations: Returns false in double-precision builds.
+ */
+bool RenderForwardClustered::_gdr_command_bins_ready() const {
+#ifndef REAL_T_IS_DOUBLE
+	return GDR::is_stage_enabled(GDR::STAGE_GPU_COMMAND_BINS) &&
+			GDR::is_stage_enabled(GDR::STAGE_GPU_INDIRECT_DRAW) &&
+			GDR::is_stage_enabled(GDR::STAGE_GPU_INSTANCE_PREP);
+#else
+	return false;
+#endif
+}
+
+/**
+ * See render_forward_clustered.h: invalidates the opaque command bins.
+ *
+ * Purpose: Prevents stale bin entries from being reused when the opaque list
+ * is rebuilt by a path that does not populate the bins (CPU instance fill or
+ * disabled command-bin stage).
+ * Parameters: None.
+ * Returns: Nothing.
+ * Side effects: Clears gdr_bin_available for both pass slots.
+ * Thread safety: Render-thread only.
+ * Performance: Two boolean stores.
+ * Limitations: None.
+ */
+void RenderForwardClustered::_gdr_reset_opaque_bins() {
+	gdr_bin_available[0] = false;
+	gdr_bin_available[1] = false;
+}
+
+/**
+ * See render_forward_clustered.h: resizes and arms the opaque command bins.
+ *
+ * Purpose: Allocates per-element bin storage for the current opaque fill and
+ * initializes validity flags before the descriptor loop captures entries.
+ * Debug draw modes bypass the bins so the per-element resolver keeps their
+ * exact behaviour.
+ * Parameters: p_element_total - number of elements in the opaque list.
+ * Returns: Nothing.
+ * Side effects: Resizes gdr_bin_entries for both passes and sets availability
+ * (or disables them in debug draw modes).
+ * Thread safety: Render-thread only.
+ * Performance: Two vector resizes per frame; entries are overwritten in the
+ * descriptor loop.
+ * Limitations: Only call for the opaque render list at offset 0.
+ */
+void RenderForwardClustered::_gdr_prepare_opaque_bins(uint32_t p_element_total) {
+	gdr_bin_entries[0].resize(p_element_total);
+	gdr_bin_entries[1].resize(p_element_total);
+	gdr_bin_available[0] = true;
+	gdr_bin_available[1] = true;
+#ifdef DEBUG_ENABLED
+	if (unlikely(get_debug_draw_mode() != RSE::VIEWPORT_DEBUG_DRAW_DISABLED)) {
+		// Debug draw modes need the per-element resolver's exact behaviour.
+		gdr_bin_available[0] = false;
+		gdr_bin_available[1] = false;
+	}
+#endif
+}
+
+/**
+ * See render_forward_clustered.h: validates and fills one opaque bin entry.
+ *
+ * Purpose: Mirrors _gdr_try_fast_cached_element() validation once per frame
+ * during descriptor building and captures the resolved draw/command state so
+ * the depth and color pass loops can read sequential memory.
+ * Parameters: p_surface - opaque surface cache; p_element_info - element
+ * flags/LOD; p_pass_index - 0 color, 1 depth; p_use_shadow_material - true for
+ * the PASS_MODE_DEPTH shadow material; r_entry - entry to fill.
+ * Returns: true when the resolved cache is valid and fully captured.
+ * Side effects: Writes r_entry on success.
+ * Thread safety: Render-thread only.
+ * Performance: One surface cache read plus one inline LOD index lookup.
+ * Limitations: Any ineligible or stale element returns false so the caller
+ * falls back to the exact per-element resolver for that pass.
+ */
+bool RenderForwardClustered::_gdr_fill_opaque_bin_entry(const GeometryInstanceSurfaceDataCache *p_surface, const RenderElementInfo &p_element_info, int p_pass_index, bool p_use_shadow_material, GdrBinEntry &r_entry) {
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	const GeometryInstanceSurfaceDataCache::GdrResolvedCache &cache = p_surface->gdr_cache[p_pass_index];
+	if (!cache.valid || !cache.shared_vertex_array) {
+		return false;
+	}
+	const SceneShaderForwardClustered::ShaderData *expected_shader = p_use_shadow_material ? p_surface->shader_shadow : p_surface->shader;
+	void *expected_surface = p_use_shadow_material ? p_surface->surface_shadow : p_surface->surface;
+	const RID expected_material_set = p_use_shadow_material ? p_surface->material_uniform_set_shadow : p_surface->material_uniform_set;
+
+	// 1. Validate the resolved cache against the surface's cached owner fields.
+	if (cache.element_info_value != (p_element_info.value & ~0xFFu) ||
+			cache.shader != expected_shader ||
+			cache.mesh_surface != expected_surface ||
+			cache.material_uniform_set != expected_material_set ||
+			cache.xforms_uniform_set != p_surface->gdr_desc_xforms_uniform_set) {
+		return false;
+	}
+	const uint32_t owner_flags_base = p_surface->gdr_desc_owner_flags;
+	if ((cache.owner_flags & ~(1u << 17)) != owner_flags_base) {
+		return false;
+	}
+	if (cache.mesh_cache_generation != mesh_storage->mesh_surface_get_cache_generation(cache.mesh_surface) ||
+			cache.map_version != cache.shader->pipeline_hash_map.get_map_version()) {
+		return false;
+	}
+
+	// 2. Re-check cacheability conditions that are not part of the cache key.
+	if (cache.shader->uses_point_size && scene_shader.emulate_point_size) {
+		return false;
+	}
+	if (owner_flags_base & (INSTANCE_DATA_FLAG_MULTIMESH | INSTANCE_DATA_FLAG_PARTICLES | INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT)) {
+		return false;
+	}
+	if (!p_surface->gdr_desc_instance_single) {
+		return false;
+	}
+	const RID index_array_rd = mesh_storage->mesh_surface_get_index_array(cache.mesh_surface, p_element_info.lod_index);
+	if (!index_array_rd.is_valid()) {
+		return false;
+	}
+
+	// 3. Capture the compact draw and command state for this pass.
+	r_entry.pipeline_rd = cache.pipeline_rd;
+	r_entry.vertex_array_rd = cache.vertex_array_rd;
+	r_entry.index_array_rd = index_array_rd;
+	r_entry.material_uniform_set = cache.material_uniform_set;
+	r_entry.xforms_uniform_set = cache.xforms_uniform_set;
+	r_entry.material = p_surface->material;
+	r_entry.pass_id = cache.pass_id;
+	r_entry.base_vertex = cache.base_vertex;
+	r_entry.index_count = mesh_storage->mesh_surface_get_lod_index_count(cache.mesh_surface, p_element_info.lod_index);
+	r_entry.push_constant_size = cache.push_constant_size;
+	r_entry.uv_offset = cache.push_constant.uv_offset;
+	r_entry.owner_flags = cache.owner_flags;
+	r_entry.color_pass_inclusion_mask = p_surface->color_pass_inclusion_mask;
+	r_entry.flags = GDR_BIN_VALID |
+			(cache.uses_time ? GDR_BIN_USES_TIME : 0u) |
+			(p_surface->gdr_desc_material_feedback_valid ? GDR_BIN_FEEDBACK_VALID : 0u);
+	return true;
+}
+
+/**
+ * See render_forward_clustered.h: fills both pass slots for an opaque element.
+ *
+ * Purpose: Marks empty-instance elements as skipped and captures color/depth
+ * bin entries independently; ineligible or stale entries are marked for the
+ * exact generic per-element fallback.
+ * Parameters: p_surface - opaque surface cache; p_element_info - element
+ * flags/LOD; p_index - element index in the bin arrays.
+ * Returns: Nothing.
+ * Side effects: Writes both bin entries.
+ * Thread safety: Render-thread only.
+ * Performance: Two cache validations per element on the descriptor hot path.
+ * Limitations: Requires _gdr_prepare_opaque_bins() to have sized the vectors.
+ */
+void RenderForwardClustered::_gdr_fill_opaque_bin_entries(const GeometryInstanceSurfaceDataCache *p_surface, const RenderElementInfo &p_element_info, uint32_t p_index) {
+	GdrBinEntry &color_entry = gdr_bin_entries[0][p_index];
+	GdrBinEntry &depth_entry = gdr_bin_entries[1][p_index];
+	if (p_surface->gdr_desc_instance_empty) {
+		color_entry.flags = GDR_BIN_SKIP;
+		depth_entry.flags = GDR_BIN_SKIP;
+		return;
+	}
+	color_entry.flags = _gdr_fill_opaque_bin_entry(p_surface, p_element_info, 0, false, color_entry) ? color_entry.flags : GDR_BIN_FALLBACK;
+	depth_entry.flags = _gdr_fill_opaque_bin_entry(p_surface, p_element_info, 1, true, depth_entry) ? depth_entry.flags : GDR_BIN_FALLBACK;
+}
+
+/**
  * See render_forward_clustered.h: reports whether GPU culling prerequisites
  * are active for the scene-cull bypass.
  *
@@ -2354,6 +2529,106 @@ bool RenderForwardClustered::_gdr_build_indirect_render_list(RenderingDevice::Fr
 }
 
 /**
+ * See render_forward_clustered.h: builds the indirect list from opaque bins.
+ *
+ * Purpose: Skips per-element surface validation and pointer chasing for the
+ * opaque depth/color passes by consuming the compact per-element resolved
+ * state captured during descriptor building, while preserving exact command
+ * ordering, merging and fallback behaviour. Ineligible or stale entries use
+ * the exact generic per-element resolver.
+ * Parameters: p_framebuffer_format - target framebuffer format; p_params -
+ * render-list parameters; p_pass_id - current pass identity; p_from_element /
+ * p_to_element - element range; r_should_request_redraw - set when any drawn
+ * shader uses TIME.
+ * Returns: true when the command stream was built; false when the caller must
+ * clear scratch vectors and use _gdr_build_indirect_render_list() for the list.
+ * Side effects: Appends to gdr_draw_items/gdr_indirect_commands, marks
+ * materials used and writes r_should_request_redraw.
+ * Thread safety: Render-thread only.
+ * Performance: Sequential compact-array scan; only fallback entries touch
+ * surface pointers.
+ * Limitations: Opaque list only, full range, PASS_MODE_COLOR or PASS_MODE_DEPTH
+ * only.
+ */
+template <RenderForwardClustered::PassMode p_pass_mode, uint32_t p_color_pass_flags>
+bool RenderForwardClustered::_gdr_build_indirect_render_list_from_bins(RenderingDevice::FramebufferFormatID p_framebuffer_format, const RenderListParameters *p_params, uint64_t p_pass_id, uint32_t p_from_element, uint32_t p_to_element, bool &r_should_request_redraw) {
+	if constexpr (p_pass_mode != PASS_MODE_COLOR && p_pass_mode != PASS_MODE_DEPTH) {
+		return false;
+	}
+	const int pass_index = p_pass_mode == PASS_MODE_COLOR ? 0 : 1;
+	if (!_gdr_command_bins_ready() || !gdr_bin_available[pass_index]) {
+		return false;
+	}
+	const RenderList &opaque_list = render_list[RENDER_LIST_OPAQUE];
+	if (p_params->elements != opaque_list.elements.ptr() ||
+			p_params->element_info != opaque_list.element_info.ptr() ||
+			p_params->element_offset != 0u ||
+			p_from_element != 0u ||
+			p_to_element != opaque_list.elements.size() ||
+			p_to_element != gdr_bin_entries[pass_index].size()) {
+		return false;
+	}
+
+	const LocalVector<GdrBinEntry> &entries = gdr_bin_entries[pass_index];
+	bool should_request_redraw = false;
+	for (uint32_t i = p_from_element; i < p_to_element; i++) {
+		const GdrBinEntry &entry = entries[i];
+		if (entry.flags & GDR_BIN_SKIP) {
+			continue;
+		}
+		const RenderElementInfo &element_info = p_params->element_info[i];
+
+		// 1. Fast bin entry: validate only the pass-dependent fields, then append.
+		bool use_entry = false;
+		if (entry.flags & GDR_BIN_VALID) {
+			const uint32_t expected_owner_flags = (entry.owner_flags & ~(1u << 17)) |
+					((p_params->use_material_feedback && (entry.flags & GDR_BIN_FEEDBACK_VALID)) ? (1u << 17) : 0u);
+			use_entry = entry.pass_id == p_pass_id && entry.owner_flags == expected_owner_flags;
+		}
+		if (use_entry) {
+			if constexpr (p_pass_mode == PASS_MODE_COLOR) {
+				if (entry.color_pass_inclusion_mask && (p_color_pass_flags & entry.color_pass_inclusion_mask) == 0) {
+					continue;
+				}
+			}
+			if (entry.flags & GDR_BIN_USES_TIME) {
+				should_request_redraw = true;
+			}
+			entry.material->set_as_used();
+			SceneState::PushConstant pc = {};
+			pc.uv_offset = entry.uv_offset;
+			const uint32_t repeat = element_info.repeat;
+			_gdr_append_indirect_item(entry.pipeline_rd, entry.vertex_array_rd, entry.index_array_rd, entry.material_uniform_set, entry.xforms_uniform_set, pc, entry.push_constant_size, entry.base_vertex, entry.index_count, repeat, i, i, repeat);
+			i += repeat - 1;
+			continue;
+		}
+
+		// 2. Exact generic fallback for ineligible or stale entries.
+		const GeometryInstanceSurfaceDataCache *surf = p_params->elements[i];
+		if (p_pass_mode == PASS_MODE_COLOR && surf->color_pass_inclusion_mask && (p_color_pass_flags & surf->color_pass_inclusion_mask) == 0) {
+			continue;
+		}
+		if (surf->gdr_desc_instance_empty) {
+			continue;
+		}
+		GdrElementState state;
+		_gdr_prepare_element_state<p_pass_mode, p_color_pass_flags>(surf, element_info, p_params, p_pass_id, i, false, p_framebuffer_format, state);
+		if (!state.mesh_surface) {
+			continue;
+		}
+		if (state.uses_time) {
+			should_request_redraw = true;
+		}
+		if (state.pipeline_valid) {
+			_gdr_queue_element_draw<p_pass_mode>(surf, element_info, state, i, p_params->element_offset, p_pass_id);
+		}
+		i += element_info.repeat - 1;
+	}
+	r_should_request_redraw = should_request_redraw;
+	return true;
+}
+
+/**
  * See render_forward_clustered.h: submits a cached GDR render list.
  *
  * Purpose: Uploads command templates on rebuild, dispatches GPU culling into
@@ -2473,7 +2748,14 @@ void RenderForwardClustered::_render_list_indirect(RenderingDevice::DrawListID p
 	gdr_indirect_commands.clear();
 	gdr_cull_templates.clear();
 	gdr_build_cull_templates = false;
-	const bool should_request_redraw = _gdr_build_indirect_render_list<p_pass_mode, p_color_pass_flags>(p_framebuffer_format, p_params, gdr_pass_id, p_from_element, p_to_element);
+	bool should_request_redraw = false;
+	bool bins_ok = _gdr_build_indirect_render_list_from_bins<p_pass_mode, p_color_pass_flags>(p_framebuffer_format, p_params, gdr_pass_id, p_from_element, p_to_element, should_request_redraw);
+	if (!bins_ok) {
+		gdr_draw_items.clear();
+		gdr_indirect_commands.clear();
+		gdr_cull_templates.clear();
+		should_request_redraw = _gdr_build_indirect_render_list<p_pass_mode, p_color_pass_flags>(p_framebuffer_format, p_params, gdr_pass_id, p_from_element, p_to_element);
+	}
 	_gdr_upload_and_submit(draw_list, gdr_indirect_buffer_slot);
 
 	// Make the actual redraw request.
@@ -3030,6 +3312,18 @@ void RenderForwardClustered::_gdr_build_element_descriptors(RenderListType p_ren
 	uint64_t signature = 1469598103934665603ULL ^ gdr_render_state_generation;
 	const uint64_t signature_frame = RSG::rasterizer->get_frame_number();
 	const bool build_signature = p_offset == 0u && p_render_list != RENDER_LIST_SECONDARY && _gdr_culling_stage_ready() && signature_frame >= gdr_signature_backoff_until_frame;
+	// When the previous frame used the persistent GPU-culled stream, this
+	// frame is expected to reuse it; skip bin construction so stable layouts
+	// pay no extra descriptor-build cost. Animated layouts (unstable or in
+	// backoff) build the bins for the depth/color pass fast path.
+	const bool skip_bins_for_stable_cull = p_render_list == RENDER_LIST_OPAQUE && p_offset == 0u &&
+			gdr_render_list_signature_stable[RENDER_LIST_OPAQUE] && _gdr_use_gpu_culling(p_element_total);
+	const bool build_bins = p_render_list == RENDER_LIST_OPAQUE && p_offset == 0u && _gdr_command_bins_ready() && !skip_bins_for_stable_cull;
+	if (p_render_list == RENDER_LIST_OPAQUE && p_offset != 0u) {
+		_gdr_reset_opaque_bins();
+	} else if (build_bins) {
+		_gdr_prepare_opaque_bins(p_element_total);
+	}
 
 	if (p_element_total > 0) {
 		GODDEM_PREFETCH_T0(elements[p_offset]);
@@ -3090,6 +3384,9 @@ void RenderForwardClustered::_gdr_build_element_descriptors(RenderListType p_ren
 
 		RenderElementInfo &element_info = element_infos[out_index];
 		element_info.value = uint32_t(surface->sort.sort_key1 & 0xFFF) | (uint32_t(surface->uses_lightmap_specular) << 12);
+		if (build_bins) {
+			_gdr_fill_opaque_bin_entries(surface, element_info, out_index);
+		}
 		if (build_signature) {
 			// Hash the complete per-element draw layout so the persistent
 			// render-list command stream can be reused when unchanged.
@@ -3622,10 +3919,12 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 	float z_max = p_render_data->scene_data->cam_projection.get_z_far() - p_render_data->scene_data->cam_projection.get_z_near();
 
 	RenderList *rl = &render_list[p_render_list];
-	if (p_render_list == RENDER_LIST_OPAQUE && !p_append && _gdr_culling_stage_ready()) {
+	if (p_render_list == RENDER_LIST_OPAQUE && !p_append) {
 		// Recomputed by _gdr_build_element_descriptors once the layout is
 		// known; reset so an empty opaque list cannot keep the guard open.
 		gdr_gpu_culling_scene_active = false;
+		// Bins are only valid if the upcoming descriptor build repopulates them.
+		_gdr_reset_opaque_bins();
 	}
 	_update_dirty_geometry_instances();
 
@@ -3803,6 +4102,7 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 				(inst->mirror ? 1u : 0u) |
 				(inst->base_flags & (INSTANCE_DATA_FLAG_MULTIMESH | INSTANCE_DATA_FLAG_MULTIMESH_FORMAT_2D | INSTANCE_DATA_FLAG_MULTIMESH_HAS_COLOR | INSTANCE_DATA_FLAG_MULTIMESH_HAS_CUSTOM_DATA | INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT | INSTANCE_DATA_FLAG_PARTICLES));
 		const bool gdr_desc_instance_empty = inst->instance_count == 0;
+		const bool gdr_desc_instance_single = inst->instance_count <= 1;
 		const RID gdr_desc_xforms_uniform_set = inst->transforms_uniform_set;
 
 		while (surf) {
@@ -3813,6 +4113,7 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 			surf->gdr_desc_owner_flags = gdr_desc_owner_flags_base | ((surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_DOUBLE_SIDED_SHADOWS) ? (1u << 16) : 0u);
 			surf->gdr_desc_xforms_uniform_set = gdr_desc_xforms_uniform_set;
 			surf->gdr_desc_instance_empty = gdr_desc_instance_empty;
+			surf->gdr_desc_instance_single = gdr_desc_instance_single;
 			surf->sort.uses_forward_gi = 0;
 			surf->sort.uses_lightmap = 0;
 			surf->uses_lightmap_specular = false;

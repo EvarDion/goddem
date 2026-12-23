@@ -650,6 +650,50 @@ private:
 		bool uses_time = false; ///< True when the shader uses TIME (redraw request).
 	};
 
+	/**
+	 * Compact per-element resolved draw state for one opaque render-list pass.
+	 *
+	 * Purpose: Snapshots the validated per-surface resolved cache for every
+	 * opaque element once per frame during descriptor building, so the depth
+	 * and color render-list loops do not re-touch scattered surface objects or
+	 * repeat cache validation for every element. Index array/count are already
+	 * resolved for the element's current LOD.
+	 * Parameters: N/A (plain data record).
+	 * Returns: N/A.
+	 * Side effects: None by itself; filled by _gdr_fill_opaque_bin_entry().
+	 * Thread safety: Render-thread only; owned by RenderForwardClustered and
+	 * rebuilt at the start of each opaque render-list fill.
+	 * Performance: Kept compact and trivially copyable so the pass loops read
+	 * sequential memory instead of scattered surface caches.
+	 * Limitations: Only valid for the opaque render list when all entries were
+	 * validated; any invalid entry disables the bin path for that pass.
+	 */
+	struct GdrBinEntry {
+		RID pipeline_rd; ///< Resolved render pipeline.
+		RID vertex_array_rd; ///< Resolved vertex array.
+		RID index_array_rd; ///< Index array for the element's current LOD.
+		RID material_uniform_set; ///< Material uniform set (may be invalid).
+		RID xforms_uniform_set; ///< Instance transforms uniform set.
+		SceneShaderForwardClustered::MaterialData *material = nullptr; ///< Material for set_as_used().
+		uint64_t pass_id = 0; ///< Cached pass identity to validate per pass call.
+		uint32_t base_vertex = 0; ///< Base vertex offset for the command.
+		uint32_t index_count = 0; ///< Index count for the current LOD.
+		uint32_t push_constant_size = 0; ///< Push-constant byte size.
+		uint32_t uv_offset = 0; ///< Cached push-constant uv_offset.
+		uint32_t owner_flags = 0; ///< Cached owner flags including feedback bit.
+		uint32_t color_pass_inclusion_mask = 0; ///< Cached color pass inclusion mask.
+		uint8_t flags = 0; ///< Bitmask of GdrBinEntryFlags.
+	};
+
+	/** Bit flags describing a GdrBinEntry's state. */
+	enum GdrBinEntryFlags {
+		GDR_BIN_VALID = 1 << 0, ///< Entry was validated and may be used.
+		GDR_BIN_SKIP = 1 << 1, ///< Element has zero instances and is skipped.
+		GDR_BIN_USES_TIME = 1 << 2, ///< Cached shader uses TIME (redraw request).
+		GDR_BIN_FEEDBACK_VALID = 1 << 3, ///< Cached material feedback RID was valid.
+		GDR_BIN_FALLBACK = 1 << 4, ///< Element needs the generic per-element resolver.
+	};
+
 	/** Per-command template consumed by the GPU culling compute shader (32 bytes). */
 	struct GdrCullCommandTemplate {
 		uint32_t index_count; ///< Indices per instance draw.
@@ -1168,6 +1212,111 @@ private:
 	bool _gdr_build_indirect_render_list(RenderingDevice::FramebufferFormatID p_framebuffer_format, RenderListParameters *p_params, uint64_t p_pass_id, uint32_t p_from_element, uint32_t p_to_element);
 
 	/**
+	 * Reports whether the opaque command-bin stage can run.
+	 *
+	 * Purpose: Single capability/switch gate for the compact opaque bin path.
+	 * It requires the command-bin stage plus indirect draw and instance prep
+	 * (the descriptor build supplies per-element LOD/instance data), and is
+	 * supported only in float builds.
+	 * Parameters: None.
+	 * Returns: true when the stage switch and prerequisites are active.
+	 * Side effects: None.
+	 * Thread safety: Render-thread only; reads GDR atomics.
+	 * Performance: O(1); called once per descriptor build and render-list call.
+	 * Limitations: Double-precision builds always return false and use the
+	 * existing per-element resolver.
+	 */
+	bool _gdr_command_bins_ready() const;
+
+	/**
+	 * Invalidates the opaque command bins before a new render-list fill.
+	 *
+	 * Purpose: Ensures stale bins from a previous frame cannot be used when the
+	 * opaque list is rebuilt by a path that does not populate them.
+	 * Parameters: None.
+	 * Returns: Nothing.
+	 * Side effects: Clears gdr_bin_available for both pass slots.
+	 * Thread safety: Render-thread only.
+	 * Performance: Two boolean stores.
+	 * Limitations: Must be called at the start of each non-append opaque fill.
+	 */
+	void _gdr_reset_opaque_bins();
+
+	/**
+	 * Resizes and arms the opaque command bins for a full-list build.
+	 *
+	 * Purpose: Prepares per-element bin storage and validity flags before the
+	 * descriptor loop fills entries for the current opaque render list.
+	 * Parameters: p_element_total - number of opaque elements in this fill.
+	 * Returns: Nothing.
+	 * Side effects: Resizes gdr_bin_entries for both passes, sets availability,
+	 * and disables the bins in debug draw modes.
+	 * Thread safety: Render-thread only.
+	 * Performance: Two vector resizes per frame; no per-element work here.
+	 * Limitations: Only call for the opaque list at element offset 0.
+	 */
+	void _gdr_prepare_opaque_bins(uint32_t p_element_total);
+
+	/**
+	 * Validates and fills one pass slot of an opaque element's bin entry.
+	 *
+	 * Purpose: Checks the cached resolved state against the surface's current
+	 * cached fields and captures the draw/command fields needed by the pass
+	 * loop, avoiding scattered surface validation during depth/color passes.
+	 * Parameters: p_surface - opaque surface cache; p_element_info - element
+	 * flags/LOD; p_pass_index - 0 color, 1 depth; p_use_shadow_material - true
+	 * for PASS_MODE_DEPTH shadow material; r_entry - entry to fill.
+	 * Returns: true when the cache entry is valid and fully captured; false
+	 * when the element must use the generic per-element fallback.
+	 * Side effects: Writes r_entry on success.
+	 * Thread safety: Render-thread only.
+	 * Performance: One surface cache read and one LOD index lookup.
+	 * Limitations: Mirrors the exact eligibility and validation rules of
+	 * _gdr_try_fast_cached_element(); returns false for any fallback case.
+	 */
+	bool _gdr_fill_opaque_bin_entry(const GeometryInstanceSurfaceDataCache *p_surface, const RenderElementInfo &p_element_info, int p_pass_index, bool p_use_shadow_material, GdrBinEntry &r_entry);
+
+	/**
+	 * Fills both pass slots of an opaque element's bin entry.
+	 *
+	 * Purpose: Handles empty-element skipping and delegates color/depth
+	 * validation so the descriptor loop stays compact.
+	 * Parameters: p_surface - opaque surface cache; p_element_info - element
+	 * flags/LOD; p_index - element index in the bin arrays.
+	 * Returns: Nothing.
+	 * Side effects: Writes both bin entries, marking ineligible elements with
+	 * GDR_BIN_FALLBACK for the generic per-element resolver.
+	 * Thread safety: Render-thread only.
+	 * Performance: Two cache validation checks on the descriptor hot path.
+	 * Limitations: Must be called after gdr_bin_entries were resized.
+	 */
+	void _gdr_fill_opaque_bin_entries(const GeometryInstanceSurfaceDataCache *p_surface, const RenderElementInfo &p_element_info, uint32_t p_index);
+
+	/**
+	 * Builds indirect commands/draw items from the compact opaque bins.
+	 *
+	 * Purpose: Replaces the per-element surface-resolved loop for opaque depth
+	 * and color passes when the bins are complete, falling back per element to
+	 * the exact generic resolver for ineligible or stale entries, while
+	 * preserving exact merge/replay semantics.
+	 * Parameters: p_framebuffer_format - target framebuffer format; p_params -
+	 * render-list parameters; p_pass_id - current pass identity;
+	 * p_from_element / p_to_element - element range; r_should_request_redraw -
+	 * set when any drawn shader uses TIME.
+	 * Returns: true when the command stream was produced; false when the caller
+	 * must clear scratch vectors and use the per-element resolver for the list.
+	 * Side effects: Appends to gdr_draw_items/gdr_indirect_commands, marks
+	 * materials used and writes r_should_request_redraw.
+	 * Thread safety: Render-thread only.
+	 * Performance: Linear over compact bin entries; only fallback elements touch
+	 * surface pointers.
+	 * Limitations: Opaque list only, full range, PASS_MODE_COLOR or
+	 * PASS_MODE_DEPTH only.
+	 */
+	template <PassMode p_pass_mode, uint32_t p_color_pass_flags>
+	bool _gdr_build_indirect_render_list_from_bins(RenderingDevice::FramebufferFormatID p_framebuffer_format, const RenderListParameters *p_params, uint64_t p_pass_id, uint32_t p_from_element, uint32_t p_to_element, bool &r_should_request_redraw);
+
+	/**
 	 * Submits a cached or freshly built GDR render list with optional GPU culling.
 	 *
 	 * Purpose: Handles cache upload, GPU cull dispatch, command buffer fallback
@@ -1340,6 +1489,7 @@ private:
 		uint32_t gdr_desc_owner_flags = 0; ///< Cached owner flags bits (0-16) for fast element validation.
 		RID gdr_desc_xforms_uniform_set; ///< Cached owner transforms uniform set.
 		bool gdr_desc_instance_empty = false; ///< Cached owner instance_count == 0.
+		bool gdr_desc_instance_single = false; ///< Cached owner instance_count <= 1.
 		bool gdr_desc_material_feedback_valid = false; ///< Cached material feedback RID validity.
 		uint32_t gdr_desc_instance_id = UINT32_MAX; ///< Cached owner GDR id for descriptor building.
 		uint32_t gdr_desc_flags = 0; ///< Cached instance flags for descriptor building.
@@ -1932,6 +2082,8 @@ private:
 	LocalVector<GdrRenderListCacheEntry> gdr_render_list_cache[RENDER_LIST_MAX];
 	uint32_t gdr_render_list_cache_next[RENDER_LIST_MAX] = {}; ///< Round-robin replacement slot per render list.
 	LocalVector<GdrCullUniformEntry> gdr_cull_uniform_sets;
+	LocalVector<GdrBinEntry> gdr_bin_entries[2]; ///< Compact opaque element bins (0 color, 1 depth).
+	bool gdr_bin_available[2] = {}; ///< True when the current opaque fill built bins for the pass.
 
 	/**
 	 * Allocates a persistent instance metadata id and marks the instance dirty.

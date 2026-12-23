@@ -54,6 +54,7 @@ enum Stage {
 	STAGE_GPU_ANIMATION, ///< GPU animation evaluation.
 	STAGE_GPU_SKINNING, ///< GPU skinning.
 	STAGE_GPU_SPATIAL_PROCESSING, ///< GPU spatial processing.
+	STAGE_GPU_COMMAND_BINS, ///< Compact per-element command bins for opaque passes.
 	STAGE_MAX ///< Sentinel; not a valid stage.
 };
 
