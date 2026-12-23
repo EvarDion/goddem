@@ -217,7 +217,20 @@ private:
 			RID batch_uniform_set;
 			uint64_t batch_frame_stamp = 0;
 			uint32_t batch_last_task_count = UINT32_MAX;
-			LocalVector<uint32_t> batch_task_data; // {dst_offset_uints, bone_offset} per active task
+			// True when the batched pool, task buffer, params buffer and
+			// batched-skinning uniform set are all valid. Maintained by
+			// _skinning_pool_rebuild_uniform_set() / _skinning_pool_free_buffers()
+			// so the per-instance skinning loop avoids repeated RID validity checks.
+			bool batch_ready = false;
+			// One M4 batched skinning task: destination pool slice offset in
+			// uint32 units followed by the skeleton atlas vec4 offset. The
+			// memory layout matches the two uint32s read by skeleton.glsl.
+			struct BatchTask {
+				uint32_t dst_offset = 0;
+				uint32_t bone_offset = 0;
+			};
+			static_assert(sizeof(BatchTask) == 2 * sizeof(uint32_t), "BatchTask must match the two uint32s read by skeleton.glsl.");
+			LocalVector<BatchTask> batch_task_data; // active tasks in dispatch order
 		};
 
 		uint32_t blend_shape_count = 0;
@@ -493,6 +506,11 @@ private:
 	uint32_t gdr_anim_clip_header_capacity = 0;
 	uint32_t gdr_anim_clip_key_capacity = 0;
 	uint32_t gdr_anim_batch_item_capacity = 0;
+	// Skeleton atlas layout generation used for the last per-instance atlas
+	// offset validation in gdr_animation_evaluate_batch(). When unchanged,
+	// every setup instance already holds its current atlas offset and the
+	// per-frame skeleton lookup/validation loop can be skipped.
+	uint64_t gdr_anim_last_atlas_layout_generation = 0;
 	LocalVector<GdrAnimInstanceInfo> gdr_anim_instance_infos;
 	LocalVector<uint32_t> gdr_anim_setup_ints;
 	LocalVector<float> gdr_anim_setup_floats;
@@ -1306,8 +1324,8 @@ public:
 	 * Marks a skeleton as GPU-animated for the current frame.
 	 *
 	 * Purpose: Tells MeshStorage that the skeleton atlas slot was written by the
-	 * animation compute shader, so the dirty-skeleton pass bumps the version and
-	 * notifies dependencies without uploading the stale CPU mirror.
+	 * animation compute shader, so the dirty-skeleton pass bumps the version
+	 * for M4 batched skinning without uploading the stale CPU mirror.
 	 * Parameters: p_skeleton - renderer skeleton RID.
 	 * Returns: Nothing.
 	 * Side effects: Sets Skeleton::gpu_animated and queues the skeleton dirty.

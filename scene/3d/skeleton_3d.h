@@ -185,6 +185,7 @@ private:
 	mutable LocalVector<uint8_t> bone_local_affine_dirty; // pose_capacity.
 	mutable LocalVector<int32_t> bone_parents; // pose_capacity.
 	mutable LocalVector<uint8_t> bone_enabled_flags; // pose_capacity.
+	uint32_t disabled_bone_count = 0; ///< Number of bones with bone_enabled_flags == 0.
 	mutable LocalVector<int32_t> bone_nested_offsets; // pose_capacity.
 	mutable LocalVector<int32_t> bone_nested_spans; // pose_capacity.
 

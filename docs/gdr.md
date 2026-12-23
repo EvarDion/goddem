@@ -622,11 +622,15 @@ are in `benchmarks.md` "GDR 10K CPU vs GPU assessment".
 
 **Next stages / milestones:**
 
-1. **M1 low-risk GDR CPU cleanups:** skip/optimize GPU-owned skeleton
+1. **M1 low-risk GDR CPU cleanups (DONE 2026-12-24):** skip GPU-owned skeleton
    dependency notify/version pass in `_update_dirty_skeletons`, streamline
    `AnimationMixer` GPU queue/fast path, reduce M4 skinning task-list CPU prep
-   in `update_mesh_instances`. Validate with one paired 10K A/B + one static
-   100-avatar parity check.
+   in `update_mesh_instances`. Results: static 100-avatar parity
+   `different=0 max_delta=0`; clean 10K A/B vs `c3a717e6fea0e5` **9.06 -> 9.54
+   FPS (+5.30%, 110.43 -> 104.85 ms)**; profiler `rendering_dirty_instances`
+   17.7 -> 7.4 ms (skeleton upload/mirror 7.3 -> 0.12 ms), `animation_mixer`
+   38.6 -> 31.3 ms, `rendering_skinning` 5.2 -> 4.3 ms. Remaining gap to
+   10 FPS ~4.6%. Details in `benchmarks.md` "GDR M1 low-risk CPU cleanups".
 2. **M2 GPU BoneAttachment/prop transform path:** eligible visual-only
    attachment props computed from the skeleton atlas in GDR instance prep with
    GPU AABB bounds; skip CPU attachment callbacks/transform flush/dirty prop

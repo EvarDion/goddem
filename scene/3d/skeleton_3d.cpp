@@ -1260,7 +1260,17 @@ void Skeleton3D::set_bone_enabled(int p_bone, bool p_enabled) {
 	const int bone_size = bones.size();
 	ERR_FAIL_INDEX(p_bone, bone_size);
 
-	bone_enabled_flags[p_bone] = p_enabled ? 1 : 0;
+	const bool was_enabled = bone_enabled_flags[p_bone] != 0;
+	if (was_enabled != p_enabled) {
+		if (p_enabled) {
+			if (disabled_bone_count > 0) {
+				disabled_bone_count--;
+			}
+		} else {
+			disabled_bone_count++;
+		}
+		bone_enabled_flags[p_bone] = p_enabled ? 1 : 0;
+	}
 	emit_signal(SceneStringName(bone_enabled_changed), p_bone);
 	_make_dirty();
 	_make_bone_global_pose_subtree_dirty(p_bone);
@@ -1294,6 +1304,7 @@ void Skeleton3D::clear_bones() {
 	bone_nested_offsets.clear();
 	bone_nested_spans.clear();
 	pose_capacity = 0;
+	disabled_bone_count = 0;
 	skin_scaled_bone_count = 0;
 	global_pose_override_active = 0;
 	name_to_bone_index.clear();
@@ -1818,7 +1829,7 @@ void Skeleton3D::flush_pending_pose_updates() {
  * Returns: true when the skeleton may be queued for GPU animation.
  * Side effects: Refreshes the modifier list when modifiers_dirty is set.
  * Thread safety: Main thread only.
- * Performance: O(bones); modifier scan only when dirty.
+ * Performance: O(attachments + modifiers); disabled-bone check is O(1).
  * Limitations: Does not inspect the animation clip itself.
  */
 bool Skeleton3D::_gdr_can_use_gpu_animation() {
@@ -1859,10 +1870,8 @@ bool Skeleton3D::_gdr_can_use_gpu_animation() {
 	if (!modifiers.is_empty() || (update_flags & UPDATE_FLAG_MODIFIER) != 0) {
 		return false;
 	}
-	for (uint32_t i = 0; i < bone_count; i++) {
-		if (!bone_enabled_flags[i]) {
-			return false;
-		}
+	if (disabled_bone_count > 0) {
+		return false;
 	}
 	return true;
 }
@@ -1953,15 +1962,30 @@ bool Skeleton3D::gdr_should_sample_cpu_bone(int p_bone) const {
  * Side effects: May create gdr_anim_instance, cache mirror arrays and call
  * RenderingServer::gdr_animation_instance_setup().
  * Thread safety: Main thread only.
- * Performance: O(bones) comparison on hits; O(bones) rebuild on change.
+ * Performance: O(1) steady-state fast path; O(bones) rebuild on change.
  * Limitations: Requires exactly one identity skin binding and atlas mode.
  */
 bool Skeleton3D::_gdr_ensure_gpu_animation_setup(RID p_clip, uint64_t p_clip_revision, const LocalVector<GDR::AnimationBoneTrack> &p_bindings) {
+	const uint32_t bone_count = bones.size();
+	// Steady-state fast path: same skeleton version/pose serial, clip and single
+	// skin binding as the cached setup. Avoids the RenderingServer lookup and
+	// setup validation branch on every queued skeleton every frame.
+	if (gdr_anim_instance.is_valid() && gdr_anim_binding != nullptr &&
+			skin_bindings.size() == 1 && skin_bindings.has(gdr_anim_binding) &&
+			gdr_anim_binding->skin.is_valid() && gdr_anim_binding->skeleton.is_valid() &&
+			gdr_anim_binding_skeleton == gdr_anim_binding->skeleton &&
+			gdr_anim_setup_skeleton_version == version &&
+			gdr_anim_setup_pose_serial == gdr_pose_change_serial &&
+			gdr_anim_clip == p_clip &&
+			gdr_anim_clip_revision == p_clip_revision &&
+			gdr_anim_track_ids.size() == bone_count * 3 &&
+			gdr_anim_init_pose.size() == bone_count * 10) {
+		return true;
+	}
 	RenderingServer *rs = RenderingServer::get_singleton();
 	if (rs == nullptr) {
 		return false;
 	}
-	const uint32_t bone_count = bones.size();
 	if (!gdr_anim_instance.is_valid()) {
 		gdr_anim_instance = rs->gdr_animation_instance_create();
 		if (!gdr_anim_instance.is_valid()) {
@@ -2292,8 +2316,13 @@ void Skeleton3D::_flush_gdr_gpu_animation(const LocalVector<Skeleton3D *> &p_ite
 	if (p_items.is_empty()) {
 		return;
 	}
-	Vector<RID> ids;
-	Vector<float> times;
+	// Reuse per-thread scratch across frames: this runs once per frame on the
+	// main thread and avoids reallocating the 10K-element RID/time arrays.
+	static thread_local Vector<RID> ids;
+	static thread_local Vector<float> times;
+	static thread_local LocalVector<Skeleton3D *> chain_items;
+	ids.clear();
+	times.clear();
 	ids.reserve(p_items.size());
 	times.reserve(p_items.size());
 	int valid_count = 0;
@@ -2315,7 +2344,7 @@ void Skeleton3D::_flush_gdr_gpu_animation(const LocalVector<Skeleton3D *> &p_ite
 	if (rs != nullptr) {
 		rs->gdr_animation_evaluate_batch(ids, times);
 	}
-	LocalVector<Skeleton3D *> chain_items;
+	chain_items.clear();
 	chain_items.reserve(p_items.size());
 	for (uint32_t i = 0; i < p_items.size(); i++) {
 		Skeleton3D *sk = p_items[i];

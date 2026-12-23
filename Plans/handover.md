@@ -602,12 +602,14 @@ Full Tracy + RuntimeProfiler assessment at `c3a717e6fea0e5` is recorded in
 
 **Milestone plan (owner direction 2026-12-24, stop and report at each):**
 
-1. **M1 - low-risk GDR CPU cleanups:** skip/optimize GPU-owned skeleton
-   dependency notify/version pass in `_update_dirty_skeletons` (~7 ms),
-   streamline `AnimationMixer` GPU queue/fast path (~5-10 ms), and reduce M4
-   skinning task-list CPU prep in `update_mesh_instances` (~3-5 ms). Target:
-   reach or approach 10 FPS without changing scene semantics; validate with one
-   paired 10K A/B + one static 100-avatar parity check.
+1. **M1 - low-risk GDR CPU cleanups (DONE):** skip GPU-owned skeleton
+   dependency notify/version pass in `_update_dirty_skeletons`, streamline
+   `AnimationMixer` GPU queue/fast path, and reduce M4 skinning task-list CPU
+   prep. Results: parity `different=0 max_delta=0`; clean 10K A/B vs
+   `c3a717e6fea0e5` 9.06 -> 9.54 FPS **+5.30%** (110.43 -> 104.85 ms);
+   profiler `rendering_dirty_instances` 17.7 -> 7.4 ms (skeleton upload/mirror
+   7.3 -> 0.12 ms), `animation_mixer` 38.6 -> 31.3 ms, `rendering_skinning`
+   5.2 -> 4.3 ms. Remaining gap to 10 FPS ~4.6% (~4.9 ms).
 2. **M2 - GPU BoneAttachment/prop transform path:** opt-in eligible visual-only
    attachment props computed from the skeleton atlas in GDR instance prep, GPU
    AABB bounds, skip CPU attachment callbacks/transform flush/dirty prop updates

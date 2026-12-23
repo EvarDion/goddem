@@ -639,19 +639,21 @@ regression.
   `flush_transform_notifications` 16.8 ms, `dirty_instances` 17.7 ms
   (skeleton notify/version pass 7.3 ms), `fill_render_list` 8.8 ms,
   `rendering_skinning` 5.1 ms, `fill_instance_data` 4.3 ms. **Milestones:**
-  M1 low-risk GDR CPU cleanups (skip GPU-owned skeleton dependency
+  M1 low-risk GDR CPU cleanups (**DONE**: skip GPU-owned skeleton dependency
   notify/version pass, streamline `AnimationMixer` GPU queue path, reduce M4
-  skinning task-list CPU prep) targeting 10 FPS; M2 GPU BoneAttachment/prop
-  transform path (eligible visual-only attachments from skeleton atlas in GDR
-  instance prep + GPU AABB, exact CPU fallback) targeting the 30-50 ms
-  attachment/prop cluster; M3 evaluate `gpu_animation` generalisation,
-  persistent/GPU skinning dispatch list, then `gpu_occlusion`/render-list work.
-  Stop and report at each milestone; GPU confirmation required before each
-  benchmark/capture. Details in `benchmarks.md` and `docs/gdr.md`.
-- **Remaining Phase 1 work (next target):** per milestone plan above: M1
-  low-risk GDR CPU cleanups, then M2 GPU BoneAttachment/prop transform path
-  (the ~20 ms CPU attachment update, ~17 ms transform flush and attachment-prop
-  dirty work remain), then `gpu_animation` generalisation
+  skinning task-list CPU prep; static parity exact; clean 10K A/B 9.06 -> 9.54
+  FPS **+5.30%**, profiler `dirty_instances` 17.7 -> 7.4 ms, `animation_mixer`
+  38.6 -> 31.3 ms, `rendering_skinning` 5.2 -> 4.3 ms); M2 GPU
+  BoneAttachment/prop transform path (eligible visual-only attachments from
+  skeleton atlas in GDR instance prep + GPU AABB, exact CPU fallback) targeting
+  the 30-50 ms attachment/prop cluster; M3 evaluate `gpu_animation`
+  generalisation, persistent/GPU skinning dispatch list, then
+  `gpu_occlusion`/render-list work. Stop and report at each milestone; GPU
+  confirmation required before each benchmark/capture. Details in
+  `benchmarks.md` and `docs/gdr.md`.
+- **Remaining Phase 1 work (next target):** M2 GPU BoneAttachment/prop transform
+  path (the ~20 ms CPU attachment update, ~17 ms transform flush and
+  attachment-prop dirty work remain), then M3 `gpu_animation` generalisation
   (multi-animation/blending/more rigs) and GPU skinning dispatch-list work.
   Defer `gpu_occlusion` research and `gpu_lod` shadow/secondary list support
   while CPU-bound. GPU animation covers the

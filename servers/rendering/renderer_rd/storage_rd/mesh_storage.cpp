@@ -1695,6 +1695,7 @@ void MeshStorage::_mesh_instance_release_cached_versions(Mesh::Surface *p_mesh_s
 }
 
 void MeshStorage::_skinning_pool_rebuild_uniform_set(Mesh::Surface *p_surface) {
+	p_surface->batch_ready = false;
 	if (p_surface->batch_uniform_set.is_valid()) {
 		RD::get_singleton()->free_rid(p_surface->batch_uniform_set);
 		p_surface->batch_uniform_set = RID();
@@ -1725,6 +1726,7 @@ void MeshStorage::_skinning_pool_rebuild_uniform_set(Mesh::Surface *p_surface) {
 		uniforms.push_back(u);
 	}
 	p_surface->batch_uniform_set = RD::get_singleton()->uniform_set_create(uniforms, skeleton_shader.version_shader[SkeletonShader::SHADER_MODE_BATCHED_3D], SkeletonShader::UNIFORM_SET_INSTANCE);
+	p_surface->batch_ready = p_surface->batch_uniform_set.is_valid();
 }
 
 void MeshStorage::_skinning_pool_invalidate_instances(Mesh *p_mesh, uint32_t p_surface_index, Mesh::Surface *p_surface) {
@@ -1863,6 +1865,7 @@ uint32_t MeshStorage::_skinning_pool_alloc_slot(Mesh *p_mesh, uint32_t p_surface
 }
 
 void MeshStorage::_skinning_pool_free_buffers(Mesh::Surface *p_surface) {
+	p_surface->batch_ready = false;
 	if (p_surface->batch_pool_grow_pending) {
 		for (uint32_t i = 0; i < pending_pool_grows.size(); i++) {
 			if (pending_pool_grows[i].surface == p_surface) {
@@ -2067,6 +2070,23 @@ void MeshStorage::mesh_instance_set_canvas_item_transform(RID p_mesh_instance, c
 	mi->canvas_item_transform_2d = p_transform;
 }
 
+/**
+ * Updates dirty mesh-instance arrays and dispatches GPU skinning work.
+ *
+ * Purpose: Uploads blend weights, prepares per-instance/legacy skinning
+ * buffers, collects M4 batched-skinning tasks per shared mesh surface and
+ * records the batched compute dispatches for the current frame.
+ * Parameters: None.
+ * Returns: Nothing.
+ * Side effects: Clears dirty mesh-instance flags/lists, updates skeleton
+ * versions, may resize skinning pools/task buffers, uploads parameter/task
+ * buffers and records compute dispatches.
+ * Thread safety: Render-thread only.
+ * Performance: Linear over dirty mesh instances and their surfaces; batched
+ * surfaces use a single dispatch with compact 8-byte task records.
+ * Limitations: Requires atlas mode for the M4 batched path; motion-vector
+ * rendering keeps the legacy per-instance path.
+ */
 void MeshStorage::update_mesh_instances() {
 	GodotProfileZone("MeshStorage::update_mesh_instances");
 	RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_SKINNING);
@@ -2127,24 +2147,25 @@ void MeshStorage::update_mesh_instances() {
 		MeshInstance *mi = dirty_mesh_instance_arrays.first()->self();
 
 		Skeleton *sk = skeleton_owner.get_or_null(mi->skeleton);
+		const bool sk_valid = sk != nullptr && !sk->use_2d && sk->size > 0 && _skeleton_has_data(sk);
+		const bool sk_is_2d = sk != nullptr && sk->use_2d;
+		const bool can_batch_skinning = use_batched_skinning && sk_valid;
 
 		for (uint32_t i = 0; i < mi->surfaces.size(); i++) {
 			MeshInstance::Surface &mi_surf = mi->surfaces[i];
 			Mesh::Surface *mesh_surface = mi->mesh->surfaces[i];
 
 			if (mi_surf.batch_slot != UINT32_MAX) {
-				const bool sk_valid = sk != nullptr && !sk->use_2d && sk->size > 0 && _skeleton_has_data(sk);
-				const bool can_batch = use_batched_skinning && sk_valid && mesh_surface->uniform_set.is_valid() &&
-						mesh_surface->vertex_count > 0 && mi_surf.batch_slot < mesh_surface->batch_pool_capacity &&
-						mesh_surface->batch_params_buffer.is_valid() && mesh_surface->batch_task_buffer.is_valid() && mesh_surface->batch_uniform_set.is_valid();
+				const bool can_batch = can_batch_skinning && mesh_surface->batch_ready &&
+						mesh_surface->uniform_set.is_valid() && mesh_surface->vertex_count > 0 &&
+						mi_surf.batch_slot < mesh_surface->batch_pool_capacity;
 				if (can_batch) {
 					if (mesh_surface->batch_frame_stamp != batch_frame) {
 						mesh_surface->batch_frame_stamp = batch_frame;
 						mesh_surface->batch_task_data.clear();
 						skinning_batched_surfaces.push_back(mesh_surface);
 					}
-					mesh_surface->batch_task_data.push_back(mi_surf.batch_slot * (mesh_surface->batch_slice_bytes / sizeof(uint32_t)));
-					mesh_surface->batch_task_data.push_back(sk->atlas_offset);
+					mesh_surface->batch_task_data.push_back({ mi_surf.batch_slot * (mesh_surface->batch_slice_bytes / sizeof(uint32_t)), sk->atlas_offset });
 					mi_surf.previous_buffer = mi_surf.current_buffer;
 					mi_surf.last_change = frame;
 					continue;
@@ -2181,7 +2202,6 @@ void MeshStorage::update_mesh_instances() {
 
 			bool array_is_2d = mesh_surface->format & RSE::ARRAY_FLAG_USE_2D_VERTICES;
 			const uint32_t vertex_count = mesh_surface->vertex_count;
-			const bool sk_is_2d = sk && sk->use_2d;
 			const uint32_t new_bone_offset = (use_skeleton_atlas && sk) ? sk->atlas_offset : 0;
 			const bool dynamic_params = array_is_2d || sk_is_2d;
 			const bool need_params_update = !mi_surf.params_buffer_initialized || dynamic_params || mi_surf.params_bone_offset != new_bone_offset;
@@ -2278,12 +2298,12 @@ void MeshStorage::update_mesh_instances() {
 
 	// Batched skinning buffer updates must happen before any compute list is active.
 	for (Mesh::Surface *ms : skinning_batched_surfaces) {
-		const uint32_t task_count = ms->batch_task_data.size() / 2;
+		const uint32_t task_count = ms->batch_task_data.size();
 		if (task_count == 0) {
 			continue;
 		}
 		_skinning_pool_ensure_task_capacity(ms, task_count);
-		RD::get_singleton()->buffer_update(ms->batch_task_buffer, 0, ms->batch_task_data.size() * sizeof(uint32_t), ms->batch_task_data.ptr());
+		RD::get_singleton()->buffer_update(ms->batch_task_buffer, 0, ms->batch_task_data.size() * sizeof(Mesh::Surface::BatchTask), ms->batch_task_data.ptr());
 		if (ms->batch_last_task_count != task_count) {
 			SkeletonShader::PushConstant push_constant;
 			_fill_batch_push_constant(ms, task_count, push_constant);
@@ -2310,7 +2330,7 @@ void MeshStorage::update_mesh_instances() {
 		}
 	}
 	for (Mesh::Surface *ms : skinning_batched_surfaces) {
-		const uint32_t task_count = ms->batch_task_data.size() / 2;
+		const uint32_t task_count = ms->batch_task_data.size();
 		if (task_count == 0) {
 			continue;
 		}
@@ -4031,10 +4051,11 @@ void MeshStorage::gdr_animation_instance_setup(RID p_instance, RID p_clip, int p
  * Parameters: p_instances - animation instance RIDs; p_times - matching clip
  * times in seconds.
  * Returns: Nothing.
- * Side effects: Uploads buffers and records one compute dispatch; updates
- * cached atlas offsets when skeleton slots change.
+ * Side effects: Uploads buffers and records one compute dispatch; refreshes
+ * cached atlas offsets only when the skeleton atlas layout generation changed.
  * Thread safety: Render-thread only.
- * Performance: One upload plus one dispatch per frame for all queued skeletons.
+ * Performance: One upload plus one dispatch per frame for all queued skeletons;
+ * steady-state frames skip per-instance skeleton/atlas lookups.
  * Limitations: Invalid instances are skipped; requires atlas mode.
  */
 void MeshStorage::gdr_animation_evaluate_batch(const Vector<RID> &p_instances, const Vector<float> &p_times) {
@@ -4043,6 +4064,13 @@ void MeshStorage::gdr_animation_evaluate_batch(const Vector<RID> &p_instances, c
 		return;
 	}
 	const uint32_t count = MIN(uint32_t(p_instances.size()), uint32_t(p_times.size()));
+	// Atlas offsets only change when the atlas layout generation changes
+	// (allocation/release/resize). In steady state every valid setup instance
+	// already stores its current atlas offset, so skip the per-skeleton lookup.
+	const bool refresh_atlas_offsets = gdr_anim_last_atlas_layout_generation != skeleton_atlas_layout_generation;
+	if (refresh_atlas_offsets) {
+		gdr_anim_last_atlas_layout_generation = skeleton_atlas_layout_generation;
+	}
 	gdr_anim_batch_items.clear();
 	gdr_anim_batch_items.reserve(count);
 	for (uint32_t i = 0; i < count; i++) {
@@ -4050,11 +4078,13 @@ void MeshStorage::gdr_animation_evaluate_batch(const Vector<RID> &p_instances, c
 		if (instance == nullptr || !instance->valid || instance->info_index >= gdr_anim_instance_infos.size()) {
 			continue;
 		}
-		uint32_t atlas_offset = 0;
-		if (skeleton_get_atlas_offset(instance->skeleton, atlas_offset) && atlas_offset != instance->atlas_offset) {
-			instance->atlas_offset = atlas_offset;
-			gdr_anim_instance_infos[instance->info_index].atlas_offset = atlas_offset;
-			gdr_anim_instance_buffers_dirty = true;
+		if (refresh_atlas_offsets) {
+			uint32_t atlas_offset = 0;
+			if (skeleton_get_atlas_offset(instance->skeleton, atlas_offset) && atlas_offset != instance->atlas_offset) {
+				instance->atlas_offset = atlas_offset;
+				gdr_anim_instance_infos[instance->info_index].atlas_offset = atlas_offset;
+				gdr_anim_instance_buffers_dirty = true;
+			}
 		}
 		GdrAnimBatchItem item;
 		item.instance_index = instance->info_index;
@@ -4207,6 +4237,25 @@ uint64_t MeshStorage::mesh_get_gpu_aabb_version(RID p_mesh) const {
 	return mesh != nullptr ? mesh->gpu_aabb_version : 0;
 }
 
+/**
+ * Processes the renderer's dirty-skeleton list.
+ *
+ * Purpose: Uploads CPU-owned skeleton bone data to the skeleton atlas (or
+ * per-skeleton buffer), bumps skeleton versions for M4 batched skinning and
+ * notifies geometry dependencies. GPU-animated skeletons skip the CPU mirror
+ * upload and, when GPU animation is ready, also skip the skeleton-bone
+ * dependency notification because their CPU AABB updates are already bypassed
+ * by RendererSceneCull and the GPU AABB pass consumes the atlas directly.
+ * Parameters: None.
+ * Returns: Nothing.
+ * Side effects: Clears Skeleton::dirty/list flags, increments versions, may
+ * upload atlas/per-skeleton buffers and rebuild the atlas uniform set, and may
+ * notify dependency trackers for CPU-owned skeletons.
+ * Thread safety: Render-thread only.
+ * Performance: O(dirty skeletons); atlas path uploads one contiguous range.
+ * Limitations: GPU animation must be enabled and ready before dependency
+ * notifications are skipped; otherwise the exact CPU notification path runs.
+ */
 void MeshStorage::_update_dirty_skeletons() {
 	GodotProfileZone("MeshStorage::_update_dirty_skeletons");
 	RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_SKELETON_UPLOAD);
@@ -4216,6 +4265,13 @@ void MeshStorage::_update_dirty_skeletons() {
 	if (!skeleton_dirty_list) {
 		return;
 	}
+
+	// Read the stage/readiness state once per dirty pass instead of per
+	// skeleton. GPU-animated skeletons still bump their version so visible
+	// mesh instances refresh their M4 batched-skinning tasks, but their
+	// skeleton-bone dependency notification only feeds CPU AABB updates that
+	// RendererSceneCull already skips for GPU-owned skeletons.
+	const bool gpu_animation_ready = GDR::is_stage_enabled(GDR::STAGE_GPU_ANIMATION) && GDR::is_gpu_animation_ready();
 
 	if (use_skeleton_atlas) {
 		// Atlas path: copy all dirty skeleton data into the atlas CPU mirror,
@@ -4241,7 +4297,9 @@ void MeshStorage::_update_dirty_skeletons() {
 					atlas_dirty_max = MAX(atlas_dirty_max, float_offset + float_count);
 				}
 
-				sk->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_SKELETON_BONES);
+				if (!(sk->gpu_animated && gpu_animation_ready)) {
+					sk->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_SKELETON_BONES);
+				}
 				sk->version++;
 				sk->dirty = false;
 
@@ -4281,7 +4339,9 @@ void MeshStorage::_update_dirty_skeletons() {
 
 			skeleton_dirty_list = skeleton->dirty_list;
 
-			skeleton->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_SKELETON_BONES);
+			if (!(skeleton->gpu_animated && gpu_animation_ready)) {
+				skeleton->dependency.changed_notify(Dependency::DEPENDENCY_CHANGED_SKELETON_BONES);
+			}
 			skeleton->version++;
 			skeleton->dirty = false;
 			skeleton->dirty_list = nullptr;

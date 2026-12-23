@@ -3622,3 +3622,54 @@ Assessment at `c3a717e6fea0e5` with Tracy + RuntimeProfiler on the latest
    then `gpu_occlusion`/render-list work based on measured CPU/GPU balance.
 
 Full 5K/1K/100 sweep not run for the assessment per the default budget.
+
+### GDR M1 low-risk CPU cleanups (2026-12-24)
+
+Branch `feature/gdr` M1 milestone (on top of `66c5ddcbedd05f` docs / GPU
+animation code `2a30e20892d549`):
+
+- **GPU-owned skeleton dependency notify skip:** `_update_dirty_skeletons()`
+  still increments the skeleton version so visible mesh instances refresh M4
+  batched-skinning tasks, but skips `DEPENDENCY_CHANGED_SKELETON_BONES` when
+  the skeleton is GPU-animated and GPU animation is enabled+ready; CPU-owned
+  skeletons and non-ready/shadow/stage-off paths keep the exact notification.
+- **Animation queue/setup fast path:** `Skeleton3D` tracks
+  `disabled_bone_count` for O(1) disabled-bone eligibility; steady-state
+  `_gdr_ensure_gpu_animation_setup()` checks the cached skeleton version, pose
+  serial, clip/revision and single skin binding without the per-frame
+  RenderingServer lookup/validation branch; `_flush_gdr_gpu_animation()` reuses
+  per-thread RID/time/chain scratch vectors; `gdr_animation_evaluate_batch()`
+  skips per-instance skeleton/atlas-offset validation unless
+  `skeleton_atlas_layout_generation` changed.
+- **M4 skinning prep:** batched tasks use one 8-byte `BatchTask` record
+  (`dst_offset`, `bone_offset`) instead of two separate uint32 pushes; cached
+  `Mesh::Surface::batch_ready` replaces repeated RID validity checks; per-mesh
+  skeleton validity/2D checks are hoisted out of the surface loop.
+
+#### Verification (default budget)
+
+- Static 100-avatar parity (`W:\Work\Godot\.tmp\gdr-m1-parity-100\`):
+  `--gdr=disabled` vs `--gdr=enabled` -> `different=0 max_delta=0`, primitives
+  515150 identical, draws 837 vs 1003, `counter_ok=true`; stage-isolated
+  `--gdr=enabled --gdr_stage=gpu_animation=disabled` vs `--gdr=enabled` ->
+  `different=0 max_delta=0`.
+- Clean 10K paired A/B vs previous-commit binary (`c3a717e6fea0e5`; both
+  `--gdr=enabled`, native Forward+/Vulkan, 1280x720, Walk, shadows off, SIMD on,
+  1 pair, `profile=0`): **9.06 -> 9.54 FPS (+5.30%)**, 110.43 -> 104.85 ms,
+  draws 100,003 identical, primitives 22,006,779 -> 22,007,394 (animated
+  sampling float rounding), VRAM peak 3,960.4 MB unchanged. Logs:
+  `W:\Work\Godot\.tmp\engine-ab-gdr-m1-10000\`.
+- 10K RuntimeProfiler (`W:\Work\Godot\.tmp\assessment\m1-enabled.log`):
+  `animation_mixer` 38.6 -> 31.3 ms (exclusive 15.9 -> 12.2 ms, blend process
+  12.0 -> 9.7 ms), `scene_tree_skeleton_update` 22.9 -> 21.0 ms,
+  `rendering_dirty_instances` **17.7 -> 7.4 ms** (skeleton
+  upload/mirror **7.3 -> 0.12 ms**; dirty-loop exclusive 4.6 -> 2.7 ms;
+  parallel dirty 2.7 -> 2.2 ms), `rendering_skinning` 5.2 -> 4.3 ms,
+  `rendering_fill_render_list` 8.8 -> 7.4 ms, `rendering_fill_instance_data`
+  4.3 -> 3.9 ms, `worker_wait` 8.1 -> 6.6 ms, frame 139.4 -> 110.5 ms
+  (profiled frame includes run-to-run variance; clean A/B is authoritative).
+- Full 5K/1K/100 sweep not run per the default budget.
+
+**M1 outcome:** ~5.6 ms/frame removed from the clean 10K frame; remaining gap
+to 10 FPS is ~4.6% (~4.9 ms) in this run. Next milestone is M2 (GPU
+BoneAttachment/prop transform path).
