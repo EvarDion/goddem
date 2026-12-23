@@ -977,3 +977,8 @@ POC (still uncommitted over `4023b337743667`):
   `W:\Work\Godot\.tmp\gdr-spiral-flyby-10k\` (`spiral_10k_disabled.mp4`,
   `spiral_10k_b4_enabled.mp4`, `contact_b4.png`). All test processes closed;
   GPU free.
+- 1K spiral follow-up: stock Godot rc3 motion 21.28 FPS / p99 70.06 ms vs GDR
+  B=4 139.68 FPS / p99 15.43 ms / max 18.94 ms (every GDR arm beats stock on
+  all comparable frame metrics); B=4 M4 tasks 3414/3465 vs GDR disabled 8250.
+  Auto default 8 ms stays B=1 at 1K; tight 2 ms budget oscillates. Logs/video:
+  `W:\Work\Godot\.tmp\gdr-spiral-flyby-1k\` (`spiral_1k_b4_enabled.mp4`).

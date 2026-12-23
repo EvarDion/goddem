@@ -4046,3 +4046,48 @@ settle; every frame is classified into `top_settle` / `spiral_down` /
   `W:\Work\Godot\.tmp\gdr-spiral-flyby-10k\`; contact sheet
   `contact_b4.png`. The external capture keeps live FPS realistic; no desktop
   capture was taken.
+
+### 1K spiral fly-by — stock Godot vs GDR scheduler arms (2026-12-24)
+
+Same 25 s spiral window at 1000 avatars (native Forward+/Vulkan, RTX 3060,
+1280x720, Walk, shadows off, diagnostics on for GDR arms, stock installed
+`4.8.rc3.mono.official.3977c58c2`, GPU free). Artifacts:
+`W:\Work\Godot\.tmp\gdr-spiral-flyby-1k\` (`stock.log`, `disabled.log`,
+`b1.log`, `b4.log`, `auto.log`, `auto2.log`, video
+`spiral_1k_b4_enabled.mp4`, contact sheet `contact_b4_1k.png`). Post-settle
+motion (down + up) metrics:
+
+| Post-settle motion | Stock Godot rc3 | GDR disabled | GDR B=1 | GDR B=4 | GDR Auto (8 ms) |
+|---|---:|---:|---:|---:|---:|
+| avg FPS / ms | 21.28 / 47.00 | 112.25 / 8.91 | 103.27 / 9.68 | **139.68 / 7.16** | 103.61 / 9.65 |
+| median ms | 47.97 | 7.74 | 9.19 | **4.53** | 9.24 |
+| p95 / p99 ms | 63.66 / 70.06 | 14.49 / 17.06 | 14.42 / 17.12 | **13.60 / 15.43** | 13.88 / 15.80 |
+| min / max ms | 29.28 / 83.98 | 6.19 / 23.05 | 5.68 / 27.24 | **3.12 / 18.94** | 5.81 / 22.38 |
+| fastest / slowest FPS | 34.16 / 11.91 | 161.66 / 43.38 | 165.04 / 36.71 | **316.96 / 52.79** | 170.18 / 44.67 |
+| 1% low / 0.1% low FPS | 13.15 / 11.91 | 54.04 / 46.38 | 53.53 / 42.66 | **61.63 / 55.76** | 58.94 / 48.27 |
+| stddev / CV | 13.20 ms / 28.09% | 2.66 ms / 29.91% | 2.63 ms / 27.11% | 3.91 ms / 54.61% | 2.47 ms / 25.54% |
+| spikes >1.5x / >2x median | 3 / 0 | 374 / 65 | 156 / 7 | 1246 / 1097 | 104 / 3 |
+| avg animation cost down/up | n/a | n/a (off) | 2.75 / 2.63 ms | 2.34 / 2.39 ms | 2.62 / 2.54 ms |
+| avg M4 tasks down/up | n/a | 8250 / 8250 | 5188 / 5163 | 3414 / 3465 | 5237 / 5168 |
+| avg bucket count | n/a | 1 | 1 | 4 | 1 |
+
+- **Vs stock, every GDR arm wins every comparable metric**: avg FPS 4.9-6.6x,
+  median ~5.2-10.6x lower, p95 ~4.4-4.7x lower, p99 ~4.4-4.6x lower, max
+  ~3.6-4.4x lower, 1% low ~4.1-4.7x higher, 0.1% low ~3.6-4.7x higher and
+  frame-time stddev ~3.4-5.3x lower. Stock has no GDR/M4/animation-cost
+  instrumentation, so those three metrics are not comparable there.
+- **B=4 vs GDR disabled**: avg FPS +24.4%, avg frame time -19.6%, median -41%,
+  p95 -6.1%, p99 -9.6%, max -17.8%, 1% low +14.0%, 0.1% low +20.2%, M4 tasks
+  -58.6%, animation cost 2.34-2.39 ms. However, B=4 has a strongly bimodal
+  frame-time distribution (median 4.53 ms vs p95 13.60 ms), so stddev/CV and
+  relative spike counts are worse than B=1/disabled even while all absolute
+  tails (p95/p99/max) improve. B=4 is not better than GDR disabled on every
+  jitter metric.
+- **Auto default** (8 ms budget) stays at B=1 at 1K because animation cost
+  ~2.5 ms is below budget; it gives 103.61 FPS with no controller transitions.
+  A 2 ms budget caused controller oscillation (10 up / 10 down transitions,
+  final bucket 1, 111.12 FPS / 9.00 ms avg, p99 15.60 ms) and is not
+  recommended without retuning. Fixed B=4 is the clear 1K throughput winner;
+  Auto needs a smaller/frame-relative budget to engage at 1K.
+- 1K B=4 visual capture (HUD visible, external client-region only): 25.37 s,
+  `spiral_1k_b4_enabled.mp4`; contact sheet `contact_b4_1k.png`.

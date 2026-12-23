@@ -980,3 +980,22 @@ deterministic spiral around the crowd center `(0, 0.8, 0)`:
   visibility distribution. `motion` excludes the 5 s top settle by design.
 - 10K spiral results and visual captures are recorded in `benchmarks.md`;
   timing logs/video: `W:\Work\Godot\.tmp\gdr-spiral-flyby-10k\`.
+
+### 1K spiral follow-up (2026-12-24)
+
+Same spiral harness and 25 s window at 1000 avatars, comparing installed stock
+Godot 4.8-rc3 against the GDR build with scheduler disabled, B=1, B=4 and Auto
+(default budget 8 ms). Post-settle motion summary:
+- Stock Godot: 21.28 FPS / 47.00 ms avg, median 47.97, p95 63.66, p99 70.06,
+  max 83.98, 1% low 13.15, 0.1% low 11.91, stddev 13.20 ms, CV 28.09%, spikes
+  >1.5x median 3.
+- GDR scheduler disabled: 112.25 FPS / 8.91 ms, median 7.74, p95 14.49, p99
+  17.06, max 23.05, 1% low 54.04, 0.1% low 46.38, stddev 2.66 ms.
+- GDR B=4: 139.68 FPS / 7.16 ms, median 4.53, p95 13.60, p99 15.43, max 18.94,
+  1% low 61.63, 0.1% low 55.76, stddev 3.91 ms; animation cost 2.34/2.39 ms,
+  M4 tasks 3414/3465 (down/up); bucket count 4 fixed.
+- GDR B=1: 103.27 FPS; Auto default stays B=1 (103.61 FPS, animation cost
+  2.62/2.54 ms) because 2.5 ms is under the 8 ms budget. A 2 ms Auto budget
+  oscillated (10 up / 10 down transitions) and is not recommended as-is.
+Full metrics and interpretation are in `benchmarks.md`; logs and 1K video
+`spiral_1k_b4_enabled.mp4` in `W:\Work\Godot\.tmp\gdr-spiral-flyby-1k\`.
