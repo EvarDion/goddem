@@ -660,13 +660,13 @@ private:
 	 * resolved for the element's current LOD.
 	 * Parameters: N/A (plain data record).
 	 * Returns: N/A.
-	 * Side effects: None by itself; filled by _gdr_fill_opaque_bin_entry().
+	 * Side effects: None by itself; filled by _gdr_fill_opaque_bin_pass().
 	 * Thread safety: Render-thread only; owned by RenderForwardClustered and
 	 * rebuilt at the start of each opaque render-list fill.
 	 * Performance: Kept compact and trivially copyable so the pass loops read
 	 * sequential memory instead of scattered surface caches.
-	 * Limitations: Only valid for the opaque render list when all entries were
-	 * validated; any invalid entry disables the bin path for that pass.
+	 * Limitations: Only valid for the opaque render list; ineligible or stale
+	 * entries carry GDR_BIN_FALLBACK and use the exact per-element resolver.
 	 */
 	struct GdrBinEntry {
 		RID pipeline_rd; ///< Resolved render pipeline.
@@ -1258,36 +1258,37 @@ private:
 	void _gdr_prepare_opaque_bins(uint32_t p_element_total);
 
 	/**
-	 * Validates and fills one pass slot of an opaque element's bin entry.
+	 * Fills one pass slot of an opaque element's bin entry from its template.
 	 *
-	 * Purpose: Checks the cached resolved state against the surface's current
-	 * cached fields and captures the draw/command fields needed by the pass
-	 * loop, avoiding scattered surface validation during depth/color passes.
+	 * Purpose: Replaces the per-element resolved-cache validation with a single
+	 * folded validation-key compare against the surface's compact per-pass
+	 * template, then copies the template's static draw fields and resolves only
+	 * the LOD-dependent index array/count. Stale or ineligible elements are
+	 * marked for the exact generic per-element resolver.
 	 * Parameters: p_surface - opaque surface cache; p_element_info - element
-	 * flags/LOD; p_pass_index - 0 color, 1 depth; p_use_shadow_material - true
-	 * for PASS_MODE_DEPTH shadow material; r_entry - entry to fill.
-	 * Returns: true when the cache entry is valid and fully captured; false
-	 * when the element must use the generic per-element fallback.
-	 * Side effects: Writes r_entry on success.
+	 * flags/LOD; p_pass_index - 0 color, 1 depth; r_entry - entry to fill.
+	 * Returns: Nothing.
+	 * Side effects: Writes r_entry (VALID, SKIP or FALLBACK).
 	 * Thread safety: Render-thread only.
-	 * Performance: One surface cache read and one LOD index lookup.
-	 * Limitations: Mirrors the exact eligibility and validation rules of
-	 * _gdr_try_fast_cached_element(); returns false for any fallback case.
+	 * Performance: One 64-byte template line read and one validation key
+	 * compare; only the LOD index array/count are resolved per frame.
+	 * Limitations: Mirrors the eligibility and validation rules of
+	 * _gdr_try_fast_cached_element(); any mismatch falls back for that pass.
 	 */
-	bool _gdr_fill_opaque_bin_entry(const GeometryInstanceSurfaceDataCache *p_surface, const RenderElementInfo &p_element_info, int p_pass_index, bool p_use_shadow_material, GdrBinEntry &r_entry);
+	void _gdr_fill_opaque_bin_pass(const GeometryInstanceSurfaceDataCache *p_surface, const RenderElementInfo &p_element_info, int p_pass_index, GdrBinEntry &r_entry);
 
 	/**
 	 * Fills both pass slots of an opaque element's bin entry.
 	 *
-	 * Purpose: Handles empty-element skipping and delegates color/depth
-	 * validation so the descriptor loop stays compact.
+	 * Purpose: Handles empty-element skipping and delegates color/depth bin
+	 * filling so the descriptor loop stays compact.
 	 * Parameters: p_surface - opaque surface cache; p_element_info - element
 	 * flags/LOD; p_index - element index in the bin arrays.
 	 * Returns: Nothing.
 	 * Side effects: Writes both bin entries, marking ineligible elements with
 	 * GDR_BIN_FALLBACK for the generic per-element resolver.
 	 * Thread safety: Render-thread only.
-	 * Performance: Two cache validation checks on the descriptor hot path.
+	 * Performance: Two template validations on the descriptor hot path.
 	 * Limitations: Must be called after gdr_bin_entries were resized.
 	 */
 	void _gdr_fill_opaque_bin_entries(const GeometryInstanceSurfaceDataCache *p_surface, const RenderElementInfo &p_element_info, uint32_t p_index);
@@ -1478,12 +1479,53 @@ private:
 			RID vertex_array_rd;
 			RID index_array_rd;
 			RID pipeline_rd;
-			SceneState::PushConstant push_constant = {};
+			uint32_t uv_offset = 0; ///< Cached push-constant uv_offset (other push-constant fields are always zeroed for cached state).
 			uint32_t push_constant_size = 0;
 			uint32_t base_vertex = 0;
 			uint32_t index_count = 0;
 		};
 		mutable GdrResolvedCache gdr_cache[2];
+
+		/**
+		 * Compact per-pass static part of an opaque command-bin entry.
+		 *
+		 * Purpose: Mirrors the resolved cache's pass-independent draw state
+		 * (pipeline, vertex array, material uniform set, pass id, push-constant
+		 * fields, owner flags) so opaque bin construction can copy a single
+		 * 64-byte cache line instead of re-reading and re-validating the full
+		 * GdrResolvedCache (which also carries the fallback-path key fields).
+		 * Rebuilt together with the resolved cache whenever a cache miss stores
+		 * or invalidates it.
+		 * Parameters: N/A (plain data record).
+		 * Returns: N/A.
+		 * Side effects: None by itself; updated by _gdr_update_resolved_cache().
+		 * Thread safety: Render-thread only; owned by the surface cache.
+		 * Performance: Exactly one cache line per pass; the validation key folds
+		 * every mutable cache key input into one 64-bit compare.
+		 * Limitations: Only valid while flags has GDR_BIN_TEMPLATE_VALID set;
+		 * validation_key must match the key computed for the current element.
+		 */
+		struct GdrOpaqueBinTemplate {
+			uint64_t validation_key = 0; ///< Folded validation key for the stored resolved state.
+			uint64_t pass_id = 0; ///< Cached pass identity copied into bin entries.
+			RID pipeline_rd; ///< Resolved render pipeline.
+			RID vertex_array_rd; ///< Resolved vertex array.
+			RID material_uniform_set; ///< Material uniform set (may be invalid).
+			uint32_t base_vertex = 0; ///< Base vertex offset for the command.
+			uint32_t push_constant_size = 0; ///< Push-constant byte size.
+			uint32_t uv_offset = 0; ///< Cached push-constant uv_offset.
+			uint32_t owner_flags = 0; ///< Cached owner flags including feedback bit.
+			uint32_t flags = 0; ///< Bitmask of GdrOpaqueBinTemplateFlags.
+			uint32_t pad = 0; ///< Padding to keep the record at one cache line.
+		};
+
+		/** Bit flags describing a GdrOpaqueBinTemplate's state. */
+		enum GdrOpaqueBinTemplateFlags {
+			GDR_BIN_TEMPLATE_VALID = 1 << 0, ///< Template mirrors a valid resolved cache entry.
+			GDR_BIN_TEMPLATE_USES_TIME = 1 << 1, ///< Cached shader uses TIME (redraw request).
+		};
+
+		mutable GdrOpaqueBinTemplate gdr_bin_template[2]; ///< Static opaque bin templates (0 color, 1 depth).
 		uint32_t gdr_surface_id = UINT32_MAX; ///< Persistent GDR surface metadata id (or UINT32_MAX).
 		bool gdr_surface_dirty = false; ///< True when the surface is queued for GPU metadata upload.
 		uint32_t gdr_desc_owner_flags = 0; ///< Cached owner flags bits (0-16) for fast element validation.
@@ -1539,8 +1581,10 @@ private:
 	 * p_material_uniform_set, p_xforms_uniform_set, p_map_version - key
 	 * fields; p_vertex_array_rd, p_index_array_rd, p_pipeline_rd - resolved
 	 * resources; p_push_constant - push constants with per-instance fields
-	 * cleared; p_push_constant_size - byte size; p_base_vertex - base vertex;
-	 * p_index_count - draw index count.
+	 * cleared (only uv_offset is retained; other fields are always zero for
+	 * cached state); p_push_constant_size - byte size; p_base_vertex - base
+	 * vertex; p_index_count - draw index count; p_uses_time - shader TIME
+	 * flag.
 	 * Returns: Nothing.
 	 * Side effects: Overwrites r_cache and marks it valid.
 	 * Thread safety: Render-thread only.
@@ -1832,19 +1876,22 @@ private:
 	/**
 	 * Updates the surface's GDR resolved cache from a resolved element state.
 	 *
-	 * Purpose: Stores reusable state for cacheable elements or invalidates a
-	 * previously valid entry when the element is no longer cacheable.
-	 * Parameters: r_cache - surface cache entry for the current pass mode;
-	 * p_element_info - element flags/LOD; p_state - resolved element state;
-	 * p_pass_id - current pass identity; p_index_count - draw index count.
+	 * Purpose: Stores reusable state for cacheable elements (mirroring the
+	 * compact opaque bin template) or invalidates a previously valid entry
+	 * when the element is no longer cacheable.
+	 * Parameters: p_surface - surface cache owning the resolved cache and bin
+	 * template; p_pass_index - 0 color, 1 depth/other passes; p_element_info -
+	 * element flags/LOD; p_state - resolved element state; p_pass_id - current
+	 * pass identity; p_index_count - draw index count.
 	 * Returns: Nothing.
-	 * Side effects: Writes or invalidates r_cache.
+	 * Side effects: Writes or invalidates gdr_cache and gdr_bin_template for
+	 * the pass slot.
 	 * Thread safety: Render-thread only.
 	 * Performance: O(1); a few stores.
 	 * Limitations: Must be called only after a cache miss (p_state.resolved_hit
 	 * false) so hits are not rewritten needlessly.
 	 */
-	void _gdr_update_resolved_cache(GeometryInstanceSurfaceDataCache::GdrResolvedCache &r_cache, const RenderElementInfo &p_element_info, const GdrElementState &p_state, uint64_t p_pass_id, uint32_t p_index_count) const;
+	void _gdr_update_resolved_cache(const GeometryInstanceSurfaceDataCache *p_surface, int p_pass_index, const RenderElementInfo &p_element_info, const GdrElementState &p_state, uint64_t p_pass_id, uint32_t p_index_count) const;
 
 	/**
 	 * Uploads queued indirect commands to the reusable slot buffer.
