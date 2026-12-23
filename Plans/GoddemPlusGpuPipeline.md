@@ -651,7 +651,13 @@ regression.
   fast path, reused flush/chain scratch, balanced chain worker tasks, batched
   GPU-owned skeleton marking in `gdr_animation_evaluate_batch()`; clean 10K A/B
   9.31 -> 9.66 FPS **+3.76%**, then 9.70 -> 9.79 FPS **+0.93%**, final
-  **9.79 FPS / 102.12 ms** (~2.1% from 10 FPS); M2 GPU
+  **9.79 FPS / 102.12 ms** (~2.1% from 10 FPS); **M1.6 final easy-win
+  micro-stage (DONE)**: local non-override `BoneAttachment3D` fast path,
+  inline `get_bone_global_pose_fast()`, skip redundant subtree-dirty marking
+  for GPU attachment chains; parity exact, clean 10K A/B 9.75 -> 9.85 FPS
+  **+1.03%** (102.61 -> 101.52 ms), final **9.85 FPS / 101.52 ms**; release
+  pinned as tag `goddem-gdr-2026-12-24` / PC pin
+  `W:\Work\Godot\pinned\goddem-gdr\2026-12-24\`; M2 GPU
   BoneAttachment/prop transform path (eligible visual-only attachments from
   skeleton atlas in GDR instance prep + GPU AABB, exact CPU fallback) targeting
   the 30-50 ms attachment/prop cluster; M3 evaluate `gpu_animation`

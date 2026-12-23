@@ -323,6 +323,14 @@ void BoneAttachment3D::_notification(int p_what) {
 
 void BoneAttachment3D::on_skeleton_update() {
 	GodotProfileZone("BoneAttachment3D::on_skeleton_update");
+	// Common local non-override attachment path: bound_skeleton is cached at
+	// bind time, so avoid the generic unbind/external-skeleton branches.
+	if (likely(!updating && !override_pose && !use_external_skeleton && bound_skeleton != nullptr && bone_idx >= 0)) {
+		updating = true;
+		set_transform(bound_skeleton->get_bone_global_pose_fast(bone_idx));
+		updating = false;
+		return;
+	}
 	if (updating) {
 		return;
 	}

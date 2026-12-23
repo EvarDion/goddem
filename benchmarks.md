@@ -3718,3 +3718,37 @@ sampling and skeleton update overhead:
   `rendering_skinning` 4.4 ms; profiler frames vary, so the clean A/B is
   authoritative.
 - Full 5K/1K/100 sweep not run per the default budget.
+
+### GDR M1.6 final easy-win micro-stage and release pin (2026-12-24)
+
+Final low-risk CPU cleanup before freezing the release:
+
+- `BoneAttachment3D::on_skeleton_update()` has a fast path for local,
+  non-override, bound attachments (the common case), using the cached
+  `bound_skeleton` and skipping the generic external-skeleton/unbind branches.
+- New inline `Skeleton3D::get_bone_global_pose_fast()` performs the clean
+  process-order/bounds/dirty checks before falling back to the full getter.
+- `Skeleton3D::apply_bone_pose_updates()` skips redundant per-bone subtree-dirty
+  marking when `gdr_gpu_animation_pending` is set; the parallel GPU
+  attachment-chain pass computes and clears those globals directly.
+
+#### Verification (default budget)
+
+- Static 100-avatar parity (`W:\Work\Godot\.tmp\gdr-m16-parity-100\`):
+  `--gdr=disabled` vs `--gdr=enabled` and
+  `--gdr=enabled --gdr_stage=gpu_animation=disabled` vs enabled both
+  `different=0 max_delta=0`, primitives 515150 identical, draws 837 vs 1003,
+  `counter_ok=true`.
+- Clean 10K paired A/B vs M1.5 final binary (both `--gdr=enabled`, native
+  Forward+/Vulkan, 1280x720, Walk, shadows off, SIMD on, 1 pair, `profile=0`):
+  **9.75 -> 9.85 FPS (+1.03%)**, 102.61 -> 101.52 ms, draws 100,003 identical,
+  primitives 22,007,394 identical, VRAM peak 3,960.4 MB unchanged. Logs:
+  `W:\Work\Godot\.tmp\engine-ab-gdr-m16-10000\`.
+- Final clean 10K result: **9.85 FPS / 101.52 ms** (~1.5% from 10 FPS).
+  Full 5K/1K/100 sweep not run per the default budget.
+
+**Release decision:** easy-win sequence (M1, M1.5, M1.6) is complete. Remaining
+large cost is the CPU attachment/prop pipeline (M2 GPU BoneAttachment/prop
+transform path), not an easy win. Release pinned as git tag
+`goddem-gdr-2026-12-24` and PC pin
+`W:\Work\Godot\pinned\goddem-gdr\2026-12-24\`.

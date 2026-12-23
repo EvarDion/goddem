@@ -1445,6 +1445,10 @@ void Skeleton3D::apply_bone_pose_updates(const BonePoseUpdate *p_updates, uint32
 	}
 	const int bone_size = bones.size();
 	const bool in_tree = is_inside_tree();
+	// GPU animation queues only attachment-chain updates; the parallel chain
+	// global pass computes their global affines directly and clears the dirty
+	// flags, so marking each updated bone's subtree dirty is redundant.
+	const bool gpu_chain_only = gdr_gpu_animation_pending;
 	if (in_tree) {
 		_make_dirty();
 	}
@@ -1479,7 +1483,7 @@ void Skeleton3D::apply_bone_pose_updates(const BonePoseUpdate *p_updates, uint32
 			_pose_ref(POSE_SZ, p_bone) = u.scale.z;
 		}
 		bone_local_affine_dirty[p_bone] = 1;
-		if (in_tree) {
+		if (in_tree && !gpu_chain_only) {
 			_make_bone_global_pose_subtree_dirty(p_bone);
 		}
 	}

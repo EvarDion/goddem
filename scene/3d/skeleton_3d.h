@@ -443,6 +443,28 @@ public:
 	Vector3 get_bone_skin_scale(int p_bone) const;
 
 	/**
+	 * Returns a bone's global pose with an inline clean-cache check.
+	 *
+	 * Purpose: Fast path for BoneAttachment3D and other hot callers when the
+	 * process order and the requested bone's global pose are already valid.
+	 * Parameters: p_bone - bone index; must be validated by the fallback path
+	 * when out of range.
+	 * Returns: Cached global Transform3D on the fast path, otherwise the result
+	 * of get_bone_global_pose() including error handling.
+	 * Side effects: None on the fast path; the fallback may update dirty poses.
+	 * Thread safety: Main thread only.
+	 * Performance: Inline bounds/dirty checks on the common valid case.
+	 * Limitations: Falls back to the full getter for dirty or invalid state.
+	 */
+	_FORCE_INLINE_ Transform3D get_bone_global_pose_fast(int p_bone) const {
+		if (likely(!process_order_dirty && p_bone >= 0 && p_bone < int(bones.size()) &&
+					!bone_global_pose_dirty[bone_nested_offsets[p_bone]])) {
+			return _get_global_affine(p_bone);
+		}
+		return get_bone_global_pose(p_bone);
+	}
+
+	/**
 	 * Returns a bone's global pose in skeleton space.
 	 *
 	 * Purpose: Supplies exact global transforms to gameplay, skinning and

@@ -639,6 +639,21 @@ vs M1 **9.31 -> 9.66 FPS (+3.76%)** and final vs first **9.70 -> 9.79 FPS
 3,960.4 MB. Remaining gap to 10 FPS ~2.1% (~2.1 ms). Details in
 `benchmarks.md` "GDR M1.5 low-hanging animation/attachment CPU cleanups".
 
+## M1.6 final easy-win micro-stage (2026-12-24, release pin `goddem-gdr-2026-12-24`)
+
+Final low-risk CPU cleanup: `BoneAttachment3D::on_skeleton_update()` fast path
+for local non-override bound attachments, inline
+`Skeleton3D::get_bone_global_pose_fast()`, and skipping redundant subtree-dirty
+marking in `apply_bone_pose_updates()` while `gdr_gpu_animation_pending` is set
+(the parallel attachment-chain pass computes/clears globals directly).
+
+Validation: static 100-avatar parity `different=0 max_delta=0`
+(`W:\Work\Godot\.tmp\gdr-m16-parity-100\`); clean 10K paired A/B vs M1.5 final
+**9.75 -> 9.85 FPS (+1.03%)**, 102.61 -> 101.52 ms, draws 100,003 identical,
+primitives 22,007,394 identical, VRAM 3,960.4 MB
+(`W:\Work\Godot\.tmp\engine-ab-gdr-m16-10000\`). Final clean 10K result
+**9.85 FPS / 101.52 ms**; easy-win sequence complete, next is M2.
+
 **Next stages / milestones:**
 
 1. **M1 low-risk GDR CPU cleanups (DONE 2026-12-24, commit
