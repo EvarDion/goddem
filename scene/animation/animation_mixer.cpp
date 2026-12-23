@@ -1187,11 +1187,11 @@ void AnimationMixer::_process_animation(double p_delta, bool p_update_only) {
 			RuntimeProfileZone(RuntimeProfiler::SUB_ANIMATION_BLEND_CAPTURE);
 			_blend_capture(p_delta);
 		}
-		const bool fast_single_animation = _can_fast_single_animation_blend();
+		AnimationTrackCache *t_cache = nullptr;
+		const bool fast_single_animation = _can_fast_single_animation_blend(t_cache);
 #ifndef _3D_DISABLED
 		if (fast_single_animation && !deterministic) {
-			const AnimationTrackCache *t_cache = animation_track_num_to_track_cache.getptr(animation_instances[0].animation);
-			if (t_cache != nullptr && t_cache->fast_single_skeleton && _try_fast_single_animation()) {
+			if (t_cache != nullptr && t_cache->fast_single_skeleton && _try_fast_single_animation(t_cache)) {
 				clear_animation_instances();
 				{
 					RuntimeProfileZone(RuntimeProfiler::SUB_ANIMATION_BLEND_POST_PROCESS);
@@ -1444,7 +1444,22 @@ void AnimationMixer::_blend_calc_total_weight() {
 	}
 }
 
-bool AnimationMixer::_can_fast_single_animation_blend() const {
+/**
+ * Checks whether the compact single-animation fast path can run this frame.
+ *
+ * Purpose: Validates the single-instance, weight-1, transform-only condition
+ * and returns the matching animation track cache so the caller does not repeat
+ * the hash lookup in _try_fast_single_animation().
+ * Parameters: r_t_cache - receives the matching AnimationTrackCache pointer
+ * (nullptr when no cache exists).
+ * Returns: true when the fast single-animation blend path is eligible.
+ * Side effects: Writes r_t_cache.
+ * Thread safety: Main thread only.
+ * Performance: One animation cache hash lookup.
+ * Limitations: Does not validate skeleton binding or playback time.
+ */
+bool AnimationMixer::_can_fast_single_animation_blend(AnimationTrackCache *&r_t_cache) {
+	r_t_cache = nullptr;
 	if (animation_instances.size() != 1) {
 		return false;
 	}
@@ -1452,15 +1467,34 @@ bool AnimationMixer::_can_fast_single_animation_blend() const {
 	if (ai.playback_info.weight != (real_t)1.0 || !ai.playback_info.track_weights.is_empty() || !root_motion_track.is_empty()) {
 		return false;
 	}
-	const AnimationTrackCache *t_cache = animation_track_num_to_track_cache.getptr(ai.animation);
-	return t_cache != nullptr && t_cache->all_transform;
+	r_t_cache = animation_track_num_to_track_cache.getptr(ai.animation);
+	return r_t_cache != nullptr && r_t_cache->all_transform;
 }
 
-bool AnimationMixer::_try_fast_single_animation() {
+/**
+ * Samples and applies the compact single-skeleton animation fast path.
+ *
+ * Purpose: Handles transform-only single-skeleton playback by either queueing
+ * GPU animation plus CPU attachment-chain sampling, or running the exact CPU
+ * sample/apply path when GPU animation is unavailable. When GPU animation is
+ * active, the CPU bone subset is cached per animation cache and invalidated by
+ * the skeleton's CPU mask serial so only attachment-chain tracks are visited.
+ * Parameters: p_t_cache - animation track cache for the current single
+ * animation, supplied by _can_fast_single_animation_blend().
+ * Returns: true when the fast path completed (including GPU queue success);
+ * false when the caller must fall back to the generic blend path.
+ * Side effects: Queues GPU animation or applies bone pose updates to the bound
+ * skeleton, updates key interpolation hints and the cached CPU entry subset.
+ * Thread safety: Main thread only.
+ * Performance: O(CPU attachment-chain tracks) when GPU animation is queued;
+ * O(all fast tracks) on the CPU path.
+ * Limitations: Requires a single Skeleton3D target and transform-only tracks.
+ */
+bool AnimationMixer::_try_fast_single_animation(AnimationTrackCache *p_t_cache) {
 #ifndef _3D_DISABLED
 	const AnimationInstance &ai = animation_instances[0];
 	const Ref<Animation> &a = ai.animation;
-	AnimationTrackCache *t_cache = animation_track_num_to_track_cache.getptr(a);
+	AnimationTrackCache *t_cache = p_t_cache;
 	if (!t_cache || !t_cache->fast_single_skeleton) {
 		return false;
 	}
@@ -1478,8 +1512,6 @@ bool AnimationMixer::_try_fast_single_animation() {
 	}
 	int *key_hints = fast_key_hints.ptr();
 	static thread_local LocalVector<Skeleton3D::BonePoseUpdate> updates;
-	updates.clear();
-	updates.reserve(t_cache->fast_entries.size());
 	const double time = ai.playback_info.time;
 	const real_t motion_scale = skeleton->get_motion_scale();
 	const ObjectID skeleton_id = t_cache->fast_skeleton_id;
@@ -1492,12 +1524,34 @@ bool AnimationMixer::_try_fast_single_animation() {
 	if (gpu_queued && !skeleton->gdr_has_cpu_bone_mask()) {
 		return true;
 	}
+	const FastTransformEntry *const *entries_ptr = nullptr;
+	uint32_t entry_count = 0;
+	if (gpu_queued) {
+		const uint32_t mask_serial = skeleton->gdr_get_cpu_bone_mask_serial();
+		if (!t_cache->gdr_cpu_entries_valid ||
+				t_cache->gdr_cpu_entries_skeleton_id != skeleton_id ||
+				t_cache->gdr_cpu_entries_mask_serial != mask_serial) {
+			t_cache->gdr_cpu_entries.clear();
+			for (const FastTransformEntry &e : t_cache->fast_entries) {
+				if (skeleton->gdr_should_sample_cpu_bone(e.bone_idx)) {
+					t_cache->gdr_cpu_entries.push_back(&e);
+				}
+			}
+			t_cache->gdr_cpu_entries_skeleton_id = skeleton_id;
+			t_cache->gdr_cpu_entries_mask_serial = mask_serial;
+			t_cache->gdr_cpu_entries_valid = true;
+		}
+		entries_ptr = t_cache->gdr_cpu_entries.ptr();
+		entry_count = t_cache->gdr_cpu_entries.size();
+	} else {
+		entry_count = t_cache->fast_entries.size();
+	}
+	updates.clear();
+	updates.reserve(entry_count);
 	{
 		RuntimeProfileZone(RuntimeProfiler::SUB_ANIMATION_BLEND_PROCESS);
-		for (const FastTransformEntry &e : t_cache->fast_entries) {
-			if (gpu_queued && !skeleton->gdr_should_sample_cpu_bone(e.bone_idx)) {
-				continue;
-			}
+		for (uint32_t entry_index = 0; entry_index < entry_count; entry_index++) {
+			const FastTransformEntry &e = gpu_queued ? *entries_ptr[entry_index] : t_cache->fast_entries[entry_index];
 			bool any_enabled = false;
 			Vector3 loc = e.init_loc;
 			Quaternion rot = e.init_rot;

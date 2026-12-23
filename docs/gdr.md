@@ -620,6 +620,24 @@ skinning CPU hotspots: `animation_mixer` 38.6 ms, `Skeleton3D` update 22.9 ms
 `fill_render_list` 8.8 ms, `rendering_skinning` 5.1 ms. Details and artifacts
 are in `benchmarks.md` "GDR 10K CPU vs GPU assessment".
 
+## M1.5 low-hanging animation/attachment cleanups (2026-12-24)
+
+Follow-up after M1: `AnimationMixer` caches the attachment-chain subset of
+`fast_entries` (invalidated by `Skeleton3D::gdr_cpu_mask_serial`) so GPU
+animation samples only required tracks; `_can_fast_single_animation_blend()`
+returns the track cache to avoid duplicate lookup; `get_bone_global_pose()` has
+a clean fast path; flush/chain scratch vectors are reused; chain-global worker
+tasks use one task per chunk; and GPU-owned skeleton marking moved into
+`MeshStorage::gdr_animation_evaluate_batch()`, removing 10K per-skeleton
+`RenderingServer::skeleton_mark_gpu_animated()` calls from `update_skeleton()`.
+
+Validation: static 100-avatar parity `different=0 max_delta=0`
+(`W:\Work\Godot\.tmp\gdr-m15b-parity-100\`); clean 10K paired A/B first M1.5
+vs M1 **9.31 -> 9.66 FPS (+3.76%)** and final vs first **9.70 -> 9.79 FPS
+(+0.93%)**, final **9.79 FPS / 102.12 ms**, draws 100,003 identical, VRAM
+3,960.4 MB. Remaining gap to 10 FPS ~2.1% (~2.1 ms). Details in
+`benchmarks.md` "GDR M1.5 low-hanging animation/attachment CPU cleanups".
+
 **Next stages / milestones:**
 
 1. **M1 low-risk GDR CPU cleanups (DONE 2026-12-24, commit

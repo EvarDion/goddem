@@ -540,21 +540,16 @@ void Skeleton3D::_notification(int p_what) {
 			if (gdr_gpu_animation_active && !rest_dirty && !show_rest_only && modifiers.is_empty() && !modifiers_dirty &&
 					(update_flags & UPDATE_FLAG_MODIFIER) == 0 && !updating && !modifier_updating &&
 					!has_connections_fast(SceneStringName(pose_updated))) {
-				// GPU animation already wrote the skeleton atlas this frame; CPU
-				// poses were only computed for BoneAttachment chains.
+				// GPU animation already wrote the skeleton atlas this frame;
+				// CPU poses were only computed for BoneAttachment chains.
+				// MeshStorage::gdr_animation_evaluate_batch() marks the
+				// renderer skeleton GPU-owned in the same batch.
 				dirty = false;
 				pose_precomputed = false;
 				update_flags = UPDATE_FLAG_NONE;
 				updating = true;
 				if (!bone_attachments.is_empty() || has_connections_fast(SceneStringName(skeleton_updated))) {
 					_emit_skeleton_updated();
-				}
-				RenderingServer *rs = RenderingServer::get_singleton();
-				if (rs != nullptr && skin_bindings.size() == 1) {
-					for (SkinReference *E : skin_bindings) {
-						rs->skeleton_mark_gpu_animated(E->skeleton);
-						break;
-					}
 				}
 				updating = false;
 				break;
@@ -1025,6 +1020,12 @@ Transform3D Skeleton3D::get_bone_global_pose(int p_bone) const {
 	GodotProfileZone("Skeleton3D::get_bone_global_pose");
 	const int bone_size = bones.size();
 	ERR_FAIL_INDEX_V(p_bone, bone_size, Transform3D());
+	// Fast path for the common case where process order and the requested
+	// bone's global pose are already valid (for example GPU-animated
+	// attachment chains computed in parallel before BoneAttachment updates).
+	if (likely(!process_order_dirty && !bone_global_pose_dirty[bone_nested_offsets[p_bone]])) {
+		return _get_global_affine(p_bone);
+	}
 	_update_bone_global_pose(p_bone);
 	return _get_global_affine(p_bone);
 }
@@ -1755,8 +1756,10 @@ void Skeleton3D::flush_pending_pose_updates() {
 	GodotProfileZone("Skeleton3D::flush_pending_pose_updates");
 	RuntimeProfileZone(RuntimeProfiler::SUB_SKELETON_GLOBAL_POSE);
 
-	LocalVector<Skeleton3D *> gpu_items;
-	LocalVector<Skeleton3D *> eligible;
+	static thread_local LocalVector<Skeleton3D *> gpu_items;
+	static thread_local LocalVector<Skeleton3D *> eligible;
+	gpu_items.clear();
+	eligible.clear();
 	eligible.reserve(_pending_skeleton_fk_batch.size());
 	for (const ObjectID &id : _pending_skeleton_fk_batch) {
 		Skeleton3D *sk = ObjectDB::get_instance<Skeleton3D>(id);
@@ -1894,6 +1897,7 @@ void Skeleton3D::_gdr_build_cpu_bone_mask() {
 	gdr_cpu_bone_mask.resize(bone_count);
 	gdr_cpu_bone_order.clear();
 	gdr_cpu_bone_count = 0;
+	gdr_cpu_mask_serial++;
 	gdr_cpu_mask_valid = true;
 	if (bone_count == 0) {
 		return;
@@ -2305,10 +2309,12 @@ void Skeleton3D::_gdr_compute_cpu_chain_chunk(void *p_userdata, uint32_t p_chunk
  * notification skips CPU FK/skin_write.
  * Parameters: p_items - skeletons queued for GPU animation this batch.
  * Returns: Nothing.
- * Side effects: Records one compute dispatch, updates CPU attachment-chain
- * globals, clears pending flags and sets gdr_gpu_animation_active.
+ * Side effects: Records one compute dispatch, marks skeletons GPU-owned in
+ * the renderer dirty pass, updates CPU attachment-chain globals, clears pending
+ * flags and sets gdr_gpu_animation_active.
  * Thread safety: Main thread only.
- * Performance: One asynchronous dispatch for all items.
+ * Performance: One asynchronous dispatch and one parallel chain-global pass
+ * for all items; per-thread scratch vectors are reused across frames.
  * Limitations: Requires valid setup instances; invalid entries fall back to
  * CPU FK on the existing pose.
  */
@@ -2368,7 +2374,9 @@ void Skeleton3D::_flush_gdr_gpu_animation(const LocalVector<Skeleton3D *> &p_ite
 	if (chain_count >= 32 && pool != nullptr && pool->get_thread_count() > 1) {
 		const uint32_t workers = uint32_t(pool->get_thread_count());
 		const uint32_t chunk_count = MIN(chain_count, MAX(workers * 2u, 1u));
-		const uint32_t task_count = MIN(chunk_count, MAX(workers, 1u));
+		// One task per chunk lets workers pick up remaining chunks as they
+		// finish instead of serialising two chunks per task.
+		const uint32_t task_count = chunk_count;
 		GdrChainChunkData data;
 		data.items = chain_items.ptr();
 		data.count = chain_count;

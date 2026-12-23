@@ -123,6 +123,7 @@ private:
 	LocalVector<uint8_t> gdr_cpu_bone_mask; ///< Bones needing CPU global pose (attachment chains).
 	LocalVector<int> gdr_cpu_bone_order; ///< Masked bones in topological FK order.
 	uint32_t gdr_cpu_bone_count = 0; ///< Number of marked CPU bones.
+	uint32_t gdr_cpu_mask_serial = 0; ///< Bumped whenever the CPU bone mask is rebuilt.
 	bool gdr_cpu_mask_valid = false; ///< True when the CPU bone mask/order matches attachments.
 	uint32_t gdr_cpu_pose_frames = 0; ///< CPU warm-up frames before GPU animation takes over.
 	double update_delta = 0.0;
@@ -390,6 +391,22 @@ public:
 	bool gdr_has_cpu_bone_mask() const { return gdr_cpu_bone_count > 0; }
 
 	/**
+	 * Returns the CPU attachment-chain mask rebuild serial.
+	 *
+	 * Purpose: Lets AnimationMixer cache the fast-transform entries that need
+	 * CPU sampling and invalidate that subset only when the skeleton's
+	 * BoneAttachment-derived bone mask changes.
+	 * Parameters: None.
+	 * Returns: Monotonic serial incremented by _gdr_build_cpu_bone_mask().
+	 * Side effects: None.
+	 * Thread safety: Main thread only.
+	 * Performance: O(1).
+	 * Limitations: Only changes when the mask is rebuilt; attachment list edits
+	 * mark the mask invalid and rebuild it on the next GPU animation queue.
+	 */
+	uint32_t gdr_get_cpu_bone_mask_serial() const { return gdr_cpu_mask_serial; }
+
+	/**
 	 * Returns whether one bone's local pose must be sampled on CPU.
 	 * Purpose: Restricts CPU animation sampling to attachment-chain bones while
 	 * the GPU evaluates the full skeleton for skinning.
@@ -425,6 +442,20 @@ public:
 	void set_bone_skin_scale(int p_bone, const Vector3 &p_skin_scale);
 	Vector3 get_bone_skin_scale(int p_bone) const;
 
+	/**
+	 * Returns a bone's global pose in skeleton space.
+	 *
+	 * Purpose: Supplies exact global transforms to gameplay, skinning and
+	 * BoneAttachment3D. Uses a fast path when process order and the bone's
+	 * cached global pose are already valid, avoiding redundant update work.
+	 * Parameters: p_bone - bone index in [0, bone count).
+	 * Returns: Global Transform3D, or identity on invalid index.
+	 * Side effects: May lazily update the skeleton process order and dirty
+	 * global poses through _update_bone_global_pose().
+	 * Thread safety: Main thread only.
+	 * Performance: O(1) on the clean fast path; otherwise walks dirty ancestors.
+	 * Limitations: Invalid bone indices report an error and return identity.
+	 */
 	Transform3D get_bone_global_pose(int p_bone) const;
 	void set_bone_global_pose(int p_bone, const Transform3D &p_pose);
 

@@ -3673,3 +3673,48 @@ animation code `2a30e20892d549`):
 **M1 outcome:** ~5.6 ms/frame removed from the clean 10K frame; remaining gap
 to 10 FPS is ~4.6% (~4.9 ms) in this run. Next milestone is M2 (GPU
 BoneAttachment/prop transform path).
+
+### GDR M1.5 low-hanging animation/attachment CPU cleanups (2026-12-24)
+
+Follow-up low-risk stage after M1, targeting the residual attachment-chain
+sampling and skeleton update overhead:
+
+- `AnimationMixer` caches the subset of `fast_entries` whose bones are in the
+  skeleton's CPU attachment-chain mask (`AnimationTrackCache::gdr_cpu_entries`,
+  invalidated by a new `Skeleton3D::gdr_cpu_mask_serial`), so GPU-animated
+  playback samples only attachment-chain tracks instead of scanning all tracks
+  every frame. `_can_fast_single_animation_blend()` returns the matching
+  `AnimationTrackCache` to avoid a duplicate hash lookup in
+  `_try_fast_single_animation()`.
+- `Skeleton3D::get_bone_global_pose()` has a fast path when process order and
+  the bone's global pose are already valid (the common GPU attachment-chain
+  case).
+- `Skeleton3D::flush_pending_pose_updates()` reuses per-thread scratch vectors;
+  chain-global worker tasks use one task per chunk for better load balance.
+- GPU-owned skeleton marking moved into
+  `MeshStorage::gdr_animation_evaluate_batch()` (same render batch as the
+  animation dispatch), removing the 10K per-skeleton
+  `RenderingServer::skeleton_mark_gpu_animated()` calls from
+  `Skeleton3D::update_skeleton()`.
+
+#### Verification (default budget)
+
+- Static 100-avatar parity (`W:\Work\Godot\.tmp\gdr-m15b-parity-100\`):
+  `--gdr=disabled` vs `--gdr=enabled` and
+  `--gdr=enabled --gdr_stage=gpu_animation=disabled` vs enabled both
+  `different=0 max_delta=0`, primitives 515150 identical, draws 837 vs 1003,
+  `counter_ok=true`.
+- Clean 10K paired A/Bs (both `--gdr=enabled`, native Forward+/Vulkan, 1280x720,
+  Walk, shadows off, SIMD on, 1 pair each):
+  - First M1.5 build vs M1 binary: 9.31 -> 9.66 FPS (**+3.76%**),
+    107.37 -> 103.51 ms, draws 100,003 identical, VRAM 3,960.4 MB unchanged
+    (`W:\Work\Godot\.tmp\engine-ab-gdr-m15-10000\`).
+  - Final M1.5 build vs first M1.5 build: 9.70 -> 9.79 FPS (**+0.93%**),
+    103.08 -> 102.12 ms, draws 100,003 identical, VRAM unchanged
+    (`W:\Work\Godot\.tmp\engine-ab-gdr-m15b-10000\`).
+- Final clean 10K result: **9.79 FPS / 102.12 ms**, leaving ~2.1% (~2.1 ms)
+  to 10 FPS. Profiled M1.5 run (`W:\Work\Godot\.tmp\assessment\m15-enabled.log`)
+  showed `animation_mixer` ~31.5 ms, `scene_tree_skeleton_update` 20.7 ms,
+  `rendering_skinning` 4.4 ms; profiler frames vary, so the clean A/B is
+  authoritative.
+- Full 5K/1K/100 sweep not run per the default budget.

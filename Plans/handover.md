@@ -611,6 +611,13 @@ Full Tracy + RuntimeProfiler assessment at `c3a717e6fea0e5` is recorded in
    profiler `rendering_dirty_instances` 17.7 -> 7.4 ms (skeleton upload/mirror
    7.3 -> 0.12 ms), `animation_mixer` 38.6 -> 31.3 ms, `rendering_skinning`
    5.2 -> 4.3 ms. Remaining gap to 10 FPS ~4.6% (~4.9 ms).
+   **M1.5 low-hanging animation/attachment cleanups (DONE 2026-12-24):**
+   cached attachment-chain fast-entry sampling, duplicate animation-cache
+   lookup removal, `get_bone_global_pose()` fast path, reused flush/chain
+   scratch, balanced chain worker tasks, and batched GPU-owned skeleton marking
+   in `gdr_animation_evaluate_batch()`. Results: parity exact; clean 10K A/B
+   9.31 -> 9.66 FPS **+3.76%**, then 9.70 -> 9.79 FPS **+0.93%**; final
+   **9.79 FPS / 102.12 ms**, ~2.1% (~2.1 ms) from 10 FPS.
 2. **M2 - GPU BoneAttachment/prop transform path:** opt-in eligible visual-only
    attachment props computed from the skeleton atlas in GDR instance prep, GPU
    AABB bounds, skip CPU attachment callbacks/transform flush/dirty prop updates
@@ -635,10 +642,11 @@ shadow/secondary `gpu_lod` while CPU-bound.
   `fill_instance_data` ~4-5 ms, `skinning` ~5 ms, `rendering_render_list`
   ~0.3 ms. GPU animation chain-global computation is parallelized
   (skeleton_global_pose ~5.3 ms wall plus worker wait).
-  Next targets per milestone plan above: M1 low-risk GDR CPU cleanups, then GPU
-  BoneAttachment transform/prop path; then `gpu_animation` generalisation and
-  GPU skinning dispatch-list work. Defer `gpu_occlusion` research and
-  `gpu_lod` shadow/secondary list support while CPU-bound.
+  Next targets per milestone plan above: M1.5 low-hanging animation/attachment
+  cleanups (done; 9.79 FPS / 102.12 ms), then M2 GPU BoneAttachment
+  transform/prop path; then `gpu_animation` generalisation and GPU skinning
+  dispatch-list work. Defer `gpu_occlusion` research and `gpu_lod`
+  shadow/secondary list support while CPU-bound.
   `gpu_animation` limitations: shadow passes keep CPU animation; CPU
   `Skeleton3D` pose arrays only update attachment chains while GPU-owned;
   fixed-pose parity has 14 pixels at delta 1 from float-vs-double sampling;

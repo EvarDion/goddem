@@ -328,6 +328,14 @@ protected:
 		LocalVector<FastTransformEntry> fast_entries;
 		RID gdr_clip; ///< Shared GPU animation clip for this Animation resource.
 		uint64_t gdr_clip_revision = 0; ///< Content revision matching gdr_clip.
+		// Cached subset of fast_entries whose bones are in the skeleton's CPU
+		// attachment-chain mask, rebuilt only when the skeleton or mask serial
+		// changes. Lets the GPU-animated fast path sample only required bones
+		// instead of scanning every animation track every frame.
+		LocalVector<const FastTransformEntry *> gdr_cpu_entries;
+		ObjectID gdr_cpu_entries_skeleton_id;
+		uint32_t gdr_cpu_entries_mask_serial = 0;
+		bool gdr_cpu_entries_valid = false;
 	};
 	AHashMap<Ref<Animation>, AnimationTrackCache> animation_track_num_to_track_cache;
 	// Per-track interpolation key hints for the compact single-animation fast path,
@@ -397,8 +405,8 @@ protected:
 	virtual void _blend_capture(double p_delta);
 	void _blend_calc_total_weight(); // For indeterministic blending.
 	void _reset_root_motion_outputs();
-	bool _can_fast_single_animation_blend() const;
-	bool _try_fast_single_animation();
+	bool _can_fast_single_animation_blend(AnimationTrackCache *&r_t_cache);
+	bool _try_fast_single_animation(AnimationTrackCache *p_t_cache);
 	void _blend_process(double p_delta, bool p_update_only = false, bool p_fast_single_animation = false);
 	void _blend_apply();
 	virtual void _blend_post_process();

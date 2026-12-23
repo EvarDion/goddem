@@ -4051,11 +4051,12 @@ void MeshStorage::gdr_animation_instance_setup(RID p_instance, RID p_clip, int p
  * Parameters: p_instances - animation instance RIDs; p_times - matching clip
  * times in seconds.
  * Returns: Nothing.
- * Side effects: Uploads buffers and records one compute dispatch; refreshes
- * cached atlas offsets only when the skeleton atlas layout generation changed.
+ * Side effects: Uploads buffers, marks each valid skeleton GPU-owned for the
+ * dirty pass and records one compute dispatch; refreshes cached atlas offsets
+ * only when the skeleton atlas layout generation changed.
  * Thread safety: Render-thread only.
  * Performance: One upload plus one dispatch per frame for all queued skeletons;
- * steady-state frames skip per-instance skeleton/atlas lookups.
+ * steady-state frames skip per-instance skeleton/atlas-offset validation.
  * Limitations: Invalid instances are skipped; requires atlas mode.
  */
 void MeshStorage::gdr_animation_evaluate_batch(const Vector<RID> &p_instances, const Vector<float> &p_times) {
@@ -4077,6 +4078,16 @@ void MeshStorage::gdr_animation_evaluate_batch(const Vector<RID> &p_instances, c
 		GdrAnimInstance *instance = gdr_anim_instance_owner.get_or_null(p_instances[i]);
 		if (instance == nullptr || !instance->valid || instance->info_index >= gdr_anim_instance_infos.size()) {
 			continue;
+		}
+		// Mark the skeleton GPU-owned here in the same render-thread batch as
+		// the animation dispatch. This replaces the per-skeleton
+		// RenderingServer::skeleton_mark_gpu_animated() call from
+		// Skeleton3D::update_skeleton() and queues the skeleton once for the
+		// dirty pass that bumps its version for M4 batched skinning.
+		Skeleton *skeleton = skeleton_owner.get_or_null(instance->skeleton);
+		if (skeleton != nullptr) {
+			skeleton->gpu_animated = true;
+			_skeleton_make_dirty(skeleton);
 		}
 		if (refresh_atlas_offsets) {
 			uint32_t atlas_offset = 0;
