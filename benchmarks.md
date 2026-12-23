@@ -3574,3 +3574,51 @@ into the existing GPU spatial/LOD/culling pipeline without readback:
   frame 161.4 -> 126.2 ms. Logs: `W:\Work\Godot\.tmp\gdr-anim-prof\off.log`
   and `on5.log`.
 - Full 5K/1K/100 sweep not run for the final commit per the default budget.
+
+### GDR 10K CPU vs GPU assessment and 10 FPS milestone plan (2026-12-24)
+
+Assessment at `c3a717e6fea0e5` with Tracy + RuntimeProfiler on the latest
+`gpu_animation` build:
+
+- Clean 10K stage-on A/B baseline is **8.65-8.95 FPS (111.7-115.6 ms)**; 10 FPS
+  (100 ms) needs ~12-16 ms/frame removed. Profiled runs are slower (Tracy 7.52
+  FPS / 133.0 ms; RuntimeProfiler 7.13 FPS / 140.3 ms), so breakdowns below are
+  for relative attribution.
+- **CPU-bound:** RuntimeProfiler frame 139.4 ms = SceneTree process 94.7 ms +
+  RenderingServer draw 44.7 ms. Timestamped GPU render areas total 28.0 ms
+  (~20%): Cull 3D Scene 14.7 ms, Setup 3D Scene 1.8 ms, depth prepass 5.2 ms,
+  opaque 6.3 ms, transparent/tonemap <0.1 ms (earlier `on5` run: 37.4 ms total).
+  GPU has large headroom; VRAM peak ~3.96 GB.
+- SceneTree process: `animation_mixer` 38.6 ms (15.9 ms exclusive GPU
+  queue/validation, 12.0 ms blend process, 5.3 ms pre-process, 4.7 ms apply),
+  `scene_tree_skeleton_update` 22.9 ms (15K `BoneAttachment3D` callbacks
+  ~21.9 ms in Tracy, including 15K `get_bone_global_pose` ~5.0 ms),
+  `flush_transform_notifications` 16.8 ms (Tracy), process-groups exclusive
+  6.8 ms, `skeleton_global_pose` 5.3 ms, worker wait 8.1 ms.
+- Rendering draw: `dirty_instances` 17.7 ms (dirty loop body 4.6 ms, dirty
+  resources/skeleton upload 7.3 ms, parallel dirty 2.7 ms, BVH 2.6 ms),
+  `fill_render_list` 8.8 ms, `rendering_skinning`/`update_mesh_instances`
+  5.1 ms, `scene_cull` 4.6 ms, `fill_instance_data` 4.3 ms, `render_list`
+  0.3 ms.
+- Tracy call counts: `AnimationMixer::_process_animation` 10,000/frame,
+  `Skeleton3D::update_skeleton` 10,000/frame, `BoneAttachment3D::on_skeleton_update`
+  15,000/frame, `Skeleton3D::get_bone_global_pose` 15,000/frame.
+- Artifacts: `W:\Work\Godot\.tmp\tracy-10k-gdr-anim\gdr-anim.tracy` / `.csv`,
+  `W:\Work\Godot\.tmp\assessment\enabled.log`,
+  `W:\Work\Godot\.tmp\gdr-anim-prof\off.log` / `on5.log`.
+
+**Milestones (stop and report each):**
+
+1. **M1 - low-risk GDR CPU cleanups:** skip/optimize GPU-owned skeleton
+   dependency notify/version pass in `_update_dirty_skeletons` (~7 ms),
+   streamline `AnimationMixer` GPU queue/fast path (~5-10 ms), reduce M4
+   skinning task-list CPU prep in `update_mesh_instances` (~3-5 ms).
+2. **M2 - GPU BoneAttachment/prop transform path:** eligible visual-only
+   attachment props computed from the skeleton atlas in GDR instance prep with
+   GPU AABB bounds; skip CPU attachment callbacks/transform flush/dirty prop
+   updates and attachment-chain sampling; exact CPU fallback.
+3. **M3 - follow-up evaluation:** `gpu_animation` generalisation
+   (multi-animation/blending/more rigs), persistent/GPU skinning dispatch list,
+   then `gpu_occlusion`/render-list work based on measured CPU/GPU balance.
+
+Full 5K/1K/100 sweep not run for the assessment per the default budget.

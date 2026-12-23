@@ -608,10 +608,30 @@ Default verification budget (one static 100-avatar parity check + one paired
   `W:\Work\Godot\.tmp\gdr-anim-prof\off.log` and `on5.log`.
 - Full 5K/1K/100 sweep not run for the final commit per the default budget.
 
-## Next stages
+### 10K CPU vs GPU assessment (2026-12-24)
 
-1. `gpu_occlusion` - GPU occlusion culling research, or `gpu_animation`
-   generalisation (multi-animation/blending, more rigs, GPU BoneAttachment
-   transforms) and further reduction of BoneAttachment CPU updates.
-2. Later: `gpu_lod` shadow/secondary list support, GPU skinning dispatch-list
-   work, and GPU command-buffer/state batching beyond current stages.
+Tracy + RuntimeProfiler at `c3a717e6fea0e5` show the 10K workload is
+CPU-bound: clean stage-on baseline 8.65-8.95 FPS (111.7-115.6 ms), profiled
+frame 139.4 ms = SceneTree process 94.7 ms + RenderingServer draw 44.7 ms,
+while timestamped GPU render areas total 28.0 ms (~20%). Residual animation/
+skinning CPU hotspots: `animation_mixer` 38.6 ms, `Skeleton3D` update 22.9 ms
+(15K `BoneAttachment3D` callbacks ~21.9 ms), `flush_transform_notifications`
+16.8 ms, `dirty_instances` 17.7 ms (skeleton notify/version pass 7.3 ms),
+`fill_render_list` 8.8 ms, `rendering_skinning` 5.1 ms. Details and artifacts
+are in `benchmarks.md` "GDR 10K CPU vs GPU assessment".
+
+**Next stages / milestones:**
+
+1. **M1 low-risk GDR CPU cleanups:** skip/optimize GPU-owned skeleton
+   dependency notify/version pass in `_update_dirty_skeletons`, streamline
+   `AnimationMixer` GPU queue/fast path, reduce M4 skinning task-list CPU prep
+   in `update_mesh_instances`. Validate with one paired 10K A/B + one static
+   100-avatar parity check.
+2. **M2 GPU BoneAttachment/prop transform path:** eligible visual-only
+   attachment props computed from the skeleton atlas in GDR instance prep with
+   GPU AABB bounds; skip CPU attachment callbacks/transform flush/dirty prop
+   updates and attachment-chain sampling; exact CPU fallback for generic nodes.
+3. **M3 follow-up evaluation:** `gpu_animation` generalisation
+   (multi-animation/blending/more rigs), persistent/GPU skinning dispatch list,
+   then `gpu_occlusion`/render-list work based on measured CPU/GPU balance.
+   Defer `gpu_occlusion` and shadow/secondary `gpu_lod` while CPU-bound.

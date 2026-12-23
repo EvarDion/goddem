@@ -580,20 +580,62 @@ switch; optimisation of the existing `gpu_command_bins` stage.
   195.4 ms (`W:\Work\Godot\.tmp\gdr-bins-prof\`).
 - Full 5K/1K/100 sweep not run per the default budget.
 
+### 10 FPS assessment and milestone plan (2026-12-24)
+
+Full Tracy + RuntimeProfiler assessment at `c3a717e6fea0e5` is recorded in
+`benchmarks.md` and `docs/gdr.md`; summary:
+
+- Clean 10K stage-on A/B baseline is **8.65-8.95 FPS (111.7-115.6 ms)**;
+  10 FPS needs ~12-16 ms/frame removed. Profiled runs are 7.1-7.5 FPS
+  (133-140 ms) due to profiler/Tracy overhead.
+- **CPU-bound:** current RuntimeProfiler frame 139.4 ms = SceneTree process
+  94.7 ms + RenderingServer draw 44.7 ms; timestamped GPU render areas total
+  only 28.0 ms (~20%). GPU has large headroom; VRAM peak ~3.96 GB.
+- Largest remaining animation/skinning CPU clusters:
+  `AnimationMixer` 38.6 ms (15.9 ms exclusive GPU queue/validation overhead,
+  12.0 ms blend process), `Skeleton3D` update 22.9 ms (15K
+  `BoneAttachment3D::on_skeleton_update` callbacks ~21.9 ms),
+  `flush_transform_notifications` 16.8 ms, `dirty_instances` 17.7 ms
+  (skeleton dependency notify/version pass ~7.3 ms, parallel dirty 2.7 ms,
+  BVH 2.6 ms), `fill_render_list` 8.8 ms, `rendering_skinning`
+  (`update_mesh_instances`) 5.1 ms, `fill_instance_data` 4.3 ms.
+
+**Milestone plan (owner direction 2026-12-24, stop and report at each):**
+
+1. **M1 - low-risk GDR CPU cleanups:** skip/optimize GPU-owned skeleton
+   dependency notify/version pass in `_update_dirty_skeletons` (~7 ms),
+   streamline `AnimationMixer` GPU queue/fast path (~5-10 ms), and reduce M4
+   skinning task-list CPU prep in `update_mesh_instances` (~3-5 ms). Target:
+   reach or approach 10 FPS without changing scene semantics; validate with one
+   paired 10K A/B + one static 100-avatar parity check.
+2. **M2 - GPU BoneAttachment/prop transform path:** opt-in eligible visual-only
+   attachment props computed from the skeleton atlas in GDR instance prep, GPU
+   AABB bounds, skip CPU attachment callbacks/transform flush/dirty prop updates
+   and CPU attachment-chain sampling; exact CPU fallback for generic nodes.
+   This is the main structural target (~30-50 ms CPU cluster).
+3. **M3 - follow-up evaluation:** `gpu_animation` generalisation
+   (multi-animation/blending/more rigs), persistent/GPU skinning dispatch list,
+   then decide on `gpu_occlusion`/render-list work based on measured CPU/GPU
+   balance.
+
+**Decision:** proceed with M1 first, then M2; defer `gpu_occlusion` and
+shadow/secondary `gpu_lod` while CPU-bound.
+
 ### Next-target context for the next agent
 
 - High-value remaining CPU costs at 10K after `2a30e20892d549`:
-  `AnimationMixer` ~34 ms (CPU attachment-chain sampling ~10 ms, per-node
-  overhead/exclusive ~13 ms), `Skeleton3D` ~23 ms (`_emit_skeleton_updated` /
-  BoneAttachment prop transforms ~20 ms), `dirty_instances` ~15 ms (attachment
-  prop updates + skeleton dependency notify/version pass ~6 ms),
-  `fill_render_list` ~7.4 ms, `fill_instance_data` ~4.8 ms, `skinning` ~5.2 ms,
-  `rendering_render_list` ~0.3 ms. GPU animation chain-global computation is
-  parallelized (skeleton_global_pose ~5.3 ms wall plus worker wait).
-  Next targets: `gpu_occlusion` research, GPU BoneAttachment transform/prop
-  path (to remove the ~20 ms CPU attachment update and reduce dirty-instance
-  prop work), `gpu_animation` generalisation (multi-animation/blending/more
-  rigs), and `gpu_lod` shadow/secondary list support.
+  `AnimationMixer` ~34-39 ms (CPU attachment-chain sampling ~10 ms, per-node
+  overhead/exclusive ~13-16 ms), `Skeleton3D` ~23 ms (`_emit_skeleton_updated` /
+  BoneAttachment prop transforms ~20 ms), `flush_transform_notifications`
+  ~17 ms, `dirty_instances` ~15-18 ms (attachment prop updates + skeleton
+  dependency notify/version pass ~7 ms), `fill_render_list` ~8 ms,
+  `fill_instance_data` ~4-5 ms, `skinning` ~5 ms, `rendering_render_list`
+  ~0.3 ms. GPU animation chain-global computation is parallelized
+  (skeleton_global_pose ~5.3 ms wall plus worker wait).
+  Next targets per milestone plan above: M1 low-risk GDR CPU cleanups, then GPU
+  BoneAttachment transform/prop path; then `gpu_animation` generalisation and
+  GPU skinning dispatch-list work. Defer `gpu_occlusion` research and
+  `gpu_lod` shadow/secondary list support while CPU-bound.
   `gpu_animation` limitations: shadow passes keep CPU animation; CPU
   `Skeleton3D` pose arrays only update attachment chains while GPU-owned;
   fixed-pose parity has 14 pixels at delta 1 from float-vs-double sampling;
@@ -640,11 +682,13 @@ switch; optimisation of the existing `gpu_command_bins` stage.
    compliant. GPU animation moves safe single-clip sampling/FK/skin compose to
    the GPU with GPU skinned AABBs for culling/LOD; 10K stage-isolated A/B
    +26.28%/+30.66% (2 pairs), draws 100,003 identical, VRAM 3,960 MB; shadow
-   passes and unsupported rigs keep exact CPU animation. Next: `gpu_occlusion`
-   research, GPU BoneAttachment/prop transform path, `gpu_animation`
-   generalisation, and shadow/secondary GPU LOD. Default verification budget:
-   one 10K benchmark + one static 100-avatar parity check; full 10K/5K/1K/100
-   suite only when the developer explicitly asks.
+   passes and unsupported rigs keep exact CPU animation. **2026-12-24
+   assessment and milestones:** CPU-bound (28 ms GPU vs 139 ms CPU in profiled
+   run); M1 low-risk GDR CPU cleanups -> M2 GPU BoneAttachment/prop transform
+   path -> M3 `gpu_animation` generalisation/skinning dispatch list; stop and
+   report each milestone. Default verification budget: one 10K benchmark + one
+   static 100-avatar parity check; full 10K/5K/1K/100 suite only when the
+   developer explicitly asks.
 5. Keep `feature/gpi` as the frozen canonical CPU baseline; do not mix routine
    CPU micro-optimisations into `feature/gdr` unless needed for correctness or
    the GDR pipeline.

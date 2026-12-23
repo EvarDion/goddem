@@ -629,11 +629,32 @@ regression.
   33.7 -> 22.7 ms, `animation_mixer` 39.3 -> 33.9 ms, `skeleton_global_pose`
   8.7 -> 5.3 ms, frame 161.4 -> 126.2 ms. Details in `docs/gdr.md` and
   `benchmarks.md`.
-- **Remaining Phase 1 work (next target):** `gpu_occlusion` research or GPU
-  BoneAttachment/prop transform path (the ~20 ms CPU attachment update and
-  attachment-prop dirty work remain), `gpu_animation` generalisation
-  (multi-animation/blending/more rigs) and later `gpu_lod` shadow/secondary
-  list support plus GPU skinning dispatch-list work. GPU animation covers the
+- **10 FPS assessment (2026-12-24, `c3a717e6fea0e5`):** clean 10K stage-on
+  baseline 8.65-8.95 FPS (111.7-115.6 ms), so 10 FPS needs ~12-16 ms/frame.
+  Profiled frame 139.4 ms = SceneTree process 94.7 ms + RenderingServer draw
+  44.7 ms; timestamped GPU render areas total 28.0 ms (~20%), confirming
+  CPU-bound. Key residual CPU clusters: `AnimationMixer` 38.6 ms (15.9 ms
+  exclusive GPU queue/validation, 12.0 ms blend process), `Skeleton3D` update
+  22.9 ms (15K `BoneAttachment3D` callbacks ~21.9 ms),
+  `flush_transform_notifications` 16.8 ms, `dirty_instances` 17.7 ms
+  (skeleton notify/version pass 7.3 ms), `fill_render_list` 8.8 ms,
+  `rendering_skinning` 5.1 ms, `fill_instance_data` 4.3 ms. **Milestones:**
+  M1 low-risk GDR CPU cleanups (skip GPU-owned skeleton dependency
+  notify/version pass, streamline `AnimationMixer` GPU queue path, reduce M4
+  skinning task-list CPU prep) targeting 10 FPS; M2 GPU BoneAttachment/prop
+  transform path (eligible visual-only attachments from skeleton atlas in GDR
+  instance prep + GPU AABB, exact CPU fallback) targeting the 30-50 ms
+  attachment/prop cluster; M3 evaluate `gpu_animation` generalisation,
+  persistent/GPU skinning dispatch list, then `gpu_occlusion`/render-list work.
+  Stop and report at each milestone; GPU confirmation required before each
+  benchmark/capture. Details in `benchmarks.md` and `docs/gdr.md`.
+- **Remaining Phase 1 work (next target):** per milestone plan above: M1
+  low-risk GDR CPU cleanups, then M2 GPU BoneAttachment/prop transform path
+  (the ~20 ms CPU attachment update, ~17 ms transform flush and attachment-prop
+  dirty work remain), then `gpu_animation` generalisation
+  (multi-animation/blending/more rigs) and GPU skinning dispatch-list work.
+  Defer `gpu_occlusion` research and `gpu_lod` shadow/secondary list support
+  while CPU-bound. GPU animation covers the
   main view without shadows; shadow passes keep exact CPU animation, CPU pose
   arrays only update attachment chains while GPU-owned, and fixed-pose parity
   has 14 pixels at delta 1 from float-vs-double sampling. `gpu_lod` currently
