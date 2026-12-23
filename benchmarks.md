@@ -3721,7 +3721,7 @@ sampling and skeleton update overhead:
 
 ### GDR M1.6 final easy-win micro-stage and release pin (2026-12-24)
 
-Final low-risk CPU cleanup before freezing the release:
+Final low-risk CPU cleanup (commit `aeaf702ed4c3d8`) before freezing the release:
 
 - `BoneAttachment3D::on_skeleton_update()` has a fast path for local,
   non-override, bound attachments (the common case), using the cached

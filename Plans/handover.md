@@ -619,7 +619,8 @@ Full Tracy + RuntimeProfiler assessment at `c3a717e6fea0e5` is recorded in
    in `gdr_animation_evaluate_batch()`. Results: parity exact; clean 10K A/B
    9.31 -> 9.66 FPS **+3.76%**, then 9.70 -> 9.79 FPS **+0.93%**; final
    **9.79 FPS / 102.12 ms**, ~2.1% (~2.1 ms) from 10 FPS.
-   **M1.6 final easy-win micro-stage (DONE 2026-12-24):** local non-override
+   **M1.6 final easy-win micro-stage (DONE, commit `aeaf702ed4c3d8`):**
+   local non-override
    `BoneAttachment3D` fast path, inline `get_bone_global_pose_fast()`, and skip
    redundant subtree-dirty marking for GPU attachment chains. Parity exact;
    clean 10K A/B vs M1.5 final 9.75 -> 9.85 FPS **+1.03%** (102.61 ->

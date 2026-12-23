@@ -652,7 +652,8 @@ regression.
   GPU-owned skeleton marking in `gdr_animation_evaluate_batch()`; clean 10K A/B
   9.31 -> 9.66 FPS **+3.76%**, then 9.70 -> 9.79 FPS **+0.93%**, final
   **9.79 FPS / 102.12 ms** (~2.1% from 10 FPS); **M1.6 final easy-win
-  micro-stage (DONE)**: local non-override `BoneAttachment3D` fast path,
+  micro-stage (DONE, commit `aeaf702ed4c3d8`)**: local non-override
+  `BoneAttachment3D` fast path,
   inline `get_bone_global_pose_fast()`, skip redundant subtree-dirty marking
   for GPU attachment chains; parity exact, clean 10K A/B 9.75 -> 9.85 FPS
   **+1.03%** (102.61 -> 101.52 ms), final **9.85 FPS / 101.52 ms**; release

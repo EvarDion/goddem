@@ -639,7 +639,7 @@ vs M1 **9.31 -> 9.66 FPS (+3.76%)** and final vs first **9.70 -> 9.79 FPS
 3,960.4 MB. Remaining gap to 10 FPS ~2.1% (~2.1 ms). Details in
 `benchmarks.md` "GDR M1.5 low-hanging animation/attachment CPU cleanups".
 
-## M1.6 final easy-win micro-stage (2026-12-24, release pin `goddem-gdr-2026-12-24`)
+## M1.6 final easy-win micro-stage (2026-12-24, commit `aeaf702ed4c3d8`, release pin `goddem-gdr-2026-12-24`)
 
 Final low-risk CPU cleanup: `BoneAttachment3D::on_skeleton_update()` fast path
 for local non-override bound attachments, inline
