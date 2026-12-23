@@ -645,7 +645,8 @@ regression.
   skinning task-list CPU prep; static parity exact; clean 10K A/B 9.06 -> 9.54
   FPS **+5.30%**, profiler `dirty_instances` 17.7 -> 7.4 ms, `animation_mixer`
   38.6 -> 31.3 ms, `rendering_skinning` 5.2 -> 4.3 ms); **M1.5 low-hanging
-  animation/attachment cleanups (DONE)**: cached attachment-chain fast-entry
+  animation/attachment cleanups (DONE, commit `c3ddba84ba6541`)**: cached
+  attachment-chain fast-entry
   sampling, duplicate animation-cache lookup removal, `get_bone_global_pose()`
   fast path, reused flush/chain scratch, balanced chain worker tasks, batched
   GPU-owned skeleton marking in `gdr_animation_evaluate_batch()`; clean 10K A/B

@@ -620,7 +620,8 @@ skinning CPU hotspots: `animation_mixer` 38.6 ms, `Skeleton3D` update 22.9 ms
 `fill_render_list` 8.8 ms, `rendering_skinning` 5.1 ms. Details and artifacts
 are in `benchmarks.md` "GDR 10K CPU vs GPU assessment".
 
-## M1.5 low-hanging animation/attachment cleanups (2026-12-24)
+## M1.5 low-hanging animation/attachment cleanups (2026-12-24, commit
+`c3ddba84ba6541`)
 
 Follow-up after M1: `AnimationMixer` caches the attachment-chain subset of
 `fast_entries` (invalidated by `Skeleton3D::gdr_cpu_mask_serial`) so GPU

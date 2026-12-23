@@ -611,7 +611,8 @@ Full Tracy + RuntimeProfiler assessment at `c3a717e6fea0e5` is recorded in
    profiler `rendering_dirty_instances` 17.7 -> 7.4 ms (skeleton upload/mirror
    7.3 -> 0.12 ms), `animation_mixer` 38.6 -> 31.3 ms, `rendering_skinning`
    5.2 -> 4.3 ms. Remaining gap to 10 FPS ~4.6% (~4.9 ms).
-   **M1.5 low-hanging animation/attachment cleanups (DONE 2026-12-24):**
+   **M1.5 low-hanging animation/attachment cleanups (DONE, commit
+   `c3ddba84ba6541`):**
    cached attachment-chain fast-entry sampling, duplicate animation-cache
    lookup removal, `get_bone_global_pose()` fast path, reused flush/chain
    scratch, balanced chain worker tasks, and batched GPU-owned skeleton marking
