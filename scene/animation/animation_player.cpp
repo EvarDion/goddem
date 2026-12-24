@@ -434,18 +434,19 @@ bool AnimationPlayer::_try_gdr_animation_lod_skip(double p_delta) {
 	}
 	bool gpu_eligible = false;
 	const bool skip = skeleton->gdr_animation_lod_should_skip(animation_track_cache->gdr_clip, animation_track_cache->gdr_clip_revision, next_pos, p_delta, true, true, &gpu_eligible);
-	// Reuse the targets already resolved for this callback inside the due fast
-	// path instead of repeating the map/ObjectDB lookups and GPU-eligibility
-	// checks. Hints are cleared at the start of the next mixer callback.
-	gdr_precheck_track_cache = animation_track_cache;
-	gdr_precheck_track_cache_generation = animation_track_cache_generation;
-	gdr_precheck_animation = gdr_fast_animation;
-	gdr_precheck_skeleton = skeleton;
-	gdr_precheck_skeleton_id = animation_track_cache->fast_skeleton_id;
-	gdr_precheck_gpu_eligible = gpu_eligible;
-	gdr_lod_precheck_valid = true;
-	gdr_lod_precheck_skip = skip;
 	if (!skip) {
+		// Reuse the targets already resolved for this callback inside the due
+		// fast path instead of repeating the map/ObjectDB lookups and
+		// GPU-eligibility checks. Skipped callbacks never read the hints, so
+		// they are only written on the due path; the next callback clears them.
+		gdr_precheck_track_cache = animation_track_cache;
+		gdr_precheck_track_cache_generation = animation_track_cache_generation;
+		gdr_precheck_animation = gdr_fast_animation;
+		gdr_precheck_skeleton = skeleton;
+		gdr_precheck_skeleton_id = animation_track_cache->fast_skeleton_id;
+		gdr_precheck_gpu_eligible = gpu_eligible;
+		gdr_lod_precheck_valid = true;
+		gdr_lod_precheck_skip = false;
 		return false;
 	}
 	// Match the side effects of the regular pre-process/post-process pair for a

@@ -5391,7 +5391,13 @@ void RenderForwardClustered::_gdr_refresh_cached_render_list_animation_lod(const
 			const float model_scale = inst->lod_model_scale * inst->lod_bias;
 			const float distance_threshold = lod_distance * lod_distance_multiplier;
 			uint32_t lod_level = 0;
-			for (uint32_t k = 0; k < lod.lod_level_cap; k++) {
+			// Only levels below the current best can lower the group's effective
+			// level. Capping the probe at best_lod_level keeps the exact minimum
+			// (passing every probe means this part is at least as coarse as the
+			// best already found) while avoiding unnecessary checks once a level
+			// 1 part has been seen.
+			const uint32_t probe_cap = MIN(lod.lod_level_cap, best_lod_level);
+			for (uint32_t k = 0; k < probe_cap; k++) {
 				const float screen_size = lod.lod_required_edge[k] * model_scale / distance_threshold;
 				if (screen_size > screen_threshold) {
 					break;
