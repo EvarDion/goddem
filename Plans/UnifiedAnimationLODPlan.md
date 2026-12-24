@@ -1130,3 +1130,8 @@ GPU-animation eligibility cache:
   safe off-screen skip pacing, LOD aggregation, deeper AnimationMixer fixed
   callback path (player validation/skeleton setup), B=8/B=16 curve, residual
   layout-gen fallback.
+- Release `goddem-gdr-2026-12-25` pinned and full-swept against stock Godot
+  4.8-rc3: pinned 5.191x at 100, 15.282x at 1K, 17.868x at 5K, and only arm
+  completing 10K (28.15 FPS avg / 28.57 ms median steady; stock DNF signal 11).
+  Decision: keep as baseline; further optimization optional and needs larger
+  structural work rather than quick micro-wins.

@@ -4707,6 +4707,73 @@ SHA; look-away stats and playback position identical; RuntimeProfiler
 29.25 ms, draws 100,003 identical, VRAM 4,085.4 MB unchanged, stderr empty;
 primitives 17,992,268 -> 17,992,142 (animated sampling).
 
+### GDR release full sweep: stock Godot 4.8-rc3 vs pinned `goddem-gdr-2026-12-25` (2026-12-25)
+
+Full paired/interleaved sweep of the pinned release
+`4.8.stable.mono.2dog.b46.20ad353fe` (tag `goddem-gdr-2026-12-25`, code tip
+`c9c4db2227e9ef`, pin `W:\Work\Godot\pinned\goddem-gdr\2026-12-25\`) against the
+installed stock build `4.8.rc3.mono.official.3977c58c2`
+(`W:\Program Files\Godot_v4.8-rc3_mono_win64\Godot_v4.8-rc3_mono_win64_console.exe`).
+
+Both arms: native Forward+/Vulkan, RTX 3060, 1280x720, `Walk`, `anim=1`,
+`shadows=0`, `models=4`, HUD off (`hud=0`), `profile=0`, uncapped
+(`--disable-vsync --max-fps 0`), SIMD on. Candidate ran with `--gdr=enabled`
+(effective stages `gpu_culling,gpu_lod,gpu_instance_prep,gpu_indirect_draw,
+gpu_animation,gpu_spatial_processing,gpu_command_bins,gpu_animation_lod,
+gpu_render_list`), GPI AVX2, default M4 atlas/batched skinning
+(`atlas=2 bone_batch=true`), and default Auto animation-LOD scheduler. Stock
+has no GDR/GPI switches. 8/6/4/4 paired runs at 100/1K/5K/10K; all valid runs
+verified `counter_ok=true`. The 10K stock arm was probed once and crashed
+(signal 11, `BLIT_PASS`; known legacy 16-bit skinning-instance limit above
+~65,535 skinned meshes).
+
+| Avatars | Pairs | Stock FPS / frame | Pinned FPS / frame | FPS delta | Speedup | Frame delta | Positive pairs |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 100 | 8 | 226.28 / 4.42 ms | 1,171.98 / 0.85 ms | +419.06% | **5.191x** | -80.77% | 8/8 |
+| 1,000 | 6 | 16.25 / 61.54 ms | 248.82 / 4.02 ms | +1428.19% | **15.282x** | -93.46% | 6/6 |
+| 5,000 | 4 | 2.73 / 366.54 ms | 48.71 / 20.53 ms | +1686.85% | **17.868x** | -94.41% | 4/4 |
+| 10,000 | 4 | DNF (crash, signal 11) | 28.15 / 35.53 ms | n/a | n/a | n/a | n/a |
+
+- **10K pinned details:** avg 28.15 FPS / 35.53 ms, median 28.57 ms (~35 FPS
+  steady state), p95 62.41 ms, p99 145.25 ms, max 165.47 ms, stddev 19.91 ms;
+  draws 100,003, primitives ~22,005,991, engine VRAM peak 4,085.4 MB, system
+  RAM delta ~1,948.5 MB. The Auto bucket controller ramps 1->2->4 early in the
+  5 s sample (`transitions_up=2`, final bucket 4, `animation_cost_avg_ms`
+  7.98), so the first ~15 frames are heavier; steady-state median is ~35 FPS.
+- **5K pinned details:** median 18.93 ms (~52.8 FPS steady state) vs avg
+  20.53 ms, p95 24.75 ms, p99 63.58 ms, max 105.38 ms; same early Auto ramp
+  (over50ms=3). 1K/100 medians 3.89 ms / 0.82 ms.
+- **Memory (median):** pinned vs stock engine VRAM peak: 81.1 vs 69.6 MB (100),
+  446.8 vs 334.1 MB (1K), 2,102.0 vs 1,503.1 MB (5K), 4,085.4 MB vs DNF (10K).
+  System RAM delta: 83.1 vs 100.6 MB (100), 219.25 vs 340.95 MB (1K), 999.25 vs
+  1,403.65 MB (5K), 1,948.5 MB vs DNF (10K).
+- **Vs previous full release sweep (2026-12-24, `8a8efad4`):** pinned FPS
+  100 1,157.34 -> 1,171.98 (+1.26%), 1K 151.275 -> 248.82 (+64.48%), 5K 21.38
+  -> 48.71 (+127.83%), 10K 10.29 -> 28.15 (+173.57%). The 2026-12-25 release
+  adds the cached render-list/stall fix, adaptive dirty chunks, compact
+  animation-LOD cache, structural eligibility cache, frustum-first cached fill
+  and AnimationMixer skip-path fast path.
+- **Attribution:** the ratio includes pre-existing M4 batched compute skinning +
+  skeleton atlas, GPI/SIMD, GDR stages, animation-LOD scheduler and the CPU
+  cleanups; it is not a pure GPI/SIMD result. Draw counts differ from stock
+  because GPU LOD/indirect grouping emits 1,003/10,003/50,003/100,003 draws;
+  animated primitive counts differ slightly from sampling.
+- **Decision:** the pinned release is a strong result (5.2x-17.9x stock at
+  100-5K and the only arm that completes 10K). 10K is still CPU-bound (~35 FPS
+  steady; profiled frame 31.57 ms with `animation_mixer` ~8.3 ms, cached fill
+  ~3.3 ms, skeleton update ~2.3 ms, skinning ~1.5 ms, dirty updates ~1.5 ms,
+  `fill_instance_data` ~1.5 ms) while GPU has headroom. Further optimization is
+  possible but now needs larger structural work (AnimationMixer batching /
+  remaining player-state validation, GPU skinning dispatch list, GPU dirty/BVH
+  metadata, M4 task floor, Auto budget/LOD aggregation) rather than quick
+  micro-wins. Recommendation: keep `goddem-gdr-2026-12-25` as the release
+  baseline and defer further optimization unless a target such as 60 FPS at 10K
+  justifies that structural work; if continued, the remaining AnimationMixer
+  fixed callback path is the largest CPU scope.
+- **Artifacts:** `W:\Work\Godot\.tmp\stock-vs-gdr-release-2026-12-25\`
+  (`sweep.log`, `stock-vs-gdr-20261225-031920.csv`, summary/DNF CSVs, per-run
+  logs); script `W:\Work\Godot\.tmp\stock-vs-gdr-sweep.ps1`.
+
 Next priorities: remaining AnimationMixer fixed callback path (player state
 validation, skeleton setup/request), GPU dirty/BVH metadata, fill_instance_data,
 GPU skinning dispatch list, M4 floor, Auto relative/marginal budget, LOD

@@ -1719,3 +1719,25 @@ identical; 10K paired A/B wins of +10.15% (eligibility cache), +4.39% (cached
 fill frustum-first/split arrays) and +9.06% (skip-path fast changes) on the
 50 s flyby. Full stock-vs-pinned 100/1K/5K/10K sweep results are recorded in
 `benchmarks.md`.
+
+Full stock-vs-pinned sweep (RTX 3060, Forward+/Vulkan, 1280x720, `Walk`,
+`anim=1`, `shadows=0`, `models=4`, HUD off, `--gdr=enabled`, 8/6/4/4 pairs):
+
+| Avatars | Stock FPS / frame | Pinned FPS / frame | Speedup | Positive pairs |
+|---:|---:|---:|---:|---:|
+| 100 | 226.28 / 4.42 ms | 1,171.98 / 0.85 ms | **5.191x** | 8/8 |
+| 1,000 | 16.25 / 61.54 ms | 248.82 / 4.02 ms | **15.282x** | 6/6 |
+| 5,000 | 2.73 / 366.54 ms | 48.71 / 20.53 ms | **17.868x** | 4/4 |
+| 10,000 | DNF (signal 11) | 28.15 / 35.53 ms (median 28.57 ms) | n/a | n/a |
+
+- 10K pinned: ~35 FPS steady-state median (28.57 ms), draws 100,003,
+  primitives ~22.0M, VRAM 4,085.4 MB, RAM delta ~1,949 MB. The Auto bucket
+  controller ramps 1->2->4 early in the 5 s sample, so the average includes
+  ~15 heavier adaptation frames.
+- Decision: release `goddem-gdr-2026-12-25` as the baseline; the result is
+  5.2x-17.9x stock at 100-5K and the only arm that completes 10K. Further
+  optimization is optional and now requires larger structural work
+  (AnimationMixer batching/player validation, GPU skinning dispatch list, GPU
+  dirty/BVH metadata, M4 floor/Auto budget/LOD aggregation) rather than quick
+  micro-wins; continue only if a target such as 60 FPS at 10K justifies it.
+- Artifacts: `W:\Work\Godot\.tmp\stock-vs-gdr-release-2026-12-25\`.

@@ -812,7 +812,15 @@ shadow/secondary `gpu_lod` while CPU-bound.
   `current` junction retargeted). Code tip `c9c4db2227e9ef`; release adds the
   fast cached render-list/stall fix, adaptive dirty chunks, compact animation-LOD
   cache, structural eligibility cache, frustum-first cached fill and skip-path
-  fast changes. All test processes closed; GPU free; not pushed.
+  fast changes. Full stock-vs-pinned sweep completed (`benchmarks.md`): pinned
+  **5.191x** stock at 100 (1,171.98 vs 226.28 FPS, 8/8), **15.282x** at 1K
+  (248.82 vs 16.25 FPS, 6/6), **17.868x** at 5K (48.71 vs 2.73 FPS, 4/4), and
+  the only arm that completes 10K (28.15 FPS avg / 28.57 ms median ~35 FPS
+  steady; stock DNF signal 11). Decision: keep this release as baseline; further
+  optimization is optional and needs larger structural work (AnimationMixer
+  batching/player validation, GPU skinning dispatch list, GPU dirty/BVH
+  metadata, M4 floor/Auto budget/LOD aggregation) rather than quick wins.
+  All test processes closed; GPU free; not pushed.
 
 1. Read `W:\Work\Godot\AGENTS.md` (including the **Goddem Renderer Coding
    Standard**), `Plans/handover.md`, `Plans/GoddemPlusGpuPipeline.md`,
@@ -1651,23 +1659,19 @@ arguments identical across A/B/profile arms.
    identical; clean 10K A/B vs `06bc0301` on 50 s flyby: 35.73 -> 36.64 avg FPS
    (+2.55%), motion 37.14 -> 38.22 (+2.93%), p99 34.86 -> 34.11 ms,
    draws/primitives/VRAM identical.
-1. AnimationMixer skip-path fast changes (2026-12-25): GDR hot state inlined
-   via `gdr_hot_state` (stage/ready/LOD profile/max level/update Hz/slot
-   snapshot); `AnimationPlayer` caches the skeleton pointer through a stable
-   GDR lifetime token released by `Skeleton3D::~Skeleton3D()` (object-id guarded
-   recycling) instead of per-callback ObjectDB lookup; skip hook passes a
-   prevalidated flag to avoid duplicate stage/ready checks; in-range fposmod
-   fast path avoids `fmod` for non-wrapping advances. Validation: static 100
-   parity exact, fixed/moving stage parity exact, look-away stats and playback
-   position identical; RuntimeProfiler `animation_mixer` 10.00 -> 8.31 ms
-   (exclusive 7.52 -> 5.96 ms), frame 32.02 -> 31.57 ms; clean 10K paired A/B vs
-   `f664f566` on the 50 s flyby: 44.25 -> 48.26 avg FPS (+9.06%), motion 46.63
-   -> 51.04 (+9.45%), p99 30.42 -> 29.25 ms, draws 100,003 identical, VRAM
-   unchanged, stderr empty.
+1. Release `goddem-gdr-2026-12-25` is pinned and full-swept (see
+   `benchmarks.md`): pinned 5.191x stock at 100, 15.282x at 1K, 17.868x at 5K,
+   and the only arm completing 10K (28.15 FPS avg / 28.57 ms median steady,
+   stock DNF signal 11). Decision: keep as baseline; further optimization is
+   optional and requires larger structural work (AnimationMixer batching/player
+   state validation, GPU skinning dispatch list, GPU dirty/BVH metadata, M4
+   task floor, Auto relative/marginal budget, LOD aggregation) rather than
+   quick micro-wins. Continue only if a target such as 60 FPS at 10K justifies
+   it.
 2. Remaining AnimationMixer fixed callback path (player state validation,
    skeleton setup/request); GPU dirty/BVH metadata, fill_instance_data
    (~1.5 ms), GPU skinning dispatch list (~1.5-2.1 ms), M4 floor, Auto
    relative/marginal budget, LOD aggregation, human-priest transparent prop GPU
    eligibility.
-3. Do not change `goddem-gdr-2026-12-24.2` pin/tag; create/push only on owner
-   request.
+3. Do not move/overwrite the `goddem-gdr-2026-12-25` tag or pin; create a new
+   immutable pin only if the owner asks, and only push on request.

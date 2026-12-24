@@ -903,6 +903,17 @@ projects is explicitly chosen.
   `W:\Work\Godot\.tmp\profile-10k-current\`; no push; release pin unchanged.
   Harness flyby retimed to 50 s cinematic (8/14/8/20 s; `closeup_hold` phase).
 
+- **Release `goddem-gdr-2026-12-25` pinned and full-swept (2026-12-25):** tag
+  `goddem-gdr-2026-12-25`, pin `W:\Work\Godot\pinned\goddem-gdr\2026-12-25\`,
+  version `4.8.stable.mono.2dog.b46.20ad353fe`. Stock-vs-pinned full sweep:
+  100 5.191x (1,171.98 vs 226.28 FPS), 1K 15.282x (248.82 vs 16.25 FPS), 5K
+  17.868x (48.71 vs 2.73 FPS), 10K pinned 28.15 FPS avg / 28.57 ms median
+  (~35 FPS steady) vs stock DNF signal 11. Decision: keep as baseline; further
+  optimization is optional and needs larger structural work (AnimationMixer
+  batching/player validation, GPU skinning dispatch list, GPU dirty/BVH
+  metadata, M4 floor/Auto budget/LOD aggregation). Artifacts:
+  `W:\Work\Godot\.tmp\stock-vs-gdr-release-2026-12-25\`.
+
 - **AnimationMixer skip path inline GDR state + skeleton token + fposmod fast
   path (working tree, 2026-12-25):** GDR hot state inlined via `gdr_hot_state`;
   `AnimationPlayer` caches skeleton pointer via a stable GDR token released by
