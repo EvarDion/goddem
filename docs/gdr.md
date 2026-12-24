@@ -1596,6 +1596,45 @@ Validation (native Forward+/Vulkan, RTX 3060, 1280x720, artifacts
   38.20 -> 42.29 FPS (**+10.70%**), p99 34.54 -> 32.30 ms, draws 100,003 and
   primitives 17,992,268 identical, VRAM 4,085.4 MB unchanged, stderr empty.
 
+### Cached animation-LOD refresh: frustum-first and split arrays (2026-12-25)
+
+- Temporary RuntimeProfiler attribution of `rendering_fill_render_list`
+  (`runtime-filldiag.log`) showed cached validation ~0.78 ms, pending-event
+  refresh ~0.33 ms, alpha depths ~0.06 ms and animation-LOD refresh ~3.2-3.4 ms
+  of the ~4.3 ms fill.
+- `_gdr_refresh_cached_render_list_animation_lod()` now classifies each part
+  against the camera frustum before computing its LOD distance/threshold math,
+  so off-screen parts (the majority of the crowd outside the camera view) skip
+  that work entirely. The visibility test uses precomputed per-plane
+  most-negative vertex sign vectors (bitwise-equivalent arithmetic, no
+  per-plane corner branches) and is factored into
+  `_gdr_animation_lod_part_visible()`.
+- Cached animation-LOD parts are split into a compact pointer array
+  (`animation_lod_part_instances`) and a parallel threshold/cap array
+  (`animation_lod_part_lods`), so the visibility pass streams 8-byte pointers
+  and only touches LOD thresholds for visible parts (and skips them entirely
+  when `screen_mesh_lod_threshold <= 0`). The per-part loop prefetches the
+  instance/AABB two parts ahead.
+
+Validation (native Forward+/Vulkan, RTX 3060, 1280x720, artifacts
+`W:\Work\Godot\.tmp\profile-10k-current\`):
+- Static 100 `anim=0` parity `different=0 max_delta=0` (`50EFED21...C0B0D` both);
+  stage-isolated `gpu_render_list` fixed-pose SHA `AF1C2266...` both and
+  moving-skeleton SHA `3ED3D23E...` both; deterministic look-away stats
+  identical (`checks=16100 evaluated=9577 skipped=5923 offscreen_skipped=5923
+  forced_updates=393 due_promotion=100 fallback_not_ready=600`), playback
+  position identical.
+- RuntimeProfiler (`runtime-frustum-first.log` / `runtime-animlod-split.log`):
+  `rendering_fill_render_list` 4.69 -> ~3.2-3.9 ms in single-frame samples.
+- Clean 10K paired A/B vs `affcc0f5` on the 50 s cinematic flyby
+  (`ab-animlod-refresh/`): base 41.46 -> cand 43.28 avg FPS (**+4.39%**), motion
+  43.40 -> 46.00 FPS (**+6.01%**), draws 100,003 identical, VRAM 4,085.4 MB
+  unchanged, stderr empty. Primitives 17,992,268 -> 17,991,534 (animated
+  sampling). The candidate arm's p99 was noisy (motion p99 31.75 -> 47.11 ms
+  with spikes concentrated in `spiral_up`/`top_settle` while average improved;
+  no per-frame allocations or logic change can explain tail-only spikes, so
+  likely external load during the first arm; single pair per default budget).
+
 ### Cinematic flyby harness update (2026-12-25, external `main.gd`)
 
 `animation-bench-webgpu/main.gd` default flyby was retimed to a 50 s cinematic

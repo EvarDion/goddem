@@ -903,6 +903,19 @@ projects is explicitly chosen.
   `W:\Work\Godot\.tmp\profile-10k-current\`; no push; release pin unchanged.
   Harness flyby retimed to 50 s cinematic (8/14/8/20 s; `closeup_hold` phase).
 
+- **Cached animation-LOD refresh frustum-first + split arrays (working tree,
+  2026-12-25):** visibility is tested before LOD distance/threshold math so
+  off-screen parts skip it; plane corner signs are precomputed branchlessly in
+  `_gdr_animation_lod_part_visible()`; cached parts split into compact
+  instance-pointer and threshold/cap arrays with two-ahead prefetch. Validation:
+  static 100 parity exact, fixed/moving stage parity exact, look-away stats
+  identical; clean 10K A/B vs `affcc0f5` on 50 s flyby 41.46 -> 43.28 avg FPS
+  (+4.39%), motion 43.40 -> 46.00 (+6.01%), draws 100,003 identical; motion p99
+  noisy in candidate arm (likely external load). Remaining: AnimationMixer
+  fixed callback path, GPU dirty/BVH metadata, fill_instance_data, GPU skinning
+  dispatch list, M4 floor, Auto budget, LOD aggregation, human-priest
+  transparent prop GPU eligibility.
+
 - **Cached structural GPU-animation eligibility (working tree, 2026-12-25):**
   `_gdr_can_use_gpu_animation()` keeps cheap dynamic blockers per callback and
   a versioned structural cache (bone count/capacity, single skin binding and

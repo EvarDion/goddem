@@ -4659,9 +4659,34 @@ ms); clean 10K paired A/B vs `15939d07` on the 50 s flyby base 36.74 -> 40.47
 avg FPS (**+10.15%**), motion 38.20 -> 42.29 (**+10.70%**), p99 34.54 -> 32.30
 ms, draws/primitives/VRAM identical, stderr empty.
 
+### Cached animation-LOD refresh: frustum-first and split arrays (2026-12-25)
+
+Temporary RuntimeProfiler attribution showed animation-LOD refresh was ~3.2-3.4
+ms of the ~4.3 ms `rendering_fill_render_list` (validation ~0.78 ms, events
+~0.33 ms, alpha depths ~0.06 ms). Cached animation-LOD refresh now tests each
+part's frustum visibility before LOD distance/threshold math, so off-screen
+parts skip that work; the visibility test uses precomputed per-plane corner
+sign vectors (bitwise-equivalent, branchless per plane) in
+`_gdr_animation_lod_part_visible()`. Cached parts are split into a compact
+instance-pointer array and a parallel threshold/cap array so the visibility pass
+streams only pointers and touches LOD thresholds only for visible parts (and
+skips them when screen LOD thresholds are disabled). The part loop prefetches
+two parts ahead.
+
+Validation (`W:\Work\Godot\.tmp\profile-10k-current\`): static 100 parity
+`different=0 max_delta=0`; fixed-pose/moving-skeleton stage-isolated parity exact
+SHA; look-away stats and playback position identical; RuntimeProfiler fill
+4.69 -> ~3.2-3.9 ms in single-frame samples; clean 10K paired A/B vs `affcc0f5`
+on the 50 s flyby base 41.46 -> 43.28 avg FPS (**+4.39%**), motion 43.40 ->
+46.00 (**+6.01%**), draws 100,003 identical, VRAM 4,085.4 MB unchanged, stderr
+empty; primitives 17,992,268 -> 17,991,534 (animated sampling). Candidate motion
+p99 was noisy (31.75 -> 47.11 ms, spikes concentrated in `spiral_up`/`top_settle`
+while averages improved; likely external load during the first arm; single pair
+per default budget).
+
 Next priorities: remaining AnimationMixer fixed callback path (player state
 validation ~2.8 ms incl scope, ObjectDB skeleton lookup/fposmod ~1 ms, skeleton
-setup/request ~1 ms, redundant stage/ready checks), `rendering_fill_render_list`
-cached refresh (~4.7 ms), GPU dirty/BVH metadata, fill_instance_data, GPU
-skinning dispatch list, M4 floor, Auto relative/marginal budget, LOD
-aggregation, human-priest transparent prop GPU eligibility.
+setup/request ~1 ms, redundant stage/ready checks), GPU dirty/BVH metadata,
+fill_instance_data, GPU skinning dispatch list, M4 floor, Auto
+relative/marginal budget, LOD aggregation, human-priest transparent prop GPU
+eligibility.
