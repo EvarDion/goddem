@@ -578,6 +578,21 @@ void record_animation_lod_sample(uint8_t p_level, bool p_visible, bool p_skipped
 Dictionary get_animation_lod_stats();
 
 /**
+ * Resets adaptive animation LOD controller state to its startup baseline.
+ *
+ * Purpose: Gives tests/benchmarks an explicit way to restart Auto adaptation
+ * without clearing diagnostics or changing configured settings.
+ * Parameters: None.
+ * Returns: Nothing.
+ * Side effects: Returns Auto to bucket count 1, invalidates EWMA, clears
+ * streaks/cooldown/transitions and restarts the warmup window.
+ * Thread safety: Main thread (or frame boundary) only.
+ * Performance: Constant time.
+ * Limitations: Permanent skeleton phases are preserved.
+ */
+void reset_animation_lod_controller();
+
+/**
  * Resets animation LOD diagnostic counters to zero.
  *
  * Purpose: Lets tests/benchmarks measure one phase or run cleanly.
@@ -650,6 +665,36 @@ void record_animation_lod_due_reason(uint8_t p_reason);
  * Limitations: Diagnostics only.
  */
 void record_gpu_animation_ready_inputs(bool p_spatial_ready, bool p_scene_active, uint32_t p_shadow_count);
+
+/**
+ * Records one GPU-LOD layout-cache reuse outcome for diagnostics.
+ *
+ * Purpose: Attributes why descriptor-build layout reuse succeeded or failed.
+ * Parameters: p_reason - 0 reused, 1 GPU-LOD inactive, 2 cache invalid,
+ * 3 GPU-LOD/culling not ready, 4 layout generation mismatch, 5 render-state
+ * generation mismatch, 6 element count mismatch, 7 element pointer mismatch.
+ * Returns: Nothing.
+ * Side effects: Increments the matching atomic counter.
+ * Thread safety: Render thread; relaxed atomic.
+ * Performance: One atomic increment per attempt.
+ * Limitations: Diagnostics only; reset by reset_animation_lod_stats().
+ */
+void record_gpu_lod_reuse_outcome(uint8_t p_reason);
+
+/**
+ * Records the opaque layout signature stability result for diagnostics.
+ *
+ * Purpose: Separates generation changes from hash mismatches when the GPU
+ * culling/animation readiness guard drops.
+ * Parameters: p_reason - 0 stable, 1 generation mismatch, 2 hash mismatch,
+ * 3 signature not built/backoff.
+ * Returns: Nothing.
+ * Side effects: Increments the matching atomic counter.
+ * Thread safety: Render thread; relaxed atomic.
+ * Performance: One atomic increment per descriptor build.
+ * Limitations: Diagnostics only; reset by reset_animation_lod_stats().
+ */
+void record_gpu_lod_signature_outcome(uint8_t p_reason);
 
 /**
  * Sets the GDR debug-validation flag at runtime.

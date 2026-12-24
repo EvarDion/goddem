@@ -28,6 +28,7 @@ std::atomic<int> config_controller_up_frames{ 8 };
 std::atomic<int> config_controller_down_frames{ 20 };
 std::atomic<int> config_controller_cooldown_frames{ 15 };
 std::atomic<int> config_controller_warmup_frames{ 20 };
+std::atomic<double> config_controller_min_pose_hz{ 3.0 };
 std::atomic<bool> config_diagnostics{ false };
 std::atomic<bool> config_initialized{ false };
 
@@ -45,6 +46,7 @@ bool diagnostics_active = false;
 bool cost_measurement_active_flag = false;
 int active_bucket_count = 1;
 uint8_t active_bucket_shift = 4;
+uint32_t next_phase_slot = 0;
 
 // Cost measurement accumulator. Written by cost scopes (main thread in the
 // current integration, atomic for safety with worker-thread callbacks).
@@ -76,6 +78,7 @@ uint64_t diag_eval_level[ANIMATION_LOD_MAX_LEVEL + 1] = {};
 uint64_t diag_skip_level[ANIMATION_LOD_MAX_LEVEL + 1] = {};
 uint64_t diag_phase_eval[16] = {};
 uint64_t diag_phase_skip[16] = {};
+uint64_t diag_phase_assigned[16] = {};
 uint64_t diag_offscreen_eval = 0;
 uint64_t diag_offscreen_skip = 0;
 uint64_t diag_bucket_skips = 0;
@@ -237,6 +240,42 @@ uint8_t bucket_shift_for_count(int p_bucket_count) {
 }
 
 /**
+ * Computes the largest supported bucket count that keeps the effective pose
+ * refresh rate above the configured minimum.
+ *
+ * Purpose: Prevents Auto mode from picking a bucket count that gives visibly
+ * choppy animation at low frame rates while still permitting high bucket
+ * counts on fast scenes.
+ * Parameters: p_min_pose_hz - minimum effective pose refresh in Hz; zero or
+ * negative disables the guard.
+ * Returns: One of 1, 2, 4, 8 or 16.
+ * Side effects: None; reads the smoothed frame delta.
+ * Thread safety: Main thread only (reads main-thread timing state).
+ * Performance: A few floating-point comparisons once per frame.
+ * Limitations: Uses the smoothed wall-clock frame delta, so the cap trails
+ * sudden frame-rate changes by the smoothing window.
+ */
+int max_bucket_for_refresh(double p_min_pose_hz) {
+	if (!(p_min_pose_hz > 0.0) || !(smoothed_frame_dt > 0.0)) {
+		return 16;
+	}
+	const double max_count = 1.0 / (MAX(smoothed_frame_dt, 0.0001) * p_min_pose_hz);
+	if (max_count >= 16.0) {
+		return 16;
+	}
+	if (max_count >= 8.0) {
+		return 8;
+	}
+	if (max_count >= 4.0) {
+		return 4;
+	}
+	if (max_count >= 2.0) {
+		return 2;
+	}
+	return 1;
+}
+
+/**
  * Converts a bucket setting enum ordinal to an actual bucket count.
  *
  * Purpose: Maps project-setting enum (Auto,1,2,4,8,16) to runtime counts.
@@ -282,7 +321,7 @@ const char *controller_state_name() {
 	if (config_bucket_request.load(std::memory_order_relaxed) != 0) {
 		return "Forced";
 	}
-	if (frame_counter <= uint64_t(MAX(0, config_controller_warmup_frames.load(std::memory_order_relaxed))) || measurement_start_frame == frame_counter) {
+	if (frame_counter <= measurement_start_frame + uint64_t(MAX(0, config_controller_warmup_frames.load(std::memory_order_relaxed)))) {
 		return "Warmup";
 	}
 	if (cooldown_remaining > 0) {
@@ -400,6 +439,7 @@ void update_controller(bool p_stage_enabled) {
 	const int down_frames = MAX(1, config_controller_down_frames.load(std::memory_order_relaxed));
 	const int cooldown_frames = MAX(0, config_controller_cooldown_frames.load(std::memory_order_relaxed));
 	const int warmup_frames = MAX(0, config_controller_warmup_frames.load(std::memory_order_relaxed));
+	const int max_bucket = max_bucket_for_refresh(config_controller_min_pose_hz.load(std::memory_order_relaxed));
 
 	if (frame_counter <= measurement_start_frame + uint64_t(warmup_frames)) {
 		up_streak = 0;
@@ -408,7 +448,7 @@ void update_controller(bool p_stage_enabled) {
 		last_action = 0;
 	} else {
 		if (ewma_cost_ms > increase_threshold) {
-			if (active_bucket_count < 16) {
+			if (active_bucket_count < max_bucket) {
 				up_streak++;
 			} else {
 				up_streak = 0;
@@ -429,7 +469,17 @@ void update_controller(bool p_stage_enabled) {
 		if (cooldown_remaining > 0) {
 			cooldown_remaining--;
 			last_action = 0;
-		} else if (up_streak >= up_frames && active_bucket_count < 16) {
+		} else if (active_bucket_count > max_bucket) {
+			// Smoothness guard: step back down when the minimum pose refresh
+			// rate would be violated, even if animation cost is under budget.
+			active_bucket_count /= 2;
+			active_bucket_shift = bucket_shift_for_count(active_bucket_count);
+			up_streak = 0;
+			down_streak = 0;
+			cooldown_remaining = cooldown_frames;
+			last_action = 2;
+			transitions_down++;
+		} else if (up_streak >= up_frames && active_bucket_count < max_bucket) {
 			active_bucket_count *= 2;
 			active_bucket_shift = bucket_shift_for_count(active_bucket_count);
 			up_streak = 0;
@@ -449,6 +499,37 @@ void update_controller(bool p_stage_enabled) {
 			last_action = 0;
 		}
 	}
+}
+
+/**
+ * Resets controller adaptation state to a clean startup baseline.
+ *
+ * Purpose: Shared implementation for initialization and explicit controller
+ * reset; returns Auto mode to bucket count 1 with an invalid EWMA while
+ * leaving diagnostics and configured settings untouched.
+ * Parameters: None.
+ * Returns: Nothing.
+ * Side effects: Clears cost accumulator, EWMA, streaks, cooldown, transitions
+ * and resets the warmup measurement start frame.
+ * Thread safety: Main thread only.
+ * Performance: Constant time.
+ * Limitations: Does not reset permanent skeleton phases or diagnostics.
+ */
+void reset_controller_internal() {
+	frame_cost_usec.store(0, std::memory_order_relaxed);
+	last_frame_cost_usec = 0;
+	ewma_cost_ms = 0.0;
+	ewma_valid = false;
+	measured_frames = 0;
+	measurement_start_frame = frame_counter;
+	active_bucket_count = 1;
+	active_bucket_shift = 4;
+	up_streak = 0;
+	down_streak = 0;
+	cooldown_remaining = 0;
+	transitions_up = 0;
+	transitions_down = 0;
+	last_action = 0;
 }
 
 } // namespace
@@ -483,6 +564,11 @@ void animation_scheduler_initialize() {
 	config_controller_down_frames.store(MAX(1, load_int_setting("goddem/gdr/animation_lod_controller_down_frames", 20)), std::memory_order_relaxed);
 	config_controller_cooldown_frames.store(MAX(0, load_int_setting("goddem/gdr/animation_lod_controller_cooldown_frames", 15)), std::memory_order_relaxed);
 	config_controller_warmup_frames.store(MAX(0, load_int_setting("goddem/gdr/animation_lod_controller_warmup_frames", 20)), std::memory_order_relaxed);
+	double min_pose_hz = load_float_setting("goddem/gdr/animation_lod_controller_min_pose_hz", 3.0);
+	if (!(min_pose_hz >= 0.0)) {
+		min_pose_hz = 3.0;
+	}
+	config_controller_min_pose_hz.store(min_pose_hz, std::memory_order_relaxed);
 	config_diagnostics.store(load_bool_setting("goddem/gdr/animation_lod_diagnostics", false), std::memory_order_relaxed);
 
 	config_initialized.store(true, std::memory_order_relaxed);
@@ -490,26 +576,15 @@ void animation_scheduler_initialize() {
 	// Reset runtime frame/controller state for deterministic startup.
 	frame_index = 0;
 	frame_counter = 0;
-	measurement_start_frame = 0;
+	next_phase_slot = 0;
 	has_last_process_time = false;
 	current_process_time = 0.0;
 	current_frame_dt = 0.0;
 	smoothed_frame_dt = 0.01;
-	active_bucket_count = 1;
-	active_bucket_shift = 4;
 	scheduler_active = false;
 	diagnostics_active = false;
 	cost_measurement_active_flag = false;
-	frame_cost_usec.store(0, std::memory_order_relaxed);
-	ewma_cost_ms = 0.0;
-	ewma_valid = false;
-	measured_frames = 0;
-	up_streak = 0;
-	down_streak = 0;
-	cooldown_remaining = 0;
-	transitions_up = 0;
-	transitions_down = 0;
-	last_action = 0;
+	reset_controller_internal();
 }
 
 bool animation_scheduler_is_enabled() {
@@ -629,6 +704,18 @@ void set_animation_lod_budget_ms(double p_budget_ms) {
 	config_budget_ms.store(p_budget_ms, std::memory_order_relaxed);
 }
 
+double get_animation_lod_min_pose_hz() {
+	const double min_pose_hz = config_controller_min_pose_hz.load(std::memory_order_relaxed);
+	return min_pose_hz >= 0.0 ? min_pose_hz : 3.0;
+}
+
+void set_animation_lod_min_pose_hz(double p_min_pose_hz) {
+	if (!(p_min_pose_hz >= 0.0)) {
+		return;
+	}
+	config_controller_min_pose_hz.store(p_min_pose_hz, std::memory_order_relaxed);
+}
+
 bool is_animation_lod_diagnostics_enabled() {
 	return config_diagnostics.load(std::memory_order_relaxed);
 }
@@ -728,12 +815,17 @@ void record_animation_lod_sample(uint8_t p_level, bool p_visible, bool p_skipped
 AnimationSchedulerDecision animation_scheduler_should_skip(AnimationScheduleState &r_state, const AnimationSchedulerRequest &p_request) {
 	ensure_initialized();
 
-	// Permanent phase assignment: once per skeleton lifetime.
+	// Permanent balanced phase assignment: once per skeleton lifetime. Slot
+	// sequence guarantees an exact balance over each block of 16 registrations;
+	// the coprime stride spreads adjacent spawns across phase groups. Lane and
+	// fractional deadline remain hash-derived so they stay decorrelated.
 	if (!r_state.phase_valid) {
 		const uint32_t h = hash_skeleton_id(p_request.stable_id, 0x9e3779b9U);
-		r_state.phase = uint8_t(h & 15U);
+		const uint32_t slot = next_phase_slot++;
+		r_state.phase = uint8_t((slot * 5U) & 15U);
 		r_state.lane = uint8_t((h >> 4) & 3U);
 		r_state.phase_valid = true;
+		diag_phase_assigned[r_state.phase & 15]++;
 	}
 	if (!r_state.phase_fraction_valid) {
 		const uint32_t h = hash_skeleton_id(p_request.stable_id, 0x85ebca6bU);
@@ -748,8 +840,6 @@ AnimationSchedulerDecision animation_scheduler_should_skip(AnimationScheduleStat
 
 	const double now = current_process_time;
 	const uint64_t frame = frame_index;
-	const uint64_t id_hash_phase = uint64_t(r_state.phase);
-	(void)id_hash_phase;
 	const double interval = p_request.lod_interval > 0.0 ? p_request.lod_interval : 0.0;
 
 	const bool was_initialized = r_state.initialized;
@@ -895,6 +985,8 @@ void animation_scheduler_append_stats(Dictionary &r_dict) {
 	r_dict["bucket_shift"] = int(active_bucket_shift);
 	r_dict["lod0_policy"] = get_animation_lod0_policy_name(get_animation_lod0_policy());
 	r_dict["animation_budget_ms"] = get_animation_lod_budget_ms();
+	r_dict["animation_min_pose_hz"] = get_animation_lod_min_pose_hz();
+	r_dict["controller_max_bucket"] = max_bucket_for_refresh(get_animation_lod_min_pose_hz());
 	r_dict["animation_cost_last_ms"] = double(last_frame_cost_usec) / 1000.0;
 	r_dict["animation_cost_avg_ms"] = ewma_cost_ms;
 	r_dict["animation_cost_measured_frames"] = (int64_t)measured_frames;
@@ -925,6 +1017,7 @@ void animation_scheduler_append_stats(Dictionary &r_dict) {
 	for (uint32_t i = 0; i < 16; i++) {
 		r_dict["eval_phase_" + itos(i)] = (int64_t)diag_phase_eval[i];
 		r_dict["skip_phase_" + itos(i)] = (int64_t)diag_phase_skip[i];
+		r_dict["assigned_phase_" + itos(i)] = (int64_t)diag_phase_assigned[i];
 	}
 	r_dict["scheduler_evaluated"] = (int64_t)diag_eval_this_frame;
 	r_dict["scheduler_skipped"] = (int64_t)diag_skip_this_frame;
@@ -945,20 +1038,12 @@ void animation_scheduler_append_stats(Dictionary &r_dict) {
 }
 
 void animation_scheduler_reset_stats() {
-	// Reset diagnostics and controller measurements, but keep configured
-	// mode/budget/request and permanent skeleton phases. Start auto control
-	// again from bucket count 1 so a fresh run settles deterministically.
+	// Reset diagnostics and measurement counters only. Active bucket count,
+	// EWMA, streaks and cooldown are controller state and deliberately survive
+	// so a benchmark/test reset at sample start does not undo Auto adaptation.
 	frame_cost_usec.store(0, std::memory_order_relaxed);
 	last_frame_cost_usec = 0;
-	ewma_cost_ms = 0.0;
-	ewma_valid = false;
 	measured_frames = 0;
-	measurement_start_frame = frame_counter;
-	active_bucket_count = 1;
-	active_bucket_shift = 4;
-	up_streak = 0;
-	down_streak = 0;
-	cooldown_remaining = 0;
 	transitions_up = 0;
 	transitions_down = 0;
 	last_action = 0;
@@ -989,6 +1074,11 @@ void animation_scheduler_reset_stats() {
 	skinning_tasks_last.store(0, std::memory_order_relaxed);
 	skinning_tasks_total.store(0, std::memory_order_relaxed);
 	skinning_tasks_peak.store(0, std::memory_order_relaxed);
+}
+
+void animation_scheduler_reset_controller() {
+	ensure_initialized();
+	reset_controller_internal();
 }
 
 } // namespace GDR

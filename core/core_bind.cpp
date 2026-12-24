@@ -2216,6 +2216,39 @@ double Engine::get_gdr_animation_lod_budget_ms() const {
 	return GDR::get_animation_lod_budget_ms();
 }
 
+/**
+ * See core_bind.h: sets Auto minimum pose refresh rate.
+ * Purpose: Runtime tuning of the controller smoothness guard.
+ * Parameters: p_min_pose_hz - non-negative Hz; zero disables.
+ * Returns: true on success; false for negative input.
+ * Side effects: Stores controller guard atomic.
+ * Thread safety: Any thread.
+ * Performance: Constant time.
+ * Limitations: Forced buckets bypass the guard.
+ */
+bool Engine::set_gdr_animation_lod_min_pose_hz(double p_min_pose_hz) {
+	if (!(p_min_pose_hz >= 0.0)) {
+		ERR_PRINT(vformat("Animation LOD minimum pose Hz must be non-negative (got %f Hz).", p_min_pose_hz));
+		return false;
+	}
+	GDR::set_animation_lod_min_pose_hz(p_min_pose_hz);
+	return true;
+}
+
+/**
+ * See core_bind.h: returns Auto minimum pose refresh rate.
+ * Purpose: Diagnostics/test getter for the controller smoothness guard.
+ * Parameters: None.
+ * Returns: Minimum refresh rate in Hz.
+ * Side effects: None.
+ * Thread safety: Any thread.
+ * Performance: Constant time.
+ * Limitations: Zero means disabled.
+ */
+double Engine::get_gdr_animation_lod_min_pose_hz() const {
+	return GDR::get_animation_lod_min_pose_hz();
+}
+
 void Engine::set_gdr_animation_lod_diagnostics_enabled(bool p_enabled) {
 	GDR::set_animation_lod_diagnostics_enabled(p_enabled);
 }
@@ -2250,6 +2283,20 @@ Dictionary Engine::get_gdr_animation_lod_stats() const {
  */
 void Engine::reset_gdr_animation_lod_stats() {
 	GDR::reset_animation_lod_stats();
+}
+
+/**
+ * See core_bind.h: resets animation LOD controller state.
+ * Purpose: Restarts Auto adaptation without clearing diagnostics or settings.
+ * Parameters: None.
+ * Returns: Nothing.
+ * Side effects: Resets controller bucket/EWMA/streaks/cooldown.
+ * Thread safety: Main thread (or frame boundary).
+ * Performance: Constant time.
+ * Limitations: Permanent skeleton phases are preserved.
+ */
+void Engine::reset_gdr_animation_lod_controller() {
+	GDR::reset_animation_lod_controller();
 }
 
 double Engine::get_frames_per_second() const {
@@ -2455,10 +2502,13 @@ void Engine::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_gdr_animation_lod0_policy"), &Engine::get_gdr_animation_lod0_policy);
 	ClassDB::bind_method(D_METHOD("set_gdr_animation_lod_budget_ms", "budget_ms"), &Engine::set_gdr_animation_lod_budget_ms);
 	ClassDB::bind_method(D_METHOD("get_gdr_animation_lod_budget_ms"), &Engine::get_gdr_animation_lod_budget_ms);
+	ClassDB::bind_method(D_METHOD("set_gdr_animation_lod_min_pose_hz", "min_pose_hz"), &Engine::set_gdr_animation_lod_min_pose_hz);
+	ClassDB::bind_method(D_METHOD("get_gdr_animation_lod_min_pose_hz"), &Engine::get_gdr_animation_lod_min_pose_hz);
 	ClassDB::bind_method(D_METHOD("set_gdr_animation_lod_diagnostics_enabled", "enabled"), &Engine::set_gdr_animation_lod_diagnostics_enabled);
 	ClassDB::bind_method(D_METHOD("is_gdr_animation_lod_diagnostics_enabled"), &Engine::is_gdr_animation_lod_diagnostics_enabled);
 	ClassDB::bind_method(D_METHOD("get_gdr_animation_lod_stats"), &Engine::get_gdr_animation_lod_stats);
 	ClassDB::bind_method(D_METHOD("reset_gdr_animation_lod_stats"), &Engine::reset_gdr_animation_lod_stats);
+	ClassDB::bind_method(D_METHOD("reset_gdr_animation_lod_controller"), &Engine::reset_gdr_animation_lod_controller);
 
 	ClassDB::bind_method(D_METHOD("set_time_scale", "time_scale"), &Engine::set_time_scale);
 	ClassDB::bind_method(D_METHOD("get_time_scale"), &Engine::get_time_scale);

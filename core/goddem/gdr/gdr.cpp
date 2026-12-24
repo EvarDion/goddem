@@ -73,6 +73,8 @@ std::atomic<uint64_t> runtime_gpu_anim_ready_spatial_false{ 0 };
 std::atomic<uint64_t> runtime_gpu_anim_ready_shadow_false{ 0 };
 std::atomic<uint64_t> runtime_gpu_anim_ready_flips_false{ 0 };
 std::atomic<uint64_t> runtime_gpu_anim_ready_flips_true{ 0 };
+std::atomic<uint64_t> runtime_gpu_lod_reuse[8] = {};
+std::atomic<uint64_t> runtime_gpu_lod_signature[4] = {};
 std::atomic<bool> runtime_gpu_anim_ready_prev{ false };
 std::atomic<bool> runtime_gpu_anim_ready_prev_valid{ false };
 
@@ -825,6 +827,28 @@ Dictionary get_animation_lod_stats() {
 	d["gpu_anim_ready_shadow_false"] = (int64_t)runtime_gpu_anim_ready_shadow_false.load(std::memory_order_relaxed);
 	d["gpu_anim_ready_flips_false"] = (int64_t)runtime_gpu_anim_ready_flips_false.load(std::memory_order_relaxed);
 	d["gpu_anim_ready_flips_true"] = (int64_t)runtime_gpu_anim_ready_flips_true.load(std::memory_order_relaxed);
+	const char *reuse_keys[8] = {
+		"gpu_lod_reuse_ok",
+		"gpu_lod_reuse_fail_inactive",
+		"gpu_lod_reuse_fail_cache_invalid",
+		"gpu_lod_reuse_fail_not_ready",
+		"gpu_lod_reuse_fail_layout_gen",
+		"gpu_lod_reuse_fail_state_gen",
+		"gpu_lod_reuse_fail_element_count",
+		"gpu_lod_reuse_fail_element_data",
+	};
+	for (uint32_t i = 0; i < 8; i++) {
+		d[reuse_keys[i]] = (int64_t)runtime_gpu_lod_reuse[i].load(std::memory_order_relaxed);
+	}
+	const char *signature_keys[4] = {
+		"gpu_lod_signature_ok",
+		"gpu_lod_signature_fail_gen",
+		"gpu_lod_signature_fail_hash",
+		"gpu_lod_signature_unbuilt",
+	};
+	for (uint32_t i = 0; i < 4; i++) {
+		d[signature_keys[i]] = (int64_t)runtime_gpu_lod_signature[i].load(std::memory_order_relaxed);
+	}
 	for (uint32_t i = 0; i <= ANIMATION_LOD_MAX_LEVEL; i++) {
 		d["mesh_lod_vis_" + itos(i)] = (int64_t)runtime_anim_lod_mesh_lod_visible[i].load(std::memory_order_relaxed);
 	}
@@ -913,6 +937,52 @@ void record_gpu_animation_ready_inputs(bool p_spatial_ready, bool p_scene_active
 }
 
 /**
+ * See gdr.h: records one GPU-LOD layout-cache reuse outcome.
+ * Purpose: Attributes why an opaque layout was or was not reused.
+ * Parameters: p_reason - 0 reused, 1 GPU-LOD inactive, 2 cache invalid,
+ * 3 GPU-LOD/culling not ready, 4 layout generation mismatch, 5 render-state
+ * generation mismatch, 6 element count mismatch, 7 element pointer mismatch.
+ * Returns: Nothing.
+ * Side effects: Increments the matching counter.
+ * Thread safety: Render thread; relaxed atomic.
+ * Performance: One atomic increment per descriptor-build attempt.
+ * Limitations: Diagnostics only.
+ */
+void record_gpu_lod_reuse_outcome(uint8_t p_reason) {
+	runtime_gpu_lod_reuse[MIN(uint32_t(p_reason), 7u)].fetch_add(1, std::memory_order_relaxed);
+}
+
+/**
+ * See gdr.h: records the per-frame opaque layout signature stability result.
+ * Purpose: Separates generation changes from hash changes when GPU culling or
+ * GPU animation readiness falls back.
+ * Parameters: p_reason - 0 stable, 1 generation mismatch, 2 hash mismatch,
+ * 3 signature not built/backoff.
+ * Returns: Nothing.
+ * Side effects: Increments the matching counter.
+ * Thread safety: Render thread; relaxed atomic.
+ * Performance: One atomic increment per opaque descriptor build.
+ * Limitations: Diagnostics only.
+ */
+void record_gpu_lod_signature_outcome(uint8_t p_reason) {
+	runtime_gpu_lod_signature[MIN(uint32_t(p_reason), 3u)].fetch_add(1, std::memory_order_relaxed);
+}
+
+/**
+ * See gdr.h: resets adaptive controller state to startup baseline.
+ * Purpose: Exposes explicit controller reset for tests and benchmarks.
+ * Parameters: None.
+ * Returns: Nothing.
+ * Side effects: Delegates to scheduler reset; diagnostics are preserved.
+ * Thread safety: Main thread (or frame boundary).
+ * Performance: Constant time.
+ * Limitations: Does not clear diagnostic counters.
+ */
+void reset_animation_lod_controller() {
+	animation_scheduler_reset_controller();
+}
+
+/**
  * See gdr.h: resets animation LOD diagnostics counters.
  * Purpose: Clears per-level evaluator/skip counters between test phases.
  * Parameters: None.
@@ -944,6 +1014,12 @@ void reset_animation_lod_stats() {
 	runtime_gpu_anim_ready_flips_false.store(0, std::memory_order_relaxed);
 	runtime_gpu_anim_ready_flips_true.store(0, std::memory_order_relaxed);
 	runtime_gpu_anim_ready_prev_valid.store(false, std::memory_order_relaxed);
+	for (uint32_t i = 0; i < 8; i++) {
+		runtime_gpu_lod_reuse[i].store(0, std::memory_order_relaxed);
+	}
+	for (uint32_t i = 0; i < 4; i++) {
+		runtime_gpu_lod_signature[i].store(0, std::memory_order_relaxed);
+	}
 }
 
 /**

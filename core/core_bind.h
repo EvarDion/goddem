@@ -824,6 +824,30 @@ public:
 	double get_gdr_animation_lod_budget_ms() const;
 
 	/**
+	 * Sets the minimum effective pose refresh rate used by Auto bucketing.
+	 * Purpose: Caps automatic bucket growth so low-FPS scenes stay smooth.
+	 * Parameters: p_min_pose_hz - non-negative refresh rate; zero disables.
+	 * Returns: true on success; false for negative input.
+	 * Side effects: Stores the controller guard atomic.
+	 * Thread safety: Any thread.
+	 * Performance: Constant time.
+	 * Limitations: Forced bucket requests bypass the guard.
+	 */
+	bool set_gdr_animation_lod_min_pose_hz(double p_min_pose_hz);
+
+	/**
+	 * Returns the Auto minimum effective pose refresh rate.
+	 * Purpose: Diagnostics/test getter for the smoothness guard.
+	 * Parameters: None.
+	 * Returns: Minimum refresh rate in Hz; zero means disabled.
+	 * Side effects: None.
+	 * Thread safety: Any thread.
+	 * Performance: Constant time.
+	 * Limitations: None.
+	 */
+	double get_gdr_animation_lod_min_pose_hz() const;
+
+	/**
 	 * Enables or disables animation LOD diagnostic counters.
 	 * Purpose: Keeps hot-path instrumentation gated for clean performance runs.
 	 * Parameters: p_enabled - requested state.
@@ -871,6 +895,18 @@ public:
 	 * Limitations: Call at phase boundaries.
 	 */
 	void reset_gdr_animation_lod_stats();
+
+	/**
+	 * Resets adaptive animation LOD controller state to startup baseline.
+	 * Purpose: Restarts Auto adaptation without clearing diagnostics/settings.
+	 * Parameters: None.
+	 * Returns: Nothing.
+	 * Side effects: Returns Auto to bucket count 1 and clears controller history.
+	 * Thread safety: Main thread (or frame boundary) only.
+	 * Performance: Constant time.
+	 * Limitations: Permanent skeleton phases are preserved.
+	 */
+	void reset_gdr_animation_lod_controller();
 
 	double get_frames_per_second() const;
 	uint64_t get_physics_frames() const;

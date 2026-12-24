@@ -1244,9 +1244,10 @@ int Main::test_entrypoint(int argc, char *argv[], bool &tests_need_run) {
  * OS::set_cmdline() has published the parsed arguments.
  * Performance: Linear scan over command-line arguments once per process.
  * Limitations: Recognises --goddem-gdr=<mode>,
- * --goddem-gdr-stage=<stage>=<inherit|disabled|enabled> and
- * --goddem-gdr-animation-lod-profile=<balanced|aggressive>; later duplicate
- * arguments win.
+ * --goddem-gdr-stage=<stage>=<inherit|disabled|enabled>,
+ * --goddem-gdr-animation-lod-profile=<balanced|aggressive> and the animation
+ * LOD scheduler tuning flags including --goddem-gdr-animation-lod-min-pose-hz;
+ * later duplicate arguments win.
  */
 static void _apply_gdr_cmdline_overrides() {
 	const List<String> args = OS::get_singleton()->get_cmdline_args();
@@ -1288,6 +1289,11 @@ static void _apply_gdr_cmdline_overrides() {
 			const double budget = arg.get_slice("=", 1).to_float();
 			if (budget > 0.0) {
 				GDR::set_animation_lod_budget_ms(budget);
+			}
+		} else if (arg.begins_with("--goddem-gdr-animation-lod-min-pose-hz=")) {
+			const double min_pose_hz = arg.get_slice("=", 1).to_float();
+			if (min_pose_hz >= 0.0) {
+				GDR::set_animation_lod_min_pose_hz(min_pose_hz);
 			}
 		} else if (arg.begins_with("--goddem-gdr-animation-lod-diagnostics=")) {
 			const String value = arg.get_slice("=", 1).to_lower();

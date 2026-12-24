@@ -84,7 +84,7 @@ enum AnimationSchedulerDecision {
  */
 struct AnimationScheduleState {
 	bool initialized = false; ///< Schedule has a valid due state.
-	bool phase_valid = false; ///< Permanent phase has been hashed.
+	bool phase_valid = false; ///< Permanent balanced phase has been assigned.
 	bool phase_fraction_valid = false; ///< Fractional deadline phase has been hashed.
 	bool force_update = false; ///< One-shot external forced evaluation request.
 	uint8_t phase = 0; ///< Permanent phase bits 0..15.
@@ -344,6 +344,28 @@ double get_animation_lod_budget_ms();
 void set_animation_lod_budget_ms(double p_budget_ms);
 
 /**
+ * Returns the configured minimum effective pose refresh rate for Auto mode.
+ * Parameters: None.
+ * Returns: Minimum refresh in Hz; zero disables the guard.
+ * Side effects: None.
+ * Thread safety: Any thread (atomic load).
+ * Performance: Constant time.
+ * Limitations: Used only for Auto bucket selection; forced buckets bypass it.
+ */
+double get_animation_lod_min_pose_hz();
+
+/**
+ * Sets the minimum effective pose refresh rate for Auto mode.
+ * Parameters: p_min_pose_hz - non-negative Hz; zero disables the guard.
+ * Returns: Nothing.
+ * Side effects: Stores the guard atomic; invalid values are ignored.
+ * Thread safety: Atomic store.
+ * Performance: Constant time.
+ * Limitations: Affects future Auto up/down decisions only.
+ */
+void set_animation_lod_min_pose_hz(double p_min_pose_hz);
+
+/**
  * Returns whether per-callback animation LOD diagnostics are enabled.
  * Parameters: None.
  * Returns: True when diagnostic counters should be updated.
@@ -458,15 +480,30 @@ void record_animation_skinning_tasks(uint32_t p_tasks);
 void animation_scheduler_append_stats(Dictionary &r_dict);
 
 /**
- * Resets scheduler diagnostics and controller measurements.
+ * Resets scheduler diagnostic and measurement counters.
  * Parameters: None.
  * Returns: Nothing.
- * Side effects: Clears per-run counters and controller EWMA/counters; keeps
- * configured mode/budget/bucket override.
+ * Side effects: Clears per-run diagnostics, M4/cost counters and timing
+ * accumulators; preserves configured mode/budget/request, active bucket,
+ * EWMA, streaks, cooldown and permanent skeleton phases.
  * Thread safety: Main thread (or frame boundary) only.
  * Performance: O(16) counter clears.
- * Limitations: Does not clamp active bucket count.
+ * Limitations: Use animation_scheduler_reset_controller() for a clean Auto
+ * startup baseline.
  */
 void animation_scheduler_reset_stats();
+
+/**
+ * Resets adaptive controller state to a clean startup baseline.
+ * Parameters: None.
+ * Returns: Nothing.
+ * Side effects: Returns Auto mode to bucket count 1, invalidates EWMA, clears
+ * streaks/cooldown/transitions and restarts the warmup measurement window;
+ * preserves diagnostics and configured settings.
+ * Thread safety: Main thread (or frame boundary) only.
+ * Performance: Constant time.
+ * Limitations: Permanent skeleton phases are untouched.
+ */
+void animation_scheduler_reset_controller();
 
 } // namespace GDR

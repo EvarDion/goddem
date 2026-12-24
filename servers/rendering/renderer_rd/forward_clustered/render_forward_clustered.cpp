@@ -3623,22 +3623,41 @@ bool RenderForwardClustered::_gdr_try_reuse_gpu_lod_layout(RenderListType p_rend
 	if (p_offset != 0u || p_element_total == 0u) {
 		return false;
 	}
-	if (!gdr_render_list_gpu_lod_active[p_render_list] || !gdr_layout_cache_valid[p_render_list]) {
+	// Attribute opaque-list reuse failures so camera-motion fallbacks can be
+	// traced to a specific cache or signature input without changing behaviour.
+	auto record_reuse = [&](uint8_t p_reason) {
+		if (p_render_list == RENDER_LIST_OPAQUE) {
+			GDR::record_gpu_lod_reuse_outcome(p_reason);
+		}
+	};
+	if (!gdr_render_list_gpu_lod_active[p_render_list]) {
+		record_reuse(1);
+		return false;
+	}
+	if (!gdr_layout_cache_valid[p_render_list]) {
+		record_reuse(2);
 		return false;
 	}
 	if (!_gdr_gpu_lod_ready() || !_gdr_use_gpu_culling(p_element_total)) {
+		record_reuse(3);
 		return false;
 	}
-	if (gdr_layout_generation != gdr_layout_generation_cached[p_render_list] ||
-			gdr_render_state_generation != gdr_layout_state_generation_cached[p_render_list]) {
+	if (gdr_layout_generation != gdr_layout_generation_cached[p_render_list]) {
+		record_reuse(4);
+		return false;
+	}
+	if (gdr_render_state_generation != gdr_layout_state_generation_cached[p_render_list]) {
+		record_reuse(5);
 		return false;
 	}
 	RenderList *rl = &render_list[p_render_list];
 	const LocalVector<GeometryInstanceSurfaceDataCache *> &shadow = gdr_layout_elements_shadow[p_render_list];
 	if (rl->elements.size() != p_element_total || shadow.size() != p_element_total) {
+		record_reuse(6);
 		return false;
 	}
 	if (memcmp(rl->elements.ptr(), shadow.ptr(), p_element_total * sizeof(GeometryInstanceSurfaceDataCache *)) != 0) {
+		record_reuse(7);
 		return false;
 	}
 	const uint64_t signature_frame = RSG::rasterizer->get_frame_number();
@@ -3647,11 +3666,13 @@ bool RenderForwardClustered::_gdr_try_reuse_gpu_lod_layout(RenderListType p_rend
 	gdr_render_list_signature_stable[p_render_list] = true;
 	if (p_render_list == RENDER_LIST_OPAQUE) {
 		gdr_gpu_culling_scene_active = true;
+		GDR::record_gpu_lod_signature_outcome(0);
 	}
 	if (p_render_info) {
 		p_render_info[RSE::VIEWPORT_RENDER_INFO_DRAW_CALLS_IN_FRAME] += gdr_layout_draw_calls[p_render_list];
 	}
 	gdr_descriptor_build_reused = true;
+	record_reuse(0);
 	return true;
 }
 
@@ -3863,13 +3884,15 @@ void RenderForwardClustered::_gdr_build_element_descriptors(RenderListType p_ren
 		}
 		gdr_render_list_signature_frame[p_render_list] = signature_frame;
 		gdr_render_list_signature_valid[p_render_list] = true;
-		const bool stable = gdr_render_list_prev_generation[p_render_list] == gdr_render_state_generation &&
-				gdr_render_list_prev_signature[p_render_list] == signature;
+		const bool generation_stable = gdr_render_list_prev_generation[p_render_list] == gdr_render_state_generation;
+		const bool signature_matches = gdr_render_list_prev_signature[p_render_list] == signature;
+		const bool stable = generation_stable && signature_matches;
 		const bool was_stable = gdr_render_list_signature_stable[p_render_list];
 		gdr_render_list_signature_stable[p_render_list] = stable;
 		gdr_render_list_prev_generation[p_render_list] = gdr_render_state_generation;
 		gdr_render_list_prev_signature[p_render_list] = signature;
 		if (p_render_list == RENDER_LIST_OPAQUE) {
+			GDR::record_gpu_lod_signature_outcome(generation_stable ? (signature_matches ? 0 : 2) : 1);
 			if (stable) {
 				gdr_signature_unstable_frames = 0;
 			} else if (!gpu_lod_ready) {
@@ -3901,6 +3924,7 @@ void RenderForwardClustered::_gdr_build_element_descriptors(RenderListType p_ren
 		gdr_render_list_gpu_lod_active[p_render_list] = false;
 		gdr_layout_cache_valid[p_render_list] = false;
 		if (p_render_list == RENDER_LIST_OPAQUE) {
+			GDR::record_gpu_lod_signature_outcome(3);
 			gdr_gpu_culling_scene_active = false;
 		}
 	}

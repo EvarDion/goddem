@@ -398,6 +398,7 @@ void register_core_settings() {
 	GLOBAL_DEF("goddem/gdr/animation_lod_controller_down_frames", 20);
 	GLOBAL_DEF("goddem/gdr/animation_lod_controller_cooldown_frames", 15);
 	GLOBAL_DEF("goddem/gdr/animation_lod_controller_warmup_frames", 20);
+	GLOBAL_DEF("goddem/gdr/animation_lod_controller_min_pose_hz", 3.0);
 	GLOBAL_DEF("goddem/gdr/animation_lod_diagnostics", false);
 	GLOBAL_DEF("goddem/gdr/debug_validation", true);
 }
