@@ -1560,6 +1560,42 @@ Validation (native Forward+/Vulkan, RTX 3060, artifacts
   37.14 -> 38.22 FPS (**+2.93%**), p99 34.86 -> 34.11 ms, draws 100,003 and
   primitives 17,992,268 identical, VRAM 4,085.4 MB unchanged, stderr empty.
 
+### Cached structural GPU-animation eligibility (2026-12-25)
+
+- `Skeleton3D::_gdr_can_use_gpu_animation()` now splits cheap per-callback
+  dynamic blockers (stage/readiness, tree/main thread, CPU warm-up frames,
+  updating/modifier flags, `skeleton_updated`/`pose_updated` connections,
+  `UPDATE_FLAG_MODIFIER`) from a versioned structural eligibility cache
+  (`gdr_gpu_anim_structure_*`). Structural inputs (bone count/capacity, single
+  skin binding + renderer skeleton RID, bone attachments override-pose check,
+  modifiers list, rest/show-rest/override/skin-scale/disabled-bone blockers)
+  are recomputed only when a setter or registration path bumps the version;
+  invalidation hooks were added to bone add/clear, rest/parent edits, skin
+  binding insert/erase, bone-attachment register/unregister and
+  `BoneAttachment3D::set_override_pose`, modifier dirty/rebuild, disabled-bone,
+  show-rest, skin-scale and global-pose-override changes.
+- The animation-LOD skip path reuses the cached single skin binding RID for its
+  dense-slot creation instead of iterating `skin_bindings` every callback.
+- RuntimeProfiler attribution (`runtime-skipdiag*.log`) showed the previous
+  per-callback `_gdr_can_use_gpu_animation()` loop cost ~4.5 ms of the ~9.7 ms
+  `animation_mixer` exclusive time for 10K callbacks, dominated by attachment
+  `get_override_pose()` cache misses.
+
+Validation (native Forward+/Vulkan, RTX 3060, 1280x720, artifacts
+`W:\Work\Godot\.tmp\profile-10k-current\`):
+- Static 100 `anim=0` parity `different=0 max_delta=0` (`50EFED21...C0B0D` both);
+  stage-isolated `gpu_render_list` fixed-pose SHA `AF1C2266...` both and
+  moving-skeleton SHA `3ED3D23E...` both; deterministic look-away stats
+  identical (`checks=16100 evaluated=9577 skipped=5923 offscreen_skipped=5923
+  forced_updates=393 due_promotion=100 fallback_not_ready=600`), playback
+  position identical.
+- Clean RuntimeProfiler (`runtime-eligcache.log`): frame 37.02 -> 35.26 ms,
+  `animation_mixer` 12.12 -> 10.00 ms (exclusive 9.65 -> 7.52 ms).
+- Clean 10K paired A/B vs `15939d07` on the 50 s cinematic flyby
+  (`ab-eligcache/`): base 36.74 -> cand 40.47 avg FPS (**+10.15%**), motion
+  38.20 -> 42.29 FPS (**+10.70%**), p99 34.54 -> 32.30 ms, draws 100,003 and
+  primitives 17,992,268 identical, VRAM 4,085.4 MB unchanged, stderr empty.
+
 ### Cinematic flyby harness update (2026-12-25, external `main.gd`)
 
 `animation-bench-webgpu/main.gd` default flyby was retimed to a 50 s cinematic

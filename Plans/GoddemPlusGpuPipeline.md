@@ -903,6 +903,20 @@ projects is explicitly chosen.
   `W:\Work\Godot\.tmp\profile-10k-current\`; no push; release pin unchanged.
   Harness flyby retimed to 50 s cinematic (8/14/8/20 s; `closeup_hold` phase).
 
+- **Cached structural GPU-animation eligibility (working tree, 2026-12-25):**
+  `_gdr_can_use_gpu_animation()` keeps cheap dynamic blockers per callback and
+  a versioned structural cache (bone count/capacity, single skin binding and
+  cached skeleton RID, attachment override-pose check, modifiers, rest/override/
+  skin-scale/disabled/show-rest blockers) invalidated by setters/registration
+  paths; skip path reuses cached skeleton RID. Validation: static 100 parity
+  exact, fixed/moving stage parity exact, look-away stats identical; clean 10K
+  A/B vs `15939d07` on 50 s flyby 36.74 -> 40.47 avg FPS (+10.15%), motion
+  38.20 -> 42.29 (+10.70%), p99 34.54 -> 32.30 ms; RuntimeProfiler
+  `animation_mixer` 12.12 -> 10.00 ms, frame 37.02 -> 35.26 ms. Remaining:
+  AnimationMixer fixed callback path, fill cached refresh (~4.7 ms), GPU
+  dirty/BVH metadata, fill_instance_data, GPU skinning dispatch list, M4 floor,
+  Auto budget, LOD aggregation, human-priest transparent prop GPU eligibility.
+
 - **Compact animation-LOD cache + mixer visibility fast path (working tree,
   2026-12-25):** render-list layout cache now stores compact skinned parts
   grouped by skeleton RID; cached refresh walks only those, early-exits at

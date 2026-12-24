@@ -1649,11 +1649,25 @@ arguments identical across A/B/profile arms.
    identical; clean 10K A/B vs `06bc0301` on 50 s flyby: 35.73 -> 36.64 avg FPS
    (+2.55%), motion 37.14 -> 38.22 (+2.93%), p99 34.86 -> 34.11 ms,
    draws/primitives/VRAM identical.
-2. AnimationMixer deeper structural fast path (~11.5 ms total): cached
-   eligibility / fewer per-callback checks / batching; atomic/cost-scope trims
-   alone were small.
-3. GPU dirty/BVH metadata, fill_instance_data (~1.5 ms), GPU skinning dispatch
-   list (~1.5–2.1 ms), M4 floor, Auto relative/marginal budget, LOD aggregation,
-   human-priest transparent prop GPU eligibility.
-4. Do not change `goddem-gdr-2026-12-24.2` pin/tag; create/push only on owner
+1. Cached structural GPU-animation eligibility (2026-12-25, `15939d07` parent):
+   `_gdr_can_use_gpu_animation()` checks cheap dynamic blockers per callback and
+   a versioned structural cache (bone count/capacity, single skin binding +
+   cached skeleton RID, attachments override-pose check, modifiers, rest/override/
+   skin-scale/disabled/show-rest blockers) invalidated by the relevant setters
+   and registration paths; skip path reuses cached skeleton RID. RuntimeProfiler
+   attribution showed the old per-callback eligibility check was ~4.5 ms of the
+   ~9.7 ms `animation_mixer` exclusive time (attachment `get_override_pose()`
+   cache misses). Validation: static 100 parity exact; fixed/moving stage parity
+   exact; look-away stats identical; RuntimeProfiler frame 37.02 -> 35.26 ms,
+   `animation_mixer` 12.12 -> 10.00 ms (exclusive 9.65 -> 7.52 ms); clean 10K
+   paired A/B vs `15939d07` on the 50 s flyby: 36.74 -> 40.47 avg FPS
+   (+10.15%), motion 38.20 -> 42.29 (+10.70%), p99 34.54 -> 32.30 ms,
+   draws/primitives/VRAM identical, stderr empty.
+2. Remaining AnimationMixer fixed callback path (player state validation, cached
+   skeleton lookup/token, skeleton setup/request, redundant stage/ready checks);
+   `rendering_fill_render_list` cached refresh (~4.7 ms); GPU dirty/BVH metadata,
+   fill_instance_data (~1.5 ms), GPU skinning dispatch list (~1.5-2.1 ms), M4
+   floor, Auto relative/marginal budget, LOD aggregation, human-priest
+   transparent prop GPU eligibility.
+3. Do not change `goddem-gdr-2026-12-24.2` pin/tag; create/push only on owner
    request.

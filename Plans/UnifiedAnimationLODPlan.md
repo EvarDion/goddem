@@ -1093,14 +1093,22 @@ No further code changes were made after these low-hanging items; the remaining
 
 ### 15.8 Scheduler/early-skip fast path (2026-12-25, landed)
 
-Landed the visibility/cost-scope parts after measuring the earlier
-stage/profile-cache-only experiment as neutral:
+Landed the visibility/cost-scope parts and the versioned structural
+GPU-animation eligibility cache:
 
 - `Skeleton3D` caches the opaque dense animation-LOD slot handle; the scheduler
   samples the snapshot epoch once per frame in `animation_scheduler_begin_frame()`.
   `gdr_animation_lod_should_skip()` reads visibility with one relaxed packed-slot
   load compared against that epoch, falling back to the seqlock reader when the
   epoch is 0.
+- `_gdr_can_use_gpu_animation()` splits cheap dynamic blockers from a versioned
+  structural eligibility cache (bone count/capacity, single skin binding and
+  cached renderer skeleton RID, attachment override-pose check, modifiers,
+  rest/show-rest/override/skin-scale/disabled blockers) invalidated by the
+  relevant setters/registration paths. The skip path reuses the cached skeleton
+  RID. RuntimeProfiler showed the old per-callback check was ~4.5 ms of ~9.7 ms
+  `animation_mixer` exclusive time, dominated by attachment `get_override_pose()`
+  cache misses.
 - `AnimationSchedulerCostScope` is inline with an inactive flag-check path;
   measurement is enabled only in Auto bucket mode or with diagnostics enabled.
   Forced bucket counts without diagnostics skip clock reads and report zero
@@ -1111,9 +1119,11 @@ stage/profile-cache-only experiment as neutral:
   level.
 - Validation: static 100 parity exact; fixed/moving stage-isolated parity exact;
   look-away stats identical; clean 10K A/B vs `06bc0301` avg 35.73 -> 36.64 FPS
-  (+2.55%), motion 37.14 -> 38.22 (+2.93%), p99 34.86 -> 34.11 ms; clean
-  RuntimeProfiler `animation_mixer` 12.40 -> 12.12 ms, fill 5.34 -> 5.23 ms.
+  (+2.55%), motion 37.14 -> 38.22 (+2.93%), p99 34.86 -> 34.11 ms; clean A/B vs
+  `15939d07` avg 36.74 -> 40.47 FPS (+10.15%), motion 38.20 -> 42.29 (+10.70%),
+  p99 34.54 -> 32.30 ms; RuntimeProfiler `animation_mixer` 12.40 -> 12.12 ->
+  10.00 ms, frame 37.28 -> 37.02 -> 35.26 ms.
 - Remaining §15 items stay open: Auto relative/marginal budget, M4 floor,
-  safe off-screen skip pacing, LOD aggregation, deeper AnimationMixer structural
-  fast path (cached eligibility/batching), B=8/B=16 curve, residual layout-gen
-  fallback.
+  safe off-screen skip pacing, LOD aggregation, deeper AnimationMixer fixed
+  callback path (player validation/cached skeleton lookup/redundant checks),
+  B=8/B=16 curve, residual layout-gen fallback.

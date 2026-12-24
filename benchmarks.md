@@ -4637,8 +4637,31 @@ counts and playback position identical); clean RuntimeProfiler frame 37.28 ->
 -> 36.64 avg FPS (**+2.55%**), motion 37.14 -> 38.22 (**+2.93%**), p99 34.86 ->
 34.11 ms, draws/primitives/VRAM identical, stderr empty.
 
-Next priorities: AnimationMixer structural early-skip/scheduler path (largest
-single CPU scope ~11.5 ms; atomic/cost-scope trims alone were small), remaining
-GPU dirty/BVH metadata, fill_instance_data, GPU skinning dispatch list, M4 floor,
-Auto relative/marginal budget, LOD aggregation, human-priest transparent prop
-GPU eligibility.
+### Cached structural GPU-animation eligibility (2026-12-25)
+
+`Skeleton3D::_gdr_can_use_gpu_animation()` now checks only cheap dynamic
+blockers per callback (stage/readiness, tree/main thread, CPU warm-up frames,
+updating/modifier flags, pose/skeleton-updated connections, modifier update
+flag) and a versioned structural eligibility cache (bone count/capacity, single
+skin binding + renderer skeleton RID, attachment override-pose check, modifier
+list, rest/show-rest/override/skin-scale/disabled-bone blockers). Setters and
+registration paths for those structural inputs bump the cache version. The
+animation-LOD skip path reuses the cached skeleton RID for slot creation.
+Temporary RuntimeProfiler instrumentation showed the old per-callback check cost
+~4.5 ms of the ~9.7 ms `animation_mixer` exclusive time for 10K callbacks,
+dominated by attachment `get_override_pose()` cache misses.
+
+Validation (`W:\Work\Godot\.tmp\profile-10k-current\`): static 100 parity
+`different=0 max_delta=0`; fixed-pose/moving-skeleton stage-isolated parity exact
+SHA; look-away stats and playback position identical; RuntimeProfiler frame
+37.02 -> 35.26 ms, `animation_mixer` 12.12 -> 10.00 ms (exclusive 9.65 -> 7.52
+ms); clean 10K paired A/B vs `15939d07` on the 50 s flyby base 36.74 -> 40.47
+avg FPS (**+10.15%**), motion 38.20 -> 42.29 (**+10.70%**), p99 34.54 -> 32.30
+ms, draws/primitives/VRAM identical, stderr empty.
+
+Next priorities: remaining AnimationMixer fixed callback path (player state
+validation ~2.8 ms incl scope, ObjectDB skeleton lookup/fposmod ~1 ms, skeleton
+setup/request ~1 ms, redundant stage/ready checks), `rendering_fill_render_list`
+cached refresh (~4.7 ms), GPU dirty/BVH metadata, fill_instance_data, GPU
+skinning dispatch list, M4 floor, Auto relative/marginal budget, LOD
+aggregation, human-priest transparent prop GPU eligibility.
