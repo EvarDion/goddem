@@ -1,7 +1,7 @@
 # Goddem+GPU Pipeline — Preparation and Planning
 
 **Date:** 2026-12-23  
-**Status:** Phase 1 in progress - Stage 1 (`gpu_indirect_draw`), Stage 2 (`gpu_instance_prep`), Stage 3 (`gpu_culling`), GPU LOD selection (`gpu_lod`), the opaque command-bin fast path (`gpu_command_bins`), its construction optimisation, `gpu_spatial_processing`/parallel dirty-instance updates and `gpu_animation`/GPU skinned AABBs implemented on `feature/gdr`; default mode remains `Disabled`.
+**Status:** Phase 1 in progress - Stage 1 (`gpu_indirect_draw`), Stage 2 (`gpu_instance_prep`), Stage 3 (`gpu_culling`), GPU LOD selection (`gpu_lod`), the opaque command-bin fast path (`gpu_command_bins`), its construction optimisation, `gpu_spatial_processing`/parallel dirty-instance updates, `gpu_animation`/GPU skinned AABBs, `gpu_animation_lod` scheduler and persistent render-list layout (`gpu_render_list`) implemented on `feature/gdr`; default mode remains `Disabled`.
 **Canonical CPU baseline:** code `91c34b52088483` (`skeleton: batch and parallelize deferred FK updates`), benchmark docs `987f608b188138`, planning docs `02d6022fb182a1`.  
 **GDR Stage 1 results:** see `benchmarks.md` "GDR Stage 1 — GPU multi-draw indirect draw (2026-12-23)" and `docs/gdr.md`.  
 **Revision:** incorporates the best ideas from the GDR (GPU-Driven Renderer) second-opinion specification after critical review.
@@ -844,3 +844,26 @@ projects is explicitly chosen.
   push; release pin unchanged. Remaining: persistent/GPU render-list layout,
   GPU dirty/BVH metadata, AnimationLOD §15 follow-ups, `gpu_animation`
   generalisation.
+
+- **Persistent render-list layout `gpu_render_list` landed
+  (`ac14efa2b57dc8`):** opt-in stage caches the opaque/motion/alpha render-list
+  layout after an eligible full opaque color fill when GPU LOD is ready/active
+  and skips the 10K-instance/102K-surface fill scan plus opaque/motion sorts on
+  cached frames. Per-frame validation covers generations, pass/LOD parameters,
+  instance pointer order and recomputed dynamic/flags/mirror state; cached
+  frames refresh alpha depths, previous-transform rollover/GDR dirty marking,
+  spatial dirty bounds and animation-LOD visibility/levels from cached
+  per-instance LOD edge thresholds, restore alpha traversal order before alpha
+  sorting and fall back exactly on any mismatch. Excludes ortho/fade/lightmap/
+  VoxelGI/SDFGI/non-mesh cases; float builds; new `MeshStorage` inline LOD
+  count/edge getters. Default budget results: static 100 parity `different=0
+  max_delta=0` (SHA `50EFED21...C0B0D` both arms), stage-isolated fixed-pose and
+  moving-skeleton parity exact SHA match (`different=0`), spawn/non-indexed
+  repro parity `different=0`; 10K spiral B=4 quiet stage-isolated A/B (1 pair)
+  avg **22.37 -> 24.33 FPS (+8.76%, 44.71 -> 41.10 ms)**, motion **23.02 ->
+  25.24 FPS (+9.62%)**, median 44.84 -> 40.56, p99 49.04 -> 48.22, draws
+  100,003 identical, VRAM peak 4,085.4 MB unchanged. Artifacts
+  `W:\Work\Godot\.tmp\gpu-render-list-final\`; all test processes closed; GPU
+  free; no push; release pin unchanged. Remaining: GPU dirty/BVH metadata,
+  AnimationLOD §15 follow-ups, `gpu_animation` generalisation / GPU skinning
+  dispatch list, later `gpu_occlusion` research.

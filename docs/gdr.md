@@ -38,6 +38,7 @@ benchmarking.
 | `goddem/gdr/gpu_spatial_processing` | `Inherit`, `Disabled`, `Enabled` | `Inherit` | GPU world-AABB derivation from local bounds + transform for GPU culling, plus compact dirty-bounds upload. **Implemented** (float builds; requires `gpu_culling` prerequisites). |
 | `goddem/gdr/gpu_occlusion` | `Inherit`, `Disabled`, `Enabled` | `Inherit` | Reserved for later research. |
 | `goddem/gdr/gpu_lod` | `Inherit`, `Disabled`, `Enabled` | `Inherit` | GPU per-element mesh LOD selection in the culling shader using combined index buffers and static LOD profiles; keeps animated layouts stable. **Implemented** (float builds; requires the `gpu_culling` prerequisites and `gpu_spatial_processing`). |
+| `goddem/gdr/gpu_render_list` | `Inherit`, `Disabled`, `Enabled` | `Inherit` | Persistent opaque render-list layout reuse for GPU-LOD lists (skips the full instance/surface fill scan and opaque/motion sorts on stable cached frames). **Implemented** (float builds; requires `gpu_lod` readiness and active GPU LOD on the opaque list; transforms/AABB changes are revalidated per frame and exact fill fallback is preserved). |
 | `goddem/gdr/debug_validation` | bool | `true` | Debug/validation toggle for GDR stages. |
 
 `Inherit` follows `goddem/gdr/mode`; explicit `Enabled`/`Disabled` overrides
@@ -1301,3 +1302,81 @@ Results (default budget, native Forward+/Vulkan, RTX 3060, GPU free):
   push; release pin/tag unchanged. Next priorities: persistent/GPU render-list
   layout for the remaining ~9.5 ms fill, GPU dirty/BVH metadata, AnimationLOD
   §15 follow-ups and `gpu_animation` generalisation/skinning dispatch list.
+
+### Persistent render-list layout - `gpu_render_list` (2026-12-24, `ac14efa2b57dc8`)
+
+Implements the persistent/GPU render-list layout fast path for GPU-LOD active
+opaque fills. New opt-in stage `goddem/gdr/gpu_render_list`
+(`STAGE_GPU_RENDER_LIST`), default `Inherit`/off under the default `Disabled`
+mode, supported on float builds; requires GPU LOD readiness (`gpu_culling` +
+`gpu_spatial_processing` prerequisites) and active GPU LOD on the opaque list.
+Default CPU path and all stage-disabled behavior are unchanged.
+
+- Per-instance cache eligibility (checked at full-fill snapshot time): mesh-base
+  instances (no particles/multimesh flags), no fade near/far or non-unit
+  force/parent fade alpha, no lightmap instance/capture, no VoxelGI instances,
+  no SDFGI/opaque-GI pass, non-orthogonal camera. Rejected scenes/instances
+  keep the exact full fill path. (The cache path also validates the live
+  `is_dynamic` classification, expected `flags_cache`, mirror bit and non-uniform
+  scale per cached frame; transform/AABB/lod-bias/motion-status changes are
+  therefore allowed and handled without forcing a full fill unless they change
+  those layout-affecting classifications.)
+- Snapshot build (`_gdr_try_cache_render_list_fill`, end of a full opaque color
+  fill, before list sorting): stores per-instance LOD edge thresholds
+  (`GdrRenderListInstanceEntry.lod_required_edge`, min LOD count across
+  surfaces capped at 16) that reproduce `_fill_render_list`'s effective minimum
+  `mesh_surface_get_lod()` level without walking every surface on cached frames;
+  stores the alpha traversal order before sorting, the visible primitive delta
+  added to render_info and build-time pass/LOD parameters. New `MeshStorage`
+  inline getters expose surface LOD count/edge length.
+- Reuse (`_gdr_try_reuse_render_list_fill` -> `_gdr_validate_cached_render_list_fill`
+  + `_gdr_refresh_cached_render_list_frame`): validates stage readiness,
+  generations (`gdr_layout_generation`, `gdr_render_state_generation`, new
+  `gdr_list_input_generation`), pass/LOD parameters, instance pointer
+  order and per-instance dynamic/flags/mirror state. On success skips the
+  instance/surface scan and opaque/motion sorts; refreshes per-frame alpha-sort
+  instance depths, previous-transform rollover/GDR dirty marking, spatial
+  dirty-bounds queueing, animation-LOD visibility/effective level publication
+  from cached thresholds (same frustum planes rule), cached visible primitive
+  delta and restores alpha traversal order before the caller sorts alpha.
+  `_render_scene` skips opaque/motion `sort_by_key()` when the layout was
+  reused. Any failed validation/mismatch returns false and runs the original
+  full fill; the full fill's generation/layout tracking remains authoritative.
+- New setters/mutations that affect fill output bump `gdr_list_input_generation`
+  (skeleton/attachment registration, fade range/parent fade alpha/transparency,
+  lightmap capture/set_use_lightmap, voxel-GI pairing, ignore-culling);
+  transform/AABB/pivot/lod-bias/layer/uniform-offset/motion-vector setters do
+  not invalidate the layout and are handled by per-frame validation/rollover.
+- Known limitations: only opaque color fill is cached (shadow/secondary lists
+  unchanged); cached visible primitive totals use the last full-fill estimate
+  (camera LOD primitive reporting can stay stale until the next rebuild);
+  runtime GI/lightmap/fade/VoxelGI configurations fall back to full fill;
+  reflection-probe/alternate views with different pass parameters rebuild on
+  parameter mismatch.
+
+Validation (default budget, native Forward+/Vulkan, RTX 3060, GPU free;
+artifacts `W:\Work\Godot\.tmp\gpu-render-list-final\`):
+- Static 100-avatar `anim=0` parity disabled vs enabled: `different=0
+  max_delta=0`, both SHA-256
+  `50EFED21C67EF649AD2752254C2EE4D2A16FAF5D15F17C91199EAA79D35C0B0D`, primitives
+  515150 identical (draws 837 vs 1003 GPU-LOD grouping), no errors.
+- Stage-isolated parity (`--gdr=enabled --gdr_stage=gpu_render_list=disabled` vs
+  `--gdr=enabled`): fixed-pose animated 100 output exact SHA-256 `AF1C2266...`
+  both (`different=0`); moving-skeleton check exact SHA-256 `3ED3D23E...` both
+  (`different=0`). Disabled-GR vs enabled (GPU-animation/M2 baseline) unchanged
+  from M2: fixed-pose `different=18 max_delta=194`, moving `different=6
+  max_delta=2`.
+- `tests/gdr/nonindexed_stream_repro.gd` spawn repro (`--initial=10 --spawn=1
+  --spawn_frame=80 --frames=120 --shadows=0 --anim=0 --nonindexed=1`): enabled
+  vs disabled `different=0 max_delta=0`.
+- 10K spiral B=4 quiet stage-isolated paired A/B (1 pair, same candidate
+  binary, off = `--gdr_stage=gpu_render_list=disabled` vs on): OFF avg **22.37
+  FPS / 44.71 ms**, motion **23.02 FPS / 43.43 ms**, median 44.84, p99 49.04;
+  ON avg **24.33 FPS / 41.10 ms** (**+8.76% FPS / -8.07% frame time**), motion
+  **25.24 FPS / 39.62 ms** (**+9.62% FPS / -8.78% frame time**), median 40.56,
+  p99 48.22; draws 100,003 identical, primitives 17,990,318 -> 17,992,142
+  (animated/stale-estimate rounding), VRAM peak 4,085.4 MB identical, no
+  errors. Temporary hit diagnostics during tuning showed ~290/300 cached frames
+  hit (~97%); diagnostics removed from the final build. Artifacts:
+  `W:\Work\Godot\.tmp\gpu-render-list-final\`; all test processes closed; GPU
+  free; no push; release pin/tag unchanged.

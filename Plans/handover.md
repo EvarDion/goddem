@@ -1401,3 +1401,101 @@ still only reports the CRLF/trailing-whitespace lines in the `-text`-tracked
    `anim=0` does not activate M2.
 3. Do not change `goddem-gdr-2026-12-24.2` pin/tag; create a new immutable pin
    only if the owner asks, and only push on request.
+
+### Persistent render-list layout `gpu_render_list` - landed and validated (2026-12-24, code `ac14efa2b57dc8`)
+
+**Git state:** code committed on `feature/gdr` at `ac14efa2b57dc8` (docs commit
+follows); branch remains `feature/gdr`; release pin/tag `goddem-gdr-2026-12-24.2`
+unchanged/current; nothing pushed. Prior M2 code `9f4ea5dbe91fb9` remains in
+history. Untracked `goddem-gdr.patch` remains untouched.
+
+**Work done (accepted recommendation: post-M2 RuntimeProfiler + next GPU
+migration target):**
+- Post-M2 `spiral` RuntimeProfiler (`W:\Work\Godot\.tmp\gdr-m2-profile-10k\`)
+  confirmed M2 cut scene-tree/attachment cluster and left
+  `rendering_fill_render_list` as the largest single exclusive CPU scope
+  (~10.3-11.5 ms per profiled frame; AnimationMixer fixed callback tail next).
+- Implemented opt-in stage `goddem/gdr/gpu_render_list` (`STAGE_GPU_RENDER_LIST`,
+  float builds, default Inherit/off under Disabled; new GLOBAL_DEF in
+  `register_core_types.cpp`, stage key/supported entry in `gdr.cpp`/`gdr.h`,
+  test repro/harness stage-log lists updated). Requires GPU LOD ready + opaque
+  list GPU LOD active.
+- Cache design: `RenderForwardClustered::GdrPersistentRenderListLayout` +
+  `GdrRenderListInstanceEntry` (per-instance LOD edge thresholds cap 16,
+  has_surfaces, is_dynamic, mirror), `gdr_persistent_render_list_layout`,
+  `gdr_list_input_generation`, `gdr_render_list_opaque_reused`.
+  `_gdr_try_cache_render_list_fill` snapshots after a full opaque color fill
+  (before sorts): per-instance thresholds from new
+  `MeshStorage::mesh_surface_get_lod_count/get_lod_edge_length` getters, alpha
+  traversal order, visible primitive delta, pass/LOD params. Explicitly rejects
+  ortho/fade/lightmap/VoxelGI/SDFGI/opaque-GI/non-mesh instances.
+  `_gdr_try_reuse_render_list_fill` validates via
+  `_gdr_validate_cached_render_list_fill` (stage, pass params, generations,
+  pointer order, recomputed is_dynamic/flags_cache/mirror) and refreshes via
+  `_gdr_refresh_cached_render_list_frame` (alpha depths, transform-status
+  rollover + GDR dirty mark, spatial dirty bounds, animation-LOD visibility/level
+  from cached thresholds, cached primitive delta, alpha traversal order restore);
+  `_render_scene` skips opaque/motion `sort_by_key()` when reused. Falls back
+  to original full fill on any mismatch.
+- Important tuning finding: initial design bumped `gdr_list_input_generation`
+  in `set_transform`/`set_aabb`, which invalidated every frame because animated/
+  CPU-chain instances receive per-frame transform/AABB updates; final design
+  removed those bumps and validates per-instance dynamic/flags/mirror state and
+  performs transform rollover on cached frames. Temporary diagnostics showed
+  ~290/300 cached frames hit (~97%) in the 10K spiral; diagnostics removed.
+- All new helpers/functions have complete docstrings and are under 100 lines
+  (`_gdr_try_reuse_render_list_fill` 97 lines, validation extracted to 46-line
+  helper; `git diff --check` clean).
+
+**Validation (default budget + targeted parity; artifacts
+`W:\Work\Godot\.tmp\gpu-render-list-final\`):**
+- Static 100-avatar `anim=0` parity disabled vs enabled: `different=0
+  max_delta=0`, both SHA-256
+  `50EFED21C67EF649AD2752254C2EE4D2A16FAF5D15F17C91199EAA79D35C0B0D`, primitives
+  515150 identical (draws 837 vs 1003), no errors.
+- Stage-isolated parity (`--gdr=enabled --gdr_stage=gpu_render_list=disabled`
+  vs `--gdr=enabled`): fixed-pose animated 100 exact SHA-256 `AF1C2266...` both
+  (`different=0`), moving-skeleton check exact SHA-256 `3ED3D23E...` both
+  (`different=0`). Scripts `.tmp\gpu-render-list-isoparity.ps1`; note its first
+  "static" arm used `--anim=1` and compares live animation phases, so only the
+  fixed-pose/moving arms are meaningful stage-isolated image checks.
+- Spawn/non-indexed repro (`tests/gdr/nonindexed_stream_repro.gd`, initial=10
+  spawn=1 spawn_frame=80 frames=120 nonindexed=1 anim=0): enabled vs disabled
+  `different=0 max_delta=0`.
+- 10K spiral B=4 quiet stage-isolated paired A/B (1 pair, same candidate
+  binary; script `.tmp\gpu-render-list-ab.ps1`; logs `ab-10k\`): OFF **22.37
+  avg FPS / 44.71 ms**, motion **23.02 FPS / 43.43 ms**, median 44.84, p99
+  49.04 -> ON **24.33 avg FPS / 41.10 ms** (**+8.76% FPS / -8.07% frame
+  time**), motion **25.24 FPS / 39.62 ms** (**+9.62% FPS / -8.78% frame
+  time**), median 40.56, p99 48.22; draws 100,003 identical, primitives
+  17,990,318 -> 17,992,142 (animated/stale-estimate difference), VRAM peak
+  4,085.4 MB identical; stderr empty; no runtime errors. All test processes
+  closed; GPU free; no push.
+
+**Known limitations / notes:** only opaque color fill cached (shadow/secondary
+lists unchanged); cached visible primitive totals are the last full-fill
+estimate; runtime fade/lightmap/VoxelGI/SDFGI configs fall back to full fill;
+alternate views with different pass/LOD parameters rebuild on mismatch.
+`_gdr_try_cache_render_list_fill` runs on full-fill frames only; excluded scenes
+pay a cheap early check unless an excluded instance appears late in the list
+(then the snapshot loop scans surfaces before failing; acceptable POC scope,
+could add a cheap basic-eligibility pre-pass if ever needed).
+
+**Next steps:**
+1. Owner direction: post-`gpu_render_list` remaining top CPU scopes are the
+   fixed `AnimationMixer` callback tail (~10-11 ms exclusive for 10K callbacks),
+   `rendering_dirty_instances`/scene-update (~4 ms + parallel dirty work),
+   `rendering_viewport_draw` residual (sorting now skipped on cached frames,
+   remaining setup/submission ~6 ms exclusive), GPU dirty/BVH metadata and
+   AnimationLOD section 15 follow-ups (Auto relative/marginal budget, M4 floor,
+   safe off-screen skip, LOD aggregation, callback overhead, B=8/16 curve,
+   residual layout-gen fallback); then `gpu_animation` generalisation / GPU
+   skinning dispatch list, and later `gpu_occlusion` / shadow `gpu_lod` when
+   CPU/GPU balance warrants.
+2. Keep default verification budget (one 10K paired A/B + one static 100-avatar
+   parity; repeat pairs only with owner approval). For layout/cache changes,
+   fixed-pose/moving-skeleton stage-isolated parity + spawn repro are useful
+   exact checks; avoid comparing live `--anim=1` screenshots across separate
+   runs (animation phase differs).
+3. Do not change `goddem-gdr-2026-12-24.2` pin/tag; create/push only on owner
+   request.

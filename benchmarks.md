@@ -4491,3 +4491,47 @@ fill, GPU dirty/BVH metadata (~6 ms), AnimationLOD §15 follow-ups (Auto
 relative/marginal budget, M4 floor, safe off-screen skip, LOD aggregation,
 callback overhead, 10K B=8/B=16 curve, residual layout-gen fallback), then
 `gpu_animation` generalisation/GPU skinning dispatch list.
+
+### Persistent render-list layout - `gpu_render_list` (2026-12-24, commit `ac14efa2b57dc8`)
+
+Implemented opt-in `goddem/gdr/gpu_render_list` (`STAGE_GPU_RENDER_LIST`, float
+builds, default Inherit/off under Disabled mode): caches the opaque/motion/
+alpha render-list layout after an eligible full opaque color fill when GPU LOD
+is ready/active, and skips the full 10K-instance/102K-surface fill scan and
+opaque/motion sorts on subsequent frames while validating generations, pass/LOD
+parameters, instance pointer order and per-instance dynamic/flags/mirror state.
+Cached frames refresh alpha depths, previous-transform rollover/dirty marking,
+spatial dirty bounds and animation-LOD visibility/levels from cached per-instance
+LOD edge thresholds, restore alpha traversal order before the caller's alpha
+sort, and fall back to the exact full fill on any mismatch. Excludes ortho,
+fade, lightmap, VoxelGI, SDFGI/opaque-GI and non-mesh instances; new
+`MeshStorage` inline getters expose surface LOD count/edge lengths.
+
+Verification (native Forward+/Vulkan, RTX 3060, 1280x720, GPU free; artifacts
+`W:\Work\Godot\.tmp\gpu-render-list-final\`):
+- Static 100-avatar `anim=0` parity disabled vs enabled: `different=0
+  max_delta=0`, PNG SHA-256 both
+  `50EFED21C67EF649AD2752254C2EE4D2A16FAF5D15F17C91199EAA79D35C0B0D`, primitives
+  515150 identical (draws 837 vs 1003 GPU-LOD grouping), no errors.
+- Stage-isolated parity (`--gdr=enabled --gdr_stage=gpu_render_list=disabled`
+  vs `--gdr=enabled`): fixed-pose animated 100 exact SHA-256 `AF1C2266...` both
+  (`different=0`); moving-skeleton check exact SHA-256 `3ED3D23E...` both
+  (`different=0`).
+- Spawn repro `tests/gdr/nonindexed_stream_repro.gd` (`--initial=10 --spawn=1
+  --spawn_frame=80 --frames=120 --shadows=0 --anim=0 --nonindexed=1`): enabled
+  vs disabled `different=0 max_delta=0`.
+- 10K spiral B=4 quiet stage-isolated paired A/B (1 pair, same candidate
+  binary): OFF **22.37 avg FPS / 44.71 ms**, motion **23.02 FPS / 43.43 ms**,
+  median 44.84, p99 49.04 -> ON **24.33 avg FPS / 41.10 ms** (**+8.76% FPS /
+  -8.07% frame time**), motion **25.24 FPS / 39.62 ms** (**+9.62% FPS / -8.78%
+  frame time**), median 40.56, p99 48.22; draws 100,003 identical, primitives
+  17,990,318 -> 17,992,142 (animated/stale-estimate difference), VRAM peak
+  4,085.4 MB identical, no errors. Temporary hit diagnostics during tuning
+  showed ~290/300 cached frames hit (~97%); removed before final build. All
+  test processes closed; GPU free; no push; release pin/tag unchanged.
+
+Remaining priorities: GPU dirty/BVH metadata (~6 ms), AnimationLOD section 15
+follow-ups (Auto relative/marginal budget, M4 floor, safe off-screen skip, LOD
+aggregation, callback overhead, 10K B=8/B=16 curve, residual layout-gen
+fallback), `gpu_animation` generalisation / GPU skinning dispatch list, then
+evaluate `gpu_occlusion`/shadow `gpu_lod` when CPU/GPU balance warrants.
