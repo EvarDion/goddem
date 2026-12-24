@@ -1034,5 +1034,32 @@ the remaining §15 items (relative/marginal Auto budget, readiness fix, M4 floor
 off-screen skip, LOD aggregation, callback overhead, 10K B=8/B=16 curve) are
 still open.
 
+### 15.6 GPU-LOD handoff readiness fix (2026-12-24)
+
+- Root cause confirmed by the attribution counters and fixed in
+  `RenderForwardClustered::is_gdr_gpu_culling_active()`: keep the CPU frustum
+  handoff open while GPU LOD is active on the opaque list
+  (`gdr_render_list_gpu_lod_active[OPAQUE]`), instead of closing it when the
+  previous layout was unstable. Closing it let CPU culling change the element
+  set, which caused the next frame to be unstable again (element-count toggle
+  loop). Non-GPU-LOD paths keep the old stability gate.
+- 1K B=4 quiet motion: 141.16 -> 165.59 FPS (+17.3%), p95 13.48 -> 12.13,
+  p99 15.16 -> 14.70, p99.9 19.01 -> 17.22, stddev 3.91 -> 2.82 ms;
+  `gpu_anim_ready_false` 1230 -> 80; `fail_element_count` 1196 -> 0;
+  signature `fail_hash` 1215 -> 0. 1K B=16: 175.73 -> 202.38 FPS (+15.2%),
+  p95 13.14 -> 11.77, p99.9 16.84 -> 17.34, max 19.36 -> 30.71 (single outlier),
+  fallback 1292 -> 79. 10K B=4 unchanged within noise (17.50 FPS, one startup
+  fallback).
+- Residual 1K fallback is `fail_layout_gen` 79-80 frames with zero element-count
+  or signature-hash failures.
+- Correctness: 100-avatar anim=0 parity SHA-256 unchanged
+  `EBD11645D151C7F4F09DBBCB06B266C55BB4B13FA39378DC70477EAABF5CBD12`;
+  non-indexed terrain repro enabled/disabled SHA-256 both
+  `615C0E1E5543158B329F8EBFD13D58EF1C8A184C2B30A6424F4A2637588B2615`.
+  Logs: `W:\Work\Godot\.tmp\gdr-handoff-fix-1k\`, `...-10k\`.
+- Remaining §15 items (Auto relative/marginal budget, M4 floor, safe off-screen
+  skip, LOD aggregation, callback overhead, 10K B=8/B=16 curve, residual
+  layout-gen fallback) stay open.
+
 No further code changes were made after these low-hanging items; the remaining
 §15 proposals are the recommended next iteration after owner review.

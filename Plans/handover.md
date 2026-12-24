@@ -1051,3 +1051,30 @@ POC (still uncommitted over `4023b337743667`):
     `auto_minpose3_trace.jsonl`). All test processes closed; GPU free.
   - `animation-bench-webgpu/main.gd` remains outside git; harness changes are
     on disk only.
+### GPU-LOD handoff readiness fix (2026-12-24)
+
+- Follow-up to the attribution counters: fixed the opaque element-count
+  toggle loop by keeping the CPU frustum-culling handoff open in
+  `RenderForwardClustered::is_gdr_gpu_culling_active()` while GPU LOD is
+  active on the opaque list (`_gdr_gpu_lod_ready() &&
+  gdr_render_list_gpu_lod_active[RENDER_LIST_OPAQUE]`) instead of requiring
+  previous-frame layout stability. Non-GPU-LOD paths keep the old gate.
+- Verification (quiet 25 s spiral; logs `W:\Work\Godot\.tmp\gdr-handoff-fix-1k\`,
+  `...-10k\`):
+  - 1K B=4 motion 141.16 -> 165.59 FPS (+17.3%), p95 13.48 -> 12.13, p99
+    15.16 -> 14.70, p99.9 19.01 -> 17.22, stddev 3.91 -> 2.82 ms;
+    `gpu_anim_ready_false` 1230 -> 80, `fail_element_count` 1196 -> 0,
+    signature `fail_hash` 1215 -> 0. Residual 80 frames are `fail_layout_gen`.
+  - 1K B=16 motion 175.73 -> 202.38 FPS (+15.2%), p95 13.14 -> 11.77, p99
+    14.77 -> 14.98, p99.9 16.84 -> 17.34, max 19.36 -> 30.71 (one outlier),
+    fallback 1292 -> 79.
+  - 10K B=4 quiet unchanged within noise: 17.50 FPS / 57.13 ms / p99 65.75 /
+    max 67.65; one startup fallback.
+  - Correctness: 100-avatar anim=0 parity SHA-256 unchanged
+    `EBD11645D151C7F4F09DBBCB06B266C55BB4B13FA39378DC70477EAABF5CBD12`;
+    non-indexed terrain repro enabled/disabled SHA-256 both
+    `615C0E1E5543158B329F8EBFD13D58EF1C8A184C2B30A6424F4A2637588B2615`.
+  - All test processes closed; GPU free. Remaining §15 items (Auto
+    relative/marginal budget, M4 floor, safe off-screen skip, LOD
+    aggregation, callback overhead, 10K B=8/B=16 curve, residual layout-gen
+    fallback) are still open.

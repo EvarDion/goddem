@@ -4166,3 +4166,35 @@ Post-settle spiral motion (down + up) metrics:
   pre-change baseline. Per-frame trace files were written successfully
   (`auto2_trace.jsonl` 1816 frames, `auto05_trace.jsonl` 2238 frames,
   `auto_minpose3_trace.jsonl` 234 frames). All test processes closed; GPU free.
+
+### GPU-LOD handoff readiness fix (2026-12-24)
+
+Artifacts: `W:\Work\Godot\.tmp\gdr-handoff-fix-1k\` (`b4_quiet.log`,
+`b16_quiet.log`, `parity100_enabled.png`, `nonindexed_enabled.png`,
+`nonindexed_disabled.png`) and `...\gdr-handoff-fix-10k\` (`b4_quiet.log`).
+Change: `RenderForwardClustered::is_gdr_gpu_culling_active()` keeps the CPU
+frustum handoff open while GPU LOD is active on the opaque list instead of
+requiring previous-frame layout stability; this breaks the element-count
+toggle loop. Non-GPU-LOD paths keep the old stability gate.
+
+| Quiet 25 s spiral motion | Before | After | Change |
+|---|---:|---:|---:|
+| 1K B=4 avg FPS / ms | 141.16 / 7.08 | **165.59 / 6.04** | +17.3% / -14.7% |
+| 1K B=4 p95 / p99 / p99.9 ms | 13.48 / 15.16 / 19.01 | **12.13 / 14.70 / 17.22** | -10.0% / -3.0% / -9.4% |
+| 1K B=4 max ms / std ms | 22.43 / 3.91 | **21.70 / 2.82** | -3.3% / -27.9% |
+| 1K B=4 `gpu_anim_ready_false` | 1230 | **80** | -93.5% |
+| 1K B=4 `fail_element_count` / `signature fail_hash` | 1196 / 1215 | **0 / 0** | eliminated |
+| 1K B=16 avg FPS / ms | 175.73 / 5.69 | **202.38 / 4.94** | +15.2% / -13.2% |
+| 1K B=16 p95 / p99 / p99.9 ms | 13.14 / 14.77 / 16.84 | **11.77** / 14.98 / 17.34 | -10.4% / +1.4% / +3.0% |
+| 1K B=16 max ms / `gpu_anim_ready_false` | 19.36 / 1292 | 30.71 (one outlier) / **79** | outlier / -93.9% |
+| 10K B=4 avg FPS / ms | 17.35 / 57.65 | 17.50 / 57.13 | +0.9% / -0.9% |
+| 10K B=4 p99 / max ms / `gpu_anim_ready_false` | 66.05 / 69.88 / 1 | 65.75 / 67.65 / 1 | within noise |
+
+- Residual 1K fallback is now 79-80 frames of `fail_layout_gen` (from 15-22
+  layout-generation events plus one-frame lag) with zero element-count or
+  signature-hash failures; 10K remains one startup fallback.
+- Correctness: 100-avatar anim=0 parity PNG SHA-256
+  `EBD11645D151C7F4F09DBBCB06B266C55BB4B13FA39378DC70477EAABF5CBD12` unchanged;
+  non-indexed terrain repro enabled/disabled PNG SHA-256 both
+  `615C0E1E5543158B329F8EBFD13D58EF1C8A184C2B30A6424F4A2637588B2615`.
+- All test processes closed; GPU free.

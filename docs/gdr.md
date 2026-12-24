@@ -215,7 +215,8 @@ Implemented on `feature/gdr` (float builds only; requires Stage 1
   the per-element Stage 1 loop. A failed cull dispatch falls back to uploading
   the cached CPU commands.
 - **CPU scene-cull handoff:** when the GPU culling stage is ready and the
-  opaque render-list layout is stable, `RendererSceneCull::_scene_cull` skips
+  opaque render-list layout is stable (or GPU LOD is active on the opaque list,
+  which keeps the handoff open through transient layout changes), `RendererSceneCull::_scene_cull` skips
   the main-view geometry frustum test (layer, visibility-range/parent and
   occlusion checks remain on the CPU; shadow cascades keep the exact scalar
   CPU test). `is_gdr_gpu_culling_active()` is the single renderer hook.
@@ -1071,4 +1072,37 @@ Verification (25 s 1K spiral unless noted, post-settle motion; logs in
   one startup fallback frame.
 - 100-avatar anim=0 parity PNG SHA-256
   `EBD11645D151C7F4F09DBBCB06B266C55BB4B13FA39378DC70477EAABF5CBD12` unchanged.
+- All test processes closed; GPU free.
+
+### GPU-LOD handoff readiness fix (2026-12-24)
+
+Root cause from the attribution counters: the opaque element-count churn was
+self-sustaining because `RendererSceneCull` skipped CPU frustum culling only
+while the previous frame's layout was stable. Once a transient change left the
+cull result containing only CPU-visible instances, the next stable frame skipped
+CPU culling again and restored the full list, changing element count and
+dropping GPU animation back to full-rate CPU fallback in a loop.
+`RenderForwardClustered::is_gdr_gpu_culling_active()` now also keeps the CPU
+frustum handoff open while GPU LOD is active on the opaque list (`_gdr_gpu_lod_ready()
+&& gdr_render_list_gpu_lod_active[RENDER_LIST_OPAQUE]`), so the masked GPU-LOD
+layout can stay stable across camera motion. Non-GPU-LOD paths keep the old
+stability gate.
+
+Verification (same quiet 25 s spiral, GPU free; logs in
+`W:\Work\Godot\.tmp\gdr-handoff-fix-1k\` and `...-10k\`):
+- 1K B=4 quiet: `gpu_anim_ready_false` 1230 -> 80; `fail_element_count`
+  1196 -> 0; `fail_layout_gen` 80; `fail_element_data` 0; signature `fail_hash`
+  1215 -> 0. Motion 141.16 -> 165.59 FPS (+17.3%), avg 7.08 -> 6.04 ms, p95
+  13.48 -> 12.13, p99 15.16 -> 14.70, stddev 3.91 -> 2.82 ms, spikes >1.5x
+  median 1243 -> 832; max 22.43 -> 21.70.
+- 1K B=16 quiet: `gpu_anim_ready_false` 1292 -> 79; `fail_element_count`
+  1250 -> 0; signature `fail_hash` 1270 -> 0. Motion 175.73 -> 202.38 FPS
+  (+15.2%), p95 13.14 -> 11.77, p99 14.77 -> 14.98, p99.9 16.84 -> 17.34;
+  max moved 19.36 -> 30.71 due to one outlier, `over16.7ms` 5 -> 8.
+- 10K B=4 quiet: unchanged within noise (17.35 -> 17.50 FPS, p99 66.05 ->
+  65.75, max 69.88 -> 67.65; one startup fallback).
+- Correctness: 100-avatar anim=0 parity SHA-256 unchanged
+  `EBD11645D151C7F4F09DBBCB06B266C55BB4B13FA39378DC70477EAABF5CBD12`;
+  non-indexed terrain repro enabled vs disabled PNG SHA-256 identical
+  `615C0E1E5543158B329F8EBFD13D58EF1C8A184C2B30A6424F4A2637588B2615`.
 - All test processes closed; GPU free.
