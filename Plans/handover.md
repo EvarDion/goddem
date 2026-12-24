@@ -1268,17 +1268,19 @@ commit separately):**
 - `servers/rendering/renderer_geometry_instance.h`: default no-op
   `set_gdr_attachment()` hook.
 
-**Build state:** A native editor release build was launched and backgrounded:
-`W:\Work\Godot\.tmp\m2_build1.log`. It may still be running or already
-completed when this handover is read. Check its exit/status and build warnings
-first; fix any compile issues, then rebuild with the standard ccache command
-from `W:\Work\AGENTS.md` and restore `build_number.txt` (`git checkout --
-build_number.txt`). No M2 build has been confirmed successful yet.
+**Build state:** Native editor release build launched in the background completed
+successfully: `W:\Work\Godot\.tmp\m2_build1.log`, `scons exit=0`, elapsed
+`00:03:16.38`, binaries relinked, `build_number.txt` restored by the command.
+The only `git diff --check` warning is CRLF trailing-whitespace reporting on
+`servers/rendering/renderer_rd/shaders/gdr_animation.glsl` (the file is tracked
+with CRLF/binary EOL); functionality is unaffected but the next agent may
+normalize it if desired. No runtime/GPU test has been run yet and the M2 code
+remains uncommitted in the working tree.
 
 **Next steps for fresh agent:**
-1. Check/finish the M2 native build; fix compile errors/warnings and verify
-   shader-generated headers compile. Ensure `git checkout -- build_number.txt`
-   and working tree contains all M2 edits intact.
+1. Native M2 build already succeeded (`W:\Work\Godot\.tmp\m2_build1.log`); verify
+   `git status` still contains all uncommitted M2 source edits intact, then
+   rebuild only if you change code.
 2. Ask owner for GPU-free confirmation before any run.
 3. Test correctness first: static 100-avatar `anim=0` parity candidate
    `--gdr=enabled` vs `--gdr=disabled` (should remain
