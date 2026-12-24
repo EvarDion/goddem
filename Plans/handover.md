@@ -1120,3 +1120,32 @@ POC (still uncommitted over `4023b337743667`):
   transform path (~6.5 ms attachment/transform path), (4) lower priority
   GPU dirty/BVH metadata (~6.2 ms). Details in `benchmarks.md` and
   `docs/gdr.md`.
+
+### Render-list fill cache + prefetch (2026-12-24, `4818a8b13eaab5`)
+
+- Landed the first CPU hotspot fix from the 10K spiral profile: cached
+  skeleton RID on `GeometryInstanceForwardClustered` (`gdr_skeleton_rid`,
+  updated in `set_skeleton` override), instance/surface-cache prefetches two
+  iterations ahead in `_fill_render_list`, and a last-touched skeleton pointer
+  cache in `MeshStorage::skeleton_animation_lod_touch` (invalidated on
+  `skeleton_free`). No render-list semantics or draw order changed.
+- 10K spiral B=4 quiet paired A/B (pinned `2026-12-24.2` vs candidate):
+  **16.65 -> 18.80 FPS (+12.9%)**, avg **60.06 -> 53.20 ms (-11.4%)**, median
+  61.49 -> 54.64, p95 69.81 -> 59.55, p99 93.80 -> 78.31, max 140.67 ->
+  129.66 ms; spiral down/up avg 16.90/17.21 -> 19.45/19.16 FPS. Draws
+  100,004 identical.
+- RuntimeProfiler: `rendering_fill_render_list` **16.79 -> 9.47 ms
+  (-43.6%)**; frame 69.48 -> 64.57 ms; candidate 17.01 FPS vs baseline
+  14.77 FPS in profiled arm. `animation_mixer` ~21 ms is now the largest
+  single CPU scope again, followed by the remaining ~9.5 ms fill.
+- Correctness: 100-avatar parity SHA-256 unchanged
+  `EBD11645D151C7F4F09DBBCB06B266C55BB4B13FA39378DC70477EAABF5CBD12`;
+  non-indexed enabled/disabled both
+  `615C0E1E5543158B329F8EBFD13D58EF1C8A184C2B30A6424F4A2637588B2615`.
+  Artifacts `W:\Work\Godot\.tmp\gdr-fill-prefetch-10k\`; all test processes
+  closed; GPU free; no push.
+- Next: implement persistent/GPU render-list layout for the remaining ~9.5 ms
+  fill; investigate fixed AnimationMixer callback overhead (~21 ms profiled;
+  earlier hot-path micro-opts gave no measurable release A/B gain and were
+  reverted); then M2 GPU BoneAttachment/prop transform path (~6.5 ms) and GPU
+  dirty/BVH (~6 ms). Keep docs/results in `benchmarks.md` and `docs/gdr.md`.

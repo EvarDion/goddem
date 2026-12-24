@@ -1155,3 +1155,31 @@ candidate analysis in `benchmarks.md`. All processes closed; GPU free.
   GPU-schedule advances; (3) proceed with M2 GPU BoneAttachment/prop transform
   path; (4) extend GPU dirty/BVH metadata. GPU budget has ample room for these
   compute additions.
+
+### GDR render-list fill cache + prefetch (2026-12-24, `4818a8b13eaab5`)
+
+Following the 10K spiral profile, fixed the dominant `_fill_render_list`
+memory-latency cost without changing render-list semantics or draw order:
+- Cache each geometry instance's skeleton RID in `gdr_skeleton_rid` via the
+  `GeometryInstanceForwardClustered::set_skeleton()` override. The render-list
+  fill no longer chases the separately allocated `Data` cache line for all
+  102K mesh parts every frame; skeleton uniform-set refresh and animation LOD
+  gathering use the cached RID.
+- Prefetch upcoming instance transform/AABB/surface-cache cache lines and the
+  next surface cache's descriptor/next/mesh-surface data two instances ahead
+  in the fill loop (same iteration order and output).
+- Cache the last touched renderer skeleton pointer in
+  `MeshStorage::skeleton_animation_lod_touch` (cleared in `skeleton_free`) so
+  consecutive avatar parts sharing one skeleton avoid repeated RID lookups.
+
+Results (10K spiral B=4 quiet, pinned `2026-12-24.2` baseline vs candidate):
+clean paired A/B **16.65 -> 18.80 FPS (+12.9%)**, avg frame **60.06 ->
+53.20 ms**, p95 69.81 -> 59.55, p99 93.80 -> 78.31, max 140.67 -> 129.66 ms;
+RuntimeProfiler `rendering_fill_render_list` **16.79 -> 9.47 ms (-43.6%)**,
+frame 69.48 -> 64.57 ms. Draws identical 100,004; 100-avatar parity
+`EBD11645D151C7F4F09DBBCB06B266C55BB4B13FA39378DC70477EAABF5CBD12` and
+non-indexed repro `615C0E1E5543158B329F8EBFD13D58EF1C8A184C2B30A6424F4A2637588B2615`
+unchanged. Artifacts: `W:\Work\Godot\.tmp\gdr-fill-prefetch-10k\`; full details
+in `benchmarks.md`. All test processes closed; GPU free. Remaining priorities:
+render-list GPU/persistent bins for the remaining ~9.5 ms fill, fixed
+AnimationMixer callback overhead, M2 GPU BoneAttachment path, GPU dirty/BVH.

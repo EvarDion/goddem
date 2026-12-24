@@ -686,6 +686,15 @@ regression.
   covers main-view lists and ungroups LOD-bearing repeated elements
   (draw-group count rises; primitives and pixels unchanged). Details in
   `benchmarks.md` (`10K spiral Tracy + RuntimeProfiler breakdown`).
+  **Partial CPU fix landed `4818a8b13eaab5`:** cached skeleton RID on each
+  `GeometryInstanceForwardClustered`, instance/surface-cache prefetch in
+  `_fill_render_list`, and last-touched skeleton cache in
+  `MeshStorage::skeleton_animation_lod_touch` cut
+  `rendering_fill_render_list` **16.79 -> 9.47 ms (-43.6%)** and clean 10K
+  spiral A/B **16.65 -> 18.80 FPS (+12.9%) / 60.06 -> 53.20 ms**, parity
+  unchanged. Remaining ~9.5 ms fill still needs persistent/GPU render-list
+  layout (next); fixed AnimationMixer callback overhead, M2 GPU attachments,
+  and GPU dirty/BVH remain open.
 - Note: `gpu_indirect_draw`, `gpu_instance_prep`, `gpu_culling`, `gpu_lod`,
   `gpu_command_bins`, `gpu_spatial_processing` and `gpu_animation` report
   `supported=true` (float builds); other stage switches exist but are no-ops

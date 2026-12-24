@@ -4337,3 +4337,37 @@ blocks across the 25 s spiral):
 
 - No engine code changes in this pass; docs only. Prior parity checks and
   release pin unchanged.
+
+### GDR render-list fill cache + prefetch (2026-12-24, commit `4818a8b13eaab5`)
+
+Implemented the first CPU hotspot fix from the 10K spiral profile:
+`RenderForwardClustered::GeometryInstanceForwardClustered` now caches the
+skeleton RID in `gdr_skeleton_rid` (mirrored by the `set_skeleton()` override),
+so `_fill_render_list` stops chasing the separately allocated `Data` cache
+line for every one of the 102K mesh parts each frame. The fill loop also
+prefetches upcoming instance/transform/AABB/surface-cache fields and surface
+mesh pointers two iterations ahead, and `MeshStorage::skeleton_animation_lod_touch`
+caches the last touched skeleton pointer for consecutive avatar parts.
+
+Verification (native Forward+/Vulkan, RTX 3060, pinned `2026-12-24.2` baseline
+vs candidate `b46.98ec1e771`, 10K spiral, forced B=4, diagnostics off, GPU
+free; artifacts `W:\Work\Godot\.tmp\gdr-fill-prefetch-10k\`):
+- Clean paired 10K A/B: baseline **16.65 FPS / 60.06 ms** -> candidate
+  **18.80 FPS / 53.20 ms** (**+12.9% FPS / -11.4% frame time**); median
+  61.49 -> 54.64 ms, p95 69.81 -> 59.55 ms, p99 93.80 -> 78.31 ms, max
+  140.67 -> 129.66 ms, frames 417 -> 471; draws 100,004 identical.
+- Spiral down avg 16.90 -> 19.45 FPS (59.18 -> 51.42 ms), p95 70.35 -> 58.64,
+  p99 80.43 -> 60.37, max 104.75 -> 61.25 ms; spiral up 17.21 -> 19.16 FPS
+  (58.09 -> 52.21 ms), p95 65.68 -> 58.11, p99 72.21 -> 63.09, max
+  79.98 -> 71.05 ms.
+- RuntimeProfiler (same config): baseline 14.77 FPS / 67.69 ms, blob frame
+  69.48 ms, `rendering_fill_render_list` **16.79 ms** -> candidate 17.01 FPS /
+  58.79 ms, blob frame 64.57 ms, `rendering_fill_render_list` **9.47 ms**
+  (-43.6%). Remaining fill is still a large CPU scope; `animation_mixer`
+  (~21 ms in the profiled frame) is now the largest single CPU scope again.
+- Correctness: 100-avatar `anim=0` parity PNG SHA-256 unchanged
+  `EBD11645D151C7F4F09DBBCB06B266C55BB4B13FA39378DC70477EAABF5CBD12`;
+  non-indexed terrain repro enabled/disabled SHA-256 both
+  `615C0E1E5543158B329F8EBFD13D58EF1C8A184C2B30A6424F4A2637588B2615`.
+- All test processes closed; GPU free. Known pre-existing shutdown exit
+  `-1073740791`; no other runtime errors. No push.
