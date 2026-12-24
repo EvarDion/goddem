@@ -1638,22 +1638,22 @@ flyby is now a 50 s cinematic window: 8 s top settle, 14 s eased descent
 arguments identical across A/B/profile arms.
 
 **Next steps:**
-1. Adaptive parallel dirty-instance chunks (2026-12-25): `_prepare_dirty_instance_batch()`
-   counts the live list and uses `clamp(ceil(count/32), 128, 4096)` chunks;
-   the ~2.7K animated prop updates now use the parallel fast transform+AABB
-   path instead of one 4096-node chunk falling back to serial generic updates.
-   Static 100 parity exact; RuntimeProfiler `rendering_dirty_instances` 3.61 ->
-   1.56 ms, frame 39.65 -> 37.28 ms (mostly zone overhead); clean 10K A/B vs
-   `63b9379` on the 50 s flyby: 35.31 -> 35.57 avg FPS (+0.74%), motion 36.70
-   -> 36.96 (+0.73%), p99 35.39 -> 34.78 ms, draws/primitives/VRAM identical.
-   A scheduler/early-skip fast-path experiment was measured and reverted
-   (`animation_mixer` 11.52 -> 11.45 ms, A/B noisy/negative).
-2. AnimationMixer early-skip/scheduler fast path (~11.5 ms total): needs
-   structural work beyond atomic/cost-scope trims (cached eligibility, fewer
-   per-callback checks, or batching).
-3. Compact animation-LOD refresh in cached fill (~7.2 ms Tracy residual).
-4. Then GPU dirty/BVH metadata (~3.6 ms), fill_instance_data (~1.5 ms), GPU
-   skinning dispatch list (~2.1 ms), M4 floor, Auto relative/marginal budget,
-   LOD aggregation, GPU animation generalisation.
-5. Do not change `goddem-gdr-2026-12-24.2` pin/tag; create/push only on owner
+1. Compact animation-LOD cache + mixer visibility fast path (2026-12-25):
+   render-list cache stores compact skinned parts grouped by skeleton RID;
+   cached refresh skips non-skinned entries, stops at visible level 0, touches
+   each skeleton once with min visible level. Skeleton3D caches slot handle;
+   scheduler samples snapshot epoch once per frame -> one relaxed slot load per
+   callback. Inline/gated AnimationSchedulerCostScope (Auto/diagnostics only;
+   forced buckets without diagnostics report zero animation cost). Validation:
+   static 100 parity exact, fixed/moving stage parity exact, look-away stats
+   identical; clean 10K A/B vs `06bc0301` on 50 s flyby: 35.73 -> 36.64 avg FPS
+   (+2.55%), motion 37.14 -> 38.22 (+2.93%), p99 34.86 -> 34.11 ms,
+   draws/primitives/VRAM identical.
+2. AnimationMixer deeper structural fast path (~11.5 ms total): cached
+   eligibility / fewer per-callback checks / batching; atomic/cost-scope trims
+   alone were small.
+3. GPU dirty/BVH metadata, fill_instance_data (~1.5 ms), GPU skinning dispatch
+   list (~1.5–2.1 ms), M4 floor, Auto relative/marginal budget, LOD aggregation,
+   human-priest transparent prop GPU eligibility.
+4. Do not change `goddem-gdr-2026-12-24.2` pin/tag; create/push only on owner
    request.

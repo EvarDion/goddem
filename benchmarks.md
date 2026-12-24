@@ -4614,12 +4614,31 @@ overhead removed); clean 10K paired A/B vs `63b9379` on the 50 s flyby base
 35.31 -> 35.57 avg FPS (**+0.74%**), motion 36.70 -> 36.96 (**+0.73%**), p99
 35.39 -> 34.78 ms, draws/primitives/VRAM identical, stderr empty.
 
-A scheduler/early-skip fast-path experiment (cost-scope gating, cached
-stage/profile/interval checks, split structural eligibility) was reverted:
-`animation_mixer` moved only 11.52 -> 11.45 ms and the A/B was noisy/negative.
+### Compact animation-LOD cache and mixer visibility fast path (2026-12-25)
 
-Next priorities: AnimationMixer early-skip/scheduler structural fast path
-(~11.5 ms total; atomic/cost-scope trims alone were neutral), compact
-animation-LOD refresh in cached fill (~7.2 ms Tracy), GPU dirty/BVH metadata,
-fill_instance_data, GPU skinning dispatch list, M4 floor, Auto relative/marginal
-budget, LOD aggregation.
+The render-list layout cache now stores compact skinned-instance parts grouped
+by skeleton RID with copied LOD edge thresholds. Cached animation-LOD refresh
+walks only those groups/parts, stops a skeleton's parts once a visible part
+reaches level 0, and touches each visible skeleton once with the minimum visible
+level (preserving exact per-part visibility/LOD semantics and touched order).
+`Skeleton3D` caches the dense slot handle and the scheduler samples the
+animation-LOD snapshot epoch once per frame, so callbacks read visibility with
+one relaxed packed-slot load instead of a seqlock plus slot lookup.
+`AnimationSchedulerCostScope` is inline and gated to Auto mode or diagnostics;
+forced bucket counts without diagnostics no longer pay per-callback clock reads
+(and report zero animation-cost samples unless diagnostics are enabled).
+
+Validation (`W:\Work\Godot\.tmp\profile-10k-current\`): static 100 parity
+`different=0 max_delta=0`; fixed-pose and moving-skeleton stage-isolated parity
+exact SHA; look-away stats identical (`fallback_not_ready=600`, evaluated/skipped
+counts and playback position identical); clean RuntimeProfiler frame 37.28 ->
+37.02 ms, `animation_mixer` 12.40 -> 12.12 ms, `rendering_fill_render_list`
+5.34 -> 5.23 ms; clean 10K paired A/B vs `06bc0301` on the 50 s flyby base 35.73
+-> 36.64 avg FPS (**+2.55%**), motion 37.14 -> 38.22 (**+2.93%**), p99 34.86 ->
+34.11 ms, draws/primitives/VRAM identical, stderr empty.
+
+Next priorities: AnimationMixer structural early-skip/scheduler path (largest
+single CPU scope ~11.5 ms; atomic/cost-scope trims alone were small), remaining
+GPU dirty/BVH metadata, fill_instance_data, GPU skinning dispatch list, M4 floor,
+Auto relative/marginal budget, LOD aggregation, human-priest transparent prop
+GPU eligibility.

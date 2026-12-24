@@ -903,6 +903,20 @@ projects is explicitly chosen.
   `W:\Work\Godot\.tmp\profile-10k-current\`; no push; release pin unchanged.
   Harness flyby retimed to 50 s cinematic (8/14/8/20 s; `closeup_hold` phase).
 
+- **Compact animation-LOD cache + mixer visibility fast path (working tree,
+  2026-12-25):** render-list layout cache now stores compact skinned parts
+  grouped by skeleton RID; cached refresh walks only those, early-exits at
+  visible level 0, and touches each skeleton once with the min visible level.
+  `Skeleton3D` caches the slot handle and scheduler samples the snapshot epoch
+  once per frame, so callbacks do one relaxed slot load; cost scope is inline
+  and gated to Auto/diagnostics. Validation: static 100 parity exact,
+  fixed/moving stage parity exact, look-away stats identical; clean 10K A/B vs
+  `06bc0301` on 50 s flyby 35.73 -> 36.64 avg FPS (+2.55%), motion 37.14 ->
+  38.22 (+2.93%), p99 34.86 -> 34.11 ms, draws/primitives/VRAM identical.
+  Remaining: AnimationMixer deeper structural fast path (~11.5 ms), GPU
+  dirty/BVH metadata, fill_instance_data, GPU skinning dispatch list, M4 floor,
+  Auto budget, LOD aggregation, human-priest transparent prop GPU eligibility.
+
 - **Adaptive parallel dirty-instance chunks (working tree, 2026-12-25):**
   `RendererSceneCull::_prepare_dirty_instance_batch()` counts the live dirty list
   and uses `clamp(ceil(count/32), 128, 4096)` worker chunks so the 10K

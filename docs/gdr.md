@@ -1527,6 +1527,39 @@ Validation (native Forward+/Vulkan, RTX 3060, artifacts
   reverted: `animation_mixer` changed only 11.52 -> 11.45 ms in RuntimeProfiler
   and the A/B was noisy/negative.
 
+### Compact animation-LOD cache and mixer visibility fast path (2026-12-25)
+
+- **Cached render-list animation-LOD refresh:** the render-list layout cache now
+  builds a compact `animation_lod_parts`/`animation_lod_groups` snapshot of only
+  skinned instances, grouped by skeleton RID, copying each part's LOD edge
+  thresholds once. Cached frames walk groups/parts directly, skip non-skinned
+  entries, stop a group's parts as soon as a visible part reaches level 0 (the
+  minimum), and touch each visible skeleton once with the minimum visible level.
+  Exact per-part visibility/LOD semantics and touched-slot order are preserved.
+- **AnimationMixer visibility/cost fast path:** `Skeleton3D` caches the opaque
+  dense-slot handle, and the scheduler samples the animation-LOD snapshot epoch
+  once per frame; per-callback visibility is one relaxed packed-slot load
+  compared with that epoch (falling back to the seqlock reader when the epoch is
+  0). `AnimationSchedulerCostScope` is now inline with an inactive flag-check
+  path, and cost measurement is enabled only in Auto bucket mode or when
+  diagnostics are on (forced bucket counts without diagnostics skip clock reads
+  and report zero animation-cost samples).
+
+Validation (native Forward+/Vulkan, RTX 3060, artifacts
+`W:\Work\Godot\.tmp\profile-10k-current\`):
+- Static 100 `anim=0` parity `different=0 max_delta=0`; stage-isolated
+  `gpu_render_list` fixed-pose SHA `AF1C2266...` both and moving-skeleton SHA
+  `3ED3D23E...` both; deterministic look-away stats identical
+  (`checks=16100 evaluated=9577 skipped=5923 offscreen_skipped=5923
+  forced_updates=393 due_promotion=100 fallback_not_ready=600`).
+- Clean RuntimeProfiler (`runtime-animlod-fast2.log`): frame 37.28 -> 37.02 ms,
+  `animation_mixer` 12.40 -> 12.12 ms, `rendering_fill_render_list` 5.34 ->
+  5.23 ms (noisy single frame).
+- Clean 10K paired A/B vs `06bc0301` on the 50 s cinematic flyby
+  (`ab-animlod-fast/`): base 35.73 -> cand 36.64 avg FPS (**+2.55%**), motion
+  37.14 -> 38.22 FPS (**+2.93%**), p99 34.86 -> 34.11 ms, draws 100,003 and
+  primitives 17,992,268 identical, VRAM 4,085.4 MB unchanged, stderr empty.
+
 ### Cinematic flyby harness update (2026-12-25, external `main.gd`)
 
 `animation-bench-webgpu/main.gd` default flyby was retimed to a 50 s cinematic
