@@ -1001,5 +1001,38 @@ sweep + chart). Raw logs in `W:\Work\Godot\.tmp\gdr-spiral-flyby-10k\` and
   spawn lifecycle, offline visual capture for smoothness.
 - GPU-free confirmation before runs; close all test processes afterwards.
 
-No code changes were made for these proposals yet; they are the recommended
-next iteration after owner review.
+### 15.5 Low-hanging follow-up implemented (2026-12-24)
+
+The low-risk items from §15 are implemented and verified; measurements/logs in
+`benchmarks.md` (`W:\Work\Godot\.tmp\gdr-lowhanging-1k\` and `...-10k\`):
+1. **Reset split done:** stats reset preserves active bucket/EWMA/streaks/
+   cooldown; explicit `reset_gdr_animation_lod_controller` added. Verified Auto
+   0.5 ms at 1K enters the sample at B=16 instead of resetting to B=1.
+2. **Balanced permanent phases done:** coprime-stride slot assignment gave
+   62-63/spread at 1K B=16 (was 48-81) and 625 each at 10K; `assigned_phase_*`
+   diagnostics added.
+3. **Auto minimum pose refresh guard done:** default 3.0 Hz, configurable
+   setting + Engine/CLI API; 10K Auto default now converges B=4 (17.46 motion
+   FPS, p99 65.05, max 65.54) instead of dropping to B=2 under a 4 Hz guard
+   (15.99 FPS); 1K Auto cap stays 16 and 2 ms budget still oscillates.
+4. **Harness hygiene done:** `flyby_timeline=0` quiet timing mode, p99.9 and
+   absolute stutter counts, opt-in per-frame JSONL trace. 1K B=4 timeline
+   on/off was 137.83/141.16 motion FPS (modest, within single-run noise).
+5. **Readiness attribution done:** root cause of 1K `gpu_anim_ready_false` is
+   dominated by opaque element-count changes (B=4 quiet: 1196/1230 failures;
+   layout_gen 15, element_data 19, signature fail_hash 1215), not state/layout
+   generation. 10K spiral has one startup fallback only. Next fix should decouple
+   GPU animation readiness from layout-reuse stability / element-count churn
+   (refresh cache on count change without dropping readiness) rather than
+   guessing at generation masks; keep full parity verification.
+6. **Parity:** 100-avatar anim=0 PNG SHA-256 unchanged
+   (`EBD11645D151C7F4F09DBBCB06B266C55BB4B13FA39378DC70477EAABF5CBD12`).
+
+Forced B=16 1K quiet reached 175.73 motion FPS (p99 14.77, p99.9 16.84, max
+19.36, over16.7ms 5) and 10K B=4 quiet reached 17.35 FPS (p99 66.05, max 69.88);
+the remaining §15 items (relative/marginal Auto budget, readiness fix, M4 floor,
+off-screen skip, LOD aggregation, callback overhead, 10K B=8/B=16 curve) are
+still open.
+
+No further code changes were made after these low-hanging items; the remaining
+§15 proposals are the recommended next iteration after owner review.

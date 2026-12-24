@@ -4109,3 +4109,60 @@ data below; generated from the logged 25 s runs.*
   smaller/frame-relative budget to engage at 1K.
 - 1K B=4 visual capture (HUD visible, external client-region only): 25.37 s,
   `spiral_1k_b4_enabled.mp4`; contact sheet `contact_b4_1k.png`.
+
+### Low-hanging scheduler and harness follow-up (2026-12-24)
+
+Artifacts: `W:\Work\Godot\.tmp\gdr-lowhanging-1k\` (`b4_timeline.log`,
+`b4_quiet.log`, `b16_quiet.log`, `auto_default_quiet.log`, `auto2_trace.log`,
+`auto2_trace.jsonl`, `auto05_trace.log`, `auto05_trace.jsonl`,
+`parity100_enabled.png`) and `W:\Work\Godot\.tmp\gdr-lowhanging-10k\`
+(`b4_quiet.log`, `auto_default_quiet.log`, `auto_default_quiet_v2.log`,
+`auto_minpose3_trace.log`, `auto_minpose3_trace.jsonl`). All runs native
+Forward+/Vulkan, RTX 3060, 1280x720, Walk, shadows off, GPU free.
+
+Post-settle spiral motion (down + up) metrics:
+
+| Arm | Avg FPS / ms | median ms | p95 / p99 / p99.9 ms | max ms | over >16.7 / >33.3 / >50 ms | spikes >1.5x / >2x median |
+|---|---:|---:|---:|---:|---:|---:|
+| 1K B=4 timeline on | 137.83 / 7.26 | 4.29 | 13.87 / 15.49 / 17.23 | 18.39 | 6 / 0 / 0 | 1206 / 1202 |
+| 1K B=4 quiet | 141.16 / 7.08 | 4.33 | 13.48 / 15.16 / 19.01 | 22.43 | 8 / 0 / 0 | 1243 / 1176 |
+| 1K B=16 quiet | **175.73 / 5.69** | **2.74** | 13.14 / 14.77 / 16.84 | 19.36 | 5 / 0 / 0 | 1349 / 1304 |
+| 10K B=4 quiet | **17.35 / 57.65** | 59.84 | 63.24 / 66.05 / 69.88 | 69.88 | 348 / 348 / 325 | 0 / 0 |
+| 10K Auto default, 3 Hz guard | 17.46 / 57.28 | 59.62 | 63.64 / 65.05 / 65.54 | 65.54 | 350 / 350 / 307 | 0 / 0 |
+| 1K Auto default (8 ms budget) | 106.77 / 9.37 | 9.04 | 13.60 / 15.33 / 18.84 | 20.17 | 9 / 0 / 0 | 112 / 5 |
+
+- **Quiet timeline A/B:** suppressing 0.25 s JSON timeline lines raised 1K B=4
+  motion avg FPS 137.83 -> 141.16 (+2.4%) and lowered p99 15.49 -> 15.16, while
+  p99.9/max moved the other way (17.23/18.39 -> 19.01/22.43); treat as modest
+  within single-run variance. Quiet runs still sample engine stats ~1/s and at
+  phase changes to retain phase summaries.
+- **Balanced phases + quiet:** 1K B=16 reached 175.73 FPS / p99 14.77 / p99.9
+  16.84 / 5 frames >16.7 ms versus the earlier instrumented 164.49 FPS (single
+  runs, not a paired A/B). Phase assignment spread improved from 48-81 to
+  62-63 per phase at 1K B=16 and is exactly 625 per phase at 10K. 10K B=4 quiet
+  improved over the earlier instrumented run (16.83 -> 17.35 FPS, max 73.56 ->
+  69.88 ms).
+- **Reset split:** `reset_gdr_animation_lod_stats()` no longer clears Auto
+  bucket/EWMA/streaks/cooldown. Verified with 1K Auto 0.5 ms budget: the first
+  sampled trace frame is B=16 (previously reset to B=1); explicit
+  `reset_gdr_animation_lod_controller()` remains for clean Auto restarts.
+- **Minimum pose refresh guard:** default set to 3 Hz after testing. At 10K
+  Auto default, a 4 Hz guard capped at B=2 and gave 15.99 motion FPS / p99
+  83.46 / max 85.05; the 3 Hz guard reaches B=4 (max_bucket 4, transitions up 2
+  / down 0) and gives 17.46 FPS / p99 65.05 / max 65.54, matching fixed B=4.
+  At 1K the cap remains 16 either way; Auto default (8 ms budget) still stays B=1
+  at 1K because animation cost is below budget. A 2 ms budget still oscillates
+  (5 up / 5 down, final B=1 at 1K) and is not recommended.
+- **Readiness attribution:** at 1K B=4 quiet there were 1230
+  `gpu_anim_ready_false` frames (all `spatial_false=0`, `shadow_false=0`).
+  Reuse outcomes: 2899 success, 1196 `fail_element_count`, 15
+  `fail_layout_gen`, 19 `fail_element_data`, 0 inactive/cache/not_ready/state_gen.
+  Signature outcomes: 2899 ok, 15 `fail_gen`, 1215 `fail_hash`. So the dominant
+  cause is opaque element-count changes (which change the signature hash), not
+  layout/render-state generation mismatches. 10K B=4 spiral had only one startup
+  fallback frame (`fail_layout_gen=1`).
+- **Correctness:** 100-avatar `anim=0` parity PNG SHA-256
+  `EBD11645D151C7F4F09DBBCB06B266C55BB4B13FA39378DC70477EAABF5CBD12` matches the
+  pre-change baseline. Per-frame trace files were written successfully
+  (`auto2_trace.jsonl` 1816 frames, `auto05_trace.jsonl` 2238 frames,
+  `auto_minpose3_trace.jsonl` 234 frames). All test processes closed; GPU free.

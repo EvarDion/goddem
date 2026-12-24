@@ -861,6 +861,13 @@ Settings / API / CLI (all independently toggleable):
   up/down/cooldown/warmup frame settings; Engine
   `set/get_gdr_animation_lod_budget_ms`;
   `--goddem-gdr-animation-lod-budget-ms=<ms>`.
+- `goddem/gdr/animation_lod_controller_min_pose_hz` (default `3.0`, `0`
+  disables); Auto mode will not select a bucket count whose effective pose
+  refresh `1 / (smoothed_frame_dt * B)` falls below this rate and steps down
+  one level when already above it; Engine
+  `set/get_gdr_animation_lod_min_pose_hz`;
+  `--goddem-gdr-animation-lod-min-pose-hz=<hz>`. Forced bucket requests bypass
+  the guard.
 - `goddem/gdr/animation_lod_diagnostics` (default `false`); Engine
   `set_gdr_animation_lod_diagnostics_enabled` /
   `is_gdr_animation_lod_diagnostics_enabled`;
@@ -870,9 +877,14 @@ Settings / API / CLI (all independently toggleable):
   while the scheduler is active.
 
 Scheduling design:
-- Every skeleton gets a permanent 4-bit phase from a stable instance-id hash
-  (low 4 bits) and an independent fractional deadline-phase hash; no skeleton
-  arrays, no per-frame allocations and no movement between buckets.
+- Every skeleton gets a permanent 4-bit phase from a deterministic balanced
+  slot sequence at first registration (`(slot * 5) & 15`, coprime stride) and an
+  independent fractional deadline-phase hash; no skeleton arrays, no per-frame
+  allocations and no movement between buckets. Assignment counts are exposed as
+  `assigned_phase_0..15` diagnostics; `reset_gdr_animation_lod_stats` does not
+  clear them. The fixed 16-slot ordering balances static populations exactly
+  (100/1K/10K verified); sequential spawn/despawn can still drift the alive
+  population until a release hook is added.
 - Bucket counts are nested powers of two: `active_bucket = phase >> shift`
   with precomputed `shift` (4,3,2,1,0); active frame bucket =
   `frame_index & (bucket_count - 1)`. `Bucket` includes LOD0; `Preserve`
@@ -895,9 +907,15 @@ Scheduling design:
   callback time using a scoped monotonic tick accumulator; EWMA with
   configurable alpha, budget in ms, 1.10x increase / 0.65x decrease
   thresholds, dwell frame streaks, one-level steps, cooldown and 1..16 clamp.
-  Fixed bucket settings bypass controller changes; changing bucket count or
-  resetting stats never forces skeleton updates. `reset_gdr_animation_lod_stats`
-  resets controller EWMA/streaks and returns Auto to bucket count 1.
+  Auto also enforces the minimum pose refresh guard (default 3 Hz) and reports
+  `animation_min_pose_hz` / `controller_max_bucket` diagnostics. Fixed bucket
+  settings bypass controller changes; changing bucket count or resetting stats
+  never forces skeleton updates. `reset_gdr_animation_lod_stats` now clears
+  diagnostics and measurement counters only and preserves active bucket, EWMA,
+  streaks and cooldown so benchmark sample resets do not undo warmup
+  adaptation. Explicit `reset_gdr_animation_lod_controller` (Engine
+  `reset_gdr_animation_lod_controller`) resets Auto to bucket 1 with invalid
+  EWMA.
 - Frame clock hook: `GDR::animation_scheduler_begin_frame()` runs once at the
   start of `SceneTree::process`.
 - Snapshot changes: `GDR::animation_lod_publish_snapshot(..., render_frame)`
@@ -965,19 +983,25 @@ deterministic spiral around the crowd center `(0, 0.8, 0)`:
   and is continuous through the bottom turnaround (fastest at bottom, slowing
   back to start speed at the top).
 - `ANIM_BENCH_FLYBY_START` logs sample/settle/motion durations and turns.
-  `ANIM_BENCH_FLYBY_LINE` now includes radius, height, spiral progress and
-  angular speed, plus the full scheduler stats snapshot (bucket count,
-  controller transitions, animation cost, M4 tasks, mesh LOD distribution)
-  every 0.25 s.
-- `ANIM_BENCH_RESULT` now appends median, p99, min/max frame time, fastest and
-  slowest FPS, 1% low FPS, 0.1% low FPS and frame-time stddev to the existing
+  `ANIM_BENCH_FLYBY_LINE` includes radius, height, spiral progress and angular
+  speed, plus the full scheduler stats snapshot (bucket count, controller
+  transitions, animation cost, M4 tasks, mesh LOD distribution) every 0.25 s.
+  `flyby_timeline=0` suppresses those large per-0.25 s JSON lines for timing
+  runs, sampling compact stats about 1/s and at phase changes instead;
+  `flyby_frame_trace=<path>` writes an opt-in buffered per-frame JSONL trace
+  (time, phase, frame ms, bucket, controller state, eval/skip/forced counts,
+  animation cost, M4 tasks, ready-false counter) at report end.
+- `ANIM_BENCH_RESULT` appends median, p99, p99.9, min/max frame time, fastest
+  and slowest FPS, 1% low FPS, 0.1% low FPS, frame-time stddev and absolute
+  stutter counts (`over16_7ms`, `over33_3ms`, `over50ms`) to the existing
   average/p95/max fields.
 - `ANIM_BENCH_FLYBY_STABILITY` prints per-phase (`top_settle`, `spiral_down`,
   `spiral_up`) and combined post-settle `motion` distributions: average,
-  median, p95, p99, fastest/slowest FPS, 1% and 0.1% low FPS, max frame time,
-  stddev/CV, spike counts over 1.5x/2x median, and per-phase sampled animation
-  cost, M4 task counts, bucket counts, controller transitions and mesh LOD
-  visibility distribution. `motion` excludes the 5 s top settle by design.
+  median, p95, p99, p99.9, fastest/slowest FPS, 1% and 0.1% low FPS, max frame
+  time, stddev/CV, median-relative spike counts, absolute frames over
+  16.7/33.3/50 ms, and per-phase sampled animation cost, M4 task counts, bucket
+  counts, controller transitions and mesh LOD visibility distribution.
+  `motion` excludes the 5 s top settle by design.
 - 10K spiral results and visual captures are recorded in `benchmarks.md`;
   timing logs/video: `W:\Work\Godot\.tmp\gdr-spiral-flyby-10k\`.
 
@@ -1005,3 +1029,46 @@ Godot 4.8-rc3 against the GDR build with scheduler disabled, B=1, B=4 and Auto
 - Full metrics and interpretation are in `benchmarks.md`; logs and 1K video
   `spiral_1k_b4_enabled.mp4` in `W:\Work\Godot\.tmp\gdr-spiral-flyby-1k\`.
   All test processes closed; GPU free.
+
+### Low-hanging follow-up implemented (2026-12-24)
+
+Low-risk quick wins from the §15 evaluation are implemented and verified:
+- Diagnostic reset split: `reset_gdr_animation_lod_stats()` clears diagnostics,
+  M4/cost counters and measurement accumulators but preserves active bucket,
+  EWMA, streaks and cooldown; new `reset_gdr_animation_lod_controller()` (Engine
+  `reset_gdr_animation_lod_controller`) performs the explicit full reset.
+- Balanced permanent phase assignment via coprime-stride slot sequence; 1K B=16
+  assigned counts are 62-63 per phase (was 48-81), 10K is 625 each.
+- Auto minimum pose refresh guard (`animation_lod_controller_min_pose_hz`,
+  default 3.0 Hz, `0` disables); diagnostics expose `animation_min_pose_hz` and
+  `controller_max_bucket`.
+- Readiness attribution counters: `gpu_lod_reuse_*` and
+  `gpu_lod_signature_*` split cache reuse/signature failures by cause.
+- Harness measurement hygiene: `flyby_timeline=0` quiet timing mode, absolute
+  stutter metrics (`p999_frame_ms`, `over16_7ms`, `over33_3ms`, `over50ms`), and
+  opt-in `flyby_frame_trace=<path>` buffered per-frame JSONL trace.
+
+Verification (25 s 1K spiral unless noted, post-settle motion; logs in
+`W:\Work\Godot\.tmp\gdr-lowhanging-1k\` and `...-10k\`):
+- 1K B=4 timeline on vs quiet: 137.83 FPS avg / p99 15.49 / p999 17.23 /
+  over16.7 6; quiet 141.16 FPS / p99 15.16 / p999 19.01 / over16.7 8. Modest
+  quiet-mode effect within single-run variance.
+- 1K B=16 quiet: 175.73 FPS avg / 5.69 ms / p99 14.77 / p999 16.84 / max 19.36 /
+  over16.7 5 (earlier instrumented run 164.49 FPS; balanced phases + quiet).
+- 10K B=4 quiet: 17.35 FPS avg / 57.65 ms / p99 66.05 / max 69.88 (earlier
+  16.83 FPS / 61.48 ms / p99 67.79 / max 73.56).
+- Auto reset check: with 0.5 ms budget at 1K, Auto enters the sample at B=16
+  (preserved by stats reset; old code reset to B=1). Auto default at 1K still
+  stays B=1 (106.77 motion FPS, 8 ms budget). A 2 ms budget still oscillates
+  (5 up / 5 down transitions, final B=1) and is not recommended.
+- 10K Auto default with 4 Hz cap settled B=2 (15.99 motion FPS); with the 3 Hz
+  default it settles B=4 (max bucket 4, up 2 / down 0), 17.46 motion FPS / p99
+  65.05 / max 65.54. 1K behavior is unchanged by the 3 Hz default (cap still 16).
+- Readiness attribution at 1K B=4 quiet: 1230 `gpu_anim_ready_false` frames;
+  reuse success 2899; failures element_count 1196, layout_gen 15, element_data
+  19, others 0; signature fail_hash 1215 / fail_gen 15. The dominant trigger is
+  opaque element-count change, not generation mismatch. 10K B=4 spiral had only
+  one startup fallback frame.
+- 100-avatar anim=0 parity PNG SHA-256
+  `EBD11645D151C7F4F09DBBCB06B266C55BB4B13FA39378DC70477EAABF5CBD12` unchanged.
+- All test processes closed; GPU free.

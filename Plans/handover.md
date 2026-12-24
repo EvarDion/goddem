@@ -1015,3 +1015,39 @@ POC (still uncommitted over `4023b337743667`):
      (~14 ms 10K, ~2.2 ms 1K); run 10K spiral B=8/B=16 to complete curve.
   Working tree clean except pre-existing untracked `goddem-gdr.patch`; all
   test processes closed and GPU free. Four gold stars earned! 🏅🏅🏅🏅
+### Low-hanging scheduler/harness follow-up (2026-12-24)
+
+- Implemented low-risk §15 quick wins and recorded results in
+  `benchmarks.md` / `docs/gdr.md`; logs in
+  `W:\Work\Godot\.tmp\gdr-lowhanging-1k\` and `...-10k\`.
+  - `reset_gdr_animation_lod_stats()` now clears only diagnostics/counters,
+    preserving active bucket/EWMA/streaks/cooldown; new
+    `reset_gdr_animation_lod_controller()` / Engine
+    `reset_gdr_animation_lod_controller` does the full Auto reset. Verified
+    1K Auto 0.5 ms enters sample at B=16 preserved.
+  - Balanced permanent phase assignment (`(slot * 5) & 15`): 1K B=16 spread
+    62-63 (was 48-81), 10K 625 each; `assigned_phase_*` diagnostics.
+  - Auto minimum pose refresh guard
+    (`animation_lod_controller_min_pose_hz`, default 3.0 Hz, 0 disables,
+    Engine/CLI API). 10K Auto default now reaches B=4 (max_bucket 4) with
+    17.46 motion FPS / p99 65.05 / max 65.54; 4 Hz guard had capped at B=2
+    (15.99 FPS). 1K cap remains 16; Auto default 8 ms still B=1 at 1K; 2 ms
+    budget still oscillates (5 up/5 down, final B=1).
+  - Harness: `flyby_timeline=0` quiet timing (1/s + phase-change stats), p99.9
+    and `over16_7ms/over33_3ms/over50ms` jank counts, opt-in
+    `flyby_frame_trace=<path>` JSONL trace. 1K B=4 timeline on/quiet motion
+    137.83/141.16 FPS (modest within noise); 1K B=16 quiet 175.73 FPS /
+    p99 14.77 / max 19.36; 10K B=4 quiet 17.35 FPS / p99 66.05 / max 69.88.
+  - Readiness attribution counters (`gpu_lod_reuse_*`,
+    `gpu_lod_signature_*`) show 1K B=4 quiet 1230 ready_false frames:
+    element_count fail 1196, layout_gen 15, element_data 19, signature
+    fail_hash 1215. Dominant trigger is opaque element-count change, not
+    generation mismatch; 10K spiral has only one startup fallback. Next
+    priority is decoupling readiness/cull reuse from element-count churn
+    without dropping GPU animation to full-rate CPU fallback.
+  - 100-avatar anim=0 parity PNG SHA-256 unchanged
+    (`EBD11645D151C7F4F09DBBCB06B266C55BB4B13FA39378DC70477EAABF5CBD12`).
+    Trace files written ok (`auto2_trace.jsonl`, `auto05_trace.jsonl`,
+    `auto_minpose3_trace.jsonl`). All test processes closed; GPU free.
+  - `animation-bench-webgpu/main.gd` remains outside git; harness changes are
+    on disk only.
