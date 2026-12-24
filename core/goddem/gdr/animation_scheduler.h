@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include "core/os/os.h"
 #include "core/string/ustring.h"
 #include "core/templates/rid.h"
 #include "core/variant/dictionary.h"
@@ -123,6 +124,23 @@ struct AnimationSchedulerRequest {
 	bool is_offscreen = false; ///< True when classified off-screen.
 };
 
+/** Frame-boundary flag controlling whether AnimationSchedulerCostScope measures callbacks. */
+extern bool animation_scheduler_cost_measurement_active_flag;
+
+/**
+ * Adds one measured mixer callback duration to the current frame accumulator.
+ *
+ * Purpose: Out-of-line accumulation helper for the inline cost-scope destructor
+ * so the inactive scope path does not call into the scheduler module.
+ * Parameters: p_usec - elapsed callback microseconds.
+ * Returns: Nothing.
+ * Side effects: Relaxed atomic add to the scheduler frame cost accumulator.
+ * Thread safety: Any thread.
+ * Performance: One atomic add; only called when cost measurement is active.
+ * Limitations: Only called by AnimationSchedulerCostScope.
+ */
+void animation_scheduler_add_frame_cost_usec(uint64_t p_usec);
+
 /**
  * RAII scope measuring one AnimationMixer processing callback.
  *
@@ -143,24 +161,37 @@ class AnimationSchedulerCostScope {
 
 public:
 	/**
-	 * Starts measuring the current mixer callback if scheduling is active.
+	 * Starts measuring the current mixer callback if cost measurement is active.
 	 * Parameters: None.
 	 * Side effects: Reads monotonic ticks when active.
-	 * Thread safety: Any thread; global measurement flag is atomic.
-	 * Performance: One atomic load plus one clock read when active.
+	 * Thread safety: Any thread; reads the frame-boundary measurement flag.
+	 * Performance: Inline flag check; one clock read only when active.
 	 * Limitations: Does not nest; create one scope per callback.
 	 */
-	AnimationSchedulerCostScope();
+	AnimationSchedulerCostScope() {
+		if (animation_scheduler_cost_measurement_active_flag && OS::get_singleton()) {
+			start_usec = uint64_t(OS::get_singleton()->get_ticks_usec());
+			active = true;
+		}
+	}
 
 	/**
-	 * Stops measuring and accumulates elapsed time.
+	 * Stops measuring and accumulates elapsed time when the scope was active.
 	 * Parameters: None.
 	 * Side effects: Adds elapsed microseconds to the frame accumulator.
 	 * Thread safety: Thread-safe accumulator.
-	 * Performance: One clock read and one atomic add when active.
+	 * Performance: Inline active branch; one clock read + out-of-line add only
+	 * when active.
 	 * Limitations: Must be destroyed before the scheduler's next begin_frame().
 	 */
-	~AnimationSchedulerCostScope();
+	~AnimationSchedulerCostScope() {
+		if (active) {
+			const uint64_t now = uint64_t(OS::get_singleton()->get_ticks_usec());
+			if (now >= start_usec) {
+				animation_scheduler_add_frame_cost_usec(now - start_usec);
+			}
+		}
+	}
 };
 
 /**
@@ -408,13 +439,33 @@ void animation_scheduler_begin_frame();
 /**
  * Returns whether expensive cost measurement should run this frame.
  * Parameters: None.
- * Returns: True when scheduler is active and stage is enabled.
+ * Returns: True when scheduler is active and cost measurement is needed
+ * (Auto bucket mode or diagnostics enabled).
  * Side effects: None.
  * Thread safety: Any thread (plain flag updated at frame boundary).
- * Performance: Inexpensive flag read.
- * Limitations: Used by AnimationSchedulerCostScope constructor.
+ * Performance: Inline flag read.
+ * Limitations: Forced bucket counts without diagnostics skip measurement, so
+ * animation cost samples are zero unless diagnostics are enabled.
  */
-bool animation_scheduler_cost_measurement_active();
+inline bool animation_scheduler_cost_measurement_active() {
+	return animation_scheduler_cost_measurement_active_flag;
+}
+
+/**
+ * Returns the animation-LOD snapshot epoch sampled at the current frame start.
+ *
+ * Purpose: Lets per-callback slot reads compare one packed slot load against a
+ * single frame-boundary epoch instead of running a seqlock read every callback.
+ * Parameters: None.
+ * Returns: Published snapshot epoch sampled in begin_frame(), or 0 when the
+ * seqlock was unreadable/not yet published.
+ * Side effects: None.
+ * Thread safety: Main thread; plain value updated at frame boundary.
+ * Performance: One 64-bit load.
+ * Limitations: Main-thread process-before-draw ordering; concurrent publishers
+ * require the seqlock reader get_animation_lod_visibility() instead.
+ */
+uint64_t animation_scheduler_frame_animation_lod_epoch();
 
 /**
  * Makes one scheduling decision for a skeleton callback.

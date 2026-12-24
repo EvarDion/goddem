@@ -2659,8 +2659,14 @@ bool Skeleton3D::gdr_animation_lod_should_skip(RID p_clip, uint64_t p_clip_revis
 	uint8_t snapshot_level = 0;
 	if (gdr_anim_lod_slot == UINT32_MAX) {
 		gdr_anim_lod_slot = GDR::animation_lod_get_or_create_slot(skeleton_rid);
+		gdr_anim_lod_slot_handle = GDR::animation_lod_get_slot_handle(gdr_anim_lod_slot);
+	} else if (gdr_anim_lod_slot_handle == nullptr) {
+		gdr_anim_lod_slot_handle = GDR::animation_lod_get_slot_handle(gdr_anim_lod_slot);
 	}
-	const GDR::AnimationLodVisibility visibility = GDR::get_animation_lod_visibility(gdr_anim_lod_slot, snapshot_level);
+	const uint64_t snapshot_epoch = GDR::animation_scheduler_frame_animation_lod_epoch();
+	const GDR::AnimationLodVisibility visibility = (snapshot_epoch != 0 && gdr_anim_lod_slot_handle != nullptr) ?
+			GDR::animation_lod_read_slot_snapshot(gdr_anim_lod_slot_handle, snapshot_epoch, snapshot_level) :
+			GDR::get_animation_lod_visibility(gdr_anim_lod_slot, snapshot_level);
 	uint8_t level = 0;
 	if (visibility == GDR::ANIMATION_LOD_VISIBILITY_VISIBLE) {
 		level = MIN(snapshot_level, max_level);

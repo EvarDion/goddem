@@ -2458,6 +2458,32 @@ private:
 	};
 
 	/**
+	 * One skinned instance part cached for animation-LOD refresh.
+	 *
+	 * Purpose: Compacts only the fields needed by
+	 * `_gdr_refresh_cached_render_list_animation_lod()` so cached frames avoid
+	 * scanning non-skinned render-list entries and re-reading the larger cache
+	 * entry array for every part.
+	 */
+	struct GdrRenderListAnimationLodPart {
+		GeometryInstanceForwardClustered *instance = nullptr; ///< Owner instance supplying live AABB/scale.
+		float lod_required_edge[GDR_RENDER_LIST_MAX_LOD_LEVELS] = {}; ///< Copied per-level required edge thresholds.
+		uint32_t lod_level_cap = 0; ///< Maximum selectable LOD level for this instance.
+	};
+
+	/**
+	 * One skeleton group of cached animation-LOD parts.
+	 *
+	 * Purpose: Groups parts sharing a skeleton RID so the refresh loop computes
+	 * the exact per-part visibility/minimum LOD and touches the skeleton once.
+	 */
+	struct GdrRenderListAnimationLodGroup {
+		RID skeleton_rid; ///< Renderer skeleton RID shared by the group's parts.
+		uint32_t first_part = 0; ///< First index in animation_lod_parts.
+		uint32_t part_count = 0; ///< Number of parts in the group.
+	};
+
+	/**
 	 * Persistent opaque render-list layout cache (`gpu_render_list` stage).
 	 *
 	 * Purpose: Lets `_fill_render_list` skip its 10K-instance/102K-surface scan
@@ -2494,6 +2520,8 @@ private:
 		bool using_motion_pass = false; ///< Motion-pass flag at cache build.
 		bool track_animation_lod = false; ///< Animation-LOD publish state at cache build.
 		LocalVector<GdrRenderListInstanceEntry> instances; ///< Cached instances in traversal order.
+		LocalVector<GdrRenderListAnimationLodGroup> animation_lod_groups; ///< Skinned-instance groups keyed by skeleton RID.
+		LocalVector<GdrRenderListAnimationLodPart> animation_lod_parts; ///< Compact skinned-instance parts for animation-LOD refresh.
 		LocalVector<GeometryInstanceForwardClustered *> validation_instances; ///< Compact instance-order snapshot for cache validation.
 		LocalVector<uint32_t> ephemeral_dynamic_indices; ///< Cached entry indices lacking a permanent dynamic source and needing per-frame checks.
 		LocalVector<GeometryInstanceSurfaceDataCache *> alpha_traversal_order; ///< Alpha elements in traversal order before sorting.
@@ -2695,17 +2723,17 @@ private:
 	 * cached alpha traversal order after this refresh.
 	 * Parameters: p_scene_data - current scene camera/projection/LOD data;
 	 * p_track_animation_lod - whether animation-LOD publishing runs;
-	 * p_instance_count - cached instance count; p_frame - rasterizer frame.
+	 * p_frame - rasterizer frame.
 	 * Returns: Nothing.
 	 * Side effects: Updates pending instances' previous transform/dirty state
 	 * and queues bounds, updates alpha-owner depths and touches skeleton
 	 * animation-LOD entries.
 	 * Thread safety: Render-thread only.
-	 * Performance: O(alpha elements + pending events + animation-LOD
-	 * instances * lod cap).
+	 * Performance: O(alpha elements + pending events + cached animation-LOD
+	 * parts * lod cap).
 	 * Limitations: Requires a prior successful validation of the cached layout.
 	 */
-	void _gdr_refresh_cached_render_list_frame(const RenderSceneDataRD *p_scene_data, bool p_track_animation_lod, uint32_t p_instance_count, uint64_t p_frame);
+	void _gdr_refresh_cached_render_list_frame(const RenderSceneDataRD *p_scene_data, bool p_track_animation_lod, uint64_t p_frame);
 
 	/**
 	 * Queues an instance for cached-layout transform rollover processing.
@@ -2789,20 +2817,22 @@ private:
 	 * Refreshes animation-LOD visibility/levels for cached skinned instances.
 	 *
 	 * Purpose: Reproduces the full fill's animation-LOD snapshot touches from
-	 * cached per-instance LOD thresholds and current camera LOD parameters so
-	 * throttled animation scheduling stays identical when the render-list
-	 * layout cache is reused.
-	 * Parameters: p_scene_data - current scene camera/LOD data; p_instance_count
-	 * cached instance count.
+	 * the compact per-skeleton cached part list and current camera LOD
+	 * parameters so throttled animation scheduling stays identical when the
+	 * render-list layout cache is reused. Parts are visited per skeleton; once
+	 * a visible part reaches level 0 (the minimum) the remaining parts of that
+	 * skeleton are skipped and the skeleton is touched once with the minimum
+	 * visible level.
+	 * Parameters: p_scene_data - current scene camera/LOD data.
 	 * Returns: Nothing.
 	 * Side effects: Touches MeshStorage skeleton animation-LOD publish state.
 	 * Thread safety: Render-thread only.
-	 * Performance: O(instances * (1 + lod cap)) limited to entries with a valid
-	 * skeleton RID and surfaces.
+	 * Performance: O(skinned parts * (1 + lod cap)), with early exit for
+	 * visible level-0 skeletons and no non-skinned scan.
 	 * Limitations: Runs only when the GPU animation and animation-LOD stages
 	 * are active; camera frustum planes must remain available.
 	 */
-	void _gdr_refresh_cached_render_list_animation_lod(const RenderSceneDataRD *p_scene_data, uint32_t p_instance_count);
+	void _gdr_refresh_cached_render_list_animation_lod(const RenderSceneDataRD *p_scene_data);
 
 	CullShaderRD gdr_cull_shader;
 	RID gdr_cull_shader_version;

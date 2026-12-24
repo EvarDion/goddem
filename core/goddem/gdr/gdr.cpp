@@ -956,6 +956,41 @@ AnimationLodVisibility get_animation_lod_visibility(uint32_t p_slot, uint8_t &r_
 	return ANIMATION_LOD_VISIBILITY_UNKNOWN;
 }
 
+const void *animation_lod_get_slot_handle(uint32_t p_slot) {
+	return animation_lod_slot_ptr(p_slot);
+}
+
+uint64_t animation_lod_snapshot_epoch() {
+	for (uint32_t attempt = 0; attempt < 4096; attempt++) {
+		const uint64_t seq1 = animation_lod_publish_seq.load(std::memory_order_seq_cst);
+		if ((seq1 & 1ULL) != 0) {
+			continue;
+		}
+		const uint64_t seq2 = animation_lod_publish_seq.load(std::memory_order_seq_cst);
+		if (seq1 == seq2 && (seq2 & 1ULL) == 0) {
+			return seq2 >> 1;
+		}
+	}
+	return 0;
+}
+
+AnimationLodVisibility animation_lod_read_slot_snapshot(const void *p_slot_handle, uint64_t p_epoch, uint8_t &r_level) {
+	if (p_slot_handle == nullptr) {
+		return ANIMATION_LOD_VISIBILITY_UNKNOWN;
+	}
+	const AnimationLodSlot *slot_ptr = static_cast<const AnimationLodSlot *>(p_slot_handle);
+	const uint64_t packed = slot_ptr->packed.load(std::memory_order_relaxed);
+	if (packed == 0) {
+		return ANIMATION_LOD_VISIBILITY_UNKNOWN;
+	}
+	const uint64_t packed_epoch = packed & ANIMATION_LOD_EPOCH_MASK;
+	if (packed_epoch == p_epoch) {
+		r_level = uint8_t(packed >> 56);
+		return ANIMATION_LOD_VISIBILITY_VISIBLE;
+	}
+	return ANIMATION_LOD_VISIBILITY_OFFSCREEN;
+}
+
 /**
  * See gdr.h: records one scheduler callback outcome.
  * Purpose: Provides lightweight POC diagnostics for evaluated/skipped callbacks.

@@ -574,6 +574,57 @@ void animation_lod_unregister_skeleton(RID p_skeleton);
 AnimationLodVisibility get_animation_lod_visibility(uint32_t p_slot, uint8_t &r_level);
 
 /**
+ * Returns an opaque stable handle for a dense animation LOD slot.
+ *
+ * Purpose: Lets Skeleton3D cache the slot address once so per-callback
+ * visibility reads skip block lookup and range checks.
+ * Parameters: p_slot - dense animation LOD slot id.
+ * Returns: Opaque slot pointer, or nullptr for invalid/unallocated slots.
+ * Side effects: None.
+ * Thread safety: Safe once the slot id was allocated; slot blocks are
+ * process-lifetime.
+ * Performance: Two shifts and one block load; first registration only.
+ * Limitations: Handle remains valid for the slot block lifetime; callers must
+ * still use the slot id for registration/release.
+ */
+const void *animation_lod_get_slot_handle(uint32_t p_slot);
+
+/**
+ * Samples the current stable animation-LOD snapshot epoch once per frame.
+ *
+ * Purpose: Provides a frame-level epoch for cheap per-callback slot reads when
+ * the renderer publishes only at frame boundaries.
+ * Parameters: None.
+ * Returns: Stable published epoch, or 0 if the seqlock could not be read.
+ * Side effects: None.
+ * Thread safety: Any thread; bounded seqlock retry.
+ * Performance: Two sequence loads; call once per frame, not per callback.
+ * Limitations: Callers reading concurrently with a renderer publish on another
+ * thread should fall back to get_animation_lod_visibility() when this returns 0.
+ */
+uint64_t animation_lod_snapshot_epoch();
+
+/**
+ * Reads a slot against a previously sampled snapshot epoch.
+ *
+ * Purpose: One-load visibility query for the main-thread animation callback
+ * path after animation_lod_snapshot_epoch() was sampled at the frame boundary.
+ * Parameters: p_slot_handle - handle from animation_lod_get_slot_handle();
+ * p_epoch - epoch from animation_lod_snapshot_epoch(); r_level - receives the
+ * visible effective mesh LOD level when visible.
+ * Returns: UNKNOWN for a null handle/never-published slot, VISIBLE when the
+ * slot epoch matches, or OFFSCREEN when a prior epoch is present.
+ * Side effects: Writes r_level on VISIBLE.
+ * Thread safety: Main-thread use while no renderer publish is in flight; safe
+ * under Godot's process-before-draw ordering. For concurrent publishers use
+ * get_animation_lod_visibility() instead.
+ * Performance: One relaxed atomic load plus epoch compare.
+ * Limitations: A concurrent publisher can make a slot appear one epoch stale;
+ * do not use from threads that overlap renderer publishing.
+ */
+AnimationLodVisibility animation_lod_read_slot_snapshot(const void *p_slot_handle, uint64_t p_epoch, uint8_t &r_level);
+
+/**
  * Records one scheduler callback outcome for diagnostics/benchmark logs.
  *
  * Purpose: Tracks evaluated vs skipped animation callbacks per LOD level and

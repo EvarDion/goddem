@@ -15,6 +15,8 @@
 
 namespace GDR {
 
+bool animation_scheduler_cost_measurement_active_flag = false;
+
 namespace {
 
 // Runtime configuration. Settings are atomically stored so Engine API/CLI
@@ -43,7 +45,7 @@ double current_frame_dt = 0.0;
 double smoothed_frame_dt = 0.01;
 bool scheduler_active = false;
 bool diagnostics_active = false;
-bool cost_measurement_active_flag = false;
+uint64_t frame_animation_lod_epoch = 0;
 int active_bucket_count = 1;
 uint8_t active_bucket_shift = 4;
 uint32_t next_phase_slot = 0;
@@ -396,6 +398,7 @@ void update_controller(bool p_stage_enabled) {
 	const int mode = config_mode.load(std::memory_order_relaxed);
 	const bool active = p_stage_enabled && mode == ANIMATION_SCHEDULER_PHASE_BUCKETS;
 	scheduler_active = active;
+	const bool cost_was_measured = animation_scheduler_cost_measurement_active_flag;
 	const uint64_t cost_usec = frame_cost_usec.exchange(0, std::memory_order_relaxed);
 	last_frame_cost_usec = cost_usec;
 	const double cost_ms = double(cost_usec) / 1000.0;
@@ -410,14 +413,16 @@ void update_controller(bool p_stage_enabled) {
 		return;
 	}
 
-	const double alpha = CLAMP(config_controller_alpha.load(std::memory_order_relaxed), 0.01, 1.0);
-	if (!ewma_valid) {
-		ewma_cost_ms = cost_ms;
-		ewma_valid = true;
-	} else {
-		ewma_cost_ms = alpha * cost_ms + (1.0 - alpha) * ewma_cost_ms;
+	if (cost_was_measured) {
+		const double alpha = CLAMP(config_controller_alpha.load(std::memory_order_relaxed), 0.01, 1.0);
+		if (!ewma_valid) {
+			ewma_cost_ms = cost_ms;
+			ewma_valid = true;
+		} else {
+			ewma_cost_ms = alpha * cost_ms + (1.0 - alpha) * ewma_cost_ms;
+		}
+		measured_frames++;
 	}
-	measured_frames++;
 
 	const int request = normalize_bucket_request(config_bucket_request.load(std::memory_order_relaxed));
 	if (request != 0) {
@@ -583,7 +588,8 @@ void animation_scheduler_initialize() {
 	smoothed_frame_dt = 0.01;
 	scheduler_active = false;
 	diagnostics_active = false;
-	cost_measurement_active_flag = false;
+	animation_scheduler_cost_measurement_active_flag = false;
+	frame_animation_lod_epoch = 0;
 	reset_controller_internal();
 }
 
@@ -747,8 +753,13 @@ void animation_scheduler_begin_frame() {
 
 	const bool stage_enabled = GDR::is_stage_enabled(GDR::STAGE_GPU_ANIMATION_LOD);
 	update_controller(stage_enabled);
-	diagnostics_active = scheduler_active && config_diagnostics.load(std::memory_order_relaxed);
-	cost_measurement_active_flag = scheduler_active;
+	const bool diagnostics_requested = config_diagnostics.load(std::memory_order_relaxed);
+	diagnostics_active = scheduler_active && diagnostics_requested;
+	const int bucket_request = normalize_bucket_request(config_bucket_request.load(std::memory_order_relaxed));
+	// Forced bucket counts do not consume the EWMA; measure only in Auto mode
+	// or when diagnostics explicitly request cost samples.
+	animation_scheduler_cost_measurement_active_flag = scheduler_active && (bucket_request == 0 || diagnostics_active);
+	frame_animation_lod_epoch = GDR::animation_lod_snapshot_epoch();
 
 	// Reset per-frame diagnostic counters after the controller has consumed the
 	// previous frame's values.
@@ -760,24 +771,12 @@ void animation_scheduler_begin_frame() {
 	diag_overdue_this_frame = 0;
 }
 
-bool animation_scheduler_cost_measurement_active() {
-	return cost_measurement_active_flag;
+void animation_scheduler_add_frame_cost_usec(uint64_t p_usec) {
+	frame_cost_usec.fetch_add(p_usec, std::memory_order_relaxed);
 }
 
-AnimationSchedulerCostScope::AnimationSchedulerCostScope() {
-	if (animation_scheduler_cost_measurement_active() && OS::get_singleton()) {
-		start_usec = uint64_t(OS::get_singleton()->get_ticks_usec());
-		active = true;
-	}
-}
-
-AnimationSchedulerCostScope::~AnimationSchedulerCostScope() {
-	if (active && OS::get_singleton()) {
-		const uint64_t now = uint64_t(OS::get_singleton()->get_ticks_usec());
-		if (now >= start_usec) {
-			frame_cost_usec.fetch_add(now - start_usec, std::memory_order_relaxed);
-		}
-	}
+uint64_t animation_scheduler_frame_animation_lod_epoch() {
+	return frame_animation_lod_epoch;
 }
 
 void animation_scheduler_reset_state(AnimationScheduleState &r_state) {

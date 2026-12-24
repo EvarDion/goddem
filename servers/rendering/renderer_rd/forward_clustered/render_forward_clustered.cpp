@@ -4898,6 +4898,8 @@ bool RenderForwardClustered::_gdr_render_list_cache_stage_ready() const {
 void RenderForwardClustered::_gdr_invalidate_render_list_cache() {
 	gdr_persistent_render_list_layout.valid = false;
 	gdr_persistent_render_list_layout.instances.clear();
+	gdr_persistent_render_list_layout.animation_lod_groups.clear();
+	gdr_persistent_render_list_layout.animation_lod_parts.clear();
 	gdr_persistent_render_list_layout.validation_instances.clear();
 	gdr_persistent_render_list_layout.ephemeral_dynamic_indices.clear();
 	gdr_persistent_render_list_layout.alpha_traversal_order.clear();
@@ -5270,17 +5272,16 @@ void RenderForwardClustered::_gdr_refresh_cached_render_list_alpha_depths(const 
  * cached per-instance LOD thresholds and current camera LOD parameters so
  * throttled animation scheduling stays identical when the render-list layout
  * cache is reused.
- * Parameters: p_scene_data - current scene camera/LOD data;
- * p_instance_count - cached instance count.
+ * Parameters: p_scene_data - current scene camera/LOD data.
  * Returns: Nothing.
  * Side effects: Touches MeshStorage skeleton animation-LOD publish state.
  * Thread safety: Render-thread only.
- * Performance: O(instances * (1 + lod cap)) limited to entries with a valid
- * skeleton RID and surfaces.
+ * Performance: O(skinned parts * (1 + lod cap)), with early exit for visible
+ * level-0 skeletons and no non-skinned scan.
  * Limitations: Runs only when the GPU animation and animation-LOD stages are
  * active; camera frustum planes must remain available.
  */
-void RenderForwardClustered::_gdr_refresh_cached_render_list_animation_lod(const RenderSceneDataRD *p_scene_data, uint32_t p_instance_count) {
+void RenderForwardClustered::_gdr_refresh_cached_render_list_animation_lod(const RenderSceneDataRD *p_scene_data) {
 	GodotProfileZone("GDR refresh cached animation lod");
 	const GdrPersistentRenderListLayout &cache = gdr_persistent_render_list_layout;
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
@@ -5289,48 +5290,63 @@ void RenderForwardClustered::_gdr_refresh_cached_render_list_animation_lod(const
 	const Vector3 cam_origin = p_scene_data->cam_transform.origin;
 	const float lod_distance_multiplier = p_scene_data->lod_distance_multiplier;
 	const float screen_threshold = p_scene_data->screen_mesh_lod_threshold;
-	for (uint32_t i = 0; i < p_instance_count; i++) {
-		const GdrRenderListInstanceEntry &entry = cache.instances[i];
-		const GeometryInstanceForwardClustered *inst = entry.instance;
-		if (!inst->gdr_skeleton_rid.is_valid() || !entry.has_surfaces) {
-			continue;
-		}
-		const AABB &aabb = inst->transformed_aabb;
-		const Vector3 aabb_min = aabb.position;
-		const Vector3 aabb_max = aabb.position + aabb.size;
-		const Vector3 surface_distance = Vector3(0.0f, 0.0f, 0.0f).max(aabb_min - cam_origin).max(cam_origin - aabb_max);
-		const float lod_distance = surface_distance.length();
-		const float model_scale = inst->lod_model_scale * inst->lod_bias;
-		const float distance_threshold = lod_distance * lod_distance_multiplier;
-		uint32_t lod_level = 0;
-		if (screen_threshold > 0.0f) {
-			for (uint32_t k = 0; k < entry.lod_level_cap; k++) {
-				const float screen_size = entry.lod_required_edge[k] * model_scale / distance_threshold;
-				if (screen_size > screen_threshold) {
-					break;
-				}
-				lod_level = k + 1;
-			}
-		}
-		bool visible = true;
-		if (animation_lod_frustum_valid) {
-			const Vector3 half_extents = aabb.size * 0.5f;
-			const Vector3 frustum_center = aabb.position + half_extents;
-			const Plane *planes = animation_lod_planes.ptr();
-			for (uint32_t plane_index = 0; plane_index < 6; plane_index++) {
-				const Plane &plane = planes[plane_index];
-				const Vector3 test_point(
-						frustum_center.x + (plane.normal.x > 0.0f ? -half_extents.x : half_extents.x),
-						frustum_center.y + (plane.normal.y > 0.0f ? -half_extents.y : half_extents.y),
-						frustum_center.z + (plane.normal.z > 0.0f ? -half_extents.z : half_extents.z));
-				if (plane.is_point_over(test_point)) {
-					visible = false;
-					break;
+	const Plane *planes = animation_lod_planes.ptr();
+	for (uint32_t group_index = 0; group_index < cache.animation_lod_groups.size(); group_index++) {
+		const GdrRenderListAnimationLodGroup &group = cache.animation_lod_groups[group_index];
+		const uint32_t part_end = group.first_part + group.part_count;
+		bool any_visible = false;
+		uint32_t best_lod_level = UINT32_MAX;
+		for (uint32_t part_index = group.first_part; part_index < part_end; part_index++) {
+			const GdrRenderListAnimationLodPart &part = cache.animation_lod_parts[part_index];
+			const GeometryInstanceForwardClustered *inst = part.instance;
+			const AABB &aabb = inst->transformed_aabb;
+			const Vector3 aabb_min = aabb.position;
+			const Vector3 aabb_max = aabb.position + aabb.size;
+			const Vector3 surface_distance = Vector3(0.0f, 0.0f, 0.0f).max(aabb_min - cam_origin).max(cam_origin - aabb_max);
+			const float lod_distance = surface_distance.length();
+			const float model_scale = inst->lod_model_scale * inst->lod_bias;
+			const float distance_threshold = lod_distance * lod_distance_multiplier;
+			uint32_t lod_level = 0;
+			if (screen_threshold > 0.0f) {
+				for (uint32_t k = 0; k < part.lod_level_cap; k++) {
+					const float screen_size = part.lod_required_edge[k] * model_scale / distance_threshold;
+					if (screen_size > screen_threshold) {
+						break;
+					}
+					lod_level = k + 1;
 				}
 			}
+			bool visible = true;
+			if (animation_lod_frustum_valid) {
+				const Vector3 half_extents = aabb.size * 0.5f;
+				const Vector3 frustum_center = aabb.position + half_extents;
+				for (uint32_t plane_index = 0; plane_index < 6; plane_index++) {
+					const Plane &plane = planes[plane_index];
+					const Vector3 test_point(
+							frustum_center.x + (plane.normal.x > 0.0f ? -half_extents.x : half_extents.x),
+							frustum_center.y + (plane.normal.y > 0.0f ? -half_extents.y : half_extents.y),
+							frustum_center.z + (plane.normal.z > 0.0f ? -half_extents.z : half_extents.z));
+					if (plane.is_point_over(test_point)) {
+						visible = false;
+						break;
+					}
+				}
+			}
+			if (!visible) {
+				continue;
+			}
+			any_visible = true;
+			if (lod_level < best_lod_level) {
+				best_lod_level = lod_level;
+			}
+			if (best_lod_level == 0) {
+				// Level 0 is the minimum possible; remaining parts of this
+				// skeleton cannot lower it and visibility is already proven.
+				break;
+			}
 		}
-		if (visible) {
-			mesh_storage->skeleton_animation_lod_touch(inst->gdr_skeleton_rid, lod_level);
+		if (any_visible) {
+			mesh_storage->skeleton_animation_lod_touch(group.skeleton_rid, best_lod_level);
 		}
 	}
 }
@@ -5345,17 +5361,17 @@ void RenderForwardClustered::_gdr_refresh_cached_render_list_animation_lod(const
  * frozen while the cache is valid.
  * Parameters: p_scene_data - current scene camera/projection/LOD data;
  * p_track_animation_lod - whether animation-LOD publishing runs;
- * p_instance_count - cached instance count; p_frame - rasterizer frame.
+ * p_frame - rasterizer frame.
  * Returns: Nothing.
  * Side effects: Updates pending instances' previous transform/dirty state and
  * queues bounds, updates alpha-owner depths and touches skeleton animation-LOD
  * entries.
  * Thread safety: Render-thread only.
- * Performance: O(alpha elements + pending events + animation-LOD instances *
- * lod cap).
+ * Performance: O(alpha elements + pending events + cached animation-LOD parts
+ * * lod cap).
  * Limitations: Requires a prior successful validation of the cached layout.
  */
-void RenderForwardClustered::_gdr_refresh_cached_render_list_frame(const RenderSceneDataRD *p_scene_data, bool p_track_animation_lod, uint32_t p_instance_count, uint64_t p_frame) {
+void RenderForwardClustered::_gdr_refresh_cached_render_list_frame(const RenderSceneDataRD *p_scene_data, bool p_track_animation_lod, uint64_t p_frame) {
 	GodotProfileZone("GDR refresh cached pending events");
 	const GdrPersistentRenderListLayout &cache = gdr_persistent_render_list_layout;
 	gdr_render_list_event_lock.lock();
@@ -5391,7 +5407,7 @@ void RenderForwardClustered::_gdr_refresh_cached_render_list_frame(const RenderS
 	gdr_render_list_event_lock.unlock();
 	_gdr_refresh_cached_render_list_alpha_depths(p_scene_data);
 	if (p_track_animation_lod) {
-		_gdr_refresh_cached_render_list_animation_lod(p_scene_data, p_instance_count);
+		_gdr_refresh_cached_render_list_animation_lod(p_scene_data);
 	}
 }
 
@@ -5426,11 +5442,10 @@ bool RenderForwardClustered::_gdr_try_reuse_render_list_fill(const RenderDataRD 
 	const RenderSceneDataRD *scene_data = p_render_data->scene_data;
 	const bool track_animation_lod = GDR::is_stage_enabled(GDR::STAGE_GPU_ANIMATION) && GDR::is_stage_enabled(GDR::STAGE_GPU_ANIMATION_LOD);
 	const uint64_t frame = RSG::rasterizer->get_frame_number();
-	const uint32_t instance_count = (uint32_t)p_render_data->instances->size();
 	if (p_render_data->render_info) {
 		p_render_data->render_info->info[RSE::VIEWPORT_RENDER_INFO_TYPE_VISIBLE][RSE::VIEWPORT_RENDER_INFO_PRIMITIVES_IN_FRAME] += int(cache.visible_primitives_delta);
 	}
-	_gdr_refresh_cached_render_list_frame(scene_data, track_animation_lod, instance_count, frame);
+	_gdr_refresh_cached_render_list_frame(scene_data, track_animation_lod, frame);
 	{
 		GodotProfileZone("GDR restore cached alpha order");
 		render_list[RENDER_LIST_ALPHA].elements = cache.alpha_traversal_order;
@@ -5447,9 +5462,10 @@ bool RenderForwardClustered::_gdr_try_reuse_render_list_fill(const RenderDataRD 
  * Purpose: Snapshots the eligible opaque fill layout after a full fill so
  * subsequent frames can skip the instance/surface scan and opaque/motion sorts
  * until a generation, parameter or instance change invalidates it. Captures
- * per-instance LOD thresholds, the compact validation pointer order, entries
- * needing ephemeral per-frame validation, the alpha traversal order (before
- * sorting), the visible primitive delta and build-time parameters.
+ * per-instance LOD thresholds, compact per-skeleton animation-LOD parts, the
+ * compact validation pointer order, entries needing ephemeral per-frame
+ * validation, the alpha traversal order (before sorting), the visible
+ * primitive delta and build-time parameters.
  * Parameters: p_render_data - current render data; p_pass_mode - full-fill
  * pass mode; p_using_sdfgi/p_using_opaque_gi/p_using_motion_pass - full-fill
  * parameters; p_visible_primitives_delta - visible primitives the full fill
@@ -5474,6 +5490,8 @@ bool RenderForwardClustered::_gdr_try_cache_render_list_fill(const RenderDataRD 
 	GdrPersistentRenderListLayout &cache = gdr_persistent_render_list_layout;
 	cache.valid = false;
 	cache.instances.clear();
+	cache.animation_lod_groups.clear();
+	cache.animation_lod_parts.clear();
 	cache.validation_instances.clear();
 	cache.ephemeral_dynamic_indices.clear();
 	cache.alpha_traversal_order.clear();
@@ -5484,6 +5502,7 @@ bool RenderForwardClustered::_gdr_try_cache_render_list_fill(const RenderDataRD 
 	if (cache.epoch == 0) {
 		cache.epoch = ++gdr_render_list_cache_epoch_counter;
 	}
+	HashMap<RID, uint32_t> animation_lod_group_map;
 	const uint64_t frame = RSG::rasterizer->get_frame_number();
 	for (int i = 0; i < instance_count; i++) {
 		GeometryInstanceForwardClustered *inst = static_cast<GeometryInstanceForwardClustered *>((*p_render_data->instances)[i]);
@@ -5502,6 +5521,29 @@ bool RenderForwardClustered::_gdr_try_cache_render_list_fill(const RenderDataRD 
 		inst->gdr_render_list_cache_epoch = cache.epoch;
 		if (!_gdr_cached_instance_has_permanent_dynamic_source(inst)) {
 			cache.ephemeral_dynamic_indices.push_back(uint32_t(i));
+		}
+		if (inst->gdr_skeleton_rid.is_valid() && entry.has_surfaces) {
+			uint32_t group_index = 0;
+			HashMap<RID, uint32_t>::Iterator group_it = animation_lod_group_map.find(inst->gdr_skeleton_rid);
+			if (group_it) {
+				group_index = group_it->value;
+			} else {
+				group_index = cache.animation_lod_groups.size();
+				GdrRenderListAnimationLodGroup group;
+				group.skeleton_rid = inst->gdr_skeleton_rid;
+				group.first_part = cache.animation_lod_parts.size();
+				group.part_count = 0;
+				cache.animation_lod_groups.push_back(group);
+				animation_lod_group_map.insert(inst->gdr_skeleton_rid, group_index);
+			}
+			GdrRenderListAnimationLodPart part;
+			part.instance = inst;
+			part.lod_level_cap = entry.lod_level_cap;
+			for (uint32_t k = 0; k < entry.lod_level_cap && k < GDR_RENDER_LIST_MAX_LOD_LEVELS; k++) {
+				part.lod_required_edge[k] = entry.lod_required_edge[k];
+			}
+			cache.animation_lod_parts.push_back(part);
+			cache.animation_lod_groups[group_index].part_count++;
 		}
 	}
 	cache.alpha_traversal_order = render_list[RENDER_LIST_ALPHA].elements;

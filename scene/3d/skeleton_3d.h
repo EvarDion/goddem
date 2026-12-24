@@ -122,6 +122,7 @@ private:
 	SkinReference *gdr_anim_binding = nullptr; ///< Single skin binding used for GPU skin compose.
 	RID gdr_anim_binding_skeleton; ///< Renderer skeleton RID bound to gdr_anim_binding.
 	uint32_t gdr_anim_lod_slot = UINT32_MAX; ///< Cached dense GDR animation LOD snapshot slot for gdr_anim_binding_skeleton.
+	const void *gdr_anim_lod_slot_handle = nullptr; ///< Cached opaque handle for gdr_anim_lod_slot (avoids block lookup per callback).
 	LocalVector<int> gdr_anim_track_ids; ///< Cached per-bone track ids (3 per bone).
 	LocalVector<float> gdr_anim_init_pose; ///< Cached per-bone initial pose (10 floats per bone).
 	LocalVector<uint8_t> gdr_cpu_bone_mask; ///< Bones needing CPU global pose (attachment chains).
