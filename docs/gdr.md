@@ -1380,3 +1380,66 @@ artifacts `W:\Work\Godot\.tmp\gpu-render-list-final\`):
   hit (~97%); diagnostics removed from the final build. Artifacts:
   `W:\Work\Godot\.tmp\gpu-render-list-final\`; all test processes closed; GPU
   free; no push; release pin/tag unchanged.
+
+### Animation LOD visibility snapshot - lock-free dense slots (2026-12-24, `6ad9b5afe6add7`)
+
+Follow-up targeting the fixed AnimationMixer callback overhead left after the
+AnimationLOD early-skip path and `gpu_render_list`: the per-skeleton visibility
+snapshot was a `HashMap<RID>` guarded by a spinlock. Every frame the renderer
+publish path did ~10K locked hash inserts/lookups and every one of the ~10K
+`AnimationPlayer` callbacks did a locked RID hash lookup for visibility, which
+serialized main and render threads and dominated the remaining ~11-12 ms
+callback cost.
+
+- `gdr` now stores animation LOD snapshot entries in dense fixed blocks
+  (`AnimationLodSlot`, 1024 slots/block, 256 blocks = 262,144 slots). Each slot
+  holds one atomic packed `uint64` (low 56 bits = publish epoch, top 8 bits =
+  effective mesh LOD level). Slot blocks never move; slot IDs are stable and
+  stored on `MeshStorage::Skeleton` (`animation_lod_slot`, assigned once via
+  `animation_lod_get_or_create_slot(RID)` under the rare registry spinlock) and
+  cached on `Skeleton3D` (`gdr_anim_lod_slot`, set at GPU animation setup,
+  lazily filled in scheduler if needed).
+- `animation_lod_publish_snapshot()` now takes dense slot IDs and updates
+  touched slots with array-indexed atomic stores under a writer seqlock
+  (`animation_lod_publish_seq`, even = stable `epoch << 1`, odd = publish in
+  progress); it still advances the epoch once per renderer frame, merges
+  multi-view batches by minimum level, counts visible/offscreen/known slots
+  and preserves all snapshot diagnostics.
+- `get_animation_lod_visibility(uint32_t slot, uint8_t &r_level)` is a lock-free
+  seqlock read (two sequence loads + one packed slot load, bounded retry)
+  preserving UNKNOWN (never published / released slot), VISIBLE (matching
+  epoch + level) and OFFSCREEN (published previously, stale epoch) semantics.
+- `animation_lod_unregister_skeleton()` releases the registry entry, resets the
+  slot packed value to 0 (UNKNOWN), recycles the slot, and updates published/
+  visible stats. Slot/storage is process-lifetime (~8 KB per 1024 slots); the
+  capacity bound falls back to UNKNOWN/full-rate when exhausted.
+- Attempted offscreen idle-skip (skip all offscreen callbacks for skeletons
+  without CPU attachment chains) was prototyped and reverted before commit:
+  an initial version without the CPU-mask gate caused layout-generation churn
+  and GPU-animation readiness fallbacks from human-priest CPU attachment props
+  (10 ready-false frames, -30% FPS); with the `!gdr_has_cpu_bone_mask()` gate it
+  reduced M4 tasks ~8% and diagnostic 10s sample +1.4%, but a 25s paired A/B was
+  -2.2% motion FPS with worse p99 from returning-skeleton bursts. Reverted;
+  revisit only with a return-pacing design and owner approval.
+
+Validation (default budget, native Forward+/Vulkan, RTX 3060, GPU free;
+artifacts `W:\Work\Godot\.tmp\anim-lod-slot\`):
+- Static 100-avatar `anim=0` parity disabled vs enabled: `different=0
+  max_delta=0`, SHA-256 `50EFED21...C0B0D` both, primitives 515150 identical,
+  no errors. Fixed-pose animated parity unchanged from M2 (`different=18
+  max_delta=194`).
+- Deterministic look-away/back capture (`--fixed-fps 60`, 100 avatars, B=1,
+  diagnostics on): evaluation/skip/offscreen/forced stats identical to the
+  pre-change baseline (`checks=16100`, `evaluated=9577`, `skipped=5923`,
+  `offscreen_evaluated=77`, `offscreen_skipped=5923`, `forced_updates=393`,
+  `due_promotion=100`, `fallback_not_ready=600`); playback pos identical; no
+  errors. Confirms visibility/epoch semantics preserved.
+- 10K spiral B=4 quiet paired A/B vs previous commit `e69d5b7634ef4e`
+  (same candidate binary, 1 pair): BASE **24.27 avg FPS / 41.20 ms**, motion
+  **24.72 FPS / 40.45 ms**, median 41.38, p99 59.82 -> CAND **27.78 avg FPS /
+  36.00 ms** (**+14.46% FPS / -12.62% frame time**), motion **28.93 FPS /
+  34.56 ms** (**+17.03% FPS / -14.56% frame time**), median 35.73, p99 48.40;
+  draws 100,003 identical, primitives 17,992,142 identical, VRAM peak 4,085.4
+  MB identical; spiral sample animation cost 11.76/11.65 -> 10.12/10.06 ms
+  (down/up), M4 tasks 17,817/17,709 -> 17,570/17,114; no errors. All test
+  processes closed; GPU free; no push; release pin/tag unchanged.

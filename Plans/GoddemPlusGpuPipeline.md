@@ -867,3 +867,21 @@ projects is explicitly chosen.
   free; no push; release pin unchanged. Remaining: GPU dirty/BVH metadata,
   AnimationLOD §15 follow-ups, `gpu_animation` generalisation / GPU skinning
   dispatch list, later `gpu_occlusion` research.
+
+- **Animation LOD visibility snapshot dense lock-free slots
+  (`6ad9b5afe6add7`):** replaced spinlock + `HashMap<RID>` snapshot with dense
+  fixed-block slots (1024/block, 256 blocks, packed epoch/level atomic, writer
+  seqlock publish, lock-free reader), caching slot IDs on `MeshStorage::Skeleton`
+  and `Skeleton3D`. Static 100 parity `different=0 max_delta=0`; fixed-pose
+  parity unchanged; deterministic look-away/back stats identical; 10K spiral
+  B=4 quiet A/B vs `e69d5b7634ef4e` **24.27 -> 27.78 avg FPS (+14.46% / 41.20 ->
+  36.00 ms -12.62%)**, motion **24.72 -> 28.93 FPS (+17.03% / 40.45 -> 34.56 ms
+  -14.56%)**, median 41.38 -> 35.73, p99 59.82 -> 48.40, draws/primitives/VRAM
+  identical, animation cost 11.76/11.65 -> 10.12/10.06 ms. Offscreen idle-skip
+  prototyped but reverted (mixed/negative A/B, return-burst p99); see
+  `Plans/UnifiedAnimationLODPlan.md` §15.7 and `benchmarks.md`. Artifacts
+  `W:\Work\Godot\.tmp\anim-lod-slot\`; all test processes closed; GPU free; no
+  push; release pin unchanged. Remaining: GPU dirty/BVH metadata, AnimationLOD
+  §15 items (Auto relative budget, M4 floor, offscreen skip pacing, LOD
+  aggregation, callback floor, B=8/16 curve), `gpu_animation` generalisation /
+  GPU skinning dispatch list, later `gpu_occlusion` research.

@@ -1499,3 +1499,82 @@ could add a cheap basic-eligibility pre-pass if ever needed).
    runs (animation phase differs).
 3. Do not change `goddem-gdr-2026-12-24.2` pin/tag; create/push only on owner
    request.
+
+### Animation LOD visibility snapshot dense lock-free slots (2026-12-24, code `6ad9b5afe6add7`)
+
+**Git state:** code committed on `feature/gdr` at `6ad9b5afe6add7` (docs commit
+follows); previous commit `e69d5b7634ef4e` (`gpu_render_list` code/docs);
+release pin/tag `goddem-gdr-2026-12-24.2` unchanged/current; nothing pushed.
+Untracked `goddem-gdr.patch` untouched.
+
+**Work done (continuation after `gpu_render_list`):**
+- Post-`gpu_render_list` profile showed `animation_mixer` exclusive ~11.35 ms
+  for 10K callbacks as the largest remaining scalar CPU scope. Root cause of a
+  large part of the fixed callback cost: `Skeleton3D::gdr_animation_lod_should_skip()`
+  called `GDR::get_animation_lod_visibility(RID)`, which took a SpinLock and
+  did a `HashMap<RID>` find for every one of the 10K callbacks per frame, while
+  the renderer publish path did ~10K locked hash inserts/lookups per frame
+  under the same lock, serializing main and render threads.
+- Replaced with dense fixed-block slots (`core/goddem/gdr/gdr.h/.cpp`):
+  `AnimationLodSlot` blocks of 1024 × 256 max = 262,144 slots (process-lifetime
+  ~8 KB per 1024 slots); each slot one packed atomic `uint64` (low 56 bits
+  epoch, top 8 bits effective mesh LOD level; 0 = never published/released).
+  `animation_lod_get_or_create_slot(RID)` maps/registers once under a rare
+  registry spinlock; `animation_lod_publish_snapshot(const uint32_t *slots, ...)`
+  publishes touched slots with array-indexed atomic stores under a writer
+  seqlock (`animation_lod_publish_seq` even `epoch<<1`, odd = updating);
+  `get_animation_lod_visibility(uint32_t slot, uint8_t&)` reads with two seq
+  loads + one slot load (bounded retry, lock-free). Epoch-per-render-frame,
+  multi-view min-level merging, UNKNOWN (never published/released), VISIBLE/
+  OFFSCREEN semantics, `animation_lod_unregister_skeleton()` releasing/resetting
+  slots and all diagnostics preserved.
+- `MeshStorage::Skeleton` caches `animation_lod_slot` (assigned on first touch
+  via `GDR::animation_lod_get_or_create_slot`); touched batch vectors changed
+  from RIDs to slot IDs; `Skeleton3D` caches `gdr_anim_lod_slot` set in
+  `_gdr_ensure_gpu_animation_setup()` (lazy fallback in scheduler if needed).
+- Prototyped `animation_lod_offscreen_skip` (skip all offscreen callbacks):
+  first version invalidated layout generations/GPU animation readiness through
+  human-priest CPU attachment props (10 ready-false frames, -30% FPS); adding
+  `!gdr_has_cpu_bone_mask()` gating fixed churn and cut M4 tasks ~8%, 10s
+  diagnostic sample +1.4%, but a 25s paired A/B was -2.2% motion FPS with worse
+  p99 (return bursts: `due_offscreen_return` ~18.8K per 10s, forced updates
+  clustered on visible return). All offscreen-skip changes were reverted before
+  this commit; revisit only with return-pacing design and owner approval.
+
+**Validation (default budget + targeted diagnostics; artifacts
+`W:\Work\Godot\.tmp\anim-lod-slot\`):**
+- Static 100-avatar `anim=0` parity disabled vs enabled `different=0
+  max_delta=0`, SHA-256 `50EFED21...C0B0D` both, primitives 515150 identical.
+- Fixed-pose animated parity unchanged from M2: `different=18 max_delta=194`.
+- Deterministic look-away/back capture (`--fixed-fps 60`, 100 avatars, B=1,
+  diagnostics on) stats identical to pre-change baseline: `checks=16100
+  evaluated=9577 skipped=5923 offscreen_evaluated=77 offscreen_skipped=5923
+  forced_updates=393 due_promotion=100 fallback_not_ready=600`, playback pos
+  identical, no errors.
+- 10K spiral B=4 quiet paired A/B vs previous commit binary (built HEAD
+  `e69d5b7634ef4e`, saved `.tmp\anim-lod-slot\base-bins`, candidate
+  `.tmp\anim-lod-slot\cand-bins`, both `--gdr=enabled`): BASE **24.27 avg FPS /
+  41.20 ms**, motion **24.72 FPS / 40.45 ms**, median 41.38, p99 59.82 -> CAND
+  **27.78 avg FPS / 36.00 ms** (**+14.46% FPS / -12.62% frame time**), motion
+  **28.93 FPS / 34.56 ms** (**+17.03% FPS / -14.56% frame time**), median
+  35.73, p99 48.40; draws 100,003 identical, primitives 17,992,142 and VRAM
+  4,085.4 MB identical; animation cost sample 11.76/11.65 -> 10.12/10.06 ms
+  (down/up), M4 tasks 17,817/17,709 -> 17,570/17,114; stderr empty; no errors.
+  All test processes closed; GPU free; no push.
+
+**Known limitations / notes:** slot capacity 262,144 (UNKNOWN/full-rate
+fallback beyond); slot blocks are process-lifetime; seqlock reader retries
+bounded then returns UNKNOWN; only slot registry uses a spinlock (registration/
+teardown only). Offscreen idle-skip experiment not landed (see above).
+
+**Next steps:**
+1. Next candidate targets from the updated profile: `rendering_dirty_instances`
+   (~4.3 ms incl / update_instance ~3.3 ms for ~2780 skeleton updates/frame,
+   BVH ~1.4 ms), `rendering_viewport_draw` residual/setup, remaining
+   `AnimationMixer` callback overhead (~10 ms exclusive), Auto controller
+   relative/marginal budget + M4 task floor + LOD aggregation + B=8/16 curve,
+   GPU dirty/BVH metadata, then `gpu_animation` generalisation / GPU skinning
+   dispatch list. Keep default verification budget (one 10K paired A/B + one
+   static 100 parity); repeat pairs only with owner approval if noisy.
+2. Do not change `goddem-gdr-2026-12-24.2` pin/tag; create/push only on owner
+   request.

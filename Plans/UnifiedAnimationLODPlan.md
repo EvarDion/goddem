@@ -1063,3 +1063,30 @@ still open.
 
 No further code changes were made after these low-hanging items; the remaining
 §15 proposals are the recommended next iteration after owner review.
+
+### 15.7 Visibility snapshot hot-path fix - dense lock-free slots (2026-12-24, commit `6ad9b5afe6add7`)
+
+- Replaced the spinlock + `HashMap<RID>` visibility snapshot with dense fixed
+  blocks (1024 slots/block, 256 blocks), each slot one packed atomic
+  `uint64` (56-bit epoch, 8-bit level). `MeshStorage::Skeleton` and `Skeleton3D`
+  cache the dense slot ID; renderer publish writes touched slots with
+  array-indexed atomic stores under a writer seqlock; AnimationMixer callbacks
+  read visibility/level with two sequence loads and one slot load (no lock or
+  hash). Epoch-per-render-frame, multi-view min-level merge, UNKNOWN/VISIBLE/
+  OFFSCREEN semantics, slot recycling and diagnostics preserved.
+- Verification: static 100 parity `different=0 max_delta=0`; fixed-pose parity
+  unchanged `different=18 max_delta=194`; deterministic look-away/back stats
+  identical (`checks=16100 evaluated=9577 skipped=5923 offscreen_skipped=5923
+  forced_updates=393 due_promotion=100`); 10K spiral B=4 quiet A/B vs
+  `e69d5b7634ef4e`: **24.27 -> 27.78 avg FPS (+14.46% FPS, 41.20 -> 36.00 ms
+  -12.62%)**, motion **24.72 -> 28.93 FPS (+17.03%, 40.45 -> 34.56 ms
+  -14.56%)**, median 41.38 -> 35.73, p99 59.82 -> 48.40, draws/primitives/VRAM
+  identical, animation cost 11.76/11.65 -> 10.12/10.06 ms. Artifacts
+  `W:\Work\Godot\.tmp\anim-lod-slot\`.
+- Offscreen idle-skip experiment: not landed. With `!gdr_has_cpu_bone_mask()`
+  gating it cut M4 tasks ~8% and diagnostic 10s sample +1.4%, but 25s paired A/B
+  was -2.2% motion FPS with worse p99 (return bursts). Revisit with return
+  pacing and owner approval.
+- Remaining §15 items: Auto relative/marginal budget, M4 task floor (~3k/frame),
+  safe offscreen skip (needs pacing), LOD aggregation across parts, residual
+  fixed callback overhead, 10K B=8/B=16 curve, residual layout-gen fallback.

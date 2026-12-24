@@ -4535,3 +4535,38 @@ follow-ups (Auto relative/marginal budget, M4 floor, safe off-screen skip, LOD
 aggregation, callback overhead, 10K B=8/B=16 curve, residual layout-gen
 fallback), `gpu_animation` generalisation / GPU skinning dispatch list, then
 evaluate `gpu_occlusion`/shadow `gpu_lod` when CPU/GPU balance warrants.
+
+### Animation LOD visibility snapshot - lock-free dense slots (2026-12-24, commit `6ad9b5afe6add7`)
+
+Replaced the spinlock + `HashMap<RID>` animation LOD visibility snapshot with
+dense fixed-block slots and a lock-free seqlock publish/read path. Renderer
+publishes now do array-indexed atomic stores (no hash/lock per skeleton) and
+AnimationMixer callbacks read visibility/level with two sequence loads and one
+packed slot load. Mixed slot IDs are cached once on `MeshStorage::Skeleton` and
+`Skeleton3D`; epoch-per-render-frame, multi-view min-level merge, UNKNOWN/
+VISIBLE/OFFSCREEN semantics, slot recycling and diagnostics are preserved.
+
+Verification (native Forward+/Vulkan, RTX 3060, 1280x720, GPU free; artifacts
+`W:\Work\Godot\.tmp\anim-lod-slot\`):
+- Static 100-avatar `anim=0` parity disabled vs enabled `different=0
+  max_delta=0` (`50EFED21...C0B0D` both), fixed-pose parity unchanged
+  (`different=18 max_delta=194`).
+- Deterministic look-away/back capture stats identical to pre-change baseline
+  (`checks=16100 evaluated=9577 skipped=5923 offscreen_skipped=5923
+  forced_updates=393 due_promotion=100`), no errors.
+- 10K spiral B=4 quiet paired A/B vs previous commit `e69d5b7634ef4e`
+  (1 pair): BASE **24.27 avg FPS / 41.20 ms**, motion **24.72 FPS / 40.45 ms**,
+  median 41.38, p99 59.82 -> CAND **27.78 avg FPS / 36.00 ms** (**+14.46% FPS /
+  -12.62% frame time**), motion **28.93 FPS / 34.56 ms** (**+17.03% FPS /
+  -14.56% frame time**), median 35.73, p99 48.40; draws 100,003 identical,
+  primitives 17,992,142 and VRAM 4,085.4 MB identical; sample animation cost
+  11.76/11.65 -> 10.12/10.06 ms (down/up); no errors. All test processes
+  closed; GPU free; no push; release pin unchanged.
+- Prototyped offscreen idle-skip (skip all offscreen callbacks) was reverted:
+  gated `!gdr_has_cpu_bone_mask()` it cut M4 tasks ~8% and 10s diagnostic sample
+  +1.4%, but a 25s A/B pair was -2.2% motion FPS with worse p99 from return
+  bursts; revisit with return pacing/owner approval.
+
+Next priorities: Auto controller relative/marginal budget and M4 floor, LOD
+aggregation, residual callback overhead, 10K B=8/B=16 curve, residual
+layout-gen fallback, GPU dirty/BVH metadata, `gpu_animation` generalisation.
