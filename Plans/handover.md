@@ -1177,3 +1177,129 @@ POC (still uncommitted over `4023b337743667`):
   M2 GPU BoneAttachment/prop transform path (~6.5 ms attachment/transform
   cluster) and GPU dirty/BVH (~6 ms). Keep verifying with the default 10K +
   single 100-avatar parity budget and owner GPU-free confirmation.
+
+### M2 GPU BoneAttachment/prop transform path - WIP handover (2026-12-24, fresh-session note)
+
+**Git state:** HEAD `21ff92f418987b` (`docs: record AnimationMixer LOD early-skip results`).
+Committed before this WIP: `7621e0fbf3313c` AnimationMixer LOD early-skip callback
+path (+10.9% clean 10K spiral A/B, median 55.34 -> 50.27 ms, parity unchanged);
+`4818a8b13eaab5` render-list fill cache/prefetch; release pin
+`goddem-gdr-2026-12-24.2` remains immutable/current. No push performed.
+
+**Uncommitted M2 work in the working tree (do NOT discard; finish, verify and
+commit separately):**
+
+- `scene/3d/skeleton_3d.h/.cpp`:
+  - Conservative prop eligibility `_gdr_check_attachment_props_gpu_eligible()`:
+    all BoneAttachment descendants must be local/non-override/non-external,
+    no scripts, at least one unskinned direct child MeshInstance3D (no children,
+    no custom AABB/overlay/transparency/fade, non-null mesh/surfaces, opaque
+    BaseMaterial3D only, inside tree). Any mismatch falls back to the exact
+    existing CPU attachment-chain path for the whole skeleton. Note human-priest
+    `smoke` is alpha-blended, so that model's skeletons currently fall back CPU
+    while the other three models are eligible.
+  - `_gdr_build_cpu_bone_mask()` leaves the CPU bone mask empty when all props
+    are GPU eligible; `_flush_gdr_gpu_animation()` registers prop mappings only
+    for GPU-active skeletons and skips CPU chain tasks when the mask is empty;
+    `_emit_skeleton_updated()` / `BoneAttachment3D::on_skeleton_update()` skip
+    CPU attachment updates while GPU-owned; CPU fallback unregisters GPU prop
+    metadata before exact CPU attachment updates.
+  - `_gdr_register_attachment_props()`, `_gdr_unregister_attachment_props()`,
+    `_gdr_refresh_attachment_prop_transforms()` call new
+    `RenderingServer::instance_set_gdr_attachment()` with skeleton renderer RID,
+    bone, skeleton world transform and child local transform. Skeleton3D now
+    enables `set_notify_transform(true)` and refreshes on
+    `NOTIFICATION_TRANSFORM_CHANGED`; exit-tree/destructor unregister props;
+    `gdr_attachment_structure_changed()` is called from bone attachment
+    register/unregister and `BoneAttachment3D` `NOTIFICATION_CHILD_ORDER_CHANGED`.
+  - Known limitations to revisit: runtime child-local changes alone are not
+    observed while GPU-owned; runtime material/visibility changes do not
+    invalidate eligibility until structure change; non-uniform bone scale
+    normal-matrix edge case not handled; fixed-pose/animated parity not tested.
+- `scene/3d/bone_attachment_3d.cpp`: GPU-owned skip in
+  `on_skeleton_update()` and child-order invalidation notification.
+- New RenderingServer plumbing:
+  - `servers/rendering/rendering_server.h`,
+    `servers/rendering/rendering_server_default.h` (`FUNC6`),
+    `servers/rendering/rendering_method.h`,
+    `servers/rendering/renderer_scene_cull.h/.cpp`.
+  - `instance_set_gdr_attachment(RID instance, RID skeleton, int32 bone,
+    Transform3D skeleton_world, Transform3D mesh_local, bool enabled)` stored
+    on `RendererSceneCull::Instance` and reapplied when geometry instances are
+    recreated; forwarded through new base virtual
+    `RenderGeometryInstance::set_gdr_attachment()` (`renderer_geometry_instance.h`).
+- `servers/rendering/renderer_rd/storage_rd/mesh_storage.h/.cpp`:
+  - New GPU-only `skeleton_global_buffer` parallel to `skeleton_atlas_buffer`
+    (same float capacity/offsets, created in `_skeleton_atlas_ensure_capacity`,
+    old data preserved via `buffer_copy`, freed in destructor, accessor
+    `get_skeleton_global_buffer()`, bound as binding 8 in
+    `gdr_animation` uniform set).
+- `servers/rendering/renderer_rd/shaders/gdr_animation.glsl`:
+  - Binding 8 `SkeletonGlobalBuffer`; writes `global_rows` alongside skin
+    rows at the same atlas offset/bone slot.
+- `servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.h/.cpp`:
+  - `GdrAttachmentInfo` (128 B: flags, bone_index, atlas_offset, skeleton_world
+    and mesh_local row-major 3x4, lod_bias), added to `GdrDirtyInstance`
+    (232 -> 360 B static_assert updated); per-instance
+    `gdr_instance_attachment_buffer`; prep binding 9; `_gdr_ensure_prep_buffers`
+    creates/frees it; destructor frees it.
+  - `GeometryInstanceForwardClustered` attachment fields and
+    `set_gdr_attachment()` override (marks GDR instance dirty, forces
+    `store_transform_cache`); `_fill_render_list` treats attachment-owned prop
+    instances as dynamic.
+  - `_gdr_collect_dirty_instances()` fills `GdrAttachmentInfo` with current
+    skeleton atlas offset/transforms/lod_bias.
+  - `_gdr_fill_instance_aabb_info()` supports non-skinned attachment props with
+    `flags=2` (skeleton atlas offset from attachment skeleton, mesh profile from
+    prop mesh).
+  - `_gdr_get_anim_aabb_uniform_set()` binds atlas, meta, aabb info, profiles,
+    bone entries, attachment buffer (binding 5) and global pose mirror
+    (binding 6).
+- `servers/rendering/renderer_rd/shaders/forward_clustered/instance_prep.glsl`:
+  - `AttachmentInfo`/`DirtyInstance` mirror and binding 9; mode 0 scatters
+    attachment records alongside instance metadata/AABB info.
+- `servers/rendering/renderer_rd/shaders/gdr_anim_aabb.glsl`:
+  - `AttachmentInfo` struct + bindings 5/6; `compose_affine_rows()`; flags bit
+    2 path computes `prev_transform = old transform`,
+    `transform = skeleton_world * global_pose[bone] * mesh_local` from
+    `skeleton_global`, sets `store_transform_cache=1`, computes
+    `lod_model_scale = max_axis_scale * lod_bias`, then computes local/world
+    AABB from static surface profiles as before.
+- `servers/rendering/renderer_geometry_instance.h`: default no-op
+  `set_gdr_attachment()` hook.
+
+**Build state:** A native editor release build was launched and backgrounded:
+`W:\Work\Godot\.tmp\m2_build1.log`. It may still be running or already
+completed when this handover is read. Check its exit/status and build warnings
+first; fix any compile issues, then rebuild with the standard ccache command
+from `W:\Work\AGENTS.md` and restore `build_number.txt` (`git checkout --
+build_number.txt`). No M2 build has been confirmed successful yet.
+
+**Next steps for fresh agent:**
+1. Check/finish the M2 native build; fix compile errors/warnings and verify
+   shader-generated headers compile. Ensure `git checkout -- build_number.txt`
+   and working tree contains all M2 edits intact.
+2. Ask owner for GPU-free confirmation before any run.
+3. Test correctness first: static 100-avatar `anim=0` parity candidate
+   `--gdr=enabled` vs `--gdr=disabled` (should remain
+   `EBD11645D151C7F4F09DBBCB06B266C55BB4B13FA39378DC70477EAABF5CBD12`), plus
+   an animated/fixed-pose 100-avatar check that actually activates GPU animation
+   and exercises M2 props (static anim=0 does not activate M2). Compare visual
+   output/primitive/draw results; watch console for RenderingDevice/shader
+   errors. Also run the 10K spiral default budget paired A/B vs previous commit
+   binary (`7621e0fbf3313c` / current bin before M2 if saved) to confirm win and
+   no regression; artifacts dir e.g. `W:\Work\Godot\.tmp\gdr-m2-attachment-10k\`.
+4. If correctness/parity fails: inspect attachment registration timing
+   (Skeleton3D flush -> RenderingServer command -> RenderSceneCull ->
+   RenderForwardClustered dirty upload -> gdr_anim_aabb dispatch), global pose
+   buffer copy/resize (`MeshStorage::_skeleton_atlas_ensure_capacity`),
+   `GdrDirtyInstance` layout/static_assert 360, and fallback disabling path.
+   If needed, temporarily instrument or add a `debug_validation` log in
+   `_gdr_register_attachment_props()`/renderer counts.
+5. After validation, commit code and update docs (`benchmarks.md`, `docs/gdr.md`,
+   `Plans/handover.md`, `Plans/GoddemPlusGpuPipeline.md`) and create a new
+   immutable release pin only if owner asks; leave `2026-12-24.2` untouched.
+6. GPU free confirmation before every benchmark/capture; close all test
+   processes and report GPU free afterwards. Default verification budget remains
+   one 10K benchmark + one static 100-avatar parity (repeat pair only with owner
+   approval if noisy).
