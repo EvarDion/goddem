@@ -983,3 +983,21 @@ projects is explicitly chosen.
   Remaining: AnimationMixer structural fast path (~11.5 ms), compact
   animation-LOD refresh (~7.2 ms Tracy), GPU dirty/BVH metadata, fill_instance_data,
   GPU skinning dispatch list, M4 floor, Auto budget, LOD aggregation.
+
+- **Per-prop GPU attachment ownership + CPU fallback leaves (working tree,
+  2026-12-25, `d98604e32995dc`):** human-priest's alpha-blended `smoke` leaf no
+  longer rejects its whole attachment chain. Attachments are classified per
+  prop: fully GPU-owned attachments skip CPU callbacks via a cached
+  `BoneAttachment3D` flag; mixed attachments register eligible opaque leaves
+  (notify_transform disabled) and keep CPU attachment update/mask for CPU-only
+  leaves; structural mismatch stays whole-attachment CPU; unregister/fallback
+  restores flags/notifications. Human-priest `strand`, `ring-handle` and
+  `censer-body` now GPU-driven. Validation: static 100 parity exact; fixed-pose
+  and moving stage parity SHA unchanged; look-away stats/playback identical;
+  10K A/B on 50 s flyby vs pinned release: **44.45 -> 51.34 avg FPS (+15.50%)**,
+  motion **46.91 -> 54.34 (+15.85%)**, median 20.52 -> 17.78 ms, p99 32.58 ->
+  31.91 ms, closeup_hold 60.25 avg FPS, draws 100,003 identical, no errors.
+  Remaining high-value scope: AnimationMixer fixed callback path, cached
+  animation-LOD refresh/validation, GPU dirty/BVH metadata, fill_instance_data,
+  GPU skinning dispatch list, M4 floor, Auto budget/LOD aggregation, exact
+  alpha-blended prop GPU eligibility.

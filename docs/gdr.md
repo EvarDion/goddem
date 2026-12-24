@@ -1741,3 +1741,40 @@ Full stock-vs-pinned sweep (RTX 3060, Forward+/Vulkan, 1280x720, `Walk`,
   dirty/BVH metadata, M4 floor/Auto budget/LOD aggregation) rather than quick
   micro-wins; continue only if a target such as 60 FPS at 10K justifies it.
 - Artifacts: `W:\Work\Godot\.tmp\stock-vs-gdr-release-2026-12-25\`.
+
+### Per-attachment mixed GPU attachment ownership (2026-12-25, `d98604e32995dc`)
+
+Follow-up to M2 after the release-pin decision: human-priest was still wholly
+on the CPU attachment path because its alpha-blended `smoke` leaf failed the
+opaque prop eligibility gate, leaving 1,338 `BoneAttachment3D` callbacks/frame
+(~1.85 ms) plus transform notifications. Attachment eligibility and ownership
+are now per-prop/per-attachment:
+
+- `Skeleton3D` classifies each attachment subtree into fully GPU-owned, mixed
+  (GPU-eligible opaque leaves + CPU-only leaves), or structural CPU fallback.
+  Mixed attachments register only GPU-eligible leaves, disable their CPU
+  transform notifications, keep the attachment CPU update and include its bone
+  chain (only) in the CPU mask so the CPU leaf (`smoke`) receives exact Node3D
+  propagation. Fully GPU attachments skip callbacks via a cached per-attachment
+  flag on `BoneAttachment3D`; structural mismatches keep the whole attachment on
+  the exact CPU path. Unregister/fallback restores notify flags and flags.
+- Human-priest result: LeftHand `strand` and RightHand `ring-handle` /
+  `censer-body` are GPU-driven; `smoke` stays CPU for exact alpha-depth sorting.
+- Validation (`W:\Work\Godot\.tmp\m2-partial-*`): static 100 `anim=0` parity
+  `different=0 max_delta=0` (`50EFED21...C0B0D` both); fixed-pose animated
+  `different=18 max_delta=194`, enabled SHA `AF1C2266...` unchanged; moving
+  check `different=6 max_delta=2`, enabled SHA `3ED3D23E...` unchanged;
+  look-away stats/playback identical (`checks=16100 evaluated=9577 skipped=5923
+  offscreen_skipped=5923 forced_updates=393 due_promotion=100
+  fallback_not_ready=600`, `pos=0.016733344`), late frame exact 0 with a
+  two-frame return-transition difference (frames 161-162: 1,145/2,215 pixels;
+  exact from 163; normal frame sequence exact at same frames) as newly
+  GPU-owned human-priest props join the existing GPU attachment timing path.
+- Clean 10K paired A/B on 50 s flyby vs pinned release (`m2-partial-ab/`):
+  base **44.45 FPS / 22.50 ms** -> candidate **51.34 FPS / 19.48 ms**
+  (**+15.50% / -13.42%**); motion **46.91 -> 54.34 FPS (+15.85%) / 21.32 ->
+  18.40 ms (-13.68%)**; median 20.52 -> 17.78 ms, p99 32.58 -> 31.91 ms;
+  closeup_hold avg 60.25 FPS; draws 100,003 identical, primitives 17,992,268
+  -> 17,992,016 (animated sampling), VRAM 4,085.4 -> 4,052.9 MB, stderr empty.
+  Release pin/tag `goddem-gdr-2026-12-25` remains untouched; this is an
+  un-pinned follow-up on `feature/gdr`.

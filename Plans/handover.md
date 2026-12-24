@@ -1671,7 +1671,40 @@ arguments identical across A/B/profile arms.
 2. Remaining AnimationMixer fixed callback path (player state validation,
    skeleton setup/request); GPU dirty/BVH metadata, fill_instance_data
    (~1.5 ms), GPU skinning dispatch list (~1.5-2.1 ms), M4 floor, Auto
-   relative/marginal budget, LOD aggregation, human-priest transparent prop GPU
-   eligibility.
+   relative/marginal budget, LOD aggregation, and exact alpha-blended prop GPU
+   eligibility (human-priest `smoke` stays CPU; opaque human-priest props now
+   GPU-owned via `d98604e32995dc`).
 3. Do not move/overwrite the `goddem-gdr-2026-12-25` tag or pin; create a new
    immutable pin only if the owner asks, and only push on request.
+
+### Per-prop GPU attachment ownership (2026-12-25, code `d98604e32995dc`)
+
+Follow-up on `feature/gdr` after release pin: human-priest was wholly CPU on
+attachments because alpha-blended `smoke` failed the opaque prop gate. Now
+`Skeleton3D` classifies each attachment subtree per prop: fully GPU-owned
+attachments skip callbacks via a `BoneAttachment3D::gdr_gpu_owned` flag;
+mixed attachments register GPU-eligible opaque leaves (with CPU transform
+notifications disabled) while keeping the attachment update and CPU bone mask
+for CPU-only leaves. Human-priest `strand`, `ring-handle` and `censer-body` are
+GPU-owned; `smoke` stays CPU for exact alpha sorting. Structural mismatches
+still fall back whole-attachment CPU; unregister/fallback restores notify flags.
+
+Validation: static 100 `anim=0` parity `different=0` (`50EFED21...C0B0D`);
+fixed-pose `different=18 max_delta=194` enabled SHA `AF1C2266...` unchanged;
+moving `different=6 max_delta=2` enabled SHA `3ED3D23E...` unchanged; look-away
+stats/playback identical (`checks=16100 evaluated=9577 skipped=5923
+offscreen_skipped=5923 forced_updates=393 due_promotion=100
+fallback_not_ready=600`, `pos=0.016733344`), late frame exact 0; two return
+frames (161-162) differ 1,145/2,215 pixels as newly GPU-driven props join the
+existing GPU attachment timing path, then exact from 163; normal sequence exact
+at same frames. Clean 10K paired A/B on 50 s flyby vs pinned release
+(`W:\Work\Godot\.tmp\m2-partial-ab\`): **44.45 -> 51.34 avg FPS (+15.50%) /
+22.50 -> 19.48 ms**, motion **46.91 -> 54.34 FPS (+15.85%) / 21.32 -> 18.40
+ms**, closeup_hold 60.25 avg FPS; median 20.52 -> 17.78 ms, p99 32.58 -> 31.91
+ms, draws 100,003 identical, primitives 17,992,268 -> 17,992,016 sampling,
+VRAM 4,085.4 -> 4,052.9 MB, no errors. All test processes closed; GPU free;
+release tag/pin untouched; nothing pushed. Remaining top scope is the
+AnimationMixer fixed callback path (~9.4 ms Tracy / ~8.3 ms RuntimeProfiler),
+then cached animation-LOD refresh/validation, GPU dirty/BVH metadata,
+fill_instance_data, GPU skinning dispatch list, M4 floor, Auto budget/LOD
+aggregation, and exact alpha-blended prop GPU eligibility.

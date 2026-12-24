@@ -4774,7 +4774,72 @@ verified `counter_ok=true`. The 10K stock arm was probed once and crashed
   (`sweep.log`, `stock-vs-gdr-20261225-031920.csv`, summary/DNF CSVs, per-run
   logs); script `W:\Work\Godot\.tmp\stock-vs-gdr-sweep.ps1`.
 
+### M2 follow-up: per-prop GPU attachment ownership with CPU-only fallback leaves (2026-12-25, `d98604e32995dc`)
+
+Follow-up to the M2 GPU BoneAttachment/prop path, targeting the remaining
+human-priest CPU attachment cluster (previous 10K Tracy: 1,338
+`BoneAttachment3D::on_skeleton_update` callbacks/frame ~1.85 ms plus transform
+notifications/flush; human-priest was rejected whole-skeleton because its
+alpha-blended `smoke` leaf failed the opaque-prop gate).
+
+- Replaced the whole-skeleton eligibility gate with per-attachment /
+  per-prop classification (`_gdr_classify_attachment*`). Each attachment is
+  classified as fully GPU-owned, mixed (opaque eligible leaves GPU; CPU-only
+  leaves such as `smoke` retained), or structural/CPU fallback. Fully eligible
+  attachments register all props and skip their CPU callback; mixed attachments
+  register only their eligible leaves, disable those leaves' CPU transform
+  notifications while GPU-owned, and keep a CPU bone-chain mask plus
+  attachment update for the CPU leaf so exact Node3D propagation reaches only
+  that leaf. Structural mismatches still reject the entire attachment on the
+  exact CPU path.
+- `BoneAttachment3D` carries a per-attachment GPU-ownership flag cleared on
+  unbind/exit/skeleton destruction; `Skeleton3D::_emit_skeleton_updated()`
+  skips the whole loop only when every attachment is GPU-owned, otherwise skips
+  GPU-owned attachments individually. `_gdr_build_cpu_bone_mask()` now adds
+  only CPU-required attachment chains; registration restores
+  `notify_transform` and attachment flags on fallback.
+- Result for the benchmark models: elf-hunter/dwarf-knight/dwarf-berserker
+  remain fully GPU-owned; human-priest LeftHand `strand` becomes fully
+  GPU-owned, RightHand `ring-handle` and `censer-body` become GPU-owned, and
+  alpha-blended `smoke` stays CPU-updated on the exact chain. Draws 100,003
+  identical.
+
+Validation (native Forward+/Vulkan, RTX 3060, 1280x720; artifacts
+`W:\Work\Godot\.tmp\m2-partial-*`):
+- Static 100-avatar `anim=0` parity disabled vs enabled:
+  `different=0 max_delta=0`, both SHA-256
+  `50EFED21C67EF649AD2752254C2EE4D2A16FAF5D15F17C91199EAA79D35C0B0D`,
+  draws 837 vs 1003, primitives 515150 identical.
+- Fixed-pose animated 100-avatar parity: `different=18 max_delta=194`; enabled
+  SHA-256 `AF1C226616B9339F1B5D3CBB66B63C508985A2E2BD21FBFB67644E3D5A51A96A`
+  (unchanged from the M2 baseline). Moving-skeleton check:
+  `different=6 max_delta=2`; enabled SHA-256
+  `3ED3D23E238EB17F6BDF271A5597F3AD64DEAA433E2CE0A4BCE47E764593194A`
+  (unchanged).
+- Deterministic look-away/back (`--fixed-fps 60`, 100 avatars, B=1,
+  diagnostics on): stats/playback identical (`checks=16100 evaluated=9577
+  skipped=5923 offscreen_skipped=5923 forced_updates=393 due_promotion=100
+  fallback_not_ready=600`, `pos=0.016733344`); late frame exact 0 diff. Known
+  transition note: the two return frames (161-162) differ by 1,145/2,215 pixels
+  as newly GPU-driven human-priest props join the same GPU attachment timing
+  path as the other models after skipped/offscreen updates, then settle to
+  exact 0 from frame 163; a normal (non-look-away) frame sequence is exact 0 at
+  the same frames.
+- Clean 10K paired A/B on the 50 s cinematic flyby vs pinned release
+  `goddem-gdr-2026-12-25` (`W:\Work\Godot\.tmp\m2-partial-ab\`, 1 pair):
+  base **44.45 FPS / 22.50 ms** -> candidate **51.34 FPS / 19.48 ms**
+  (**+15.50% FPS, -13.42% frame time**); motion phase **46.91 -> 54.34 FPS
+  (+15.85%) / 21.32 -> 18.40 ms (-13.68%)**; median 20.52 -> 17.78 ms;
+  p99 32.58 -> 31.91 ms; draws 100,003 identical; primitives 17,992,268 ->
+  17,992,016 (animated sampling); VRAM peak 4,085.4 -> 4,052.9 MB; no stderr
+  errors; `counter_ok=true`. Phase medians: top_settle 29.64 -> 25.14 ms,
+  spiral_down 24.17 -> 19.98 ms, closeup_hold 19.31 -> 16.32 ms (60.25 avg
+  FPS), spiral_up 19.22 -> 16.64 ms.
+
 Next priorities: remaining AnimationMixer fixed callback path (player state
-validation, skeleton setup/request), GPU dirty/BVH metadata, fill_instance_data,
-GPU skinning dispatch list, M4 floor, Auto relative/marginal budget, LOD
-aggregation, human-priest transparent prop GPU eligibility.
+validation, skeleton setup/request; now the largest CPU scope at ~9.4 ms
+under Tracy / ~8.3 ms RuntimeProfiler), cached animation-LOD refresh/validation
+(SIMD/compact part data), GPU dirty/BVH metadata, fill_instance_data, GPU
+skinning dispatch list, M4 floor, Auto relative/marginal budget, LOD
+aggregation, and exact alpha-blended prop GPU eligibility (human-priest
+`smoke` remains CPU to preserve alpha-depth sorting).
