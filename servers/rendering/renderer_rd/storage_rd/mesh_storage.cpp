@@ -3584,7 +3584,7 @@ void MeshStorage::skeleton_animation_lod_begin_publish() {
 	if (animation_lod_publish_frame == 0) {
 		animation_lod_publish_frame = 1;
 	}
-	animation_lod_touched_rids.clear();
+	animation_lod_touched_slots.clear();
 	animation_lod_touched_levels.clear();
 }
 
@@ -3617,12 +3617,19 @@ void MeshStorage::skeleton_animation_lod_touch(RID p_skeleton, uint32_t p_lod_le
 	if (skeleton == nullptr) {
 		return;
 	}
+	if (skeleton->animation_lod_slot == UINT32_MAX) {
+		skeleton->animation_lod_slot = GDR::animation_lod_get_or_create_slot(p_skeleton);
+		if (skeleton->animation_lod_slot == UINT32_MAX) {
+			return;
+		}
+	}
+	const uint32_t slot = skeleton->animation_lod_slot;
 	const uint8_t level = uint8_t(MIN(p_lod_level, uint32_t(255)));
 	if (skeleton->animation_lod_publish_frame != animation_lod_publish_frame) {
 		skeleton->animation_lod_publish_frame = animation_lod_publish_frame;
 		skeleton->animation_lod_level = level;
-		skeleton->animation_lod_touched_index = animation_lod_touched_rids.size();
-		animation_lod_touched_rids.push_back(p_skeleton);
+		skeleton->animation_lod_touched_index = animation_lod_touched_slots.size();
+		animation_lod_touched_slots.push_back(slot);
 		animation_lod_touched_levels.push_back(level);
 		return;
 	}
@@ -3646,13 +3653,13 @@ void MeshStorage::skeleton_animation_lod_touch(RID p_skeleton, uint32_t p_lod_le
  * Limitations: Must follow begin/touch calls.
  */
 void MeshStorage::skeleton_animation_lod_end_publish() {
-	const uint32_t count = animation_lod_touched_rids.size();
+	const uint32_t count = animation_lod_touched_slots.size();
 	GDR::animation_lod_publish_snapshot(
-			count > 0 ? animation_lod_touched_rids.ptr() : nullptr,
+			count > 0 ? animation_lod_touched_slots.ptr() : nullptr,
 			count > 0 ? animation_lod_touched_levels.ptr() : nullptr,
 			count,
 			RSG::rasterizer->get_frame_number());
-	animation_lod_touched_rids.clear();
+	animation_lod_touched_slots.clear();
 	animation_lod_touched_levels.clear();
 }
 

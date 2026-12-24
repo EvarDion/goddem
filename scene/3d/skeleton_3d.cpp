@@ -2530,6 +2530,7 @@ bool Skeleton3D::_gdr_ensure_gpu_animation_setup(RID p_clip, uint64_t p_clip_rev
 	gdr_anim_setup_pose_serial = gdr_pose_change_serial;
 	gdr_anim_binding = binding;
 	gdr_anim_binding_skeleton = binding->skeleton;
+	gdr_anim_lod_slot = GDR::animation_lod_get_or_create_slot(binding->skeleton);
 	if (gdr_attachment_props_gpu_registered) {
 		_gdr_unregister_attachment_props();
 	}
@@ -2656,7 +2657,10 @@ bool Skeleton3D::gdr_animation_lod_should_skip(RID p_clip, uint64_t p_clip_revis
 	const uint8_t profile_id = uint8_t(profile);
 	const uint8_t max_level = uint8_t(GDR::get_animation_lod_max_level());
 	uint8_t snapshot_level = 0;
-	const GDR::AnimationLodVisibility visibility = GDR::get_animation_lod_visibility(skeleton_rid, snapshot_level);
+	if (gdr_anim_lod_slot == UINT32_MAX) {
+		gdr_anim_lod_slot = GDR::animation_lod_get_or_create_slot(skeleton_rid);
+	}
+	const GDR::AnimationLodVisibility visibility = GDR::get_animation_lod_visibility(gdr_anim_lod_slot, snapshot_level);
 	uint8_t level = 0;
 	if (visibility == GDR::ANIMATION_LOD_VISIBILITY_VISIBLE) {
 		level = MIN(snapshot_level, max_level);

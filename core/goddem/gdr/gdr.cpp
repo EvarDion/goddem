@@ -10,8 +10,10 @@
 
 #include "core/config/project_settings.h"
 #include "core/goddem/gdr/animation_scheduler.h"
+#include "core/os/memory.h"
 #include "core/os/spin_lock.h"
 #include "core/templates/hash_map.h"
+#include "core/templates/local_vector.h"
 
 namespace GDR {
 
@@ -47,18 +49,58 @@ constexpr double ANIMATION_LOD_UPDATE_HZ[2][ANIMATION_LOD_MAX_LEVEL + 1] = {
 	{ 0.0, 15.0, 4.0, 2.0, 1.0, 0.5 }, // Aggressive.
 };
 
-struct AnimationLodSnapshotEntry {
-	uint64_t epoch = 0; ///< Snapshot epoch in which this skeleton was visible.
-	uint8_t level = 0; ///< Effective selected mesh LOD level while visible.
+// Dense animation LOD snapshot slots. Slot storage uses fixed 1024-slot blocks
+// whose base pointers never move, so a slot id is valid for direct lock-free
+// access by the main-thread scheduler while the render thread publishes.
+constexpr uint32_t ANIMATION_LOD_SLOT_BLOCK_SHIFT = 10;
+constexpr uint32_t ANIMATION_LOD_SLOT_BLOCK_SIZE = 1u << ANIMATION_LOD_SLOT_BLOCK_SHIFT;
+constexpr uint32_t ANIMATION_LOD_SLOT_BLOCK_COUNT = 256;
+constexpr uint32_t ANIMATION_LOD_SLOT_CAPACITY = ANIMATION_LOD_SLOT_BLOCK_SIZE * ANIMATION_LOD_SLOT_BLOCK_COUNT;
+constexpr uint64_t ANIMATION_LOD_EPOCH_MASK = (uint64_t(1) << 56) - 1;
+constexpr uint32_t ANIMATION_LOD_SLOT_INVALID = UINT32_MAX;
+
+struct AnimationLodSlot {
+	std::atomic<uint64_t> packed{ 0 }; ///< Low 56 bits: publish epoch; top 8 bits: effective mesh LOD level. 0 = unpublished.
 };
 
-SpinLock animation_lod_lock;
-HashMap<RID, AnimationLodSnapshotEntry> animation_lod_entries;
-uint64_t animation_lod_epoch = 0; ///< Last published snapshot epoch.
+AnimationLodSlot *animation_lod_slot_blocks[ANIMATION_LOD_SLOT_BLOCK_COUNT] = {};
+LocalVector<uint32_t> animation_lod_free_slots;
+uint32_t animation_lod_next_slot = 0;
+uint32_t animation_lod_published_slots = 0;
+HashMap<RID, uint32_t> animation_lod_rid_slots;
+SpinLock animation_lod_registry_lock;
+std::atomic<uint64_t> animation_lod_publish_seq{ 0 }; ///< Seqlock: even = stable epoch << 1, odd = publish in progress.
+uint64_t animation_lod_publish_epoch = 0; ///< Writer-private current snapshot epoch.
 uint64_t animation_lod_publish_frame = 0; ///< Renderer frame id for latest epoch.
 bool animation_lod_publish_frame_valid = false; ///< True once a frame id was seen.
 uint32_t animation_lod_visible_count = 0; ///< Visible skeleton count in latest epoch.
 uint32_t animation_lod_visible_levels[ANIMATION_LOD_MAX_LEVEL + 1] = {}; ///< Per-level visible counts.
+
+/**
+ * Returns the dense slot pointer for a slot id.
+ *
+ * Purpose: Maps a slot id to its fixed block storage without locking; blocks
+ * are allocated once and never moved while the process runs.
+ * Parameters: p_slot - dense slot id.
+ * Returns: Slot pointer, or nullptr for an out-of-range/unallocated block.
+ * Side effects: None.
+ * Thread safety: Safe once the slot id was returned by
+ * animation_lod_get_or_create_slot(); block allocation is published under the
+ * registry spinlock before the id is handed out.
+ * Performance: Two shifts and one load.
+ * Limitations: Requires ANIMATION_LOD_SLOT_CAPACITY-bounded slot ids.
+ */
+_FORCE_INLINE_ AnimationLodSlot *animation_lod_slot_ptr(uint32_t p_slot) {
+	if (p_slot >= ANIMATION_LOD_SLOT_CAPACITY) {
+		return nullptr;
+	}
+	const uint32_t block = p_slot >> ANIMATION_LOD_SLOT_BLOCK_SHIFT;
+	AnimationLodSlot *base = animation_lod_slot_blocks[block];
+	if (base == nullptr) {
+		return nullptr;
+	}
+	return &base[p_slot & (ANIMATION_LOD_SLOT_BLOCK_SIZE - 1)];
+}
 std::atomic<uint64_t> runtime_anim_lod_checks{ 0 };
 std::atomic<uint64_t> runtime_anim_lod_fallback_ineligible{ 0 };
 std::atomic<uint64_t> runtime_anim_lod_fallback_binding{ 0 };
@@ -671,119 +713,247 @@ double get_animation_lod_update_hz(uint32_t p_mesh_lod_level) {
 }
 
 /**
- * See gdr.h: publishes touched skeleton visibility/LOD entries.
- * Purpose: Updates the epoch-stamped snapshot for the next main-thread
- * scheduler pass; entries not touched this batch become off-screen.
- * Parameters: p_skeletons/p_levels/p_count - batch data; p_render_frame -
- * renderer frame id used to merge multiple views/batches in the same frame.
+ * Updates exported snapshot diagnostic atomics from writer-side counters.
+ *
+ * Purpose: Keeps get_animation_lod_stats()/benchmark diagnostics consistent
+ * with the dense slot snapshot without locking the per-callback reader path.
+ * Parameters: None (reads animation_lod_visible_levels/count and
+ * animation_lod_published_slots).
  * Returns: Nothing.
- * Side effects: Locks the snapshot, starts a new epoch at most once per
- * renderer frame, updates/inserts touched entries and takes the most detailed
- * (minimum) level across batches in the same frame.
- * Thread safety: SpinLock-protected against main-thread queries.
- * Performance: One lock acquisition plus O(p_count) hash operations per batch.
+ * Side effects: Stores relaxed atomics for known/visible/offscreen counts and
+ * per-level visible histogram.
+ * Thread safety: Render-thread writer only (publish/unregister).
+ * Performance: O(ANIMATION_LOD_MAX_LEVEL) once per publish batch.
+ * Limitations: Diagnostics may lag the slot updates by a few instructions.
+ */
+void animation_lod_publish_stats() {
+	for (uint32_t i = 0; i <= ANIMATION_LOD_MAX_LEVEL; i++) {
+		runtime_anim_lod_mesh_lod_visible[i].store(animation_lod_visible_levels[i], std::memory_order_relaxed);
+	}
+	const uint32_t known = animation_lod_published_slots;
+	runtime_anim_lod_snapshot_known.store(known, std::memory_order_relaxed);
+	runtime_anim_lod_snapshot_visible.store(animation_lod_visible_count, std::memory_order_relaxed);
+	runtime_anim_lod_mesh_lod_offscreen.store(known > animation_lod_visible_count ? known - animation_lod_visible_count : 0u, std::memory_order_relaxed);
+}
+
+/**
+ * See gdr.h: returns/creates the dense animation LOD slot for a skeleton RID.
+ *
+ * Purpose: Maps renderer skeleton RIDs to stable dense slot IDs once, so
+ * per-frame publishing and per-callback visibility queries are array-indexed
+ * and lock-free. Fixed 1024-slot blocks keep slot addresses stable as capacity
+ * grows.
+ * Parameters: p_skeleton - renderer skeleton RID.
+ * Returns: Dense slot ID, or UINT32_MAX for an invalid RID / exhausted slots.
+ * Side effects: May allocate a slot block, reset the slot packed state and
+ * insert the RID registry entry under the registry spinlock.
+ * Thread safety: Any thread; registry spinlock only on first registration.
+ * Performance: O(1) hash lookup on first call; cached by callers thereafter.
+ * Limitations: Capacity is ANIMATION_LOD_SLOT_CAPACITY (262,144 skeletons).
+ */
+uint32_t animation_lod_get_or_create_slot(RID p_skeleton) {
+	if (!p_skeleton.is_valid()) {
+		return ANIMATION_LOD_SLOT_INVALID;
+	}
+	animation_lod_registry_lock.lock();
+	uint32_t slot = ANIMATION_LOD_SLOT_INVALID;
+	HashMap<RID, uint32_t>::Iterator it = animation_lod_rid_slots.find(p_skeleton);
+	if (it) {
+		slot = it->value;
+	} else {
+		if (!animation_lod_free_slots.is_empty()) {
+			const uint32_t index = animation_lod_free_slots.size() - 1;
+			slot = animation_lod_free_slots[index];
+			animation_lod_free_slots.remove_at(index);
+		} else if (animation_lod_next_slot < ANIMATION_LOD_SLOT_CAPACITY) {
+			slot = animation_lod_next_slot++;
+		}
+		if (slot != ANIMATION_LOD_SLOT_INVALID) {
+			const uint32_t block = slot >> ANIMATION_LOD_SLOT_BLOCK_SHIFT;
+			if (animation_lod_slot_blocks[block] == nullptr) {
+				AnimationLodSlot *base = memnew_arr(AnimationLodSlot, ANIMATION_LOD_SLOT_BLOCK_SIZE);
+				for (uint32_t i = 0; i < ANIMATION_LOD_SLOT_BLOCK_SIZE; i++) {
+					base[i].packed.store(0, std::memory_order_relaxed);
+				}
+				animation_lod_slot_blocks[block] = base;
+			}
+			AnimationLodSlot *slot_ptr = animation_lod_slot_ptr(slot);
+			if (slot_ptr != nullptr) {
+				slot_ptr->packed.store(0, std::memory_order_relaxed);
+				animation_lod_rid_slots.insert(p_skeleton, slot);
+			} else {
+				slot = ANIMATION_LOD_SLOT_INVALID;
+			}
+		}
+	}
+	animation_lod_registry_lock.unlock();
+	return slot;
+}
+
+/**
+ * See gdr.h: publishes touched slot visibility/LOD entries.
+ *
+ * Purpose: Updates the epoch-stamped dense snapshot for the next main-thread
+ * scheduler pass without locking/hashing; slots not touched this batch keep
+ * their old epoch and classify off-screen. Uses a writer seqlock so concurrent
+ * main-thread callbacks read consistent epoch/level values.
+ * Parameters: p_slots - dense animation LOD slot ids; p_levels - effective mesh
+ * LOD levels; p_count - entry count (may be 0); p_render_frame - renderer frame
+ * id used to merge multiple views/batches in the same frame.
+ * Returns: Nothing.
+ * Side effects: Advances snapshot epoch at most once per renderer frame;
+ * updates per-slot packed epoch/level atomics, visible counts/histogram and
+ * exported diagnostic atomics.
+ * Thread safety: Render-thread single writer; readers use the seqlock in
+ * get_animation_lod_visibility().
+ * Performance: O(p_count) array-indexed atomic stores; no hashing/allocation.
  * Limitations: Entries not touched during the latest renderer frame become
  * off-screen; incomplete multi-view frames remain conservative only for
  * skeletons touched by at least one published view.
  */
-void animation_lod_publish_snapshot(const RID *p_skeletons, const uint8_t *p_levels, uint32_t p_count, uint64_t p_render_frame) {
-	animation_lod_lock.lock();
+void animation_lod_publish_snapshot(const uint32_t *p_slots, const uint8_t *p_levels, uint32_t p_count, uint64_t p_render_frame) {
 	if (!animation_lod_publish_frame_valid || animation_lod_publish_frame != p_render_frame) {
 		animation_lod_publish_frame = p_render_frame;
 		animation_lod_publish_frame_valid = true;
-		animation_lod_epoch++;
-		if (animation_lod_epoch == 0) {
-			animation_lod_epoch = 1;
+		animation_lod_publish_epoch++;
+		if (animation_lod_publish_epoch == 0) {
+			animation_lod_publish_epoch = 1;
 		}
 		animation_lod_visible_count = 0;
 		for (uint32_t i = 0; i <= ANIMATION_LOD_MAX_LEVEL; i++) {
 			animation_lod_visible_levels[i] = 0;
 		}
 	}
+	const uint64_t epoch = animation_lod_publish_epoch;
+	animation_lod_publish_seq.store((epoch << 1) | 1ULL, std::memory_order_seq_cst);
 	for (uint32_t i = 0; i < p_count; i++) {
-		AnimationLodSnapshotEntry &entry = animation_lod_entries[p_skeletons[i]];
+		const uint32_t slot = p_slots[i];
+		if (slot == ANIMATION_LOD_SLOT_INVALID) {
+			continue;
+		}
+		AnimationLodSlot *slot_ptr = animation_lod_slot_ptr(slot);
+		if (slot_ptr == nullptr) {
+			continue;
+		}
 		const uint8_t level = p_levels[i];
-		if (entry.epoch != animation_lod_epoch) {
-			entry.epoch = animation_lod_epoch;
-			entry.level = level;
+		const uint64_t old = slot_ptr->packed.load(std::memory_order_relaxed);
+		const uint64_t old_epoch = old & ANIMATION_LOD_EPOCH_MASK;
+		if (old_epoch != epoch) {
+			if (old_epoch == 0 && animation_lod_published_slots < ANIMATION_LOD_SLOT_CAPACITY) {
+				animation_lod_published_slots++;
+			}
+			slot_ptr->packed.store((uint64_t(level) << 56) | epoch, std::memory_order_relaxed);
 			animation_lod_visible_count++;
 			animation_lod_visible_levels[MIN(uint32_t(level), ANIMATION_LOD_MAX_LEVEL)]++;
-		} else if (level < entry.level) {
-			const uint32_t old_level = MIN(uint32_t(entry.level), ANIMATION_LOD_MAX_LEVEL);
-			const uint32_t new_level = MIN(uint32_t(level), ANIMATION_LOD_MAX_LEVEL);
-			if (old_level != new_level) {
-				animation_lod_visible_levels[old_level]--;
-				animation_lod_visible_levels[new_level]++;
+		} else {
+			const uint8_t old_level = uint8_t(old >> 56);
+			if (level < old_level) {
+				slot_ptr->packed.store((uint64_t(level) << 56) | epoch, std::memory_order_relaxed);
+				const uint32_t old_index = MIN(uint32_t(old_level), ANIMATION_LOD_MAX_LEVEL);
+				const uint32_t new_index = MIN(uint32_t(level), ANIMATION_LOD_MAX_LEVEL);
+				if (old_index != new_index) {
+					if (animation_lod_visible_levels[old_index] > 0) {
+						animation_lod_visible_levels[old_index]--;
+					}
+					animation_lod_visible_levels[new_index]++;
+				}
 			}
-			entry.level = level;
 		}
 	}
-	for (uint32_t i = 0; i <= ANIMATION_LOD_MAX_LEVEL; i++) {
-		runtime_anim_lod_mesh_lod_visible[i].store(animation_lod_visible_levels[i], std::memory_order_relaxed);
-	}
-	const uint32_t known = uint32_t(animation_lod_entries.size());
-	runtime_anim_lod_snapshot_known.store(known, std::memory_order_relaxed);
-	runtime_anim_lod_snapshot_visible.store(animation_lod_visible_count, std::memory_order_relaxed);
-	runtime_anim_lod_mesh_lod_offscreen.store(known > animation_lod_visible_count ? known - animation_lod_visible_count : 0u, std::memory_order_relaxed);
-	animation_lod_lock.unlock();
+	animation_lod_publish_seq.store(epoch << 1, std::memory_order_seq_cst);
+	animation_lod_publish_stats();
 }
 
 /**
- * See gdr.h: removes a skeleton from the snapshot map.
- * Purpose: Prevents stale entries after MeshStorage frees a skeleton RID.
- * Parameters: p_skeleton - skeleton RID to remove.
+ * See gdr.h: releases a skeleton's dense animation LOD slot.
+ *
+ * Purpose: Removes the RID registry mapping and resets/recycles the slot on
+ * renderer skeleton teardown so stale visibility cannot leak into reused slots.
+ * Parameters: p_skeleton - renderer skeleton RID to release.
  * Returns: Nothing.
- * Side effects: Erases the map entry under lock.
- * Thread safety: SpinLock-protected.
- * Performance: O(1) expected.
- * Limitations: No-op when absent.
+ * Side effects: Removes registry entry, resets packed value to 0, recycles the
+ * slot, adjusts published/visible stats and updates diagnostic atomics.
+ * Thread safety: Render thread; registry spinlock protects the registry.
+ * Performance: Expected O(1); teardown only.
+ * Limitations: No-op when the RID was never registered.
  */
 void animation_lod_unregister_skeleton(RID p_skeleton) {
-	animation_lod_lock.lock();
-	HashMap<RID, AnimationLodSnapshotEntry>::Iterator it = animation_lod_entries.find(p_skeleton);
-	if (it && it->value.epoch == animation_lod_epoch) {
-		if (animation_lod_visible_count > 0) {
-			animation_lod_visible_count--;
+	animation_lod_registry_lock.lock();
+	HashMap<RID, uint32_t>::Iterator it = animation_lod_rid_slots.find(p_skeleton);
+	if (it) {
+		const uint32_t slot = it->value;
+		animation_lod_rid_slots.erase(p_skeleton);
+		AnimationLodSlot *slot_ptr = animation_lod_slot_ptr(slot);
+		if (slot_ptr != nullptr) {
+			const uint64_t packed = slot_ptr->packed.exchange(0, std::memory_order_relaxed);
+			if (packed != 0) {
+				if (animation_lod_published_slots > 0) {
+					animation_lod_published_slots--;
+				}
+				const uint64_t packed_epoch = packed & ANIMATION_LOD_EPOCH_MASK;
+				const uint8_t level = uint8_t(packed >> 56);
+				if (packed_epoch == animation_lod_publish_epoch) {
+					if (animation_lod_visible_count > 0) {
+						animation_lod_visible_count--;
+					}
+					const uint32_t level_index = MIN(uint32_t(level), ANIMATION_LOD_MAX_LEVEL);
+					if (animation_lod_visible_levels[level_index] > 0) {
+						animation_lod_visible_levels[level_index]--;
+					}
+				}
+			}
+			animation_lod_free_slots.push_back(slot);
+			animation_lod_publish_stats();
 		}
-		const uint32_t level = MIN(uint32_t(it->value.level), ANIMATION_LOD_MAX_LEVEL);
-		if (animation_lod_visible_levels[level] > 0) {
-			animation_lod_visible_levels[level]--;
-		}
-		runtime_anim_lod_mesh_lod_visible[level].store(animation_lod_visible_levels[level], std::memory_order_relaxed);
 	}
-	animation_lod_entries.erase(p_skeleton);
-	const uint32_t known = uint32_t(animation_lod_entries.size());
-	runtime_anim_lod_snapshot_known.store(known, std::memory_order_relaxed);
-	runtime_anim_lod_snapshot_visible.store(animation_lod_visible_count, std::memory_order_relaxed);
-	runtime_anim_lod_mesh_lod_offscreen.store(known > animation_lod_visible_count ? known - animation_lod_visible_count : 0u, std::memory_order_relaxed);
-	animation_lod_lock.unlock();
+	animation_lod_registry_lock.unlock();
 }
 
 /**
- * See gdr.h: queries skeleton visibility/LOD from the latest snapshot.
+ * See gdr.h: queries slot visibility/LOD from the latest snapshot.
+ *
  * Purpose: Lets the scheduler consume renderer-published effective mesh LOD
- * levels and off-screen classification without GPU readback.
- * Parameters: p_skeleton - skeleton RID; r_level - visible level output.
+ * levels and off-screen classification with one lock-free seqlock read of a
+ * dense slot, removing the former per-callback RID hash lookup and spinlock.
+ * Parameters: p_slot - dense animation LOD slot id cached by Skeleton3D;
+ * r_level - visible effective level output.
  * Returns: UNKNOWN/VISIBLE/OFFSCREEN classification.
  * Side effects: Writes r_level when visible.
- * Thread safety: SpinLock-protected.
- * Performance: One lock/hash lookup per call; POC hot path.
- * Limitations: RIDs absent from the map are UNKNOWN and must stay full-rate.
+ * Thread safety: Any thread; lock-free seqlock reader (retries briefly while
+ * the render thread publishes).
+ * Performance: Two sequence loads plus one packed slot load per call.
+ * Limitations: Slots never published/released read UNKNOWN and must stay
+ * full-rate; bounded retries return UNKNOWN under extreme writer starvation.
  */
-AnimationLodVisibility get_animation_lod_visibility(RID p_skeleton, uint8_t &r_level) {
-	animation_lod_lock.lock();
-	HashMap<RID, AnimationLodSnapshotEntry>::Iterator it = animation_lod_entries.find(p_skeleton);
-	if (!it) {
-		animation_lod_lock.unlock();
+AnimationLodVisibility get_animation_lod_visibility(uint32_t p_slot, uint8_t &r_level) {
+	if (p_slot == ANIMATION_LOD_SLOT_INVALID) {
 		return ANIMATION_LOD_VISIBILITY_UNKNOWN;
 	}
-	if (it->value.epoch == animation_lod_epoch) {
-		r_level = it->value.level;
-		animation_lod_lock.unlock();
-		return ANIMATION_LOD_VISIBILITY_VISIBLE;
+	const AnimationLodSlot *slot_ptr = animation_lod_slot_ptr(p_slot);
+	if (slot_ptr == nullptr) {
+		return ANIMATION_LOD_VISIBILITY_UNKNOWN;
 	}
-	animation_lod_lock.unlock();
-	return ANIMATION_LOD_VISIBILITY_OFFSCREEN;
+	for (uint32_t attempt = 0; attempt < 4096; attempt++) {
+		const uint64_t seq1 = animation_lod_publish_seq.load(std::memory_order_seq_cst);
+		if ((seq1 & 1ULL) != 0) {
+			continue;
+		}
+		const uint64_t packed = slot_ptr->packed.load(std::memory_order_seq_cst);
+		const uint64_t seq2 = animation_lod_publish_seq.load(std::memory_order_seq_cst);
+		if (seq1 != seq2 || (seq2 & 1ULL) != 0) {
+			continue;
+		}
+		if (packed == 0) {
+			return ANIMATION_LOD_VISIBILITY_UNKNOWN;
+		}
+		const uint64_t packed_epoch = packed & ANIMATION_LOD_EPOCH_MASK;
+		if (packed_epoch == (seq2 >> 1)) {
+			r_level = uint8_t(packed >> 56);
+			return ANIMATION_LOD_VISIBILITY_VISIBLE;
+		}
+		return ANIMATION_LOD_VISIBILITY_OFFSCREEN;
+	}
+	return ANIMATION_LOD_VISIBILITY_UNKNOWN;
 }
 
 /**

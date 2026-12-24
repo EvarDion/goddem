@@ -492,58 +492,86 @@ uint32_t get_animation_lod_max_level();
 double get_animation_lod_update_hz(uint32_t p_mesh_lod_level);
 
 /**
- * Publishes the renderer's touched-skeleton animation LOD snapshot.
+ * Publishes the renderer's touched-slot animation LOD snapshot.
  *
  * Purpose: Makes the latest visible skeletons and their effective mesh LOD
  * levels available to the main-thread animation scheduler. Entries not in this
  * batch retain their old epoch and are treated as off-screen until seen again.
- * Parameters: p_skeletons - array of renderer skeleton RIDs; p_levels - matching
- * effective mesh LOD levels; p_count - number of entries (may be 0);
+ * Dense slot IDs remove per-callback RID hash lookups from both the renderer
+ * publish path and the AnimationMixer callback hot path.
+ * Parameters: p_slots - array of dense animation LOD slot ids; p_levels -
+ * matching effective mesh LOD levels; p_count - number of entries (may be 0);
  * p_render_frame - renderer frame number used to merge multiple views/batches
  * from the same rendered frame.
  * Returns: Nothing.
- * Side effects: Replaces/updates entries under an internal spinlock and
- * increments the snapshot epoch once per renderer frame. Allocates on first
- * insertion only.
- * Thread safety: Render thread; protected by an internal spinlock.
- * Performance: O(p_count) hash operations on the render thread once per main
- * render-list fill; not intended for per-element calls.
- * Limitations: Entries are merged across batches sharing p_render_frame so
- * multi-viewport renders take the most demanding visible level; entries absent
- * from the latest frame become off-screen.
+ * Side effects: Updates per-slot packed epoch/level atomics under a lock-free
+ * seqlock and increments the snapshot epoch once per renderer frame.
+ * Thread safety: Render thread writer; readers use the matching seqlock
+ * visibility query. Must be single-writer.
+ * Performance: O(p_count) array-indexed atomic stores once per main
+ * render-list fill; no heap allocation or hashing on steady-state frames.
+ * Limitations: Slots are bounded (262,144); entries are merged across batches
+ * sharing p_render_frame so multi-viewport renders take the most demanding
+ * visible level; entries absent from the latest frame become off-screen.
  */
-void animation_lod_publish_snapshot(const RID *p_skeletons, const uint8_t *p_levels, uint32_t p_count, uint64_t p_render_frame);
+void animation_lod_publish_snapshot(const uint32_t *p_slots, const uint8_t *p_levels, uint32_t p_count, uint64_t p_render_frame);
 
 /**
- * Removes a skeleton from the animation LOD snapshot registry.
+ * Returns the dense animation LOD slot id for a renderer skeleton RID.
  *
- * Purpose: Releases map entries when MeshStorage frees a skeleton RID so stale
- * entries cannot affect future skeleton instances.
- * Parameters: p_skeleton - renderer skeleton RID to remove.
+ * Purpose: Allocates/looks up a stable dense slot once when a skeleton is
+ * first registered, so per-frame publish and visibility queries avoid RID hash
+ * lookups and locks. Callers (MeshStorage and Skeleton3D) cache the returned
+ * slot id.
+ * Parameters: p_skeleton - renderer skeleton RID (must be valid).
+ * Returns: Dense slot id (0-based), or UINT32_MAX when the RID is invalid or
+ * the 262,144-slot capacity is exhausted (callers fall back to UNKNOWN/full
+ * rate).
+ * Side effects: May allocate a new slot block and insert the RID registry
+ * entry under the rare registry spinlock.
+ * Thread safety: Any thread; protected by the registry spinlock.
+ * Performance: O(1) hash lookup; only on first registration, not per frame.
+ * Limitations: Slot count is bounded by ANIMATION_LOD_SLOT_BLOCK_COUNT *
+ * ANIMATION_LOD_SLOT_BLOCK_SIZE.
+ */
+uint32_t animation_lod_get_or_create_slot(RID p_skeleton);
+
+/**
+ * Releases a skeleton's animation LOD slot when MeshStorage frees it.
+ *
+ * Purpose: Removes the registry entry and resets/recycles the dense slot so a
+ * reused slot never aliases stale visibility data.
+ * Parameters: p_skeleton - renderer skeleton RID to release.
  * Returns: Nothing.
- * Side effects: Erases the entry under the snapshot spinlock.
- * Thread safety: Render thread; protected by the internal spinlock.
- * Performance: Expected O(1).
+ * Side effects: Erases the registry entry under the registry spinlock, resets
+ * the slot packed value to 0 (UNKNOWN) and returns the slot to the free list;
+ * updates published/visible diagnostics.
+ * Thread safety: Render thread (renderer skeleton free).
+ * Performance: Expected O(1); rare teardown path.
  * Limitations: No-op when the RID is absent.
  */
 void animation_lod_unregister_skeleton(RID p_skeleton);
 
 /**
- * Queries the latest published visibility/LOD state for one skeleton.
+ * Queries the latest published visibility/LOD state for one skeleton slot.
  *
  * Purpose: Gives the main-thread scheduler the renderer's effective mesh LOD
- * level and off-screen classification without GPU readback or new distance math.
- * Parameters: p_skeleton - renderer skeleton RID; r_level - receives the
- * visible effective mesh LOD level when visible (untouched otherwise).
- * Returns: UNKNOWN when never published, VISIBLE when present in the latest
- * epoch, or OFFSCREEN when previously published but absent from the latest epoch.
+ * level and off-screen classification without GPU readback, RID hashing or
+ * locking. Uses a seqlock read of the dense slot plus snapshot epoch.
+ * Parameters: p_slot - dense animation LOD slot id cached by Skeleton3D;
+ * r_level - receives the visible effective mesh LOD level when visible
+ * (untouched otherwise).
+ * Returns: UNKNOWN when never published/released, VISIBLE when present in the
+ * latest epoch, or OFFSCREEN when previously published but absent from the
+ * latest epoch.
  * Side effects: Writes r_level on VISIBLE.
- * Thread safety: Any thread; protected by the internal spinlock.
- * Performance: One spinlock acquisition plus hash lookup; POC hot path per
- * animated skeleton callback.
- * Limitations: UNKNOWN must be treated as full-rate fallback by the caller.
+ * Thread safety: Any thread; lock-free seqlock read.
+ * Performance: O(1) atomic loads (about two epoch loads plus one slot load);
+ * POC hot path per animated skeleton callback.
+ * Limitations: UNKNOWN must be treated as full-rate fallback by the caller;
+ * a publish in progress retries briefly until the seqlock is even.
  */
-AnimationLodVisibility get_animation_lod_visibility(RID p_skeleton, uint8_t &r_level);
+AnimationLodVisibility get_animation_lod_visibility(uint32_t p_slot, uint8_t &r_level);
 
 /**
  * Records one scheduler callback outcome for diagnostics/benchmark logs.

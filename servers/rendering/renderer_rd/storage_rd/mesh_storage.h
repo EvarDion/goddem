@@ -637,6 +637,7 @@ private:
 		uint32_t animation_lod_publish_frame = 0; ///< Publish frame stamp for renderer LOD tracking.
 		uint8_t animation_lod_level = 0; ///< Min selected mesh LOD level seen this publish frame.
 		uint32_t animation_lod_touched_index = UINT32_MAX; ///< Index in the publish batch scratch arrays.
+		uint32_t animation_lod_slot = UINT32_MAX; ///< Dense GDR animation LOD snapshot slot id (UINT32_MAX until first publish).
 
 		Dependency dependency;
 	};
@@ -645,8 +646,8 @@ private:
 	// Renderer touches each visible skinned skeleton with its min selected mesh
 	// LOD level; end_publish sends the batch to GDR::animation_lod_publish_snapshot().
 	uint32_t animation_lod_publish_frame = 0;
-	LocalVector<RID> animation_lod_touched_rids;
-	LocalVector<uint8_t> animation_lod_touched_levels;
+	LocalVector<uint32_t> animation_lod_touched_slots; ///< Dense GDR snapshot slot ids touched this publish frame.
+	LocalVector<uint8_t> animation_lod_touched_levels; ///< Effective mesh LOD levels for touched slots.
 	// Consecutive geometry parts usually share one skeleton; cache the last
 	// lookup pointer so touch avoids a RID hash lookup per mesh part.
 	RID animation_lod_last_touch_rid;
@@ -1541,12 +1542,15 @@ public:
 	 * Parameters: p_skeleton - renderer skeleton RID; p_lod_level - selected
 	 * existing mesh LOD index for this visible instance/surface.
 	 * Returns: Nothing.
-	 * Side effects: Inserts/updates the skeleton in the frame batch, caches the
-	 * last touched skeleton pointer and updates the Skeleton mirror fields.
+	 * Side effects: Inserts/updates the slot in the frame batch, caches the
+	 * last touched skeleton pointer, assigns a dense GDR slot on first touch and
+	 * updates the Skeleton mirror fields.
 	 * Thread safety: Render thread only.
 	 * Performance: Cached pointer check for consecutive mesh parts sharing a
-	 * skeleton; one RID lookup on skeleton change, O(1) subsequent updates.
-	 * Limitations: Invalid skeleton RIDs are ignored.
+	 * skeleton; one RID lookup/slot allocation only on skeleton change or first
+	 * touch, O(1) subsequent updates.
+	 * Limitations: Invalid skeleton RIDs are ignored; slot exhaustion drops the
+	 * touch (visibility falls back to UNKNOWN/full-rate).
 	 */
 	void skeleton_animation_lod_touch(RID p_skeleton, uint32_t p_lod_level);
 
@@ -1557,10 +1561,11 @@ public:
 	 * skeletons absent from this batch become off-screen in the new epoch.
 	 * Parameters: None.
 	 * Returns: Nothing.
-	 * Side effects: Calls GDR snapshot publish under its spinlock; clears batch
+	 * Side effects: Calls GDR's lock-free seqlock snapshot publish; clears batch
 	 * vectors while retaining capacity.
 	 * Thread safety: Render thread only.
-	 * Performance: O(touched skeletons) hash updates once per main list fill.
+	 * Performance: O(touched skeletons) array-indexed slot stores once per main
+	 * list fill; no hashing or allocation.
 	 * Limitations: Must follow begin_publish/touch calls.
 	 */
 	void skeleton_animation_lod_end_publish();
