@@ -1708,3 +1708,10 @@ AnimationMixer fixed callback path (~9.4 ms Tracy / ~8.3 ms RuntimeProfiler),
 then cached animation-LOD refresh/validation, GPU dirty/BVH metadata,
 fill_instance_data, GPU skinning dispatch list, M4 floor, Auto budget/LOD
 aggregation, and exact alpha-blended prop GPU eligibility.
+
+**Reverted experiment (2026-12-25, not landed):** an inline fast bucket-skip
+frame cache (`animation_scheduler_try_fast_bucket_skip`) plus lazy root-motion
+output reset measured ~8-9% slower than the committed baseline in both A/B
+orders (including diagnostics-only slow-path runs), with identical per-frame
+scheduler decisions and valid static parity, so it was reverted; working tree
+is clean at `caaef41b64469e`. No tag/pin/push changes.
