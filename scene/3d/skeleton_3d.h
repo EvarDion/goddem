@@ -103,7 +103,27 @@ private:
 		UPDATE_FLAG_POSE = 4,
 	};
 
-	void _update_deferred(UpdateFlag p_update_flag = UPDATE_FLAG_POSE);
+	/**
+	 * Schedules the deferred skeleton update pass.
+	 *
+	 * Purpose: Queues NOTIFICATION_UPDATE_SKELETON through the group call queue
+	 * and the pending FK batch so update_skeleton runs later in this group pass.
+	 * Parameters: p_update_flag - flags to OR into update_flags; p_gdr_direct -
+	 * when true, the callback is an idle GPU-animation queue whose skeletal
+	 * attachments are fully GPU-owned (or absent) with no skeleton_updated
+	 * signal, so flush_pending_pose_updates() completes the GPU-active fast path
+	 * directly and skips the per-skeleton deferred MessageQueue notification.
+	 * Returns: Nothing.
+	 * Side effects: Sets update_flags, may queue a deferred notification and
+	 * appends this skeleton to the pending FK batch.
+	 * Thread safety: Main thread only.
+	 * Performance: Skips one deferred call queue insertion for direct GPU
+	 * idle updates; identical bookkeeping otherwise.
+	 * Limitations: p_gdr_direct requires the conditions checked by the caller;
+	 * when the deferred fast path cannot run it falls back to queueing the
+	 * notification so the skeleton update is never lost.
+	 */
+	void _update_deferred(UpdateFlag p_update_flag = UPDATE_FLAG_POSE, bool p_gdr_direct = false);
 	uint8_t update_flags = UPDATE_FLAG_NONE;
 	bool updating = false; // Is updating now?
 	// True when a batched pre-pass already computed this skeleton's global
@@ -113,6 +133,10 @@ private:
 	RID gdr_anim_instance; ///< Renderer GPU animation instance RID (invalid when CPU-owned).
 	bool gdr_gpu_animation_pending = false; ///< Queued for GPU evaluation this frame.
 	bool gdr_gpu_animation_active = false; ///< Current update_skeleton skips CPU FK/skin_write.
+	/// True when the queued GPU update has no observable skeleton notification
+	/// work, so flush_pending_pose_updates() performs the GPU-active update
+	/// cleanup directly instead of waiting for the deferred call queue.
+	bool gdr_gpu_update_direct_pending = false;
 	double gdr_anim_time = 0.0; ///< Clip time queued for GPU evaluation.
 	uint64_t gdr_anim_setup_skeleton_version = 0; ///< Skeleton version used to build setup.
 	uint32_t gdr_anim_setup_pose_serial = 0; ///< Pose-change serial captured at setup.
@@ -301,7 +325,24 @@ private:
 	mutable StringName concatenated_bone_names;
 	void _update_bone_names() const;
 
-	void _make_dirty();
+	/**
+	 * Marks this skeleton dirty and queues its deferred update.
+	 *
+	 * Purpose: Central dirty path shared by pose/skin/rest setters and GPU
+	 * animation queueing; invalidates precomputed batches and serializes CPU
+	 * pose edits outside GPU queueing.
+	 * Parameters: p_gdr_direct - optional hint that this is an idle GPU-animation
+	 * queue whose update can complete directly in flush_pending_pose_updates()
+	 * without a deferred notification (see _update_deferred()).
+	 * Returns: Nothing.
+	 * Side effects: Sets dirty/pose_precomputed state and calls
+	 * _update_deferred() on the first dirty transition.
+	 * Thread safety: Main thread only, matching skeleton pose updates.
+	 * Performance: Returns immediately when already dirty.
+	 * Limitations: The direct hint is only honoured when the update flag is a
+	 * pure pose update queued for GPU animation.
+	 */
+	void _make_dirty(bool p_gdr_direct = false);
 	mutable bool dirty = false;
 	mutable bool rest_dirty = false;
 	mutable bool pose_global_no_override_valid = false;
@@ -512,7 +553,10 @@ public:
 	 * mapping/initial pose from the mixer cache; p_prevalidated - true when the
 	 * caller already verified GPU-animation stage/readiness/eligibility for this
 	 * same callback through the animation-LOD precheck, so those duplicate
-	 * checks are skipped.
+	 * checks are skipped; p_idle_callback - true when called from an idle
+	 * internal-process animation callback, allowing the deferred GPU update to
+	 * bypass the observable deferred notification when all attachments are
+	 * GPU-owned (or absent) and no skeleton_updated signal is connected.
 	 * Returns: true when queued; false to use the exact CPU path.
 	 * Side effects: May create/update the GPU animation instance, builds the CPU
 	 * bone mask, marks the skeleton dirty and queues deferred skeleton update.
@@ -523,7 +567,7 @@ public:
 	 * ready). Prevalidation is valid only within the same callback that ran the
 	 * early-skip check with no intervening skeleton state change.
 	 */
-	bool gdr_queue_gpu_animation(RID p_clip, uint64_t p_clip_revision, double p_time, const LocalVector<GDR::AnimationBoneTrack> &p_bindings, bool p_prevalidated = false);
+	bool gdr_queue_gpu_animation(RID p_clip, uint64_t p_clip_revision, double p_time, const LocalVector<GDR::AnimationBoneTrack> &p_bindings, bool p_prevalidated = false, bool p_idle_callback = false);
 
 	/**
 	 * Returns whether this callback should be skipped by the animation LOD

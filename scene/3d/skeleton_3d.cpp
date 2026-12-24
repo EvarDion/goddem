@@ -1639,7 +1639,7 @@ Transform3D Skeleton3D::get_bone_pose(int p_bone) const {
 	return _get_local_affine_raw(p_bone);
 }
 
-void Skeleton3D::_make_dirty() {
+void Skeleton3D::_make_dirty(bool p_gdr_direct) {
 	// Any later pose/rest/skin change invalidates a precomputed batch FK pass.
 	pose_precomputed = false;
 	if (!gdr_gpu_animation_pending) {
@@ -1652,10 +1652,10 @@ void Skeleton3D::_make_dirty() {
 		return;
 	}
 	dirty = true;
-	_update_deferred(modifiers.is_empty() ? UPDATE_FLAG_POSE : (UpdateFlag)(UPDATE_FLAG_POSE | UPDATE_FLAG_MODIFIER));
+	_update_deferred(modifiers.is_empty() ? UPDATE_FLAG_POSE : (UpdateFlag)(UPDATE_FLAG_POSE | UPDATE_FLAG_MODIFIER), p_gdr_direct);
 }
 
-void Skeleton3D::_update_deferred(UpdateFlag p_update_flag) {
+void Skeleton3D::_update_deferred(UpdateFlag p_update_flag, bool p_gdr_direct) {
 	if (is_inside_tree()) {
 #ifdef TOOLS_ENABLED
 		if (saving) {
@@ -1665,7 +1665,15 @@ void Skeleton3D::_update_deferred(UpdateFlag p_update_flag) {
 		}
 #endif // TOOLS_ENABLED
 		if (update_flags == UPDATE_FLAG_NONE && !updating) {
-			notify_deferred_thread_group(NOTIFICATION_UPDATE_SKELETON); // It must never be called more than once in a single frame.
+			if (p_gdr_direct && p_update_flag == UPDATE_FLAG_POSE && gdr_gpu_animation_pending) {
+				// Idle GPU queue with no observable skeleton callback work:
+				// flush_pending_pose_updates() completes the GPU-active fast
+				// path directly, saving one deferred call per skeleton per
+				// evaluated frame. Any fallback re-queues the notification.
+				gdr_gpu_update_direct_pending = true;
+			} else {
+				notify_deferred_thread_group(NOTIFICATION_UPDATE_SKELETON); // It must never be called more than once in a single frame.
+			}
 		}
 		update_flags |= p_update_flag;
 		if (!pending_fk_batch && p_update_flag == UPDATE_FLAG_POSE && (update_flags & UPDATE_FLAG_MODIFIER) == 0 && modifiers.is_empty() && !modifiers_dirty && !updating && !pose_precomputed && Thread::is_main_thread()) {
@@ -1852,6 +1860,10 @@ void Skeleton3D::flush_pending_pose_updates() {
 		}
 		sk->pending_fk_batch = false;
 		if (!sk->dirty || sk->updating || !sk->is_inside_tree()) {
+			if (sk->gdr_gpu_update_direct_pending) {
+				sk->gdr_gpu_update_direct_pending = false;
+				sk->notify_deferred_thread_group(NOTIFICATION_UPDATE_SKELETON);
+			}
 			if (sk->gdr_gpu_animation_pending) {
 				sk->gdr_gpu_animation_pending = false;
 				sk->gdr_gpu_animation_active = false;
@@ -1862,6 +1874,10 @@ void Skeleton3D::flush_pending_pose_updates() {
 			if (sk->gdr_anim_instance.is_valid() && sk->gdr_anim_binding != nullptr) {
 				gpu_items.push_back(sk);
 				continue;
+			}
+			if (sk->gdr_gpu_update_direct_pending) {
+				sk->gdr_gpu_update_direct_pending = false;
+				sk->notify_deferred_thread_group(NOTIFICATION_UPDATE_SKELETON);
 			}
 			sk->gdr_gpu_animation_pending = false;
 			sk->gdr_gpu_animation_active = false;
@@ -2710,7 +2726,7 @@ bool Skeleton3D::_gdr_ensure_gpu_animation_setup(RID p_clip, uint64_t p_clip_rev
  * Performance: O(bones) validation; setup upload only on change.
  * Limitations: Safe subset only (see _gdr_can_use_gpu_animation()).
  */
-bool Skeleton3D::gdr_queue_gpu_animation(RID p_clip, uint64_t p_clip_revision, double p_time, const LocalVector<GDR::AnimationBoneTrack> &p_bindings, bool p_prevalidated) {
+bool Skeleton3D::gdr_queue_gpu_animation(RID p_clip, uint64_t p_clip_revision, double p_time, const LocalVector<GDR::AnimationBoneTrack> &p_bindings, bool p_prevalidated, bool p_idle_callback) {
 #ifndef REAL_T_IS_DOUBLE
 	if (!p_prevalidated) {
 		if (!GDR::is_stage_enabled(GDR::STAGE_GPU_ANIMATION)) {
@@ -2729,7 +2745,16 @@ bool Skeleton3D::gdr_queue_gpu_animation(RID p_clip, uint64_t p_clip_revision, d
 	gdr_anim_time = p_time;
 	gdr_gpu_animation_pending = true;
 	gdr_gpu_animation_active = false;
-	_make_dirty();
+	// When every attachment is already GPU-owned (or there are none) and no
+	// skeleton_updated listener exists, the deferred notification's GPU-active
+	// fast path only clears internal dirty/update flags and emits nothing. Let
+	// flush_pending_pose_updates() do that directly and skip the per-skeleton
+	// deferred call, which is only queued for idle internal-process callbacks
+	// where the enclosing process group is guaranteed to flush this batch.
+	const bool direct_idle_update = p_idle_callback && !gdr_has_cpu_bone_mask() &&
+			(bone_attachments.is_empty() || gdr_are_attachment_props_gpu_owned()) &&
+			!has_connections_fast(SceneStringName(skeleton_updated));
+	_make_dirty(direct_idle_update);
 	return true;
 #else
 	return false;
@@ -3024,6 +3049,10 @@ void Skeleton3D::_flush_gdr_gpu_animation(const LocalVector<Skeleton3D *> &p_ite
 	for (uint32_t i = 0; i < p_items.size(); i++) {
 		Skeleton3D *sk = p_items[i];
 		if (!sk->gdr_gpu_animation_pending || !sk->gdr_anim_instance.is_valid()) {
+			if (sk->gdr_gpu_update_direct_pending) {
+				sk->gdr_gpu_update_direct_pending = false;
+				sk->notify_deferred_thread_group(NOTIFICATION_UPDATE_SKELETON);
+			}
 			sk->gdr_gpu_animation_pending = false;
 			sk->gdr_gpu_animation_active = false;
 			continue;
@@ -3053,6 +3082,16 @@ void Skeleton3D::_flush_gdr_gpu_animation(const LocalVector<Skeleton3D *> &p_ite
 			sk->dirty = true;
 		}
 		sk->_gdr_register_attachment_props();
+		if (sk->gdr_gpu_update_direct_pending) {
+			// Direct idle completion mirrors the NOTIFICATION_UPDATE_SKELETON
+			// GPU-active fast path: clear flags and emit nothing because the
+			// queueing check proved all attachments are GPU-owned (or absent)
+			// and no skeleton_updated listener exists.
+			sk->gdr_gpu_update_direct_pending = false;
+			sk->dirty = false;
+			sk->pose_precomputed = false;
+			sk->update_flags = UPDATE_FLAG_NONE;
+		}
 		if (sk->gdr_has_cpu_bone_mask()) {
 			chain_items.push_back(sk);
 		}

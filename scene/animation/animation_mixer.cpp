@@ -1758,7 +1758,7 @@ bool AnimationMixer::_try_fast_single_animation(AnimationTrackCache *p_t_cache, 
 				// skeleton dirtying for this callback.
 				return true;
 			}
-			gpu_queued = skeleton->gdr_queue_gpu_animation(t_cache->gdr_clip, t_cache->gdr_clip_revision, time, t_cache->fast_entries, gdr_prechecked_this_callback && gdr_precheck_gpu_eligible);
+			gpu_queued = skeleton->gdr_queue_gpu_animation(t_cache->gdr_clip, t_cache->gdr_clip_revision, time, t_cache->fast_entries, gdr_prechecked_this_callback && gdr_precheck_gpu_eligible, p_allow_animation_lod);
 		}
 	}
 #endif
