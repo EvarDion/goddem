@@ -47,6 +47,7 @@ class BoneAttachment3D : public Node3D {
 	bool use_external_skeleton = false;
 	NodePath external_skeleton_node;
 	ObjectID external_skeleton_node_cache;
+	bool gdr_gpu_owned = false; ///< True while Skeleton3D's GPU attachment path owns every prop in this subtree.
 
 	void _check_bind();
 	void _check_unbind();
@@ -71,6 +72,42 @@ public:
 #endif // TOOLS_ENABLED
 
 	virtual PackedStringArray get_configuration_warnings() const override;
+
+	/**
+	 * Marks whether this attachment's visual props are fully GPU-driven.
+	 *
+	 * Purpose: Lets `on_skeleton_update()` skip CPU transform updates for an
+	 * attachment whose entire prop subtree is owned by GDR's GPU attachment
+	 * path, while mixed attachments stay on the CPU update path for any
+	 * CPU-only prop leaves (for example alpha-blended props retained for exact
+	 * depth sorting).
+	 * Parameters: p_owned - true only while the bound skeleton has this
+	 * attachment fully registered and no CPU-required descendant prop.
+	 * Returns: Nothing.
+	 * Side effects: Writes the cached per-attachment ownership flag.
+	 * Thread safety: Main thread only.
+	 * Performance: One byte store on transition only.
+	 * Limitations: The flag is meaningful only while bound to a skeleton that
+	 * set it; unbind clears it so a future binding starts on the exact CPU path.
+	 */
+	void gdr_set_gpu_owned(bool p_owned) { gdr_gpu_owned = p_owned; }
+
+	/**
+	 * Returns whether CPU skeleton updates should skip this attachment.
+	 *
+	 * Purpose: Cheap per-attachment guard used by `on_skeleton_update()` and
+	 * Skeleton3D's attachment update loop instead of dereferencing the bound
+	 * skeleton's global ownership state.
+	 * Parameters: None.
+	 * Returns: true when the attachment's full prop subtree is GPU-owned.
+	 * Side effects: None.
+	 * Thread safety: Main thread only.
+	 * Performance: Inline bool load.
+	 * Limitations: False for mixed attachments that still contain a CPU-only
+	 * prop leaf; those attachments are updated on CPU so the leaf's transform
+	 * chain remains exact.
+	 */
+	bool gdr_is_gpu_owned() const { return gdr_gpu_owned; }
 
 	Skeleton3D *get_skeleton();
 
