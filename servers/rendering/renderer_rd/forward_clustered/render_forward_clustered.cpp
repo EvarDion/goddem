@@ -5207,11 +5207,8 @@ bool RenderForwardClustered::_gdr_validate_cached_render_list_fill(const RenderD
 	if ((int)cache.instances.size() != instance_count || (int)cache.validation_instances.size() != instance_count) {
 		return false;
 	}
-	for (int i = 0; i < instance_count; i++) {
-		const GeometryInstanceForwardClustered *inst = static_cast<const GeometryInstanceForwardClustered *>((*p_render_data->instances)[i]);
-		if (cache.validation_instances[i] != inst) {
-			return false;
-		}
+	if (!p_render_data->instances->equals_prefix(cache.validation_instances.ptr(), uint64_t(instance_count))) {
+		return false;
 	}
 	const uint64_t frame = RSG::rasterizer->get_frame_number();
 	for (uint32_t index : cache.ephemeral_dynamic_indices) {

@@ -35,6 +35,7 @@
 #include "core/os/spin_lock.h"
 #include "core/typedefs.h"
 
+#include <cstring>
 #include <type_traits>
 
 // PagedArray is used mainly for filling a very large array from multiple threads efficiently and without causing major fragmentation
@@ -358,6 +359,58 @@ public:
 
 	_FORCE_INLINE_ uint64_t size() const {
 		return count;
+	}
+
+	/**
+	 * Checks whether the first p_count elements equal a contiguous array.
+	 *
+	 * Purpose: Lets callers validate a cached contiguous snapshot against a
+	 * page-backed array with bulk per-page memory compares instead of a
+	 * per-element operator[] loop that repeats page selection and bounds checks.
+	 * Parameters: p_other - contiguous array of at least p_count elements (may
+	 * be null only when p_count is zero); p_count - number of leading elements
+	 * to compare.
+	 * Returns: true when every compared element is equal; false when p_count
+	 * exceeds size(), the pointer is null with a nonzero count, or any element
+	 * differs.
+	 * Side effects: None.
+	 * Thread safety: Safe for concurrent reads of this array; caller must keep
+	 * p_other stable and alive for the duration.
+	 * Performance: O(p_count) memory compare in page-sized chunks; pointer
+	 * element types use memcmp per page.
+	 * Limitations: Only compares the prefix up to p_count; does not check
+	 * remainder or ordering of pages beyond element identity.
+	 */
+	bool equals_prefix(const T *p_other, uint64_t p_count) const {
+		if (p_count > count) {
+			return false;
+		}
+		if (p_count == 0) {
+			return true;
+		}
+		if (p_other == nullptr) {
+			return false;
+		}
+		uint64_t processed = 0;
+		while (processed < p_count) {
+			const uint32_t page = uint32_t(processed >> page_size_shift);
+			const uint32_t offset = uint32_t(processed & page_size_mask);
+			const uint32_t chunk = uint32_t(MIN<uint64_t>(p_count - processed, uint64_t((page_size_mask + 1) - offset)));
+			if constexpr (std::is_pointer_v<T>) {
+				if (memcmp(page_data[page] + offset, p_other + processed, size_t(chunk) * sizeof(T)) != 0) {
+					return false;
+				}
+			} else {
+				const T *page_ptr = page_data[page] + offset;
+				for (uint32_t i = 0; i < chunk; i++) {
+					if (!(page_ptr[i] == p_other[processed + i])) {
+						return false;
+					}
+				}
+			}
+			processed += chunk;
+		}
+		return true;
 	}
 
 	void set_page_pool(PagedArrayPool<T> *p_page_pool) {

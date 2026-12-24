@@ -2522,7 +2522,7 @@ private:
 		LocalVector<GdrRenderListAnimationLodGroup> animation_lod_groups; ///< Skinned-instance groups keyed by skeleton RID.
 		LocalVector<GeometryInstanceForwardClustered *> animation_lod_part_instances; ///< Compact skinned-instance pointer array for animation-LOD visibility.
 		LocalVector<GdrRenderListAnimationLodLod> animation_lod_part_lods; ///< Per-part LOD thresholds parallel to animation_lod_part_instances.
-		LocalVector<GeometryInstanceForwardClustered *> validation_instances; ///< Compact instance-order snapshot for cache validation.
+		LocalVector<RenderGeometryInstance *> validation_instances; ///< Compact instance-order snapshot for base-pointer prefix validation.
 		LocalVector<uint32_t> ephemeral_dynamic_indices; ///< Cached entry indices lacking a permanent dynamic source and needing per-frame checks.
 		LocalVector<GeometryInstanceSurfaceDataCache *> alpha_traversal_order; ///< Alpha elements in traversal order before sorting.
 	};
