@@ -4898,7 +4898,126 @@ bool RenderForwardClustered::_gdr_render_list_cache_stage_ready() const {
 void RenderForwardClustered::_gdr_invalidate_render_list_cache() {
 	gdr_persistent_render_list_layout.valid = false;
 	gdr_persistent_render_list_layout.instances.clear();
+	gdr_persistent_render_list_layout.validation_instances.clear();
+	gdr_persistent_render_list_layout.ephemeral_dynamic_indices.clear();
 	gdr_persistent_render_list_layout.alpha_traversal_order.clear();
+}
+
+/**
+ * Queues an instance for cached-layout transform rollover processing.
+ *
+ * Purpose: Thread-safe add to the pending-transform event list; parallel
+ * dirty-update workers and the main thread can both call this for distinct
+ * instances while the render thread consumes the list.
+ * Parameters: p_instance - geometry instance to queue; ignored when null.
+ * Returns: Nothing.
+ * Side effects: Adds the instance's intrusive element once under the event
+ * list lock.
+ * Thread safety: Thread-safe; takes gdr_render_list_event_lock.
+ * Performance: One spinlock acquisition per call; no-op if already queued.
+ * Limitations: Element must remain alive until removed or instance freed.
+ */
+void RenderForwardClustered::_gdr_queue_pending_transform_event(GeometryInstanceForwardClustered *p_instance) {
+	if (p_instance == nullptr) {
+		return;
+	}
+	gdr_render_list_event_lock.lock();
+	if (!p_instance->gdr_pending_transform_element.in_list()) {
+		gdr_pending_transform_list.add(&p_instance->gdr_pending_transform_element);
+	}
+	gdr_render_list_event_lock.unlock();
+}
+
+/**
+ * Queues an instance for cached-layout spatial dirty-bounds processing.
+ *
+ * Purpose: Thread-safe add to the bounds-dirty event list so worker-updated
+ * local AABBs can be consumed by the render thread on a cached fill.
+ * Parameters: p_instance - geometry instance to queue; ignored when null.
+ * Returns: Nothing.
+ * Side effects: Adds the instance's intrusive element once under the event
+ * list lock.
+ * Thread safety: Thread-safe; takes gdr_render_list_event_lock.
+ * Performance: One spinlock acquisition per call; no-op if already queued.
+ * Limitations: Element must remain alive until removed or instance freed.
+ */
+void RenderForwardClustered::_gdr_queue_pending_bounds_event(GeometryInstanceForwardClustered *p_instance) {
+	if (p_instance == nullptr) {
+		return;
+	}
+	gdr_render_list_event_lock.lock();
+	if (!p_instance->gdr_bounds_dirty_element.in_list()) {
+		gdr_bounds_dirty_list.add(&p_instance->gdr_bounds_dirty_element);
+	}
+	gdr_render_list_event_lock.unlock();
+}
+
+/**
+ * Removes an instance from the pending-transform event list.
+ *
+ * Purpose: Thread-safe cleanup when rollover is consumed by a fill or when
+ * the instance is freed, preventing stale intrusive elements from being
+ * processed later.
+ * Parameters: p_instance - geometry instance to remove; ignored when null.
+ * Returns: Nothing.
+ * Side effects: Removes the element if currently linked, under the event
+ * list lock.
+ * Thread safety: Thread-safe; takes gdr_render_list_event_lock.
+ * Performance: One spinlock acquisition; no-op when not queued.
+ * Limitations: Caller must not access the instance concurrently with free.
+ */
+void RenderForwardClustered::_gdr_remove_pending_transform_event(GeometryInstanceForwardClustered *p_instance) {
+	if (p_instance == nullptr) {
+		return;
+	}
+	gdr_render_list_event_lock.lock();
+	if (p_instance->gdr_pending_transform_element.in_list()) {
+		p_instance->gdr_pending_transform_element.remove_from_list();
+	}
+	gdr_render_list_event_lock.unlock();
+}
+
+/**
+ * Removes an instance from the dirty-bounds event list.
+ *
+ * Purpose: Thread-safe cleanup when bounds dirtiness is consumed by a fill or
+ * when the instance is freed.
+ * Parameters: p_instance - geometry instance to remove; ignored when null.
+ * Returns: Nothing.
+ * Side effects: Removes the element if currently linked, under the event
+ * list lock.
+ * Thread safety: Thread-safe; takes gdr_render_list_event_lock.
+ * Performance: One spinlock acquisition; no-op when not queued.
+ * Limitations: Caller must not access the instance concurrently with free.
+ */
+void RenderForwardClustered::_gdr_remove_pending_bounds_event(GeometryInstanceForwardClustered *p_instance) {
+	if (p_instance == nullptr) {
+		return;
+	}
+	gdr_render_list_event_lock.lock();
+	if (p_instance->gdr_bounds_dirty_element.in_list()) {
+		p_instance->gdr_bounds_dirty_element.remove_from_list();
+	}
+	gdr_render_list_event_lock.unlock();
+}
+
+/**
+ * Returns whether an instance has a permanent dynamic classification source.
+ *
+ * Purpose: Separates cached entries whose `is_dynamic` value is stable absent
+ * generation-tracked setter changes from ephemeral entries that depend on
+ * transform-status/recently-transformed timing and need per-frame validation.
+ * Parameters: p_instance - cached geometry instance; must be non-null.
+ * Returns: true when mesh instance, skeleton or GPU attachment source is
+ * active.
+ * Side effects: None.
+ * Thread safety: Render-thread only.
+ * Performance: Three RID validity checks.
+ * Limitations: Mirrors the non-ephemeral terms of
+ * _gdr_cached_instance_is_dynamic(); keep both in sync.
+ */
+bool RenderForwardClustered::_gdr_cached_instance_has_permanent_dynamic_source(const GeometryInstanceForwardClustered *p_instance) const {
+	return p_instance->mesh_instance.is_valid() || p_instance->gdr_skeleton_rid.is_valid() || p_instance->gdr_attachment_enabled;
 }
 
 /**
@@ -5034,44 +5153,26 @@ bool RenderForwardClustered::_gdr_build_cached_render_list_instance(GeometryInst
 }
 
 /**
- * Attempts to reuse the cached opaque render-list layout for this frame.
- *
- * Purpose: Skips the full instance/surface fill scan and the opaque/motion
- * sorts when GPU LOD makes camera-dependent LOD/depth ordering irrelevant and
- * no layout-affecting input changed. On success refreshes per-frame instance
- * depths for alpha sorting, queues dirty spatial bounds, publishes animation
- * LOD visibility/levels from cached thresholds and restores the cached alpha
- * traversal order before the caller sorts alpha. Falls back cleanly (false)
- * on any mismatch so the exact full fill runs.
- * Parameters: p_render_data - current render data; p_pass_mode - fill pass
- * mode; p_using_sdfgi/p_using_opaque_gi/p_using_motion_pass - fill parameters.
- * Returns: true when the cached layout was reused; false to run the full fill.
- * Side effects: On success updates instance depths, queues dirty bounds,
- * touches skeleton animation-LOD snapshots, restores alpha traversal order and
- * adds cached visible primitives to render_info.
- * Thread safety: Render-thread only.
- * Performance: O(instances * (1 + lod cap)) plus alpha-order copy; no surface
- * scan.
- * Limitations: Requires an exact cache match and GPU LOD active on opaque.
- */
-/**
  * Validates whether the persistent opaque render-list layout is reusable.
  *
- * Purpose: Checks stage readiness, pass/camera-independent parameters and
- * cached build parameters, generation counters, instance pointer order and
- * per-instance dynamic/flags/mirror state recomputed from live instance fields.
- * Mutates no render-list or instance state so a failure falls back cleanly to
- * the exact full fill.
+ * Purpose: Checks stage readiness, pass/camera-independent parameters,
+ * layout/state/input generations, cached build parameters and the compact
+ * cached instance pointer order. Entries without a permanent dynamic source
+ * are additionally rechecked for dynamic/mirror/flags state; every other
+ * flag-affecting input is guarded by generation bumps in instance setters so
+ * a cached frame avoids touching every instance object.
  * Parameters: p_render_data - current render data; p_pass_mode - fill pass
  * mode; p_using_sdfgi/p_using_opaque_gi/p_using_motion_pass - fill parameters.
  * Returns: true when the cached layout may be reused this frame.
  * Side effects: None.
  * Thread safety: Render-thread only.
- * Performance: O(instances) per cached frame.
+ * Performance: O(instances) contiguous pointer compare plus O(ephemeral
+ * entries) per cached frame.
  * Limitations: Mirrors build-time eligibility and fill validation rules; keep
- * in sync with `_fill_render_list`.
+ * in sync with `_fill_render_list` and instance setters.
  */
 bool RenderForwardClustered::_gdr_validate_cached_render_list_fill(const RenderDataRD *p_render_data, PassMode p_pass_mode, bool p_using_sdfgi, bool p_using_opaque_gi, bool p_using_motion_pass) const {
+	GodotProfileZone("GDR validate cached list");
 	if (!_gdr_render_list_cache_stage_ready()) {
 		return false;
 	}
@@ -5099,18 +5200,25 @@ bool RenderForwardClustered::_gdr_validate_cached_render_list_fill(const RenderD
 	if (cache.track_animation_lod != track_animation_lod) {
 		return false;
 	}
-	const uint64_t frame = RSG::rasterizer->get_frame_number();
 	const int instance_count = (int)p_render_data->instances->size();
-	if ((int)cache.instances.size() != instance_count) {
+	if ((int)cache.instances.size() != instance_count || (int)cache.validation_instances.size() != instance_count) {
 		return false;
 	}
 	for (int i = 0; i < instance_count; i++) {
 		const GeometryInstanceForwardClustered *inst = static_cast<const GeometryInstanceForwardClustered *>((*p_render_data->instances)[i]);
-		if (cache.instances[i].instance != inst) {
+		if (cache.validation_instances[i] != inst) {
 			return false;
 		}
+	}
+	const uint64_t frame = RSG::rasterizer->get_frame_number();
+	for (uint32_t index : cache.ephemeral_dynamic_indices) {
+		if (index >= (uint32_t)instance_count) {
+			return false;
+		}
+		const GdrRenderListInstanceEntry &entry = cache.instances[index];
+		const GeometryInstanceForwardClustered *inst = entry.instance;
 		const bool is_dynamic = _gdr_cached_instance_is_dynamic(inst, frame);
-		if (cache.instances[i].is_dynamic != is_dynamic || cache.instances[i].mirror != inst->mirror ||
+		if (entry.is_dynamic != is_dynamic || entry.mirror != inst->mirror ||
 				inst->flags_cache != _gdr_cached_instance_expected_flags(inst, p_using_motion_pass, is_dynamic)) {
 			return false;
 		}
@@ -5118,56 +5226,73 @@ bool RenderForwardClustered::_gdr_validate_cached_render_list_fill(const RenderD
 	return true;
 }
 
-bool RenderForwardClustered::_gdr_try_reuse_render_list_fill(const RenderDataRD *p_render_data, PassMode p_pass_mode, bool p_using_sdfgi, bool p_using_opaque_gi, bool p_using_motion_pass) {
-#ifndef REAL_T_IS_DOUBLE
-	if (!_gdr_validate_cached_render_list_fill(p_render_data, p_pass_mode, p_using_sdfgi, p_using_opaque_gi, p_using_motion_pass)) {
-		return false;
-	}
-	GdrPersistentRenderListLayout &cache = gdr_persistent_render_list_layout;
-	const RenderSceneDataRD *scene_data = p_render_data->scene_data;
-	const bool track_animation_lod = GDR::is_stage_enabled(GDR::STAGE_GPU_ANIMATION) && GDR::is_stage_enabled(GDR::STAGE_GPU_ANIMATION_LOD);
-	const uint64_t frame = RSG::rasterizer->get_frame_number();
-	const int instance_count = (int)p_render_data->instances->size();
-
-	// Refresh the few per-frame values the cached layout intentionally does
-	// not freeze: alpha sort depths, spatial dirty bounds, animation-LOD
-	// visibility/levels, cached visible primitive totals and alpha traversal
-	// order.
-	if (p_render_data->render_info) {
-		p_render_data->render_info->info[RSE::VIEWPORT_RENDER_INFO_TYPE_VISIBLE][RSE::VIEWPORT_RENDER_INFO_PRIMITIVES_IN_FRAME] += int(cache.visible_primitives_delta);
-	}
-	Vector<Plane> animation_lod_planes;
-	bool animation_lod_frustum_valid = false;
-	if (track_animation_lod) {
-		animation_lod_planes = scene_data->cam_projection.get_projection_planes(scene_data->cam_transform);
-		animation_lod_frustum_valid = animation_lod_planes.size() == 6;
-	}
-	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
-	const Vector3 cam_origin = scene_data->cam_transform.origin;
-	for (int i = 0; i < instance_count; i++) {
-		GdrRenderListInstanceEntry &entry = cache.instances[i];
-		GeometryInstanceForwardClustered *inst = entry.instance;
-		if (unlikely(inst->transform_status != GeometryInstanceForwardClustered::TransformStatus::NONE &&
-					frame > inst->prev_transform_change_frame && inst->prev_transform_change_frame)) {
-			// Mirror the full fill's previous-transform rollover so motion
-			// vectors keep a one-frame-old transform and the instance's GDR
-			// metadata is re-uploaded for the settled state.
-			inst->prev_transform = inst->transform;
-			inst->transform_status = GeometryInstanceForwardClustered::TransformStatus::NONE;
-			if (inst->gdr_instance_id != UINT32_MAX) {
-				_gdr_mark_instance_dirty(inst);
-			}
+/**
+ * Refreshes depths of instances that own alpha-list elements.
+ *
+ * Purpose: Reproduces the full fill's `inst->depth` value for every owner of
+ * a cached alpha element so the caller's reverse-depth/priority alpha sort
+ * matches the full fill without computing depths for opaque/motion instances
+ * whose sorts are skipped on cached frames.
+ * Parameters: p_scene_data - current scene camera data providing origin.
+ * Returns: Nothing.
+ * Side effects: Writes inst->depth for alpha owner instances.
+ * Thread safety: Render-thread only.
+ * Performance: O(alpha elements); consecutive duplicate owners skipped.
+ * Limitations: Requires cache.alpha_traversal_order to be populated.
+ */
+void RenderForwardClustered::_gdr_refresh_cached_render_list_alpha_depths(const RenderSceneDataRD *p_scene_data) {
+	GodotProfileZone("GDR refresh cached alpha depths");
+	const GdrPersistentRenderListLayout &cache = gdr_persistent_render_list_layout;
+	const Vector3 cam_origin = p_scene_data->cam_transform.origin;
+	GeometryInstanceForwardClustered *last_owner = nullptr;
+	for (uint32_t i = 0; i < cache.alpha_traversal_order.size(); i++) {
+		const GeometryInstanceSurfaceDataCache *surf = cache.alpha_traversal_order[i];
+		if (surf == nullptr) {
+			continue;
 		}
-		if (gdr_spatial_bounds_tracking && inst->gdr_bounds_dirty) {
-			inst->gdr_bounds_dirty = false;
-			_gdr_queue_bounds_dirty(inst);
+		GeometryInstanceForwardClustered *inst = surf->owner;
+		if (inst == nullptr || inst == last_owner) {
+			continue;
 		}
+		last_owner = inst;
 		Vector3 center = inst->transform.origin;
 		if (inst->use_aabb_center) {
 			center = inst->transformed_aabb.position + (inst->transformed_aabb.size * 0.5f);
 		}
 		inst->depth = cam_origin.distance_to(center) - inst->sorting_offset;
-		if (!track_animation_lod || !inst->gdr_skeleton_rid.is_valid() || !entry.has_surfaces) {
+	}
+}
+
+/**
+ * Refreshes animation-LOD visibility/levels for cached skinned instances.
+ *
+ * Purpose: Reproduces the full fill's animation-LOD snapshot touches from
+ * cached per-instance LOD thresholds and current camera LOD parameters so
+ * throttled animation scheduling stays identical when the render-list layout
+ * cache is reused.
+ * Parameters: p_scene_data - current scene camera/LOD data;
+ * p_instance_count - cached instance count.
+ * Returns: Nothing.
+ * Side effects: Touches MeshStorage skeleton animation-LOD publish state.
+ * Thread safety: Render-thread only.
+ * Performance: O(instances * (1 + lod cap)) limited to entries with a valid
+ * skeleton RID and surfaces.
+ * Limitations: Runs only when the GPU animation and animation-LOD stages are
+ * active; camera frustum planes must remain available.
+ */
+void RenderForwardClustered::_gdr_refresh_cached_render_list_animation_lod(const RenderSceneDataRD *p_scene_data, uint32_t p_instance_count) {
+	GodotProfileZone("GDR refresh cached animation lod");
+	const GdrPersistentRenderListLayout &cache = gdr_persistent_render_list_layout;
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	Vector<Plane> animation_lod_planes = p_scene_data->cam_projection.get_projection_planes(p_scene_data->cam_transform);
+	const bool animation_lod_frustum_valid = animation_lod_planes.size() == 6;
+	const Vector3 cam_origin = p_scene_data->cam_transform.origin;
+	const float lod_distance_multiplier = p_scene_data->lod_distance_multiplier;
+	const float screen_threshold = p_scene_data->screen_mesh_lod_threshold;
+	for (uint32_t i = 0; i < p_instance_count; i++) {
+		const GdrRenderListInstanceEntry &entry = cache.instances[i];
+		const GeometryInstanceForwardClustered *inst = entry.instance;
+		if (!inst->gdr_skeleton_rid.is_valid() || !entry.has_surfaces) {
 			continue;
 		}
 		const AABB &aabb = inst->transformed_aabb;
@@ -5176,8 +5301,7 @@ bool RenderForwardClustered::_gdr_try_reuse_render_list_fill(const RenderDataRD 
 		const Vector3 surface_distance = Vector3(0.0f, 0.0f, 0.0f).max(aabb_min - cam_origin).max(cam_origin - aabb_max);
 		const float lod_distance = surface_distance.length();
 		const float model_scale = inst->lod_model_scale * inst->lod_bias;
-		const float distance_threshold = lod_distance * scene_data->lod_distance_multiplier;
-		const float screen_threshold = scene_data->screen_mesh_lod_threshold;
+		const float distance_threshold = lod_distance * lod_distance_multiplier;
 		uint32_t lod_level = 0;
 		if (screen_threshold > 0.0f) {
 			for (uint32_t k = 0; k < entry.lod_level_cap; k++) {
@@ -5209,7 +5333,108 @@ bool RenderForwardClustered::_gdr_try_reuse_render_list_fill(const RenderDataRD 
 			mesh_storage->skeleton_animation_lod_touch(inst->gdr_skeleton_rid, lod_level);
 		}
 	}
-	render_list[RENDER_LIST_ALPHA].elements = cache.alpha_traversal_order;
+}
+
+/**
+ * Refreshes the parts of a reused cached layout that remain per-frame.
+ *
+ * Purpose: Processes transform-rollover and spatial dirty-bounds event lists
+ * filtered by the cached membership epoch, updates depths only for alpha-list
+ * owner instances and touches animation-LOD visibility/levels from cached
+ * thresholds. Opaque/motion instance state and surface descriptor fields stay
+ * frozen while the cache is valid.
+ * Parameters: p_scene_data - current scene camera/projection/LOD data;
+ * p_track_animation_lod - whether animation-LOD publishing runs;
+ * p_instance_count - cached instance count; p_frame - rasterizer frame.
+ * Returns: Nothing.
+ * Side effects: Updates pending instances' previous transform/dirty state and
+ * queues bounds, updates alpha-owner depths and touches skeleton animation-LOD
+ * entries.
+ * Thread safety: Render-thread only.
+ * Performance: O(alpha elements + pending events + animation-LOD instances *
+ * lod cap).
+ * Limitations: Requires a prior successful validation of the cached layout.
+ */
+void RenderForwardClustered::_gdr_refresh_cached_render_list_frame(const RenderSceneDataRD *p_scene_data, bool p_track_animation_lod, uint32_t p_instance_count, uint64_t p_frame) {
+	GodotProfileZone("GDR refresh cached pending events");
+	const GdrPersistentRenderListLayout &cache = gdr_persistent_render_list_layout;
+	gdr_render_list_event_lock.lock();
+	SelfList<GeometryInstanceForwardClustered> *elem = gdr_pending_transform_list.first();
+	while (elem != nullptr) {
+		SelfList<GeometryInstanceForwardClustered> *next = elem->next();
+		GeometryInstanceForwardClustered *inst = elem->self();
+		if (inst->gdr_render_list_cache_epoch == cache.epoch &&
+				inst->transform_status != GeometryInstanceForwardClustered::TransformStatus::NONE &&
+				p_frame > inst->prev_transform_change_frame && inst->prev_transform_change_frame) {
+			// Mirror the full fill's previous-transform rollover so motion
+			// vectors keep a one-frame-old transform and metadata is re-uploaded.
+			inst->prev_transform = inst->transform;
+			inst->transform_status = GeometryInstanceForwardClustered::TransformStatus::NONE;
+			if (inst->gdr_instance_id != UINT32_MAX) {
+				_gdr_mark_instance_dirty(inst);
+			}
+			elem->remove_from_list();
+		}
+		elem = next;
+	}
+	elem = gdr_bounds_dirty_list.first();
+	while (elem != nullptr) {
+		SelfList<GeometryInstanceForwardClustered> *next = elem->next();
+		GeometryInstanceForwardClustered *inst = elem->self();
+		if (inst->gdr_render_list_cache_epoch == cache.epoch && gdr_spatial_bounds_tracking && inst->gdr_bounds_dirty) {
+			inst->gdr_bounds_dirty = false;
+			_gdr_queue_bounds_dirty(inst);
+			elem->remove_from_list();
+		}
+		elem = next;
+	}
+	gdr_render_list_event_lock.unlock();
+	_gdr_refresh_cached_render_list_alpha_depths(p_scene_data);
+	if (p_track_animation_lod) {
+		_gdr_refresh_cached_render_list_animation_lod(p_scene_data, p_instance_count);
+	}
+}
+
+/**
+ * Attempts to reuse the cached opaque render-list layout for this frame.
+ *
+ * Purpose: Skips the full instance/surface fill scan and the opaque/motion
+ * sorts when GPU LOD makes camera-dependent LOD/depth ordering irrelevant and
+ * no layout-affecting input changed. On success refreshes alpha-owner depths,
+ * pending transform rollovers/bounds, animation-LOD visibility/levels from
+ * cached thresholds and restores the cached alpha traversal order before the
+ * caller sorts alpha. Falls back cleanly (false) on any mismatch so the exact
+ * full fill runs.
+ * Parameters: p_render_data - current render data; p_pass_mode - fill pass
+ * mode; p_using_sdfgi/p_using_opaque_gi/p_using_motion_pass - fill parameters.
+ * Returns: true when the cached layout was reused; false to run the full fill.
+ * Side effects: On success updates alpha-owner depths, processes pending
+ * rollover/bounds events, touches skeleton animation-LOD snapshots, restores
+ * alpha traversal order and adds cached visible primitives to render_info.
+ * Thread safety: Render-thread only.
+ * Performance: O(instances) pointer compare + O(alpha elements + pending
+ * events + animation-LOD instances * lod cap) + alpha-order copy; no surface
+ * scan.
+ * Limitations: Requires an exact cache match and GPU LOD active on opaque.
+ */
+bool RenderForwardClustered::_gdr_try_reuse_render_list_fill(const RenderDataRD *p_render_data, PassMode p_pass_mode, bool p_using_sdfgi, bool p_using_opaque_gi, bool p_using_motion_pass) {
+#ifndef REAL_T_IS_DOUBLE
+	if (!_gdr_validate_cached_render_list_fill(p_render_data, p_pass_mode, p_using_sdfgi, p_using_opaque_gi, p_using_motion_pass)) {
+		return false;
+	}
+	GdrPersistentRenderListLayout &cache = gdr_persistent_render_list_layout;
+	const RenderSceneDataRD *scene_data = p_render_data->scene_data;
+	const bool track_animation_lod = GDR::is_stage_enabled(GDR::STAGE_GPU_ANIMATION) && GDR::is_stage_enabled(GDR::STAGE_GPU_ANIMATION_LOD);
+	const uint64_t frame = RSG::rasterizer->get_frame_number();
+	const uint32_t instance_count = (uint32_t)p_render_data->instances->size();
+	if (p_render_data->render_info) {
+		p_render_data->render_info->info[RSE::VIEWPORT_RENDER_INFO_TYPE_VISIBLE][RSE::VIEWPORT_RENDER_INFO_PRIMITIVES_IN_FRAME] += int(cache.visible_primitives_delta);
+	}
+	_gdr_refresh_cached_render_list_frame(scene_data, track_animation_lod, instance_count, frame);
+	{
+		GodotProfileZone("GDR restore cached alpha order");
+		render_list[RENDER_LIST_ALPHA].elements = cache.alpha_traversal_order;
+	}
 	return true;
 #else
 	return false;
@@ -5222,15 +5447,17 @@ bool RenderForwardClustered::_gdr_try_reuse_render_list_fill(const RenderDataRD 
  * Purpose: Snapshots the eligible opaque fill layout after a full fill so
  * subsequent frames can skip the instance/surface scan and opaque/motion sorts
  * until a generation, parameter or instance change invalidates it. Captures
- * per-instance LOD thresholds, the alpha traversal order (before sorting), the
- * visible primitive delta and build-time parameters.
+ * per-instance LOD thresholds, the compact validation pointer order, entries
+ * needing ephemeral per-frame validation, the alpha traversal order (before
+ * sorting), the visible primitive delta and build-time parameters.
  * Parameters: p_render_data - current render data; p_pass_mode - full-fill
  * pass mode; p_using_sdfgi/p_using_opaque_gi/p_using_motion_pass - full-fill
  * parameters; p_visible_primitives_delta - visible primitives the full fill
  * added to render_info; p_track_animation_lod - whether animation-LOD
  * publishing ran this fill.
  * Returns: true when a reusable cache was built; false when invalidated.
- * Side effects: Rewrites or clears gdr_persistent_render_list_layout.
+ * Side effects: Rewrites or clears gdr_persistent_render_list_layout and
+ * stamps the membership epoch on cached instances.
  * Thread safety: Render-thread only.
  * Performance: O(instances * lod cap + surfaces) only on cache-build frames.
  * Limitations: Rejects orthographic cameras, GI/lightmap configurations,
@@ -5247,22 +5474,34 @@ bool RenderForwardClustered::_gdr_try_cache_render_list_fill(const RenderDataRD 
 	GdrPersistentRenderListLayout &cache = gdr_persistent_render_list_layout;
 	cache.valid = false;
 	cache.instances.clear();
+	cache.validation_instances.clear();
+	cache.ephemeral_dynamic_indices.clear();
 	cache.alpha_traversal_order.clear();
 	const int instance_count = (int)p_render_data->instances->size();
 	cache.instances.resize(instance_count);
+	cache.validation_instances.resize(instance_count);
+	cache.epoch = ++gdr_render_list_cache_epoch_counter;
+	if (cache.epoch == 0) {
+		cache.epoch = ++gdr_render_list_cache_epoch_counter;
+	}
 	const uint64_t frame = RSG::rasterizer->get_frame_number();
 	for (int i = 0; i < instance_count; i++) {
 		GeometryInstanceForwardClustered *inst = static_cast<GeometryInstanceForwardClustered *>((*p_render_data->instances)[i]);
 		GdrRenderListInstanceEntry &entry = cache.instances[i];
 		if (!_gdr_build_cached_render_list_instance(inst, entry)) {
-			cache.instances.clear();
+			_gdr_invalidate_render_list_cache();
 			return false;
 		}
 		entry.mirror = inst->mirror;
 		entry.is_dynamic = _gdr_cached_instance_is_dynamic(inst, frame);
 		if (inst->flags_cache != _gdr_cached_instance_expected_flags(inst, p_using_motion_pass, entry.is_dynamic)) {
-			cache.instances.clear();
+			_gdr_invalidate_render_list_cache();
 			return false;
+		}
+		cache.validation_instances[i] = inst;
+		inst->gdr_render_list_cache_epoch = cache.epoch;
+		if (!_gdr_cached_instance_has_permanent_dynamic_source(inst)) {
+			cache.ephemeral_dynamic_indices.push_back(uint32_t(i));
 		}
 	}
 	cache.alpha_traversal_order = render_list[RENDER_LIST_ALPHA].elements;
@@ -5430,6 +5669,7 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 			// for the compact GPU spatial bounds upload.
 			inst->gdr_bounds_dirty = false;
 			_gdr_queue_bounds_dirty(inst);
+			_gdr_remove_pending_bounds_event(inst);
 		}
 
 		Vector3 center = inst->transform.origin;
@@ -5589,6 +5829,7 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 		if (unlikely(inst->transform_status != GeometryInstanceForwardClustered::TransformStatus::NONE && frame > inst->prev_transform_change_frame && inst->prev_transform_change_frame)) {
 			inst->prev_transform = inst->transform;
 			inst->transform_status = GeometryInstanceForwardClustered::TransformStatus::NONE;
+			_gdr_remove_pending_transform_event(inst);
 			if (inst->gdr_instance_id != UINT32_MAX) {
 				_gdr_mark_instance_dirty(inst);
 			}
@@ -9670,15 +9911,40 @@ RenderGeometryInstance *RenderForwardClustered::geometry_instance_create(RID p_b
  * Parameters: p_skeleton - renderer skeleton RID (or invalid).
  * Returns: Nothing.
  * Side effects: Updates RenderGeometryInstanceBase::data->skeleton and the
- * cached gdr_skeleton_rid mirror.
+ * cached gdr_skeleton_rid mirror, and invalidates the persistent render-list
+ * layout cache generation.
  * Thread safety: Main/render thread setter; caller owns instance lifetime.
- * Performance: O(1); one extra RID store on skeleton assignment.
+ * Performance: O(1); one extra RID store and one generation bump per skeleton
+ * assignment.
  * Limitations: Cache must stay in sync with all skeleton changes, which go
  * through this virtual setter.
  */
 void RenderForwardClustered::GeometryInstanceForwardClustered::set_skeleton(RID p_skeleton) {
 	RenderGeometryInstanceBase::set_skeleton(p_skeleton);
 	gdr_skeleton_rid = p_skeleton;
+	RenderForwardClustered *renderer = RenderForwardClustered::get_singleton();
+	if (renderer != nullptr) {
+		renderer->gdr_list_input_generation++;
+	}
+}
+
+/**
+ * Mirrors mesh-instance validity changes into cached render-list validation.
+ *
+ * Purpose: A mesh-instance source makes an instance permanently dynamic; the
+ * cached layout validity depends on that source being present, so any change
+ * must invalidate reuse even though the base setter already marks geometry
+ * dirty for descriptor rebuild.
+ * Parameters: p_mesh_instance - mesh instance RID (or invalid).
+ * Returns: Nothing.
+ * Side effects: Calls the base setter (marks geometry dirty) and bumps
+ * gdr_list_input_generation.
+ * Thread safety: Main/render thread setter.
+ * Performance: O(1).
+ * Limitations: None.
+ */
+void RenderForwardClustered::GeometryInstanceForwardClustered::set_mesh_instance(RID p_mesh_instance) {
+	RenderGeometryInstanceBase::set_mesh_instance(p_mesh_instance);
 	RenderForwardClustered *renderer = RenderForwardClustered::get_singleton();
 	if (renderer != nullptr) {
 		renderer->gdr_list_input_generation++;
@@ -9734,6 +10000,7 @@ void RenderForwardClustered::GeometryInstanceForwardClustered::set_aabb(const AA
 	RenderForwardClustered *renderer = RenderForwardClustered::get_singleton();
 	if (renderer != nullptr && gdr_instance_id != UINT32_MAX && renderer->gdr_spatial_bounds_tracking) {
 		gdr_bounds_dirty = true;
+		renderer->_gdr_queue_pending_bounds_event(this);
 	}
 }
 
@@ -9821,6 +10088,27 @@ void RenderForwardClustered::GeometryInstanceForwardClustered::set_lod_bias(floa
 	}
 }
 
+/**
+ * Updates the instance transform and queues cached-layout bookkeeping.
+ *
+ * Purpose: Preserves previous-transform/motion-vector bookkeeping and GDR
+ * metadata dirtying while recording pending rollover work on an event list and
+ * invalidating the cached render-list layout only when mirror or non-uniform
+ * scale changes. Ordinary per-frame transform updates that do not change
+ * render-list flags no longer scan the whole cache to validate.
+ * Parameters: p_transform - new local-to-world transform; p_aabb - local
+ * bounds; p_transformed_aabb - world bounds.
+ * Returns: Nothing.
+ * Side effects: Updates prev_transform/transform_status, base instance fields,
+ * queues the instance for cached rollover processing, bumps
+ * gdr_list_input_generation on mirror/non-uniform-scale changes and marks GDR
+ * metadata dirty when the instance has a GDR id.
+ * Thread safety: Main/render thread setter; dirty marking is spinlock
+ * protected for parallel workers.
+ * Performance: O(1) plus one intrusive list add when not already queued.
+ * Limitations: Rollover processing occurs on the next render fill whose
+ * cached layout epoch includes this instance or on the exact full fill.
+ */
 void RenderForwardClustered::GeometryInstanceForwardClustered::set_transform(const Transform3D &p_transform, const AABB &p_aabb, const AABB &p_transformed_aabb) {
 	uint64_t frame = RSG::rasterizer->get_frame_number();
 	if (frame != prev_transform_change_frame) {
@@ -9831,16 +10119,44 @@ void RenderForwardClustered::GeometryInstanceForwardClustered::set_transform(con
 		prev_transform = transform;
 	}
 
+	const bool old_mirror = mirror;
+	const bool old_non_uniform_scale = non_uniform_scale;
 	RenderGeometryInstanceBase::set_transform(p_transform, p_aabb, p_transformed_aabb);
-	if (gdr_instance_id != UINT32_MAX) {
-		RenderForwardClustered::get_singleton()->_gdr_mark_instance_dirty(this);
+	RenderForwardClustered *renderer = RenderForwardClustered::get_singleton();
+	if (renderer != nullptr) {
+		renderer->_gdr_queue_pending_transform_event(this);
+		if (old_mirror != mirror || old_non_uniform_scale != non_uniform_scale) {
+			renderer->gdr_list_input_generation++;
+		}
+		if (gdr_instance_id != UINT32_MAX) {
+			renderer->_gdr_mark_instance_dirty(this);
+		}
 	}
 }
 
+/**
+ * Updates layer masking and invalidates cached render-list layout reuse.
+ *
+ * Purpose: Layer changes affect CPU visibility culling and therefore which
+ * instances reach the cached opaque list; bumping the input generation forces
+ * the next cached fill to rebuild from the exact full fill instead of reusing
+ * a stale layout.
+ * Parameters: p_layer_mask - new cull layer mask.
+ * Returns: Nothing.
+ * Side effects: Calls the base setter, bumps gdr_list_input_generation and
+ * marks GDR metadata dirty when the instance has a GDR id.
+ * Thread safety: Main/render thread setter.
+ * Performance: O(1).
+ * Limitations: None.
+ */
 void RenderForwardClustered::GeometryInstanceForwardClustered::set_layer_mask(uint32_t p_layer_mask) {
 	RenderGeometryInstanceBase::set_layer_mask(p_layer_mask);
-	if (gdr_instance_id != UINT32_MAX) {
-		RenderForwardClustered::get_singleton()->_gdr_mark_instance_dirty(this);
+	RenderForwardClustered *renderer = RenderForwardClustered::get_singleton();
+	if (renderer != nullptr) {
+		renderer->gdr_list_input_generation++;
+		if (gdr_instance_id != UINT32_MAX) {
+			renderer->_gdr_mark_instance_dirty(this);
+		}
 	}
 }
 
@@ -9851,11 +10167,31 @@ void RenderForwardClustered::GeometryInstanceForwardClustered::set_instance_shad
 	}
 }
 
+/**
+ * Resets motion-vector history for this instance.
+ *
+ * Purpose: Preserves the teleported transform status/motion-vector reset and
+ * marks GDR metadata dirty while queuing the instance for cached-layout
+ * rollover processing without scanning every cached instance each frame.
+ * Parameters: None.
+ * Returns: Nothing.
+ * Side effects: Copies transform to prev_transform, sets TELEPORTED status,
+ * queues the instance on the pending-transform list and marks GDR metadata
+ * dirty when the instance has a GDR id.
+ * Thread safety: Render/main thread setter.
+ * Performance: O(1) plus one intrusive list add when not already queued.
+ * Limitations: Rollover is consumed by a later full fill or cached fill whose
+ * epoch includes this instance.
+ */
 void RenderForwardClustered::GeometryInstanceForwardClustered::reset_motion_vectors() {
 	prev_transform = transform;
 	transform_status = TransformStatus::TELEPORTED;
-	if (gdr_instance_id != UINT32_MAX) {
-		RenderForwardClustered::get_singleton()->_gdr_mark_instance_dirty(this);
+	RenderForwardClustered *renderer = RenderForwardClustered::get_singleton();
+	if (renderer != nullptr) {
+		renderer->_gdr_queue_pending_transform_event(this);
+		if (gdr_instance_id != UINT32_MAX) {
+			renderer->_gdr_mark_instance_dirty(this);
+		}
 	}
 }
 
@@ -9905,9 +10241,27 @@ void RenderForwardClustered::GeometryInstanceForwardClustered::set_lightmap_capt
 	_mark_dirty();
 }
 
+/**
+ * Frees one geometry instance and its owned caches.
+ *
+ * Purpose: Releases surface caches, GDR IDs, lightmap capture storage and heap
+ * data for a geometry instance while unlinking it from cached-layout event
+ * queues before memory is reused.
+ * Parameters: p_geometry_instance - instance to destroy; must be a
+ * GeometryInstanceForwardClustered pointer created by the renderer.
+ * Returns: Nothing.
+ * Side effects: Removes the instance from pending transform/bounds queues,
+ * frees surface caches/lightmap SH/GDR IDs, deletes Data and returns the
+ * instance memory to the pool.
+ * Thread safety: Render-thread only.
+ * Performance: O(surfaces) plus O(1) list removals.
+ * Limitations: Caller must not use the pointer afterwards.
+ */
 void RenderForwardClustered::geometry_instance_free(RenderGeometryInstance *p_geometry_instance) {
 	GeometryInstanceForwardClustered *ginstance = static_cast<GeometryInstanceForwardClustered *>(p_geometry_instance);
 	ERR_FAIL_NULL(ginstance);
+	_gdr_remove_pending_transform_event(ginstance);
+	_gdr_remove_pending_bounds_event(ginstance);
 	if (ginstance->lightmap_sh != nullptr) {
 		geometry_instance_lightmap_sh.free(ginstance->lightmap_sh);
 	}

@@ -2087,14 +2087,34 @@ private:
 		uint32_t gdr_instance_id = UINT32_MAX; ///< Persistent GDR instance metadata id (or UINT32_MAX).
 		bool gdr_instance_dirty = false; ///< True when the instance is queued for GPU metadata upload.
 		bool gdr_bounds_dirty = false; ///< True when the local AABB changed while GPU spatial bounds tracking is active.
+		SelfList<GeometryInstanceForwardClustered> gdr_pending_transform_element; ///< Queued for cached-layout transform rollover checks.
+		SelfList<GeometryInstanceForwardClustered> gdr_bounds_dirty_element; ///< Queued for cached-layout spatial dirty-bounds upload.
+		uint64_t gdr_render_list_cache_epoch = 0; ///< Epoch of the cached render-list layout containing this instance.
 
+		/**
+		 * Constructs an instance with its intrusive list elements bound.
+		 *
+		 * Purpose: Initializes each SelfList element with its owner pointer so
+		 * dirty, rollover and bounds queues can link the instance without
+		 * allocation.
+		 * Parameters: None.
+		 * Returns: N/A.
+		 * Side effects: Links SelfList owner pointers to this instance.
+		 * Thread safety: Render-thread allocation only.
+		 * Performance: Three pointer stores.
+		 * Limitations: Instance must outlive any list membership; destructor
+		 * SelfList elements unlink automatically.
+		 */
 		GeometryInstanceForwardClustered() :
-				dirty_list_element(this) {}
+				dirty_list_element(this),
+				gdr_pending_transform_element(this),
+				gdr_bounds_dirty_element(this) {}
 
 		virtual void _mark_dirty() override;
 
 		virtual void set_skeleton(RID p_skeleton) override;
 		virtual void set_gdr_attachment(RID p_skeleton, int32_t p_bone, const Transform3D &p_skeleton_world, const Transform3D &p_mesh_local, bool p_enabled) override;
+		virtual void set_mesh_instance(RID p_mesh_instance) override;
 		virtual void set_transform(const Transform3D &p_transform, const AABB &p_aabb, const AABB &p_transformed_aabb) override;
 		virtual void set_aabb(const AABB &p_aabb, const AABB &p_transformed_aabb) override;
 		virtual void set_lod_bias(float p_lod_bias) override;
@@ -2443,23 +2463,28 @@ private:
 	 * Purpose: Lets `_fill_render_list` skip its 10K-instance/102K-surface scan
 	 * and the opaque/motion list sorts when GPU LOD makes camera-dependent
 	 * LOD/depth ordering irrelevant and no layout-affecting input changed.
-	 * Cached frames still refresh instance depths (alpha sorting), dirty spatial
-	 * bounds, animation-LOD visibility/levels and cached render-info primitive
-	 * totals, and restore the cached alpha traversal order before sorting so
-	 * alpha tie ordering matches the full fill.
+	 * Cached frames still refresh alpha-owner depths (alpha sorting), event-
+	 * tracked transform rollovers and dirty spatial bounds, animation-LOD
+	 * visibility/levels and cached render-info primitive totals, and restore
+	 * the cached alpha traversal order before sorting so alpha tie ordering
+	 * matches the full fill.
 	 * Parameters: N/A (plain cache record).
-	 * Side effects: Owns cached instance entries and alpha traversal order.
+	 * Side effects: Owns cached instance entries, validation snapshots and
+	 * alpha traversal order.
 	 * Thread safety: Render-thread only.
-	 * Performance: Validity check is O(instances) pointer compares; cached frame
-	 * refresh is O(instances * lod cap) instead of O(instances * surfaces).
+	 * Performance: Validity check is an O(instances) pointer compare; cached
+	 * frame refresh is O(alpha elements + pending events + animation-LOD
+	 * instances * lod cap) instead of O(instances * surfaces).
 	 * Limitations: Only built for non-orthogonal opaque color fills without
-	 * fade/lightmap/voxel-GI/GI instances; transform/AABB changes are validated
-	 * per cached frame against recomputed flags and dynamic/mirror state, and
-	 * any mismatch falls back to the exact original fill path. Reported visible
-	 * primitives are the cached full-fill estimate until the next cache rebuild.
+	 * fade/lightmap/voxel-GI/GI instances; layout-affecting field changes are
+	 * tracked by generation bumps and entries without a permanent dynamic
+	 * source are additionally validated per frame. Any mismatch falls back to
+	 * the exact original fill path. Reported visible primitives are the cached
+	 * full-fill estimate until the next cache rebuild.
 	 */
 	struct GdrPersistentRenderListLayout {
 		bool valid = false; ///< True when the cached layout can be reused.
+		uint64_t epoch = 0; ///< Membership epoch stamped into cached instances for pending event filtering.
 		uint64_t layout_generation = 0; ///< gdr_layout_generation the cache was built with.
 		uint64_t state_generation = 0; ///< gdr_render_state_generation the cache was built with.
 		uint64_t input_generation = 0; ///< gdr_list_input_generation the cache was built with.
@@ -2469,6 +2494,8 @@ private:
 		bool using_motion_pass = false; ///< Motion-pass flag at cache build.
 		bool track_animation_lod = false; ///< Animation-LOD publish state at cache build.
 		LocalVector<GdrRenderListInstanceEntry> instances; ///< Cached instances in traversal order.
+		LocalVector<GeometryInstanceForwardClustered *> validation_instances; ///< Compact instance-order snapshot for cache validation.
+		LocalVector<uint32_t> ephemeral_dynamic_indices; ///< Cached entry indices lacking a permanent dynamic source and needing per-frame checks.
 		LocalVector<GeometryInstanceSurfaceDataCache *> alpha_traversal_order; ///< Alpha elements in traversal order before sorting.
 	};
 
@@ -2476,8 +2503,16 @@ private:
 	GdrPersistentRenderListLayout gdr_persistent_render_list_layout;
 	/** Bumped when instance inputs that affect render-list fill output change. */
 	uint64_t gdr_list_input_generation = 1;
+	/** Monotonic counter used to stamp cached-instance membership epochs. */
+	uint64_t gdr_render_list_cache_epoch_counter = 0;
 	/** True when the current frame reused the persistent opaque render-list layout. */
 	bool gdr_render_list_opaque_reused = false;
+	/** Instances with a transform-status rollover pending, processed by cached fills by membership epoch. */
+	SelfList<GeometryInstanceForwardClustered>::List gdr_pending_transform_list;
+	/** Instances with a local-AABB change pending for spatial bounds upload, processed by cached fills by membership epoch. */
+	SelfList<GeometryInstanceForwardClustered>::List gdr_bounds_dirty_list;
+	/** Serialises cached-layout event-list mutations from parallel dirty-update workers and render-thread processing. */
+	SpinLock gdr_render_list_event_lock;
 
 	/**
 	 * Returns whether the persistent render-list layout stage may run.
@@ -2572,6 +2607,24 @@ private:
 	bool _gdr_build_cached_render_list_instance(GeometryInstanceForwardClustered *p_instance, GdrRenderListInstanceEntry &r_entry) const;
 
 	/**
+	 * Returns whether an instance has a permanent dynamic classification source.
+	 *
+	 * Purpose: Distinguishes entries whose `is_dynamic` value can only change
+	 * through generation-tracked setters (mesh instance, skeleton or GPU
+	 * attachment source) from ephemeral entries that may become dynamic or
+	 * settle back through transform-status/recently-transformed state and
+	 * therefore require per-frame flag validation.
+	 * Parameters: p_instance - cached geometry instance; must be non-null.
+	 * Returns: true when at least one permanent dynamic source is active.
+	 * Side effects: None.
+	 * Thread safety: Render-thread only.
+	 * Performance: Three RID validity checks.
+	 * Limitations: Mirrors the non-ephemeral terms of
+	 * _gdr_cached_instance_is_dynamic(); keep both in sync.
+	 */
+	bool _gdr_cached_instance_has_permanent_dynamic_source(const GeometryInstanceForwardClustered *p_instance) const;
+
+	/**
 	 * Recomputes an instance's dynamic classification for cached-layout checks.
 	 *
 	 * Purpose: Mirrors `_fill_render_list`'s `is_dynamic` rule (transform
@@ -2612,43 +2665,144 @@ private:
 	 * Validates whether the persistent opaque render-list layout is reusable.
 	 *
 	 * Purpose: Checks stage readiness, pass/camera-independent parameters,
-	 * layout/state/input generations, cached build parameters and per-instance
-	 * pointer order plus recomputed dynamic/flags/mirror state. Mutates no
-	 * render-list or instance state so a failure falls back to the exact full
-	 * fill.
+	 * layout/state/input generations, cached build parameters and the cached
+	 * compact instance pointer order. Entries without a permanent dynamic
+	 * source are additionally rechecked for dynamic/mirror/flags state; all
+	 * other flag-affecting changes are tracked by generation bumps in instance
+	 * setters. Mutates no render-list or instance state so a failure falls back
+	 * to the exact full fill.
 	 * Parameters: p_render_data - current render data; p_pass_mode - fill pass
 	 * mode; p_using_sdfgi/p_using_opaque_gi/p_using_motion_pass - fill
 	 * parameters.
 	 * Returns: true when the cached layout may be reused this frame.
 	 * Side effects: None.
 	 * Thread safety: Render-thread only.
-	 * Performance: O(instances) per cached frame.
+	 * Performance: O(instances) contiguous pointer compare plus O(ephemeral
+	 * entries) per frame.
 	 * Limitations: Mirrors the build-time eligibility and per-frame validation
 	 * rules; keep in sync with `_fill_render_list`.
 	 */
 	bool _gdr_validate_cached_render_list_fill(const RenderDataRD *p_render_data, PassMode p_pass_mode, bool p_using_sdfgi, bool p_using_opaque_gi, bool p_using_motion_pass) const;
 
 	/**
-	 * Refreshes per-frame values overlaid on a reused render-list layout.
+	 * Refreshes the parts of a reused cached layout that remain per-frame.
 	 *
-	 * Purpose: On a cached frame updates every cached instance's alpha-sort
-	 * depth, previous-transform rollover and GDR dirty state, queued spatial
-	 * dirty bounds and animation-LOD visibility/levels, adds the cached visible
-	 * primitive delta and restores cached alpha traversal order before the
-	 * caller sorts alpha. Does not modify opaque/motion element order or
-	 * per-surface descriptor fields.
+	 * Purpose: Processes transform-rollover and spatial dirty-bounds event
+	 * lists filtered by the cached membership epoch, updates depths only for
+	 * alpha-list owner instances (the only depth consumer when opaque/motion
+	 * sorts are skipped) and touches animation-LOD visibility/levels from the
+	 * cached thresholds. Restores no lists itself; the caller restores the
+	 * cached alpha traversal order after this refresh.
 	 * Parameters: p_scene_data - current scene camera/projection/LOD data;
 	 * p_track_animation_lod - whether animation-LOD publishing runs;
 	 * p_instance_count - cached instance count; p_frame - rasterizer frame.
 	 * Returns: Nothing.
-	 * Side effects: Updates instance depths/transform status/dirty marks, queues
-	 * spatial dirty bounds, touches animation-LOD snapshots, mutates render_info
-	 * primitive totals and restores alpha traversal order.
+	 * Side effects: Updates pending instances' previous transform/dirty state
+	 * and queues bounds, updates alpha-owner depths and touches skeleton
+	 * animation-LOD entries.
 	 * Thread safety: Render-thread only.
-	 * Performance: O(instances * (1 + lod cap)) plus alpha-order copy.
+	 * Performance: O(alpha elements + pending events + animation-LOD
+	 * instances * lod cap).
 	 * Limitations: Requires a prior successful validation of the cached layout.
 	 */
 	void _gdr_refresh_cached_render_list_frame(const RenderSceneDataRD *p_scene_data, bool p_track_animation_lod, uint32_t p_instance_count, uint64_t p_frame);
+
+	/**
+	 * Queues an instance for cached-layout transform rollover processing.
+	 *
+	 * Purpose: Thread-safe add to the pending-transform event list; parallel
+	 * dirty-update workers and the main thread can both call this for distinct
+	 * instances while the render thread consumes the list.
+	 * Parameters: p_instance - geometry instance to queue; ignored when null.
+	 * Returns: Nothing.
+	 * Side effects: Adds the instance's intrusive element once under the event
+	 * list lock.
+	 * Thread safety: Thread-safe; takes gdr_render_list_event_lock.
+	 * Performance: One spinlock acquisition per call; no-op if already queued.
+	 * Limitations: Element must remain alive until removed or instance freed.
+	 */
+	void _gdr_queue_pending_transform_event(GeometryInstanceForwardClustered *p_instance);
+
+	/**
+	 * Queues an instance for cached-layout spatial dirty-bounds processing.
+	 *
+	 * Purpose: Thread-safe add to the bounds-dirty event list so worker-updated
+	 * local AABBs can be consumed by the render thread on a cached fill.
+	 * Parameters: p_instance - geometry instance to queue; ignored when null.
+	 * Returns: Nothing.
+	 * Side effects: Adds the instance's intrusive element once under the event
+	 * list lock.
+	 * Thread safety: Thread-safe; takes gdr_render_list_event_lock.
+	 * Performance: One spinlock acquisition per call; no-op if already queued.
+	 * Limitations: Element must remain alive until removed or instance freed.
+	 */
+	void _gdr_queue_pending_bounds_event(GeometryInstanceForwardClustered *p_instance);
+
+	/**
+	 * Removes an instance from the pending-transform event list.
+	 *
+	 * Purpose: Thread-safe cleanup when rollover is consumed by a fill or when
+	 * the instance is freed, preventing stale intrusive elements from being
+	 * processed later.
+	 * Parameters: p_instance - geometry instance to remove; ignored when null.
+	 * Returns: Nothing.
+	 * Side effects: Removes the element if currently linked, under the event
+	 * list lock.
+	 * Thread safety: Thread-safe; takes gdr_render_list_event_lock.
+	 * Performance: One spinlock acquisition; no-op when not queued.
+	 * Limitations: Caller must not access the instance concurrently with free.
+	 */
+	void _gdr_remove_pending_transform_event(GeometryInstanceForwardClustered *p_instance);
+
+	/**
+	 * Removes an instance from the dirty-bounds event list.
+	 *
+	 * Purpose: Thread-safe cleanup when bounds dirtiness is consumed by a fill
+	 * or when the instance is freed.
+	 * Parameters: p_instance - geometry instance to remove; ignored when null.
+	 * Returns: Nothing.
+	 * Side effects: Removes the element if currently linked, under the event
+	 * list lock.
+	 * Thread safety: Thread-safe; takes gdr_render_list_event_lock.
+	 * Performance: One spinlock acquisition; no-op when not queued.
+	 * Limitations: Caller must not access the instance concurrently with free.
+	 */
+	void _gdr_remove_pending_bounds_event(GeometryInstanceForwardClustered *p_instance);
+
+	/**
+	 * Refreshes depths of instances that own alpha-list elements.
+	 *
+	 * Purpose: Reproduces the full fill's `inst->depth` value for every owner
+	 * of a cached alpha element so the caller's reverse-depth/priority alpha
+	 * sort matches the full fill without computing depths for opaque/motion
+	 * instances whose sorts are skipped.
+	 * Parameters: p_scene_data - current scene camera data providing origin.
+	 * Returns: Nothing.
+	 * Side effects: Writes inst->depth for alpha owner instances.
+	 * Thread safety: Render-thread only.
+	 * Performance: O(alpha elements) with consecutive duplicate owners skipped.
+	 * Limitations: Requires cache.alpha_traversal_order to be populated.
+	 */
+	void _gdr_refresh_cached_render_list_alpha_depths(const RenderSceneDataRD *p_scene_data);
+
+	/**
+	 * Refreshes animation-LOD visibility/levels for cached skinned instances.
+	 *
+	 * Purpose: Reproduces the full fill's animation-LOD snapshot touches from
+	 * cached per-instance LOD thresholds and current camera LOD parameters so
+	 * throttled animation scheduling stays identical when the render-list
+	 * layout cache is reused.
+	 * Parameters: p_scene_data - current scene camera/LOD data; p_instance_count
+	 * cached instance count.
+	 * Returns: Nothing.
+	 * Side effects: Touches MeshStorage skeleton animation-LOD publish state.
+	 * Thread safety: Render-thread only.
+	 * Performance: O(instances * (1 + lod cap)) limited to entries with a valid
+	 * skeleton RID and surfaces.
+	 * Limitations: Runs only when the GPU animation and animation-LOD stages
+	 * are active; camera frustum planes must remain available.
+	 */
+	void _gdr_refresh_cached_render_list_animation_lod(const RenderSceneDataRD *p_scene_data, uint32_t p_instance_count);
 
 	CullShaderRD gdr_cull_shader;
 	RID gdr_cull_shader_version;
