@@ -131,6 +131,15 @@ private:
 	uint32_t gdr_cpu_mask_serial = 0; ///< Bumped whenever the CPU bone mask is rebuilt.
 	bool gdr_cpu_mask_valid = false; ///< True when the CPU bone mask/order matches attachments.
 	uint32_t gdr_cpu_pose_frames = 0; ///< CPU warm-up frames before GPU animation takes over.
+	// Versioned structural eligibility cache for the GPU animation/LOD path.
+	// Structural inputs (bone count/capacity, bindings, attachments, modifiers,
+	// rest/override/skin-scale blockers) are checked only when one of their
+	// setters or registration paths bumps this version; per-callback checks only
+	// test cheap dynamic blockers plus the cached result.
+	mutable uint32_t gdr_gpu_anim_structure_version = 1;
+	mutable uint32_t gdr_gpu_anim_structure_cached_version = 0;
+	mutable bool gdr_gpu_anim_structure_eligible = false;
+	mutable RID gdr_gpu_anim_structure_skeleton_rid;
 	/**
 	 * One GPU-driven BoneAttachment prop registration record.
 	 *
@@ -615,6 +624,8 @@ public:
 	void _gdr_unregister_attachment_props();
 	void _gdr_refresh_attachment_prop_transforms();
 	bool _gdr_can_use_gpu_animation();
+	void _gdr_invalidate_gpu_anim_structure() const;
+	bool _gdr_gpu_anim_structure_eligible_cached();
 	bool _gdr_ensure_gpu_animation_setup(RID p_clip, uint64_t p_clip_revision, const LocalVector<GDR::AnimationBoneTrack> &p_bindings);
 	void _gdr_compute_cpu_chain_globals();
 	static void _gdr_compute_cpu_chain_chunk(void *p_userdata, uint32_t p_chunk_index);

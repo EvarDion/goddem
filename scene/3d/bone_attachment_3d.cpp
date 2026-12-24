@@ -253,6 +253,9 @@ void BoneAttachment3D::set_override_pose(bool p_override_pose) {
 	}
 
 	override_pose = p_override_pose;
+	if (bound_skeleton) {
+		bound_skeleton->_gdr_invalidate_gpu_anim_structure();
+	}
 	set_notify_transform(override_pose);
 	set_process_internal(override_pose);
 	if (!override_pose && bone_idx >= 0) {

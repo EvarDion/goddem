@@ -99,6 +99,7 @@ void Skeleton3D::_register_bone_attachment(BoneAttachment3D *p_attachment) {
 	if (!bone_attachments.has(p_attachment)) {
 		bone_attachments.push_back(p_attachment);
 	}
+	_gdr_invalidate_gpu_anim_structure();
 	if (gdr_attachment_props_gpu_registered) {
 		gdr_attachment_structure_changed();
 	} else {
@@ -112,6 +113,7 @@ void Skeleton3D::_unregister_bone_attachment(BoneAttachment3D *p_attachment) {
 	if (idx >= 0) {
 		bone_attachments.remove_at((uint32_t)idx);
 	}
+	_gdr_invalidate_gpu_anim_structure();
 	if (gdr_attachment_props_gpu_registered) {
 		gdr_attachment_structure_changed();
 	} else {
@@ -175,6 +177,7 @@ Ref<Skin> SkinReference::get_skin() const {
 SkinReference::~SkinReference() {
 	ERR_FAIL_NULL(RenderingServer::get_singleton());
 	if (skeleton_node) {
+		skeleton_node->_gdr_invalidate_gpu_anim_structure();
 		skeleton_node->skin_bindings.erase(this);
 	}
 	RS::get_singleton()->free_rid(skeleton);
@@ -963,6 +966,7 @@ void Skeleton3D::_process_changed() {
 
 void Skeleton3D::_make_modifiers_dirty() {
 	modifiers_dirty = true;
+	_gdr_invalidate_gpu_anim_structure();
 	_update_deferred(UPDATE_FLAG_MODIFIER);
 }
 
@@ -1128,6 +1132,7 @@ int Skeleton3D::add_bone(const String &p_name) {
 	process_order_dirty = true;
 	version++;
 	rest_dirty = true;
+	_gdr_invalidate_gpu_anim_structure();
 	_make_dirty();
 	update_gizmos();
 	return new_idx;
@@ -1239,6 +1244,7 @@ void Skeleton3D::set_bone_parent(int p_bone, int p_parent) {
 	bone_parents[p_bone] = p_parent;
 	process_order_dirty = true;
 	rest_dirty = true;
+	_gdr_invalidate_gpu_anim_structure();
 	_make_dirty();
 }
 
@@ -1258,6 +1264,7 @@ void Skeleton3D::unparent_bone_and_rest(int p_bone) {
 	process_order_dirty = true;
 
 	rest_dirty = true;
+	_gdr_invalidate_gpu_anim_structure();
 	_make_dirty();
 }
 
@@ -1292,6 +1299,7 @@ void Skeleton3D::set_bone_rest(int p_bone, const Transform3D &p_rest) {
 
 	bones[p_bone].rest = p_rest;
 	rest_dirty = true;
+	_gdr_invalidate_gpu_anim_structure();
 	_make_dirty();
 	_make_bone_global_pose_subtree_dirty(p_bone);
 }
@@ -1324,6 +1332,7 @@ void Skeleton3D::set_bone_enabled(int p_bone, bool p_enabled) {
 			disabled_bone_count++;
 		}
 		bone_enabled_flags[p_bone] = p_enabled ? 1 : 0;
+		_gdr_invalidate_gpu_anim_structure();
 	}
 	emit_signal(SceneStringName(bone_enabled_changed), p_bone);
 	_make_dirty();
@@ -1338,6 +1347,7 @@ bool Skeleton3D::is_bone_enabled(int p_bone) const {
 
 void Skeleton3D::set_show_rest_only(bool p_enabled) {
 	show_rest_only = p_enabled;
+	_gdr_invalidate_gpu_anim_structure();
 	emit_signal(SceneStringName(show_rest_only_changed));
 	_make_dirty();
 	_make_bone_global_poses_dirty();
@@ -1371,6 +1381,7 @@ void Skeleton3D::clear_bones() {
 
 	process_order_dirty = true;
 	version++;
+	_gdr_invalidate_gpu_anim_structure();
 	_make_dirty();
 }
 
@@ -1577,6 +1588,7 @@ void Skeleton3D::set_bone_skin_scale(int p_bone, const Vector3 &p_skin_scale) {
 		} else {
 			skin_scaled_bone_count--;
 		}
+		_gdr_invalidate_gpu_anim_structure();
 	}
 	if (is_inside_tree()) {
 		_make_dirty();
@@ -1732,6 +1744,7 @@ Ref<SkinReference> Skeleton3D::register_skin(const Ref<Skin> &p_skin) {
 	skin_ref->skin = p_skin;
 
 	skin_bindings.insert(skin_ref.operator->());
+	_gdr_invalidate_gpu_anim_structure();
 
 	skin_ref->skin->connect_changed(callable_mp(skin_ref.operator->(), &SkinReference::_skin_changed));
 
@@ -1781,6 +1794,7 @@ void Skeleton3D::_compute_all_bone_transforms() const {
 void Skeleton3D::_finalize_bone_transforms() const {
 	if (rest_dirty) {
 		rest_dirty = false;
+		const_cast<Skeleton3D *>(this)->_gdr_invalidate_gpu_anim_structure();
 		const_cast<Skeleton3D *>(this)->emit_signal(SNAME("rest_updated"));
 	} else {
 		rest_dirty = false;
@@ -1878,19 +1892,117 @@ void Skeleton3D::flush_pending_pose_updates() {
 }
 
 /**
+ * Invalidates the cached structural GPU-animation eligibility result.
+ *
+ * Purpose: Marks structural eligibility inputs (bone count/capacity, skin
+ * bindings, bone attachments, modifier list, rest/override/skin-scale
+ * blockers, disabled bones, show-rest state) dirty so the next eligibility
+ * query recomputes them. Called only from setters and registration paths that
+ * mutate those inputs.
+ * Parameters: None.
+ * Returns: Nothing.
+ * Side effects: Increments gdr_gpu_anim_structure_version (skipping zero so the
+ * initial cached version 0 never matches).
+ * Thread safety: Main thread only.
+ * Performance: O(1), two integer operations.
+ * Limitations: Callers must cover every structural mutation that can change
+ * _gdr_gpu_anim_structure_eligible_cached(); dynamic per-frame blockers stay
+ * uncached in _gdr_can_use_gpu_animation().
+ */
+void Skeleton3D::_gdr_invalidate_gpu_anim_structure() const {
+	gdr_gpu_anim_structure_version++;
+	if (unlikely(gdr_gpu_anim_structure_version == 0)) {
+		gdr_gpu_anim_structure_version = 1;
+	}
+}
+
+/**
+ * Returns cached structural GPU-animation eligibility for this skeleton.
+ *
+ * Purpose: Avoids re-walking skin bindings, bone attachments and modifier
+ * state on every animation callback in the 10K crowd workload. The result is
+ * recomputed only when a structural setter/registration path bumps the version.
+ * Parameters: None (reads skeleton state).
+ * Returns: true when bone count/capacity, single skin binding, attachments,
+ * modifiers, rest/override/skin-scale/disabled-bone state permit GPU animation.
+ * Side effects: Refreshes the modifier list when modifiers_dirty is set; caches
+ * the result and the single skin binding's renderer skeleton RID.
+ * Thread safety: Main thread only.
+ * Performance: One version compare on cache hit; O(attachments + bindings) on
+ * invalidation only.
+ * Limitations: Structural mutations must call _gdr_invalidate_gpu_anim_structure();
+ * dynamic blockers (stage readiness, tree membership, updating flags, signal
+ * connections, update_flags modifier bit) are checked by the caller every time.
+ */
+bool Skeleton3D::_gdr_gpu_anim_structure_eligible_cached() {
+	if (gdr_gpu_anim_structure_cached_version == gdr_gpu_anim_structure_version) {
+		return gdr_gpu_anim_structure_eligible;
+	}
+	bool eligible = true;
+	gdr_gpu_anim_structure_skeleton_rid = RID();
+	const uint32_t bone_count = bones.size();
+	if (bone_count == 0 || bone_count > GDR::ANIMATION_MAX_BONES || pose_capacity < bone_count) {
+		eligible = false;
+	}
+	if (eligible && (show_rest_only || rest_dirty)) {
+		eligible = false;
+	}
+	if (eligible && (global_pose_override_active > 0 || skin_scaled_bone_count > 0)) {
+		eligible = false;
+	}
+	if (eligible && skin_bindings.size() != 1) {
+		eligible = false;
+	}
+	if (eligible) {
+		for (SkinReference *E : skin_bindings) {
+			gdr_gpu_anim_structure_skeleton_rid = E->skeleton;
+			break;
+		}
+		if (!gdr_gpu_anim_structure_skeleton_rid.is_valid()) {
+			eligible = false;
+		}
+	}
+	if (eligible) {
+		for (uint32_t i = 0; i < bone_attachments.size(); i++) {
+			BoneAttachment3D *attachment = bone_attachments[i];
+			if (attachment == nullptr || attachment->get_override_pose()) {
+				eligible = false;
+				break;
+			}
+		}
+	}
+	if (eligible) {
+		if (modifiers_dirty) {
+			_find_modifiers();
+		}
+		if (!modifiers.is_empty()) {
+			eligible = false;
+		}
+	}
+	if (eligible && disabled_bone_count > 0) {
+		eligible = false;
+	}
+	gdr_gpu_anim_structure_eligible = eligible;
+	gdr_gpu_anim_structure_cached_version = gdr_gpu_anim_structure_version;
+	return eligible;
+}
+
+/**
  * Checks whether this skeleton can use the GPU animation path.
  *
  * Purpose: Guards the GPU sampling/FK/skin path so skeletons with modifiers,
  * overrides, rest-only display, disabled bones, multiple skin bindings, skin
  * scaling, external pose signal consumers or too many bones keep the exact CPU
  * path. Also requires the GPU culling/spatial path to be ready so GPU-computed
- * skinned bounds drive visibility and LOD.
+ * skinned bounds drive visibility and LOD. Structural checks are cached and
+ * version-invalidated; only cheap dynamic blockers run per callback.
  * Parameters: None.
  * Returns: true when the skeleton may be queued for GPU animation.
- * Side effects: Refreshes the modifier list when modifiers_dirty is set.
+ * Side effects: May refresh the modifier list when modifiers_dirty is set.
  * Thread safety: Main thread only.
- * Performance: O(attachments + modifiers); disabled-bone check is O(1).
- * Limitations: Does not inspect the animation clip itself.
+ * Performance: O(1) on cache hit; no attachment/binding iteration per call.
+ * Limitations: Does not inspect the animation clip itself; structural setters
+ * must keep the version cache coherent.
  */
 bool Skeleton3D::_gdr_can_use_gpu_animation() {
 	if (!GDR::is_stage_enabled(GDR::STAGE_GPU_ANIMATION) || !GDR::is_gpu_animation_ready()) {
@@ -1899,41 +2011,16 @@ bool Skeleton3D::_gdr_can_use_gpu_animation() {
 	if (!is_inside_tree() || !Thread::is_main_thread()) {
 		return false;
 	}
-	const uint32_t bone_count = bones.size();
-	if (bone_count == 0 || bone_count > GDR::ANIMATION_MAX_BONES || pose_capacity < bone_count) {
-		return false;
-	}
 	if (gdr_cpu_pose_frames < 2) {
 		return false;
 	}
-	if (updating || modifier_updating || show_rest_only || rest_dirty) {
-		return false;
-	}
-	if (global_pose_override_active > 0 || skin_scaled_bone_count > 0) {
-		return false;
-	}
-	if (skin_bindings.size() != 1) {
+	if (updating || modifier_updating || (update_flags & UPDATE_FLAG_MODIFIER) != 0) {
 		return false;
 	}
 	if (has_connections_fast(SceneStringName(skeleton_updated)) || has_connections_fast(SceneStringName(pose_updated))) {
 		return false;
 	}
-	for (uint32_t i = 0; i < bone_attachments.size(); i++) {
-		BoneAttachment3D *attachment = bone_attachments[i];
-		if (attachment == nullptr || attachment->get_override_pose()) {
-			return false;
-		}
-	}
-	if (modifiers_dirty) {
-		_find_modifiers();
-	}
-	if (!modifiers.is_empty() || (update_flags & UPDATE_FLAG_MODIFIER) != 0) {
-		return false;
-	}
-	if (disabled_bone_count > 0) {
-		return false;
-	}
-	return true;
+	return _gdr_gpu_anim_structure_eligible_cached();
 }
 
 /**
@@ -2638,16 +2725,7 @@ bool Skeleton3D::gdr_animation_lod_should_skip(RID p_clip, uint64_t p_clip_revis
 		gdr_animation_lod_reset();
 		return false;
 	}
-	if (skin_bindings.size() != 1) {
-		GDR::record_animation_lod_fallback(3);
-		gdr_animation_lod_reset();
-		return false;
-	}
-	RID skeleton_rid;
-	for (SkinReference *E : skin_bindings) {
-		skeleton_rid = E->skeleton;
-		break;
-	}
+	const RID &skeleton_rid = gdr_gpu_anim_structure_skeleton_rid;
 	if (!skeleton_rid.is_valid()) {
 		gdr_animation_lod_reset();
 		return false;
@@ -3119,6 +3197,7 @@ void Skeleton3D::_force_update_bone_children_transforms(int p_bone_idx) const {
 			if (b.global_pose_override_reset) {
 				if (b.global_pose_override_amount >= CMP_EPSILON && global_pose_override_active > 0) {
 					global_pose_override_active--;
+					_gdr_invalidate_gpu_anim_structure();
 				}
 				b.global_pose_override_amount = 0.0;
 				b.global_pose_override_reset = false;
@@ -3145,6 +3224,7 @@ void Skeleton3D::_find_modifiers() {
 		}
 	}
 	modifiers_dirty = false;
+	_gdr_invalidate_gpu_anim_structure();
 }
 
 void Skeleton3D::_process_modifiers() {
@@ -3322,6 +3402,7 @@ void Skeleton3D::clear_bones_global_pose_override() {
 		bones[i].global_pose_override_reset = true;
 	}
 	global_pose_override_active = 0;
+	_gdr_invalidate_gpu_anim_structure();
 	_make_dirty();
 	_make_bone_global_poses_dirty();
 }
@@ -3338,6 +3419,7 @@ void Skeleton3D::set_bone_global_pose_override(int p_bone, const Transform3D &p_
 		} else if (global_pose_override_active > 0) {
 			global_pose_override_active--;
 		}
+		_gdr_invalidate_gpu_anim_structure();
 	}
 	bones[p_bone].global_pose_override = p_pose;
 	bones[p_bone].global_pose_override_reset = !p_persistent;
