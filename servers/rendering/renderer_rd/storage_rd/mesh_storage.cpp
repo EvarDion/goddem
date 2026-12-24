@@ -2179,12 +2179,33 @@ void MeshStorage::update_mesh_instances() {
 		pending_pool_grows.clear();
 	}
 
+	// Consecutive dirty parts usually belong to the same skeleton (parts are
+	// collected in instance order), so cache the last RID -> Skeleton lookup and
+	// derived validity flags instead of hashing the skeleton owner map for every
+	// skinned mesh part every frame.
+	RID last_sk_rid;
+	Skeleton *last_sk = nullptr;
+	bool last_sk_valid = false;
+	bool last_sk_is_2d = false;
 	while (dirty_mesh_instance_arrays.first()) {
 		MeshInstance *mi = dirty_mesh_instance_arrays.first()->self();
 
-		Skeleton *sk = skeleton_owner.get_or_null(mi->skeleton);
-		const bool sk_valid = sk != nullptr && !sk->use_2d && sk->size > 0 && _skeleton_has_data(sk);
-		const bool sk_is_2d = sk != nullptr && sk->use_2d;
+		Skeleton *sk = nullptr;
+		bool sk_valid = false;
+		bool sk_is_2d = false;
+		if (mi->skeleton.is_valid() && mi->skeleton == last_sk_rid) {
+			sk = last_sk;
+			sk_valid = last_sk_valid;
+			sk_is_2d = last_sk_is_2d;
+		} else {
+			sk = skeleton_owner.get_or_null(mi->skeleton);
+			sk_valid = sk != nullptr && !sk->use_2d && sk->size > 0 && _skeleton_has_data(sk);
+			sk_is_2d = sk != nullptr && sk->use_2d;
+			last_sk_rid = mi->skeleton;
+			last_sk = sk;
+			last_sk_valid = sk_valid;
+			last_sk_is_2d = sk_is_2d;
+		}
 		const bool can_batch_skinning = use_batched_skinning && sk_valid;
 
 		for (uint32_t i = 0; i < mi->surfaces.size(); i++) {
