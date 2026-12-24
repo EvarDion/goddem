@@ -464,6 +464,42 @@ protected:
 	virtual uint32_t _get_libraries_property_usage() const;
 	void _get_property_list(List<PropertyInfo> *p_list) const;
 	void _notification(int p_what);
+	/**
+	 * Direct idle internal-process entry bypassing Object notification dispatch.
+	 *
+	 * Purpose: SceneTree invokes this for nodes with internal processing. When
+	 * no script/extension needs generic notification forwarding, runs the idle
+	 * animation callback directly (AnimationPlayer/AnimationTree _notification
+	 * handles only enter/ready notifications, not internal process), skipping
+	 * the Object forward chain and per-class _notification calls for every
+	 * animation mixer callback. Falls back to notification() otherwise.
+	 * Parameters: None.
+	 * Returns: Nothing.
+	 * Side effects: Same as NOTIFICATION_INTERNAL_PROCESS delivery.
+	 * Thread safety: Main thread only.
+	 * Performance: One virtual dispatch instead of the generic forward chain.
+	 * Limitations: Must stay in sync if a derived mixer adds internal-process
+	 * handling in _notification or generic notification semantics change.
+	 */
+	virtual void _notification_internal_process_fast() override;
+	/**
+	 * Runs one idle internal-process animation callback when active.
+	 *
+	 * Purpose: Shared implementation for the fast internal-process entry and
+	 * NOTIFICATION_INTERNAL_PROCESS in _notification(), preserving the exact
+	 * idle mode gate, profile/cost scopes, root-motion reset and early-skip hook
+	 * before continuing through the shared post-precheck body.
+	 * Parameters: None (uses get_process_delta_time()).
+	 * Returns: Nothing.
+	 * Side effects: Runs or skips the mixer callback and toggles
+	 * idle_process_active around it.
+	 * Thread safety: Main thread only.
+	 * Performance: Same work as the original notification case; skipped
+	 * callbacks bypass the outer _process_animation() call.
+	 * Limitations: Only handles idle callback mode; physics/manual modes use
+	 * other notification cases/paths unchanged.
+	 */
+	void _process_idle_animation_callback();
 	virtual void _validate_property(PropertyInfo &p_property) const;
 
 #ifdef TOOLS_ENABLED

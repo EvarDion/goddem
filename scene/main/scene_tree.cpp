@@ -1271,7 +1271,7 @@ void SceneTree::_process_group(ProcessGroup *p_group, bool p_physics) {
 		} else {
 			if (n->is_processing_internal()) {
 				RuntimeNodeProfileZone(_runtime_node_scope, n, RuntimeProfiler::CHANNEL_INTERNAL_PROCESS);
-				n->notification(Node::NOTIFICATION_INTERNAL_PROCESS);
+				n->_notification_internal_process_fast();
 			}
 			if (n->is_processing()) {
 				RuntimeNodeProfileZone(_runtime_node_scope, n, RuntimeProfiler::CHANNEL_PROCESS);

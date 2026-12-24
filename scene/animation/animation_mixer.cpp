@@ -3214,6 +3214,73 @@ void AnimationMixer::_node_removed(Node *p_node) {
 	_clear_caches();
 }
 
+/**
+ * Runs one idle internal-process animation callback when active.
+ *
+ * Purpose: Shared implementation for the direct internal-process fast entry
+ * used by SceneTree and the generic NOTIFICATION_INTERNAL_PROCESS case in
+ * _notification(), keeping the idle callback gate, profile/cost scopes,
+ * root-motion reset and early-skip hook identical on both paths.
+ * Parameters: None (reads the current process delta from the tree).
+ * Returns: Nothing.
+ * Side effects: Toggles idle_process_active, processes or skips the animation
+ * callback and may update skeleton/render state through the mixer body.
+ * Thread safety: Main thread only.
+ * Performance: Creates scopes once per callback; skipped callbacks avoid the
+ * outer _process_animation() wrapper call and reset stores.
+ * Limitations: Only handles idle callback mode; physics/manual callbacks keep
+ * their existing notification/advance paths.
+ */
+void AnimationMixer::_process_idle_animation_callback() {
+	if (!active || callback_mode_process != ANIMATION_CALLBACK_MODE_PROCESS_IDLE) {
+		return;
+	}
+	idle_process_active = true;
+	const double delta = get_process_delta_time();
+	{
+		GodotProfileZone("AnimationMixer::_process_animation");
+		RuntimeProfileZone(RuntimeProfiler::SUB_ANIMATION_MIXER);
+		GDR::AnimationSchedulerCostScope gdr_animation_cost_scope;
+		_clear_gdr_callback_hints();
+		_reset_root_motion_outputs();
+		// Idle callbacks run the early-skip hook directly: skipped callbacks
+		// avoid the outer _process_animation() call while preserving profiling
+		// zones, scheduler cost accounting and root-motion reset. Due callbacks
+		// continue through the shared post-precheck body.
+		if (!_try_gdr_animation_lod_skip(delta)) {
+			_process_animation_after_precheck(delta, false);
+		}
+	}
+	idle_process_active = false;
+}
+
+/**
+ * Direct idle internal-process entry for AnimationMixer nodes.
+ *
+ * Purpose: Bypasses Object::_notification_forward and the per-class
+ * _notification dispatch chain for the common idle animation callback path
+ * (SceneTree invokes this directly for is_processing_internal nodes). Falls
+ * back to the generic notification whenever a script or GDExtension instance
+ * needs to observe NOTIFICATION_INTERNAL_PROCESS. AnimationPlayer and
+ * AnimationTree _notification() only handle enter/ready notifications, so the
+ * base mixer's _process_idle_animation_callback() is the complete C++ handling.
+ * Parameters: None.
+ * Returns: Nothing.
+ * Side effects: Same as NOTIFICATION_INTERNAL_PROCESS delivery.
+ * Thread safety: Main thread only.
+ * Performance: One virtual dispatch instead of the generic forward chain for
+ * every animation callback.
+ * Limitations: Must fall back to notification() if a derived mixer adds
+ * internal-process handling in _notification or scripts/extensions attach.
+ */
+void AnimationMixer::_notification_internal_process_fast() {
+	if (unlikely(get_script_instance() != nullptr || _get_extension() != nullptr)) {
+		notification(NOTIFICATION_INTERNAL_PROCESS);
+		return;
+	}
+	_process_idle_animation_callback();
+}
+
 void AnimationMixer::_notification(int p_what) {
 	switch (p_what) {
 		case NOTIFICATION_ENTER_TREE: {
@@ -3225,26 +3292,7 @@ void AnimationMixer::_notification(int p_what) {
 		} break;
 
 		case NOTIFICATION_INTERNAL_PROCESS: {
-			if (active && callback_mode_process == ANIMATION_CALLBACK_MODE_PROCESS_IDLE) {
-				idle_process_active = true;
-				const double delta = get_process_delta_time();
-				{
-					GodotProfileZone("AnimationMixer::_process_animation");
-					RuntimeProfileZone(RuntimeProfiler::SUB_ANIMATION_MIXER);
-					GDR::AnimationSchedulerCostScope gdr_animation_cost_scope;
-					_clear_gdr_callback_hints();
-					_reset_root_motion_outputs();
-					// Idle callbacks run the early-skip hook directly: skipped
-					// callbacks avoid the outer _process_animation() call while
-					// preserving profiling zones, scheduler cost accounting and
-					// root-motion reset. Due callbacks continue through the shared
-					// post-precheck body.
-					if (!_try_gdr_animation_lod_skip(delta)) {
-						_process_animation_after_precheck(delta, false);
-					}
-				}
-				idle_process_active = false;
-			}
+			_process_idle_animation_callback();
 		} break;
 
 		case NOTIFICATION_INTERNAL_PHYSICS_PROCESS: {

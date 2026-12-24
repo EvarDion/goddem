@@ -66,6 +66,24 @@ SafeNumeric<uint64_t> Node::total_node_count{ 0 };
 
 thread_local Node *Node::current_process_thread_group = nullptr;
 
+/**
+ * Default implementation of the direct idle internal-process notification.
+ *
+ * Purpose: Preserves exact generic notification delivery (Object forward chain
+ * plus script/extension notifications) for every Node that does not override
+ * it with a faster equivalent.
+ * Parameters: None.
+ * Returns: Nothing.
+ * Side effects: Calls notification(NOTIFICATION_INTERNAL_PROCESS).
+ * Thread safety: Same rules as notification().
+ * Performance: One out-of-line notification call, identical to the previous
+ * SceneTree loop behaviour.
+ * Limitations: Overriders must preserve notification semantics for their class.
+ */
+void Node::_notification_internal_process_fast() {
+	notification(NOTIFICATION_INTERNAL_PROCESS);
+}
+
 void Node::_notification(int p_notification) {
 	switch (p_notification) {
 		case NOTIFICATION_ACCESSIBILITY_INVALIDATE: {

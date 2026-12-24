@@ -376,6 +376,28 @@ protected:
 	void _block() { data.blocked++; }
 	void _unblock() { data.blocked--; }
 
+	/**
+	 * Delivers NOTIFICATION_INTERNAL_PROCESS for idle internal processing.
+	 *
+	 * Purpose: Gives hot internally-processed nodes (AnimationMixer) a direct
+	 * virtual entry that bypasses the generic Object notification forward chain
+	 * and per-class _notification dispatch when they have no script/extension
+	 * listeners, while every other node keeps the exact original notification
+	 * delivery through the default implementation.
+	 * Parameters: None.
+	 * Returns: Nothing.
+	 * Side effects: Performs the same NOTIFICATION_INTERNAL_PROCESS work as
+	 * notification(NOTIFICATION_INTERNAL_PROCESS).
+	 * Thread safety: Main thread / process group thread rules match the generic
+	 * notification call.
+	 * Performance: One virtual dispatch instead of the generic notification
+	 * forward chain for overridden classes; no allocations.
+	 * Limitations: Overrides must reproduce any derived _notification handling
+	 * for NOTIFICATION_INTERNAL_PROCESS and must fall back to notification() when
+	 * script or extension instances need the forward notification.
+	 */
+	virtual void _notification_internal_process_fast();
+
 	void _notification(int p_notification);
 
 	virtual void _physics_interpolated_changed();
