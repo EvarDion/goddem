@@ -4913,14 +4913,40 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 
 	//fill list
 
-	for (int i = 0; i < (int)p_render_data->instances->size(); i++) {
+	const int instance_count = (int)p_render_data->instances->size();
+	for (int i = 0; i < instance_count; i++) {
+		// The instance and surface caches are separate allocations; stages
+		// further ahead hide their cache misses while keeping iteration order
+		// and list output identical to the original loop.
+		if (i + 2 < instance_count) {
+			const GeometryInstanceForwardClustered *prefetch_inst = static_cast<const GeometryInstanceForwardClustered *>((*p_render_data->instances)[i + 2]);
+			GODDEM_PREFETCH_T0(prefetch_inst);
+			GODDEM_PREFETCH_T0(&prefetch_inst->transform);
+			GODDEM_PREFETCH_T0(&prefetch_inst->transformed_aabb);
+			GODDEM_PREFETCH_T0(&prefetch_inst->surface_caches);
+		}
+		if (i + 1 < instance_count) {
+			const GeometryInstanceForwardClustered *prefetch_inst = static_cast<const GeometryInstanceForwardClustered *>((*p_render_data->instances)[i + 1]);
+			const GeometryInstanceSurfaceDataCache *prefetch_surf = prefetch_inst->surface_caches;
+			if (prefetch_surf != nullptr) {
+				GODDEM_PREFETCH_T0(prefetch_surf);
+				GODDEM_PREFETCH_T0(&prefetch_surf->gdr_desc_flags);
+				GODDEM_PREFETCH_T0(&prefetch_surf->next);
+				if (prefetch_surf->surface != nullptr) {
+					GODDEM_PREFETCH_T0(prefetch_surf->surface);
+				}
+			}
+		}
 		GeometryInstanceForwardClustered *inst = static_cast<GeometryInstanceForwardClustered *>((*p_render_data->instances)[i]);
 		// Atlas resizes free the shared skeleton uniform set. Refresh each
 		// skeleton instance on the first render list after the buffer changes so
 		// neither direct nor GDR cached draws bind the freed RID.
-		if (inst->data->skeleton.is_valid()) {
+	// Cache the skeleton validity/RID in the instance itself. The base
+	// Data allocation lives on a separate heap cache line and was previously
+	// chased for every one of the 102K mesh parts every frame.
+	if (inst->gdr_skeleton_rid.is_valid()) {
 			if (inst->skeleton_uniform_set_generation != atlas_generation) {
-				inst->transforms_uniform_set = mesh_storage->skeleton_get_3d_uniform_set(inst->data->skeleton, scene_shader.default_shader_rd, TRANSFORMS_UNIFORM_SET);
+				inst->transforms_uniform_set = mesh_storage->skeleton_get_3d_uniform_set(inst->gdr_skeleton_rid, scene_shader.default_shader_rd, TRANSFORMS_UNIFORM_SET);
 				inst->skeleton_uniform_set_generation = atlas_generation;
 			}
 		}
@@ -5046,7 +5072,7 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 			if (p_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS || p_pass_mode == PASS_MODE_DEPTH_NORMAL_ROUGHNESS_VOXEL_GI || p_pass_mode == PASS_MODE_COLOR) {
 				bool transform_changed = inst->transform_status == GeometryInstanceForwardClustered::TransformStatus::MOVED;
 				bool has_mesh_instance = inst->mesh_instance.is_valid();
-				bool has_skeleton = inst->data->skeleton.is_valid();
+				bool has_skeleton = inst->gdr_skeleton_rid.is_valid();
 				const bool recently_transformed = inst->prev_transform_change_frame != 0xFFFFFFFFULL &&
 						frame >= inst->prev_transform_change_frame &&
 						frame - inst->prev_transform_change_frame < 60;
@@ -5165,7 +5191,7 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 				}
 			}
 
-			if (gdr_track_animation_lod && inst->data->skeleton.is_valid()) {
+			if (gdr_track_animation_lod && inst->gdr_skeleton_rid.is_valid()) {
 				gdr_instance_animation_lod = MIN(gdr_instance_animation_lod, uint32_t(surf->sort.lod_index));
 			}
 
@@ -5258,7 +5284,7 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 			surf = surf->next;
 		}
 
-		if (gdr_track_animation_lod && gdr_instance_animation_lod != UINT32_MAX && inst->data->skeleton.is_valid()) {
+		if (gdr_track_animation_lod && gdr_instance_animation_lod != UINT32_MAX && inst->gdr_skeleton_rid.is_valid()) {
 			bool gdr_instance_anim_lod_visible = true;
 			if (gdr_animation_lod_frustum_valid) {
 				const AABB &aabb = inst->transformed_aabb;
@@ -5278,7 +5304,7 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 				}
 			}
 			if (gdr_instance_anim_lod_visible) {
-				mesh_storage->skeleton_animation_lod_touch(inst->data->skeleton, gdr_instance_animation_lod);
+				mesh_storage->skeleton_animation_lod_touch(inst->gdr_skeleton_rid, gdr_instance_animation_lod);
 			}
 		}
 	}
@@ -9136,6 +9162,27 @@ RenderGeometryInstance *RenderForwardClustered::geometry_instance_create(RID p_b
 	ginstance->_mark_dirty();
 
 	return ginstance;
+}
+
+/**
+ * Mirrors the base skeleton RID into a local cache field.
+ *
+ * Purpose: `_fill_render_list` runs for every geometry instance each frame and
+ * only needs to know the skeleton RID, not the rest of `Data`. Storing it in
+ * the instance avoids chasing the separately allocated Data cache line for the
+ * 102K-part render-list fill.
+ * Parameters: p_skeleton - renderer skeleton RID (or invalid).
+ * Returns: Nothing.
+ * Side effects: Updates RenderGeometryInstanceBase::data->skeleton and the
+ * cached gdr_skeleton_rid mirror.
+ * Thread safety: Main/render thread setter; caller owns instance lifetime.
+ * Performance: O(1); one extra RID store on skeleton assignment.
+ * Limitations: Cache must stay in sync with all skeleton changes, which go
+ * through this virtual setter.
+ */
+void RenderForwardClustered::GeometryInstanceForwardClustered::set_skeleton(RID p_skeleton) {
+	RenderGeometryInstanceBase::set_skeleton(p_skeleton);
+	gdr_skeleton_rid = p_skeleton;
 }
 
 void RenderForwardClustered::GeometryInstanceForwardClustered::set_aabb(const AABB &p_aabb, const AABB &p_transformed_aabb) {

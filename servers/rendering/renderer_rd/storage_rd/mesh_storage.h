@@ -646,6 +646,10 @@ private:
 	uint32_t animation_lod_publish_frame = 0;
 	LocalVector<RID> animation_lod_touched_rids;
 	LocalVector<uint8_t> animation_lod_touched_levels;
+	// Consecutive geometry parts usually share one skeleton; cache the last
+	// lookup pointer so touch avoids a RID hash lookup per mesh part.
+	RID animation_lod_last_touch_rid;
+	Skeleton *animation_lod_last_touch_skeleton = nullptr;
 
 	mutable RID_Owner<Skeleton, true> skeleton_owner;
 	RID last_bone_skeleton_rid;
@@ -1470,11 +1474,11 @@ public:
 	 * Parameters: p_skeleton - renderer skeleton RID; p_lod_level - selected
 	 * existing mesh LOD index for this visible instance/surface.
 	 * Returns: Nothing.
-	 * Side effects: Inserts/updates the skeleton in the frame batch; updates the
-	 * Skeleton mirror fields.
+	 * Side effects: Inserts/updates the skeleton in the frame batch, caches the
+	 * last touched skeleton pointer and updates the Skeleton mirror fields.
 	 * Thread safety: Render thread only.
-	 * Performance: One RID lookup on first touch per skeleton per frame;
-	 * subsequent touches update in place.
+	 * Performance: Cached pointer check for consecutive mesh parts sharing a
+	 * skeleton; one RID lookup on skeleton change, O(1) subsequent updates.
 	 * Limitations: Invalid skeleton RIDs are ignored.
 	 */
 	void skeleton_animation_lod_touch(RID p_skeleton, uint32_t p_lod_level);

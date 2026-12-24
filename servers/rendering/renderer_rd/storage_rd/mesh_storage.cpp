@@ -3530,6 +3530,10 @@ void MeshStorage::skeleton_free(RID p_rid) {
 		last_bone_skeleton_rid = RID();
 		last_bone_skeleton = nullptr;
 	}
+	if (animation_lod_last_touch_rid == p_rid) {
+		animation_lod_last_touch_rid = RID();
+		animation_lod_last_touch_skeleton = nullptr;
+	}
 	skeleton_owner.free(p_rid);
 }
 
@@ -3559,16 +3563,25 @@ void MeshStorage::skeleton_animation_lod_begin_publish() {
  * Parameters: p_skeleton - renderer skeleton RID; p_lod_level - selected mesh
  * LOD index (0 = base/highest detail).
  * Returns: Nothing.
- * Side effects: Updates Skeleton touch fields and the frame batch vectors.
+ * Side effects: Updates Skeleton touch fields, the frame batch vectors and the
+ * last-touched skeleton cache.
  * Thread safety: Render thread only.
- * Performance: One RID lookup on first touch; O(1) subsequent updates.
+ * Performance: One cached pointer check; a RID lookup only when the skeleton
+ * changes between consecutive mesh parts; O(1) subsequent updates.
  * Limitations: Invalid skeleton RIDs are ignored; level clamps to uint8.
  */
 void MeshStorage::skeleton_animation_lod_touch(RID p_skeleton, uint32_t p_lod_level) {
 	if (!p_skeleton.is_valid()) {
 		return;
 	}
-	Skeleton *skeleton = skeleton_owner.get_or_null(p_skeleton);
+	Skeleton *skeleton = nullptr;
+	if (p_skeleton == animation_lod_last_touch_rid && animation_lod_last_touch_skeleton != nullptr) {
+		skeleton = animation_lod_last_touch_skeleton;
+	} else {
+		skeleton = skeleton_owner.get_or_null(p_skeleton);
+		animation_lod_last_touch_rid = skeleton != nullptr ? p_skeleton : RID();
+		animation_lod_last_touch_skeleton = skeleton;
+	}
 	if (skeleton == nullptr) {
 		return;
 	}

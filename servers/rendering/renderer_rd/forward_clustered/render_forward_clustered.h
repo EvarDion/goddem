@@ -2074,6 +2074,7 @@ private:
 		Transform3D prev_transform;
 		RID voxel_gi_instances[MAX_VOXEL_GI_INSTANCESS_PER_INSTANCE];
 		GeometryInstanceSurfaceDataCache *surface_caches = nullptr;
+		RID gdr_skeleton_rid; ///< Cached copy of data->skeleton to avoid per-frame heap pointer chase in render-list fill.
 		SelfList<GeometryInstanceForwardClustered> dirty_list_element;
 		uint32_t gdr_instance_id = UINT32_MAX; ///< Persistent GDR instance metadata id (or UINT32_MAX).
 		bool gdr_instance_dirty = false; ///< True when the instance is queued for GPU metadata upload.
@@ -2084,6 +2085,7 @@ private:
 
 		virtual void _mark_dirty() override;
 
+		virtual void set_skeleton(RID p_skeleton) override;
 		virtual void set_transform(const Transform3D &p_transform, const AABB &p_aabb, const AABB &p_transformed_aabb) override;
 		virtual void set_aabb(const AABB &p_aabb, const AABB &p_transformed_aabb) override;
 		virtual void set_lod_bias(float p_lod_bias) override;
