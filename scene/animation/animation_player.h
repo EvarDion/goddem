@@ -100,6 +100,13 @@ private:
 		LocalVector<Blend> blend;
 	} playback;
 
+	// Cached direct animation-track-cache lookup for the GDR animation LOD
+	// early-skip path. Invalidated by animation_track_cache_generation and the
+	// animation name, avoiding two hash lookups per skipped callback.
+	StringName gdr_fast_track_cache_name;
+	uint64_t gdr_fast_track_cache_generation = 0;
+	AnimationMixer::AnimationTrackCache *gdr_fast_track_cache = nullptr;
+
 	struct BlendKey {
 		StringName from;
 		StringName to;
@@ -154,6 +161,48 @@ protected:
 	virtual bool _blend_pre_process(double p_delta, int p_track_count, const AHashMap<NodePath, int> &p_track_map) override;
 	virtual void _blend_capture(double p_delta) override;
 	virtual void _blend_post_process() override;
+
+	/**
+	 * Resolves and caches the track-cache view for a playback animation.
+	 *
+	 * Purpose: Supplies the GDR early-skip path with the single-animation
+	 * cache entry needed for scheduler eligibility without repeating the
+	 * animation-set and animation-track-cache hash lookups every callback.
+	 * Parameters: p_animation_name - current playback animation name.
+	 * Returns: Cached AnimationTrackCache pointer, or nullptr when the name is
+	 * not present in the animation set or has no track cache.
+	 * Side effects: Updates the cached name, generation and pointer on a hit;
+	 * leaves them untouched on a miss.
+	 * Thread safety: Main thread only.
+	 * Performance: One generation/name compare on a hit; two hash lookups on a
+	 * miss.
+	 * Limitations: Cached pointer must be revalidated whenever
+	 * animation_track_cache_generation changes.
+	 */
+	AnimationTrackCache *_gdr_resolve_fast_track_cache(const StringName &p_animation_name);
+
+	/**
+	 * Advances cheap looping playback and tries the GDR animation LOD skip.
+	 *
+	 * Purpose: Avoids building playback blend instances and running capture,
+	 * fast-path setup, cleanup and post-process for animation callbacks the
+	 * scheduler will skip, while still advancing playback time and querying
+	 * the scheduler exactly once.
+	 * Parameters: p_delta - current idle process delta in seconds.
+	 * Returns: true when the callback was fully handled by the early skip path;
+	 * false to continue through the normal mixer pipeline.
+	 * Side effects: On skip advances playback.current.pos and clears transient
+	 * playback finish/seek bookkeeping; on a due decision stores the prechecked
+	 * scheduler result for _try_fast_single_animation().
+	 * Thread safety: Main thread only.
+	 * Performance: O(1) with no allocations; validates only linear-loop
+	 * single-animation state before touching animation caches.
+	 * Limitations: Only applies to idle-process callbacks with an enabled,
+	 * blending-free, signal-free, non-capturing linear-loop single animation
+	 * whose skeleton is GPU-animation eligible; everything else uses the
+	 * exact original path.
+	 */
+	virtual bool _try_gdr_animation_lod_skip(double p_delta) override;
 
 	virtual void _animation_changed(const StringName &p_name) override;
 	virtual void _animation_removed(const StringName &p_name, const StringName &p_library) override;

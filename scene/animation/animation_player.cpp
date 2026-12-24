@@ -36,6 +36,7 @@
 #include "core/object/class_db.h"
 #include "core/profiling/profiling.h"
 #include "core/os/os.h"
+#include "scene/3d/skeleton_3d.h"
 #include "scene/main/scene_tree.h"
 
 bool AnimationPlayer::_set(const StringName &p_name, const Variant &p_value) {
@@ -302,6 +303,134 @@ void AnimationPlayer::_blend_playback_data(double p_delta, bool p_started) {
 	for (int i = (int)to_erase.size() - 1; i >= 0; i--) {
 		c.blend.remove_at(to_erase[i]);
 	}
+}
+
+/**
+ * Resolves and caches the AnimationTrackCache for a playback animation.
+ *
+ * Purpose: Gives the GDR animation LOD early-skip path direct access to the
+ * single-animation cache entry while avoiding repeated animation-set and
+ * track-cache hash lookups on skipped callbacks.
+ * Parameters: p_animation_name - current playback animation name.
+ * Returns: Cached track-cache pointer, or nullptr when the animation is missing
+ * or has no track cache.
+ * Side effects: Updates gdr_fast_track_cache_name/generation/pointer on hit.
+ * Thread safety: Main thread only.
+ * Performance: One name and generation compare on a cache hit.
+ * Limitations: Cache must be revalidated whenever
+ * animation_track_cache_generation changes.
+ */
+AnimationMixer::AnimationTrackCache *AnimationPlayer::_gdr_resolve_fast_track_cache(const StringName &p_animation_name) {
+	if (gdr_fast_track_cache != nullptr &&
+			gdr_fast_track_cache_generation == animation_track_cache_generation &&
+			gdr_fast_track_cache_name == p_animation_name) {
+		return gdr_fast_track_cache;
+	}
+	AnimationData *animation_data = animation_set.getptr(p_animation_name);
+	if (animation_data == nullptr) {
+		return nullptr;
+	}
+	AnimationTrackCache *resolved_track_cache = animation_track_num_to_track_cache.getptr(animation_data->animation);
+	if (resolved_track_cache == nullptr) {
+		return nullptr;
+	}
+	gdr_fast_track_cache_name = p_animation_name;
+	gdr_fast_track_cache_generation = animation_track_cache_generation;
+	gdr_fast_track_cache = resolved_track_cache;
+	return resolved_track_cache;
+}
+
+/**
+ * Early GDR animation LOD skip for simple looping single animations.
+ *
+ * Purpose: Advances the linear-loop playback clock and queries the animation
+ * LOD scheduler before the generic mixer callback allocates playback instances,
+ * runs capture/fast-path setup and post-process, or checks signals. Only fully
+ * equivalent skipped callbacks take this path.
+ * Parameters: p_delta - current idle process delta in seconds.
+ * Returns: true when the callback was completely handled by the skip path;
+ * false when the normal mixer pipeline must run (including due callbacks whose
+ * prechecked scheduler result is forwarded to _try_fast_single_animation()).
+ * Side effects: On skip advances playback.current.pos and resets transient
+ * finish fields; on a due decision stores the prechecked scheduler outcome.
+ * Thread safety: Main thread only.
+ * Performance: No allocations; validates cheap state and reuses the cached
+ * track-cache pointer, then runs the existing scheduler query once.
+ * Limitations: Restricted to idle callbacks, GPU-animation-ready stages,
+ * linear loops, no blend/queue/capture/root-motion/mixer_applied signal and
+ * fast single-skeleton transform-only caches.
+ */
+bool AnimationPlayer::_try_gdr_animation_lod_skip(double p_delta) {
+#ifndef _3D_DISABLED
+	if (!idle_process_active || callback_mode_process != ANIMATION_CALLBACK_MODE_PROCESS_IDLE) {
+		return false;
+	}
+	if (!GDR::is_stage_enabled(GDR::STAGE_GPU_ANIMATION) ||
+			!GDR::is_stage_enabled(GDR::STAGE_GPU_ANIMATION_LOD) ||
+			!GDR::animation_scheduler_is_enabled() ||
+			!GDR::is_gpu_animation_ready()) {
+		return false;
+	}
+	if (!cache_valid || deterministic || !animation_instances.is_empty()) {
+		return false;
+	}
+	PlaybackData &current = playback.current;
+	if (!current.is_enabled) {
+		return false;
+	}
+	if (playback.started || playback.seeked || playback.internal_seeked) {
+		return false;
+	}
+	if (!playback.blend.is_empty() || !playback_queue.is_empty()) {
+		return false;
+	}
+	if (end_reached || end_notify) {
+		return false;
+	}
+	if (!capture_cache.animation.is_null()) {
+		return false;
+	}
+	if (has_connections_fast(SNAME("mixer_applied"))) {
+		return false;
+	}
+	if (current.loop_mode != Animation::LOOP_LINEAR || !root_motion_track.is_empty()) {
+		return false;
+	}
+	const double start = current.get_start_time();
+	const double end = current.get_end_time();
+	if (!(end > start)) {
+		return false;
+	}
+	AnimationTrackCache *animation_track_cache = _gdr_resolve_fast_track_cache(current.animation_name);
+	if (animation_track_cache == nullptr || !animation_track_cache->all_transform ||
+			!animation_track_cache->fast_single_skeleton || !animation_track_cache->gdr_clip.is_valid()) {
+		return false;
+	}
+	Skeleton3D *skeleton = ObjectDB::get_instance<Skeleton3D>(animation_track_cache->fast_skeleton_id);
+	if (skeleton == nullptr) {
+		return false;
+	}
+	const double speed = speed_scale * current.speed_scale;
+	const double next_pos = Math::fposmod(current.pos + p_delta * speed - start, end - start) + start;
+	const bool skip = skeleton->gdr_animation_lod_should_skip(animation_track_cache->gdr_clip, animation_track_cache->gdr_clip_revision, next_pos, p_delta, true);
+	gdr_lod_precheck_valid = true;
+	gdr_lod_precheck_skip = skip;
+	if (!skip) {
+		return false;
+	}
+	// Match the side effects of the regular pre-process/post-process pair for a
+	// due-independent skipped callback with no blend, capture, queue or signal.
+	current.pos = next_pos;
+	end_reached = false;
+	end_notify = false;
+	finished_anim = StringName();
+	tmp_from = ObjectID();
+	gdr_lod_precheck_valid = false;
+	return true;
+#else
+	(void)p_delta;
+	return false;
+#endif
 }
 
 bool AnimationPlayer::_blend_pre_process(double p_delta, int p_track_count, const AHashMap<NodePath, int> &p_track_map) {

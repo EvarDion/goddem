@@ -586,6 +586,22 @@ bool AnimationMixer::is_dummy() const {
 /* -- Caches for blending --------------------- */
 /* -------------------------------------------- */
 
+/**
+ * Clears cached mixer state.
+ *
+ * Purpose: Resets root-motion, audio, playback caches and optionally the
+ * per-track and per-animation caches when animations or targets change.
+ * Parameters: p_clear_track_cache - true to also destroy track caches and
+ * invalidate the animation track-cache map.
+ * Returns: Nothing.
+ * Side effects: Clears capture/root-motion/audio state, may delete track
+ * caches, bumps animation_track_cache_generation, sets cache_valid=false and
+ * emits `caches_cleared`.
+ * Thread safety: Main thread only.
+ * Performance: O(track cache entries) when p_clear_track_cache is true.
+ * Limitations: When p_clear_track_cache is false, animation_track_num_to_track_cache
+ * is intentionally preserved.
+ */
 void AnimationMixer::_clear_caches(bool p_clear_track_cache) {
 	_init_root_motion_cache();
 	_clear_audio_streams();
@@ -600,6 +616,7 @@ void AnimationMixer::_clear_caches(bool p_clear_track_cache) {
 	track_cache.clear();
 	track_cache_list.clear();
 	animation_track_num_to_track_cache.clear();
+	_bump_animation_track_cache_generation();
 	fast_key_hints.clear();
 	cache_valid = false;
 	emit_signal(SNAME("caches_cleared"));
@@ -652,6 +669,20 @@ void AnimationMixer::_init_root_motion_cache() {
 	root_motion_scale_accumulator = Vector3(1, 1, 1);
 }
 
+/**
+ * Builds the compact per-animation track cache view.
+ *
+ * Purpose: Resolves every animation track to its TrackCache and prepares the
+ * transform-only single-skeleton fast-entry view used by CPU/GPU animation
+ * fast paths.
+ * Parameters: p_animation - animation resource to cache; may already exist.
+ * Returns: Nothing.
+ * Side effects: Inserts into animation_track_num_to_track_cache and bumps
+ * animation_track_cache_generation when an entry is added.
+ * Thread safety: Main thread only.
+ * Performance: Linear in tracks on first use; O(1) when already cached.
+ * Limitations: Requires setup track caches to be current for fast entries.
+ */
 void AnimationMixer::_create_track_num_to_track_cache_for_animation(const Ref<Animation> &p_animation) {
 	if (animation_track_num_to_track_cache.has(p_animation)) {
 		// In AnimationMixer::_update_caches, it retrieves all animations via AnimationMixer::get_animation_list
@@ -659,6 +690,7 @@ void AnimationMixer::_create_track_num_to_track_cache_for_animation(const Ref<An
 		return;
 	}
 	AnimationTrackCache &track_cache_view = animation_track_num_to_track_cache.insert_new(p_animation, AnimationTrackCache())->value;
+	_bump_animation_track_cache_generation();
 	LocalVector<TrackCache *> &track_num_to_track_cache = track_cache_view.track_num_to_track_cache;
 	const LocalVector<Animation::Track *> &tracks = p_animation->get_tracks();
 
@@ -793,6 +825,22 @@ void AnimationMixer::_create_track_num_to_track_cache_for_animation(const Ref<An
 #endif // _3D_DISABLED
 }
 
+/**
+ * Rebuilds animation track caches and per-animation fast-path views.
+ *
+ * Purpose: Resolves animation track paths to live objects/caches and prepares
+ * the compact per-animation track caches used by CPU/GPU fast paths.
+ * Parameters: None.
+ * Returns: true when caches were rebuilt; false when the root node or targets
+ * are invalid.
+ * Side effects: Resets/creates track cache entries, animation track-cache map
+ * (bumping animation_track_cache_generation), track map, fast key hints and
+ * sets cache_valid.
+ * Thread safety: Main thread only.
+ * Performance: Linear in animation tracks when invalidated; normally skipped
+ * while cache_valid remains true.
+ * Limitations: Requires a valid root node; invalid rigs leave cache_valid false.
+ */
 bool AnimationMixer::_update_caches() {
 	setup_pass++;
 	if (unlikely(setup_pass == 0)) {
@@ -1142,6 +1190,7 @@ bool AnimationMixer::_update_caches() {
 	}
 
 	animation_track_num_to_track_cache.clear();
+	_bump_animation_track_cache_generation();
 	fast_key_hints.clear();
 	for (const StringName &E : sname_list) {
 		const Ref<Animation> &anim = get_animation(E);
@@ -1168,11 +1217,73 @@ void AnimationMixer::_reset_root_motion_outputs() {
 	root_motion_scale_accumulator = Vector3(1, 1, 1);
 }
 
+/**
+ * Invalidates borrowed animation track-cache pointers.
+ *
+ * Purpose: Keeps derived mixers' cached AnimationTrackCache pointers safe
+ * across inserts, erases, clears and cache rebuilds without exposing the map's
+ * internal storage policy.
+ * Parameters: None.
+ * Returns: Nothing.
+ * Side effects: Increments animation_track_cache_generation, skipping zero.
+ * Thread safety: Main thread only.
+ * Performance: One increment and unlikely wraparound branch.
+ * Limitations: Must be called after every map mutation that can move entries.
+ */
+void AnimationMixer::_bump_animation_track_cache_generation() {
+	animation_track_cache_generation++;
+	if (unlikely(animation_track_cache_generation == 0)) {
+		animation_track_cache_generation = 1;
+	}
+}
+
+/**
+ * Default GDR animation LOD early-skip hook.
+ *
+ * Purpose: Gives derived mixers a chance to skip a not-yet-due callback before
+ * the generic blend pipeline runs. The base mixer has no playback clock, so it
+ * always declines and preserves the original processing path.
+ * Parameters: p_delta - current process delta in seconds (unused).
+ * Returns: false, so the caller runs the normal processing path.
+ * Side effects: None.
+ * Thread safety: Main thread only.
+ * Performance: One null-equivalent virtual call per animation callback when
+ * the derived mixer does not override it.
+ * Limitations: Must be overridden by mixers that can advance playback state and
+ * prove the skipped callback has no observable side effects.
+ */
+bool AnimationMixer::_try_gdr_animation_lod_skip(double p_delta) {
+	(void)p_delta;
+	return false;
+}
+
+/**
+ * Runs one animation mixer callback.
+ *
+ * Purpose: Preserves the complete blend pipeline (pre-process, capture, fast
+ * single-animation path, blend/apply, post-process and signals) while giving
+ * derived mixers an early GDR animation-LOD skip hook before expensive work.
+ * Parameters: p_delta - process delta in seconds; p_update_only - true when
+ * only updating cached values without advancing playback state.
+ * Returns: Nothing.
+ * Side effects: Resets root-motion outputs, updates caches, animation instance
+ * data, pose/output state, scheduler cost accounting and may emit
+ * `mixer_applied`.
+ * Thread safety: Main thread only.
+ * Performance: Fast single-animation skips avoid animation-instance allocation
+ * and hash lookups; the early hook exits before pre-process when not due.
+ * Limitations: The early hook must return false whenever generic semantics
+ * (blending, modifiers, capture, signals or complex playback) are required.
+ */
 void AnimationMixer::_process_animation(double p_delta, bool p_update_only) {
 	GodotProfileZone("AnimationMixer::_process_animation");
 	RuntimeProfileZone(RuntimeProfiler::SUB_ANIMATION_MIXER);
 	GDR::AnimationSchedulerCostScope gdr_animation_cost_scope;
+	gdr_lod_precheck_valid = false;
 	_reset_root_motion_outputs();
+	if (_try_gdr_animation_lod_skip(p_delta)) {
+		return;
+	}
 	if (!cache_valid) {
 		if (!_update_caches()) {
 			clear_animation_instances();
@@ -1346,6 +1457,19 @@ void AnimationMixer::_blend_capture(double p_delta) {
 	blend_capture(p_delta);
 }
 
+/**
+ * Advances the optional capture blend overlay.
+ *
+ * Purpose: Blends a temporary captured animation into animation_instances as
+ * its remaining duration decreases, removing its cache entry when finished.
+ * Parameters: p_delta - current mixer delta scaled by the caller.
+ * Returns: Nothing.
+ * Side effects: Mutates animation instance weights, capture cache state and
+ * may erase the captured animation from animation_track_num_to_track_cache.
+ * Thread safety: Main thread only.
+ * Performance: O(1) when capture is inactive.
+ * Limitations: Returns immediately when no capture animation is active.
+ */
 void AnimationMixer::blend_capture(double p_delta) {
 	if (capture_cache.animation.is_null()) {
 		return;
@@ -1355,6 +1479,7 @@ void AnimationMixer::blend_capture(double p_delta) {
 	if (Animation::is_less_or_equal_approx(capture_cache.remain, 0)) {
 		if (capture_cache.animation.is_valid()) {
 			animation_track_num_to_track_cache.erase(capture_cache.animation);
+			_bump_animation_track_cache_generation();
 		}
 		capture_cache.clear();
 		return;
@@ -1495,7 +1620,8 @@ bool AnimationMixer::_can_fast_single_animation_blend(AnimationTrackCache *&r_t_
  * Thread safety: Main thread only.
  * Performance: O(CPU attachment-chain tracks) when GPU animation is queued;
  * O(all fast tracks) on the CPU path; scheduler adds O(1) plus one snapshot
- * query when the animation LOD stage is enabled.
+ * query when the animation LOD stage is enabled, or reuses the early-skip
+ * prechecked decision without querying the scheduler twice.
  * Limitations: Requires a single Skeleton3D target and transform-only tracks.
  */
 bool AnimationMixer::_try_fast_single_animation(AnimationTrackCache *p_t_cache, double p_delta, bool p_allow_animation_lod) {
@@ -1532,11 +1658,21 @@ bool AnimationMixer::_try_fast_single_animation(AnimationTrackCache *p_t_cache, 
 				skeleton->gdr_animation_lod_reset();
 			}
 		} else {
+			bool gdr_animation_lod_skip = false;
 			if (!GDR::is_stage_enabled(GDR::STAGE_GPU_ANIMATION_LOD) || !p_allow_animation_lod) {
 				if (skeleton->gdr_animation_lod_is_active()) {
 					skeleton->gdr_animation_lod_reset();
 				}
+			} else if (gdr_lod_precheck_valid) {
+				// An early skip hook already advanced the playback clock and
+				// queried the scheduler for this callback; reuse its decision so
+				// a due callback is not scheduled twice.
+				gdr_animation_lod_skip = gdr_lod_precheck_skip;
+				gdr_lod_precheck_valid = false;
 			} else if (skeleton->gdr_animation_lod_should_skip(t_cache->gdr_clip, t_cache->gdr_clip_revision, time, p_delta, true)) {
+				gdr_animation_lod_skip = true;
+			}
+			if (gdr_animation_lod_skip) {
 				// Playback time/signals were already advanced by pre-process; the
 				// caller still performs fast-path cleanup/post-process/mixer_applied.
 				// Skip GPU queueing, CPU sampling/pose apply and animation-driven
@@ -2929,6 +3065,21 @@ Ref<AnimatedValuesBackup> AnimationMixer::apply_reset(bool p_user_initiated) {
 /* -- Capture feature ------------------------- */
 /* -------------------------------------------- */
 
+/**
+ * Starts capturing current animated values into a temporary blend animation.
+ *
+ * Purpose: Implements the mixer capture feature by building a synthetic
+ * animation from value tracks in UPDATE_CAPTURE mode and caching it for a
+ * timed overlay blend.
+ * Parameters: p_name - source animation name; p_duration - capture duration in
+ * seconds (must be > 0); p_trans_type/p_ease_type - capture blend curve.
+ * Returns: Nothing.
+ * Side effects: Mutates capture_cache, may erase any previous capture entry and
+ * inserts a new animation-track cache entry.
+ * Thread safety: Main thread only.
+ * Performance: Linear in source tracks during setup only.
+ * Limitations: Requires an active mixer and cached track objects.
+ */
 void AnimationMixer::capture(const StringName &p_name, double p_duration, Tween::TransitionType p_trans_type, Tween::EaseType p_ease_type) {
 	ERR_FAIL_COND(!active);
 	const Ref<Animation> &reference_animation = get_animation_or_null(p_name);
@@ -2945,6 +3096,7 @@ void AnimationMixer::capture(const StringName &p_name, double p_duration, Tween:
 	capture_cache.ease_type = p_ease_type;
 	if (capture_cache.animation.is_valid()) {
 		animation_track_num_to_track_cache.erase(capture_cache.animation);
+		_bump_animation_track_cache_generation();
 	}
 	capture_cache.animation.instantiate();
 

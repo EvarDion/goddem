@@ -338,6 +338,55 @@ protected:
 		bool gdr_cpu_entries_valid = false;
 	};
 	AHashMap<Ref<Animation>, AnimationTrackCache> animation_track_num_to_track_cache;
+	/**
+	 * Monotonic generation for animation_track_num_to_track_cache mutations.
+	 *
+	 * Purpose: Lets AnimationPlayer safely cache a direct AnimationTrackCache
+	 * pointer across callbacks without repeating hash lookups on the GDR
+	 * animation LOD fast path. Bumped whenever the map is cleared, inserted
+	 * into, erased from or the cache is rebuilt.
+	 * Side effects: Updated only by _bump_animation_track_cache_generation().
+	 * Thread safety: Main thread only.
+	 * Limitations: Cached pointers must validate this generation before use.
+	 */
+	uint64_t animation_track_cache_generation = 1;
+	/**
+	 * Warns that the animation track-cache map changed.
+	 *
+	 * Purpose: Invalidates borrowed AnimationTrackCache pointers cached by
+	 * derived mixers without coupling them to map implementation details.
+	 * Parameters: None.
+	 * Returns: Nothing.
+	 * Side effects: Increments animation_track_cache_generation, skipping 0.
+	 * Thread safety: Main thread only.
+	 * Performance: One increment plus branch on wraparound.
+	 * Limitations: Callers must invoke it after every map mutation that can
+	 * rehash, clear or replace entries.
+	 */
+	void _bump_animation_track_cache_generation();
+	/**
+	 * Optional early skip hook for the animation LOD scheduler.
+	 *
+	 * Purpose: Lets a derived mixer advance cheap playback state and consult
+	 * the animation LOD scheduler before the generic pre-process, capture,
+	 * animation-instance construction and post-process work. Returning true
+	 * means the callback completed exactly; false continues the normal path.
+	 * Parameters: p_delta - current process delta in seconds.
+	 * Returns: true when the callback was fully handled by the fast skip path.
+	 * Side effects: A successful skip advances playback state and scheduler
+	 * timers; a due decision may record a prechecked scheduler result so the
+	 * normal path does not query the scheduler twice.
+	 * Thread safety: Main thread only.
+	 * Performance: Designed to avoid allocations and extra hash lookups on
+	 * skipped callbacks; disabled stage/eligibility checks return immediately.
+	 * Limitations: Default implementation never skips; only derived mixers with
+	 * single-animation playback state can opt in while preserving exact output.
+	 */
+	virtual bool _try_gdr_animation_lod_skip(double p_delta);
+	/** True when _try_gdr_animation_lod_skip() already queried the scheduler. */
+	bool gdr_lod_precheck_valid = false;
+	/** Cached scheduler decision for the current callback when prechecked. */
+	bool gdr_lod_precheck_skip = false;
 	// True only during the idle NOTIFICATION_INTERNAL_PROCESS callback; kept so
 	// the animation LOD scheduler can exclude manual/advance/physics paths.
 	bool idle_process_active = false;
