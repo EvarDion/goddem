@@ -1715,3 +1715,50 @@ output reset measured ~8-9% slower than the committed baseline in both A/B
 orders (including diagnostics-only slow-path runs), with identical per-frame
 scheduler decisions and valid static parity, so it was reverted; working tree
 is clean at `caaef41b64469e`. No tag/pin/push changes.
+
+### Final AnimationMixer/CPU callback and render-fill optimization pass (2026-12-25)
+
+Continued on un-pinned `feature/gdr` with six incremental validated commits
+(details/results in `benchmarks.md` and `docs/gdr.md`):
+
+- `63a9ad09cf7efd` fast idle animation callback path (early-skip hook before the
+  `_process_animation()` wrapper, lazy root-motion output reset) + due-path
+  precheck reuse of track-cache/animation/skeleton/GPU-eligibility hints
+  (+4.65% 10K flyby A/B).
+- `736a286186fd1f` capped cached animation-LOD probe at current best level +
+  due-only skip hint writes (+1.33%).
+- `5d8a76feeb3188` direct idle GPU skeleton update completion
+  (`gdr_gpu_update_direct_pending`; `flush_pending_pose_updates()` completes the
+  GPU-active fast-path cleanup for fully GPU-owned/no-attachment skeletons with
+  empty CPU mask and no `skeleton_updated` listener; fallbacks re-queue)
+  (+4.05%; fixed/moving parity hashes unchanged).
+- `b16e7f928a83e9` `Node::_notification_internal_process_fast()` virtual
+  override in `AnimationMixer` bypassing the Object notification forward chain
+  when no scripts/extensions are attached (+0.67%).
+- `0564580af2ac44` consecutive `RID -> Skeleton*`/validity cache in
+  `MeshStorage::update_mesh_instances()` (+1.74%).
+- `a42da91632b740` `PagedArray::equals_prefix()` per-page `memcmp` bulk
+  validation of the 102,501-instance cached render-list layout (+1.32%).
+
+Final validation: static 100 `anim=0` parity exact
+(`50EFED21...C0B0D`); fixed-pose enabled SHA `AF1C2266...51A96A` and moving
+enabled SHA `3ED3D23E...593194A` unchanged; cumulative 10K 50 s flyby A/B vs
+`caaef41b64469e` **60.74 -> 66.39 avg FPS (+9.30%) / 16.46 -> 15.06 ms**,
+motion **63.94 -> 69.75 FPS (+9.10%)**, p99 22.53 -> 20.67 ms, draws 100,003
+identical. Final 25 s RuntimeProfiler profile (`m3-final-prof/`):
+`animation_mixer` 6.80 ms incl / 4.79 excl, `scene_tree_process_groups` excl
+2.70 ms, fill render list 2.58 ms, skinning 1.95 ms, skeleton update 1.11 ms
+(654 mixed human-priest CPU callbacks), worker wait 1.25 ms, fill instance data
+0.53 ms, dirty instances 0.38 ms. Artifacts: `W:\Work\Godot\.tmp\m3-*`,
+`m3-final-*`; all test processes closed; GPU free; release tag/pin untouched;
+nothing pushed.
+
+Reverted unlanded experiments: GPI batched animation-LOD visibility (gather +
+all-part classification -4.21% avg / -3.03% motion vs scalar early exit) and
+last-skeleton cache in `mesh_instance_check_for_update` (+0.38%, within noise).
+
+Remaining targets: exact alpha-blended `smoke` GPU eligibility (preserves exact
+alpha sorting; currently unique mixed CPU leaf), GPU dirty/BVH metadata,
+`fill_instance_data`, GPU skinning dispatch list / M4 floor, Auto
+relative/marginal budget, LOD aggregation. Release baseline remains
+`goddem-gdr-2026-12-25`; new pin only if owner asks.

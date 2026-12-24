@@ -1001,3 +1001,28 @@ projects is explicitly chosen.
   animation-LOD refresh/validation, GPU dirty/BVH metadata, fill_instance_data,
   GPU skinning dispatch list, M4 floor, Auto budget/LOD aggregation, exact
   alpha-blended prop GPU eligibility.
+
+- **Final AnimationMixer/CPU callback + render-fill pass (working tree,
+  2026-12-25):** six incremental commits on `feature/gdr` after the pin:
+  `63a9ad09cf7efd` fast idle AnimationMixer callback path (early-skip hook
+  before wrapper, lazy root-motion reset, due-path precheck hint reuse:
+  +4.65% A/B), `736a286186fd1f` capped cached animation-LOD probe + due-only
+  skip hints (+1.33%), `5d8a76feeb3188` direct idle GPU skeleton update
+  completion (`flush_pending_pose_updates` finishes GPU-active cleanup for
+  fully GPU-owned/no-attachment skeletons; +4.05%), `b16e7f928a83e9` direct
+  Node internal-process dispatch virtual for AnimationMixer (+0.67%),
+  `0564580af2ac44` consecutive skeleton lookup cache in batched skinning
+  (+1.74%), `a42da91632b740` `PagedArray::equals_prefix()` bulk page memcmp for
+  cached render-list validation (+1.32%). Validation: static 100 parity exact;
+  fixed/moving enabled SHAs unchanged (`AF1C2266...` / `3ED3D23E...`);
+  cumulative 10K 50 s flyby A/B vs `caaef41b64469e` **60.74 -> 66.39 avg FPS
+  (+9.30%) / 16.46 -> 15.06 ms**, motion **63.94 -> 69.75 (+9.10%)**, p99
+  22.53 -> 20.67 ms, draws 100,003 identical. Final profile: animation_mixer
+  6.80 ms incl / 4.79 excl, group loop excl 2.70, fill render list 2.58,
+  skinning 1.95, mixed skeleton update 1.11, worker wait 1.25, fill instance
+  data 0.53, dirty instances 0.38. Reverted: GPI batch animation-LOD visibility
+  (-4.21% avg / -3.03% motion) and mesh_instance check skeleton cache (+0.38%
+  within noise). Artifacts `W:\Work\Godot\.tmp\m3-*`; test processes closed;
+  GPU free; release tag/pin unchanged; no push. Remaining: exact alpha-blended
+  `smoke` GPU eligibility, GPU dirty/BVH metadata, fill_instance_data, GPU
+  skinning dispatch list / M4 floor, Auto relative budget, LOD aggregation.

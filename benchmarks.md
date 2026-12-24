@@ -4843,3 +4843,104 @@ under Tracy / ~8.3 ms RuntimeProfiler), cached animation-LOD refresh/validation
 skinning dispatch list, M4 floor, Auto relative/marginal budget, LOD
 aggregation, and exact alpha-blended prop GPU eligibility (human-priest
 `smoke` remains CPU to preserve alpha-depth sorting).
+
+### Final AnimationMixer/CPU callback and render-fill optimisations (2026-12-25, `feature/gdr`)
+
+Follow-up on the un-pinned `feature/gdr` branch after the release pin; no tag,
+pin or push changes. Native Forward+/Vulkan RTX 3060, 1280x720, `Walk`,
+`anim=1`, `shadows=0`, `models=4`, 50 s cinematic flyby, paired A/B against the
+preceding commit binary:
+
+- **`63a9ad09cf7efd` — fast idle animation callback path and precheck reuse.**
+  `AnimationMixer` idle `NOTIFICATION_INTERNAL_PROCESS` now runs the GDR
+  early-skip hook directly (before the outer `_process_animation()` wrapper) so
+  skipped callbacks avoid the wrapper call while keeping the same profiling and
+  scheduler cost scopes; root-motion output reset is lazy (dirty flag set only
+  by root-motion writes); the early hook forwards the already-resolved
+  track-cache, skeleton and animation pointers plus the GPU-animation eligibility
+  decision to the due fast path, avoiding an AHashMap lookup, ObjectDB lookup
+  and duplicate `_gdr_can_use_gpu_animation()` on due callbacks.
+  A/B vs `ae4f2c5480c301` (`m3-anim-ab/`): avg **57.17 -> 59.83 FPS (+4.65%) /
+  17.49 -> 16.71 ms (-4.46%)**, motion **60.10 -> 62.84 FPS (+4.57%)**, p99
+  23.92 -> 22.98 ms, draws 100,003 identical, primitives 17,992,142 identical.
+  Static 100 `anim=0` parity `different=0 max_delta=0` (`50EFED21...C0B0D`).
+- **`736a286186fd1f` — capped cached animation-LOD probe and due-only hints.**
+  Cached animation-LOD refresh caps each visible part's LOD probe at the
+  group's current `best_lod_level` (passing all probes cannot lower the minimum;
+  once a level-1 part is seen remaining parts only test level 0), preserving the
+  exact minimum; skipped callbacks no longer write precheck hints.
+  A/B vs `63a9ad09cf7efd` (`m3b-ab/`): avg **58.73 -> 59.51 FPS (+1.33%)**,
+  motion **61.67 -> 62.56 (+1.44%)**, p99 23.26 -> 23.01 ms, draws/primitives
+  identical. Static parity exact.
+- **`5d8a76feeb3188` — direct idle GPU skeleton update completion.**
+  Idle GPU-animation queueing for skeletons whose attachments are fully
+  GPU-owned (or absent), with empty CPU bone mask and no `skeleton_updated`
+  signal connections, marks `gdr_gpu_update_direct_pending`; at the process
+  group's `flush_pending_pose_updates()` the GPU batch clears
+  dirty/update flags directly, mirroring the `update_skeleton` GPU-active fast
+  path instead of queueing one deferred `NOTIFICATION_UPDATE_SKELETON` per
+  skeleton. Any fallback (invalid instance, not dirty, updating, left tree)
+  re-queues the deferred notification so no update is lost.
+  A/B vs `736a286186fd1f` (`m3c-ab/`): avg **59.47 -> 61.88 FPS (+4.05%) /
+  16.81 -> 16.16 ms (-3.87%)**, motion **62.60 -> 64.95 (+3.75%)**, p99
+  23.28 -> 21.75 ms. Static parity exact; fixed-pose enabled SHA
+  `AF1C2266...51A96A` and moving enabled SHA `3ED3D23E...593194A` unchanged.
+- **`b16e7f928a83e9` — direct idle internal-process dispatch for
+  AnimationMixer.** New virtual `Node::_notification_internal_process_fast()`
+  (default preserves `notification(NOTIFICATION_INTERNAL_PROCESS)`) is overridden
+  by `AnimationMixer` to run the idle callback directly when no script or
+  extension instance needs generic notification forwarding, bypassing the
+  Object forward chain and per-class `_notification` calls. A/B vs
+  `5d8a76feeb3188` (`m3e-ab/`): avg **61.61 -> 62.02 FPS (+0.67%)**, motion
+  **64.66 -> 65.15 (+0.75%)**, p99 22.06 -> 21.76 ms, static parity exact.
+- **`0564580af2ac44` — consecutive skeleton lookup cache in batched skinning.**
+  `MeshStorage::update_mesh_instances()` caches the last `RID -> Skeleton*`
+  lookup and validity flags because consecutive dirty parts belong to the same
+  skeleton. A/B vs `b16e7f928a83e9` (`m3f-ab/`): avg **59.67 -> 60.71 FPS
+  (+1.74%) / 16.76 -> 16.47 ms**, motion **62.25 -> 63.44 (+1.92%)**, static
+  parity exact.
+- **`a42da91632b740` — bulk prefix compare for cached render-list validation.**
+  Added `PagedArray::equals_prefix()` (per-page `memcmp` for pointer element
+  types) and changed `GdrPersistentRenderListLayout::validation_instances` to
+  base `RenderGeometryInstance*`; the 102,501-instance cached layout validation
+  now compares each page in bulk instead of a per-element `operator[]` loop.
+  A/B vs `0564580af2ac44` (`m3h-ab/`): avg **64.36 -> 65.21 FPS (+1.32%) /
+  15.54 -> 15.34 ms**, motion **67.68 -> 68.57 (+1.31%)**, draws identical,
+  primitives 17,991,534 vs 17,992,142 (animated sampling), static parity exact.
+
+Cumulative final validation (`m3-final-*`):
+- Static 100 `anim=0` parity disabled vs enabled: `different=0 max_delta=0`,
+  both SHA-256 `50EFED21C67EF649AD2752254C2EE4D2A16FAF5D15F17C91199EAA79D35C0B0D`,
+  draws 837 vs 1003, primitives 515150 identical.
+- Fixed-pose enabled SHA `AF1C226616B9339F1B5D3CBB66B63C508985A2E2BD21FBFB67644E3D5A51A96A`
+  and moving enabled SHA `3ED3D23E238EB17F6BDF271A5597F3AD64DEAA433E2CE0A4BCE47E764593194A`
+  unchanged from the M2/per-prop baselines.
+- Cumulative clean 10K paired A/B on the 50 s flyby vs `caaef41b64469e`
+  (`m3-final-cum-ab/`, 1 pair, candidate first): base **60.74 FPS / 16.46 ms /
+  motion 63.94 FPS / p99 22.53 ms** -> final **66.39 FPS / 15.06 ms / motion
+  69.75 FPS / p99 20.67 ms** (**+9.30% avg FPS, -8.51% avg ms, +9.10% motion
+  FPS, -8.34% motion ms**); draws 100,003 identical, primitives 17,991,534 vs
+  17,992,142 (animated sampling), VRAM peak 4,084.9 MB identical.
+- Final 25 s RuntimeProfiler snapshot (`m3-final-prof/runtime-final.log`,
+  profiler on, 23.0 ms frame): `animation_mixer` 6.80 ms incl / 4.79 excl,
+  `scene_tree_process_groups` excl 2.70 ms, `rendering_fill_render_list`
+  2.58 ms, `rendering_skinning` 1.95 ms, `scene_tree_skeleton_update` 1.11 ms
+  (654 invocations, mixed human-priest CPU leaves only), `worker_wait` 1.25 ms,
+  `rendering_fill_instance_data` 0.53 ms, `rendering_dirty_instances` 0.38 ms.
+- All test processes closed; GPU free; release `goddem-gdr-2026-12-25` tag and
+  pin untouched; nothing pushed.
+
+Not landed (measured and reverted):
+- **GPI batched animation-LOD visibility classification:** gathering all 82.5K
+  part AABBs into SoA scratch and calling `GPI::classify_aabbs_frustum`
+  measured **-4.21% avg FPS / -3.03% motion FPS** (`m3g-ab/`) because the
+  gather/all-part classification cost exceeded the scalar early-exit path
+  (most offscreen parts reject on the first planes). Reverted.
+- **Cached last-skeleton lookup in `mesh_instance_check_for_update`:** measured
+  +0.38% avg / +0.31% motion in one pair (`m3i-ab/`), within noise and not
+  convincingly positive; reverted.
+- Earlier inline fast bucket-skip frame cache + lazy root-motion experiment
+  remains reverted (see above).
+- Remaining targets unchanged: exact alpha-blended `smoke` GPU eligibility,
+  GPU dirty/BVH metadata, `fill_instance_data`, GPU skinning dispatch list / M4
+  floor, Auto relative/marginal budget and LOD aggregation.

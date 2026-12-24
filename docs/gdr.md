@@ -1778,3 +1778,62 @@ are now per-prop/per-attachment:
   -> 17,992,016 (animated sampling), VRAM 4,085.4 -> 4,052.9 MB, stderr empty.
   Release pin/tag `goddem-gdr-2026-12-25` remains untouched; this is an
   un-pinned follow-up on `feature/gdr`.
+
+### Final comprehension/CPU callback and render-fill optimisations (2026-12-25, `feature/gdr`)
+
+Post-pin follow-up on `feature/gdr` (no tag/pin/push changes:
+`63a9ad09cf7efd`, `736a286186fd1f`, `5d8a76feeb3188`, `b16e7f928a83e9`,
+`0564580af2ac44`, `a42da91632b740`). Full results and artifacts are in
+`benchmarks.md`:
+
+- **Early idle callback path + precheck reuse (`63a9ad09cf7efd`):**
+  `AnimationMixer` idle internal-process callbacks call the GDR early-skip hook
+  before the outer `_process_animation()` wrapper (keeping the same profiling
+  and scheduler cost scopes); root-motion output reset is lazy via
+  `root_motion_outputs_dirty`; the hook forwards resolved track-cache,
+  animation, skeleton and GPU-eligibility hints to the due fast path, avoiding
+  duplicate lookups and eligibility checks. `skeleton->gdr_queue_gpu_animation()`
+  accepts the same-callback prevalidation.
+- **Cached animation-LOD probe cap + due-only skip hints (`736a286186fd1f`):**
+  each visible part's LOD probe stops at the group's current best level (exact
+  minimum preserved; once level 1 is seen only the level-0 test runs); skipped
+  callbacks do not write hint fields.
+- **Direct idle GPU skeleton update completion (`5d8a76feeb3188`):**
+  idle GPU queues for fully GPU-owned/no-attachment skeletons with empty CPU
+  bone mask and no `skeleton_updated` signal skip the per-skeleton deferred
+  `NOTIFICATION_UPDATE_SKELETON`; `flush_pending_pose_updates()` completes the
+  GPU-active fast-path cleanup directly. Any fallback path re-queues the
+  notification.
+- **Direct idle internal-process dispatch (`b16e7f928a83e9`):**
+  `Node::_notification_internal_process_fast()` virtual (default preserves
+  generic `notification(NOTIFICATION_INTERNAL_PROCESS)`) overridden by
+  `AnimationMixer` to bypass the Object notification forward chain when no
+  script/extension listeners exist.
+- **Consecutive skeleton lookup cache in batched skinning (`0564580af2ac44`):**
+  `MeshStorage::update_mesh_instances()` caches the last
+  `RID -> Skeleton*`/validity lookup for consecutive parts of one skeleton.
+- **Bulk cached render-list validation (`a42da91632b740`):**
+  `PagedArray::equals_prefix()` compares pointer snapshots page-by-page with
+  `memcmp`; the 102,501-instance layout cache validation uses it instead of a
+  per-element `operator[]` loop.
+
+Verification summary:
+- Each change passed static 100-avatar `anim=0` parity `different=0 max_delta=0`
+  (`50EFED21...C0B0D`) and single-pair 10K 50 s flyby A/B vs its preceding
+  commit: +4.65% (`m3-anim-ab`), +1.33% (`m3b-ab`), +4.05% (`m3c-ab`), +0.67%
+  (`m3e-ab`), +1.74% (`m3f-ab`), +1.32% (`m3h-ab`).
+- Final validation: fixed-pose enabled SHA `AF1C2266...51A96A` and moving
+  enabled SHA `3ED3D23E...593194A` unchanged; cumulative 10K flyby A/B vs
+  `caaef41b64469e` (`m3-final-cum-ab/`) **60.74 -> 66.39 avg FPS (+9.30%) /
+  16.46 -> 15.06 ms**, motion **63.94 -> 69.75 FPS (+9.10%)**, p99 22.53 ->
+  20.67 ms, draws 100,003 identical.
+- Final profile (`m3-final-prof/runtime-final.log`): `animation_mixer` 6.80 ms
+  incl / 4.79 excl, `scene_tree_process_groups` excl 2.70 ms, fill render list
+  2.58 ms, skinning 1.95 ms, skeleton update 1.11 ms (654 mixed CPU-only
+  callbacks), worker wait 1.25 ms, fill instance data 0.53 ms, dirty instances
+  0.38 ms.
+- Reverted unlanded experiments: GPI batched animation-LOD visibility
+  (`m3g-ab/`, -4.21% avg / -3.03% motion: gather + all-part classification cost
+  exceeded scalar early exit) and last-skeleton cache in
+  `mesh_instance_check_for_update` (`m3i-ab/`, +0.38% within noise). All test
+  processes closed; GPU free; no push.
