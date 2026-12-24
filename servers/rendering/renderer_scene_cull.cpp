@@ -4548,16 +4548,18 @@ bool RendererSceneCull::_should_skip_dirty_aabb_for_gpu_animation(const Instance
 /**
  * Records worker chunk starts and builds the parallel mesh-AABB batch.
  *
- * Purpose: Single prefetched traversal of the dirty-instance list that records
- * chunk boundary nodes for the worker pass, assigns each instance's
- * precomputed AABB index and fills the mesh AABB batch, without removing or
- * copying list nodes so the serial loop's locality is preserved.
+ * Purpose: Counts the dirty list, sizes adaptive worker chunks, then makes a
+ * prefetched traversal that records chunk boundary nodes for the worker pass,
+ * assigns each instance's precomputed AABB index and fills the mesh AABB
+ * batch, without removing or copying list nodes so the serial loop's locality
+ * is preserved.
  * Parameters: None.
  * Returns: Nothing.
  * Side effects: Fills dirty_chunk_starts, resets per-instance dirty_aabb_index,
  * fills parallel_aabb_precompute/requests/results and runs mesh_get_aabb_batch.
  * Thread safety: Render-thread only.
- * Performance: One prefetched pass over the list plus one parallel AABB batch.
+ * Performance: One lightweight count pass plus one prefetched pass over the
+ * list plus one parallel AABB batch.
  * Limitations: Caller must hold MODULE_DIRTY_AABB enabled; small batches keep
  * the list and resolve AABBs in the serial fallback.
  */
@@ -4570,7 +4572,16 @@ void RendererSceneCull::_prepare_dirty_instance_batch() const {
 		dirty_update_exceptions[i].clear();
 	}
 	const bool can_precompute = RSG::mesh_storage->mesh_get_aabb_batch_parallel_supported();
-	uint32_t nodes_since_chunk = PARALLEL_DIRTY_CHUNK_SIZE;
+	uint32_t dirty_count = 0;
+	for (SelfList<Instance> *node = _instance_update_list.first(); node != nullptr; node = node->next()) {
+		dirty_count++;
+	}
+	// Size chunks from the live dirty count so moderate batches (a few thousand
+	// animated props) still split across workers, while large batches keep the
+	// bounded chunk count and balanced coverage.
+	const uint32_t chunk_size = CLAMP((dirty_count + PARALLEL_DIRTY_CHUNK_COUNT - 1) / PARALLEL_DIRTY_CHUNK_COUNT,
+			PARALLEL_DIRTY_CHUNK_MIN_SIZE, PARALLEL_DIRTY_CHUNK_MAX_SIZE);
+	uint32_t nodes_since_chunk = chunk_size;
 	SelfList<Instance> *item = _instance_update_list.first();
 	while (item) {
 		SelfList<Instance> *next1 = item->next();
@@ -4579,7 +4590,7 @@ void RendererSceneCull::_prepare_dirty_instance_batch() const {
 		if (next3) {
 			_prefetch_cache_lines(next3->self(), 320);
 		}
-		if (nodes_since_chunk >= PARALLEL_DIRTY_CHUNK_SIZE && dirty_chunk_starts.size() < PARALLEL_DIRTY_CHUNK_COUNT) {
+		if (nodes_since_chunk >= chunk_size && dirty_chunk_starts.size() < PARALLEL_DIRTY_CHUNK_COUNT) {
 			dirty_chunk_starts.push_back(item);
 			nodes_since_chunk = 0;
 		}

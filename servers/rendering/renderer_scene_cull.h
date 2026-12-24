@@ -1110,8 +1110,10 @@ public:
 
 	/** Maximum worker chunks for the parallel dirty-instance update. */
 	static constexpr uint32_t PARALLEL_DIRTY_CHUNK_COUNT = 32;
+	/** Minimum list nodes per worker chunk for adaptive parallel dirty splitting. */
+	static constexpr uint32_t PARALLEL_DIRTY_CHUNK_MIN_SIZE = 128;
 	/** Maximum list nodes per worker chunk (last chunk covers any remainder). */
-	static constexpr uint32_t PARALLEL_DIRTY_CHUNK_SIZE = 4096;
+	static constexpr uint32_t PARALLEL_DIRTY_CHUNK_MAX_SIZE = 4096;
 
 	/**
 	 * Deferred serial work item from a parallel dirty-instance worker chunk.
@@ -1165,15 +1167,17 @@ public:
 	/**
 	 * Records worker chunk starts and builds the parallel mesh-AABB batch.
 	 *
-	 * Purpose: Single prefetched traversal of the dirty-instance list that
-	 * records chunk boundary nodes, assigns each instance's precomputed AABB
-	 * index and fills the mesh AABB batch without copying or removing nodes.
+	 * Purpose: Counts the dirty list to size adaptive worker chunks, then makes
+	 * a prefetched traversal that records chunk boundary nodes, assigns each
+	 * instance's precomputed AABB index and fills the mesh AABB batch without
+	 * copying or removing nodes.
 	 * Parameters: None.
 	 * Returns: Nothing.
 	 * Side effects: Fills dirty_chunk_starts, resets dirty_aabb_index, fills
 	 * the parallel AABB request/result arrays and runs mesh_get_aabb_batch.
 	 * Thread safety: Render-thread only.
-	 * Performance: One prefetched list pass plus one parallel AABB batch.
+	 * Performance: One count pass plus one prefetched list pass plus one
+	 * parallel AABB batch.
 	 * Limitations: Caller must hold MODULE_DIRTY_AABB enabled; small batches
 	 * resolve AABBs in the serial fallback.
 	 */
