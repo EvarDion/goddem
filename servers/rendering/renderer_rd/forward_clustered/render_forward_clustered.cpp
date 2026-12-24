@@ -4861,20 +4861,433 @@ _FORCE_INLINE_ static uint32_t _indices_to_primitives(RSE::PrimitiveType p_primi
 	static const uint32_t subtractor[RSE::PRIMITIVE_MAX] = { 0, 0, 1, 0, 2 };
 	return (p_indices - subtractor[p_primitive]) / divisor[p_primitive];
 }
+
+/**
+ * Returns whether the persistent render-list layout stage can run.
+ *
+ * Purpose: Central capability gate for `gpu_render_list`; requires float
+ * builds, the stage switch and GPU LOD readiness (which itself requires GPU
+ * culling/spatial prerequisites and a perspective camera context).
+ * Parameters: None.
+ * Returns: true when the stage is enabled and GPU LOD prerequisites exist.
+ * Side effects: None.
+ * Thread safety: Render-thread only.
+ * Performance: O(1).
+ * Limitations: Double builds always return false.
+ */
+bool RenderForwardClustered::_gdr_render_list_cache_stage_ready() const {
+#ifdef REAL_T_IS_DOUBLE
+	return false;
+#else
+	return GDR::is_stage_enabled(GDR::STAGE_GPU_RENDER_LIST) && _gdr_gpu_lod_ready();
+#endif
+}
+
+/**
+ * Invalidates the persistent opaque render-list layout cache.
+ *
+ * Purpose: Clears cached validity and releases cached entries/alpha order when
+ * the layout can no longer be reused.
+ * Parameters: None.
+ * Returns: Nothing.
+ * Side effects: Clears the cached instance/alpha vectors and marks valid=false.
+ * Thread safety: Render-thread only.
+ * Performance: O(cached entries); only on invalidation/build failure.
+ * Limitations: Does not modify render lists themselves.
+ */
+void RenderForwardClustered::_gdr_invalidate_render_list_cache() {
+	gdr_persistent_render_list_layout.valid = false;
+	gdr_persistent_render_list_layout.instances.clear();
+	gdr_persistent_render_list_layout.alpha_traversal_order.clear();
+}
+
+/**
+ * Recomputes an instance's dynamic classification for cached-layout checks.
+ *
+ * Purpose: Mirrors `_fill_render_list`'s `is_dynamic` rule so cached frames can
+ * detect transform/status/timing changes that would flip descriptor flags or
+ * motion-list membership even though the global layout generations did not
+ * change. Uses only per-instance fields; no surface walk.
+ * Parameters: p_instance - cached geometry instance; p_frame - current
+ * rasterizer frame number.
+ * Returns: true when the instance is dynamic under the fill rule.
+ * Side effects: None.
+ * Thread safety: Render-thread only.
+ * Performance: O(1).
+ * Limitations: Mirrors the current fill rule; keep in sync if that rule
+ * changes (non-mesh/particle/multimesh instances are excluded from the cache).
+ */
+bool RenderForwardClustered::_gdr_cached_instance_is_dynamic(const GeometryInstanceForwardClustered *p_instance, uint64_t p_frame) const {
+	const bool transform_changed = p_instance->transform_status == GeometryInstanceForwardClustered::TransformStatus::MOVED;
+	const bool has_mesh_instance = p_instance->mesh_instance.is_valid();
+	const bool has_skeleton = p_instance->gdr_skeleton_rid.is_valid();
+	const bool recently_transformed = p_instance->prev_transform_change_frame != 0xFFFFFFFFULL &&
+			p_frame >= p_instance->prev_transform_change_frame &&
+			p_frame - p_instance->prev_transform_change_frame < 60u;
+	const bool has_gdr_attachment = p_instance->gdr_attachment_enabled;
+	return transform_changed || has_mesh_instance || has_skeleton || has_gdr_attachment || recently_transformed;
+}
+
+/**
+ * Recomputes an instance's expected fill flags for cached-layout checks.
+ *
+ * Purpose: Mirrors the non-GI, non-fade path of `_fill_render_list`'s
+ * `flags_cache` computation (base flags, non-uniform scale, forced/parent fade
+ * alpha and optional dynamic bit) so cached entries detect any flag change
+ * without walking surfaces.
+ * Parameters: p_instance - cached geometry instance; p_using_motion_pass -
+ * motion-pass mode (dynamic bit omitted, motion-list membership used instead);
+ * p_is_dynamic - dynamic classification from the helper above.
+ * Returns: Expected flags_cache value.
+ * Side effects: None.
+ * Thread safety: Render-thread only.
+ * Performance: O(1).
+ * Limitations: Valid only for instances accepted by the cache eligibility gate
+ * (no fade, lightmap, VoxelGI, SDFGI or GI-buffer flags).
+ */
+uint32_t RenderForwardClustered::_gdr_cached_instance_expected_flags(const GeometryInstanceForwardClustered *p_instance, bool p_using_motion_pass, bool p_is_dynamic) const {
+	uint32_t flags = p_instance->base_flags;
+	if (p_instance->non_uniform_scale) {
+		flags |= INSTANCE_DATA_FLAGS_NON_UNIFORM_SCALE;
+	}
+	const float fade_alpha = 1.0f * (p_instance->force_alpha * p_instance->parent_fade_alpha);
+	flags = (flags & ~uint32_t(INSTANCE_DATA_FLAGS_FADE_MASK)) | (uint32_t(fade_alpha * 255.0f) << INSTANCE_DATA_FLAGS_FADE_SHIFT);
+	if (!p_using_motion_pass && p_is_dynamic) {
+		flags |= INSTANCE_DATA_FLAGS_DYNAMIC;
+	}
+	return flags;
+}
+
+/**
+ * Validates one instance and computes its cached aggregated LOD thresholds.
+ *
+ * Purpose: Implements the conservative per-instance eligibility gate for the
+ * persistent render-list layout and derives per-level required edge lengths
+ * that reproduce `_fill_render_list`'s minimum mesh LOD across all surfaces
+ * without walking surfaces on cached frames. Rejects non-mesh bases, fade,
+ * lightmaps, VoxelGI and LOD level caps above GDR_RENDER_LIST_MAX_LOD_LEVELS.
+ * Transform/AABB changes are allowed and validated per cached frame.
+ * Parameters: p_instance - geometry instance to validate; r_entry - output
+ * cache entry rewritten on success.
+ * Returns: true when the instance is eligible and r_entry was populated.
+ * Side effects: Writes r_entry fields.
+ * Thread safety: Render-thread only.
+ * Performance: O(surfaces * lod cap) only on cache-build frames.
+ * Limitations: Assumes the caller already checked stage readiness and camera
+ * orthogonality; surfaces must be alive on the render thread.
+ */
+bool RenderForwardClustered::_gdr_build_cached_render_list_instance(GeometryInstanceForwardClustered *p_instance, GdrRenderListInstanceEntry &r_entry) const {
+	r_entry = GdrRenderListInstanceEntry();
+	if (p_instance == nullptr || p_instance->data == nullptr) {
+		return false;
+	}
+	if (p_instance->data->base_type != RSE::INSTANCE_MESH) {
+		return false;
+	}
+	if (p_instance->base_flags & (INSTANCE_DATA_FLAG_PARTICLES | INSTANCE_DATA_FLAG_MULTIMESH)) {
+		return false;
+	}
+	if (p_instance->fade_near || p_instance->fade_far || p_instance->force_alpha != 1.0f || p_instance->parent_fade_alpha != 1.0f) {
+		return false;
+	}
+	if (p_instance->lightmap_instance.is_valid() || p_instance->lightmap_sh != nullptr) {
+		return false;
+	}
+	for (uint32_t i = 0; i < MAX_VOXEL_GI_INSTANCESS_PER_INSTANCE; i++) {
+		if (p_instance->voxel_gi_instances[i].is_valid()) {
+			return false;
+		}
+	}
+	r_entry.instance = p_instance;
+	GeometryInstanceSurfaceDataCache *surf = p_instance->surface_caches;
+	if (surf == nullptr) {
+		r_entry.has_surfaces = false;
+		return true;
+	}
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	uint32_t min_lod_count = UINT32_MAX;
+	while (surf != nullptr) {
+		if (surf->surface == nullptr) {
+			return false;
+		}
+		min_lod_count = MIN(min_lod_count, mesh_storage->mesh_surface_get_lod_count(surf->surface));
+		surf = surf->next;
+	}
+	if (min_lod_count == UINT32_MAX || min_lod_count > GDR_RENDER_LIST_MAX_LOD_LEVELS) {
+		return false;
+	}
+	r_entry.has_surfaces = true;
+	r_entry.lod_level_cap = min_lod_count;
+	if (min_lod_count == 0) {
+		return true;
+	}
+	surf = p_instance->surface_caches;
+	while (surf != nullptr) {
+		float prefix_max = 0.0f;
+		for (uint32_t k = 0; k < min_lod_count; k++) {
+			prefix_max = MAX(prefix_max, mesh_storage->mesh_surface_get_lod_edge_length(surf->surface, k));
+			r_entry.lod_required_edge[k] = MAX(r_entry.lod_required_edge[k], prefix_max);
+		}
+		surf = surf->next;
+	}
+	return true;
+}
+
+/**
+ * Attempts to reuse the cached opaque render-list layout for this frame.
+ *
+ * Purpose: Skips the full instance/surface fill scan and the opaque/motion
+ * sorts when GPU LOD makes camera-dependent LOD/depth ordering irrelevant and
+ * no layout-affecting input changed. On success refreshes per-frame instance
+ * depths for alpha sorting, queues dirty spatial bounds, publishes animation
+ * LOD visibility/levels from cached thresholds and restores the cached alpha
+ * traversal order before the caller sorts alpha. Falls back cleanly (false)
+ * on any mismatch so the exact full fill runs.
+ * Parameters: p_render_data - current render data; p_pass_mode - fill pass
+ * mode; p_using_sdfgi/p_using_opaque_gi/p_using_motion_pass - fill parameters.
+ * Returns: true when the cached layout was reused; false to run the full fill.
+ * Side effects: On success updates instance depths, queues dirty bounds,
+ * touches skeleton animation-LOD snapshots, restores alpha traversal order and
+ * adds cached visible primitives to render_info.
+ * Thread safety: Render-thread only.
+ * Performance: O(instances * (1 + lod cap)) plus alpha-order copy; no surface
+ * scan.
+ * Limitations: Requires an exact cache match and GPU LOD active on opaque.
+ */
+/**
+ * Validates whether the persistent opaque render-list layout is reusable.
+ *
+ * Purpose: Checks stage readiness, pass/camera-independent parameters and
+ * cached build parameters, generation counters, instance pointer order and
+ * per-instance dynamic/flags/mirror state recomputed from live instance fields.
+ * Mutates no render-list or instance state so a failure falls back cleanly to
+ * the exact full fill.
+ * Parameters: p_render_data - current render data; p_pass_mode - fill pass
+ * mode; p_using_sdfgi/p_using_opaque_gi/p_using_motion_pass - fill parameters.
+ * Returns: true when the cached layout may be reused this frame.
+ * Side effects: None.
+ * Thread safety: Render-thread only.
+ * Performance: O(instances) per cached frame.
+ * Limitations: Mirrors build-time eligibility and fill validation rules; keep
+ * in sync with `_fill_render_list`.
+ */
+bool RenderForwardClustered::_gdr_validate_cached_render_list_fill(const RenderDataRD *p_render_data, PassMode p_pass_mode, bool p_using_sdfgi, bool p_using_opaque_gi, bool p_using_motion_pass) const {
+	if (!_gdr_render_list_cache_stage_ready()) {
+		return false;
+	}
+	const GdrPersistentRenderListLayout &cache = gdr_persistent_render_list_layout;
+	if (!cache.valid || p_render_data == nullptr || p_render_data->scene_data == nullptr || p_render_data->instances == nullptr) {
+		return false;
+	}
+	if (p_pass_mode != PASS_MODE_COLOR || p_using_sdfgi || p_using_opaque_gi) {
+		return false;
+	}
+	const RenderSceneDataRD *scene_data = p_render_data->scene_data;
+	if (scene_data->cam_orthogonal || !gdr_render_list_gpu_lod_active[RENDER_LIST_OPAQUE]) {
+		return false;
+	}
+	if (cache.layout_generation != gdr_layout_generation || cache.state_generation != gdr_render_state_generation ||
+			cache.input_generation != gdr_list_input_generation) {
+		return false;
+	}
+	if (cache.lod_distance_multiplier != scene_data->lod_distance_multiplier ||
+			cache.screen_mesh_lod_threshold != scene_data->screen_mesh_lod_threshold ||
+			cache.using_motion_pass != p_using_motion_pass) {
+		return false;
+	}
+	const bool track_animation_lod = GDR::is_stage_enabled(GDR::STAGE_GPU_ANIMATION) && GDR::is_stage_enabled(GDR::STAGE_GPU_ANIMATION_LOD);
+	if (cache.track_animation_lod != track_animation_lod) {
+		return false;
+	}
+	const uint64_t frame = RSG::rasterizer->get_frame_number();
+	const int instance_count = (int)p_render_data->instances->size();
+	if ((int)cache.instances.size() != instance_count) {
+		return false;
+	}
+	for (int i = 0; i < instance_count; i++) {
+		const GeometryInstanceForwardClustered *inst = static_cast<const GeometryInstanceForwardClustered *>((*p_render_data->instances)[i]);
+		if (cache.instances[i].instance != inst) {
+			return false;
+		}
+		const bool is_dynamic = _gdr_cached_instance_is_dynamic(inst, frame);
+		if (cache.instances[i].is_dynamic != is_dynamic || cache.instances[i].mirror != inst->mirror ||
+				inst->flags_cache != _gdr_cached_instance_expected_flags(inst, p_using_motion_pass, is_dynamic)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+bool RenderForwardClustered::_gdr_try_reuse_render_list_fill(const RenderDataRD *p_render_data, PassMode p_pass_mode, bool p_using_sdfgi, bool p_using_opaque_gi, bool p_using_motion_pass) {
+#ifndef REAL_T_IS_DOUBLE
+	if (!_gdr_validate_cached_render_list_fill(p_render_data, p_pass_mode, p_using_sdfgi, p_using_opaque_gi, p_using_motion_pass)) {
+		return false;
+	}
+	GdrPersistentRenderListLayout &cache = gdr_persistent_render_list_layout;
+	const RenderSceneDataRD *scene_data = p_render_data->scene_data;
+	const bool track_animation_lod = GDR::is_stage_enabled(GDR::STAGE_GPU_ANIMATION) && GDR::is_stage_enabled(GDR::STAGE_GPU_ANIMATION_LOD);
+	const uint64_t frame = RSG::rasterizer->get_frame_number();
+	const int instance_count = (int)p_render_data->instances->size();
+
+	// Refresh the few per-frame values the cached layout intentionally does
+	// not freeze: alpha sort depths, spatial dirty bounds, animation-LOD
+	// visibility/levels, cached visible primitive totals and alpha traversal
+	// order.
+	if (p_render_data->render_info) {
+		p_render_data->render_info->info[RSE::VIEWPORT_RENDER_INFO_TYPE_VISIBLE][RSE::VIEWPORT_RENDER_INFO_PRIMITIVES_IN_FRAME] += int(cache.visible_primitives_delta);
+	}
+	Vector<Plane> animation_lod_planes;
+	bool animation_lod_frustum_valid = false;
+	if (track_animation_lod) {
+		animation_lod_planes = scene_data->cam_projection.get_projection_planes(scene_data->cam_transform);
+		animation_lod_frustum_valid = animation_lod_planes.size() == 6;
+	}
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
+	const Vector3 cam_origin = scene_data->cam_transform.origin;
+	for (int i = 0; i < instance_count; i++) {
+		GdrRenderListInstanceEntry &entry = cache.instances[i];
+		GeometryInstanceForwardClustered *inst = entry.instance;
+		if (unlikely(inst->transform_status != GeometryInstanceForwardClustered::TransformStatus::NONE &&
+					frame > inst->prev_transform_change_frame && inst->prev_transform_change_frame)) {
+			// Mirror the full fill's previous-transform rollover so motion
+			// vectors keep a one-frame-old transform and the instance's GDR
+			// metadata is re-uploaded for the settled state.
+			inst->prev_transform = inst->transform;
+			inst->transform_status = GeometryInstanceForwardClustered::TransformStatus::NONE;
+			if (inst->gdr_instance_id != UINT32_MAX) {
+				_gdr_mark_instance_dirty(inst);
+			}
+		}
+		if (gdr_spatial_bounds_tracking && inst->gdr_bounds_dirty) {
+			inst->gdr_bounds_dirty = false;
+			_gdr_queue_bounds_dirty(inst);
+		}
+		Vector3 center = inst->transform.origin;
+		if (inst->use_aabb_center) {
+			center = inst->transformed_aabb.position + (inst->transformed_aabb.size * 0.5f);
+		}
+		inst->depth = cam_origin.distance_to(center) - inst->sorting_offset;
+		if (!track_animation_lod || !inst->gdr_skeleton_rid.is_valid() || !entry.has_surfaces) {
+			continue;
+		}
+		const AABB &aabb = inst->transformed_aabb;
+		const Vector3 aabb_min = aabb.position;
+		const Vector3 aabb_max = aabb.position + aabb.size;
+		const Vector3 surface_distance = Vector3(0.0f, 0.0f, 0.0f).max(aabb_min - cam_origin).max(cam_origin - aabb_max);
+		const float lod_distance = surface_distance.length();
+		const float model_scale = inst->lod_model_scale * inst->lod_bias;
+		const float distance_threshold = lod_distance * scene_data->lod_distance_multiplier;
+		const float screen_threshold = scene_data->screen_mesh_lod_threshold;
+		uint32_t lod_level = 0;
+		if (screen_threshold > 0.0f) {
+			for (uint32_t k = 0; k < entry.lod_level_cap; k++) {
+				const float screen_size = entry.lod_required_edge[k] * model_scale / distance_threshold;
+				if (screen_size > screen_threshold) {
+					break;
+				}
+				lod_level = k + 1;
+			}
+		}
+		bool visible = true;
+		if (animation_lod_frustum_valid) {
+			const Vector3 half_extents = aabb.size * 0.5f;
+			const Vector3 frustum_center = aabb.position + half_extents;
+			const Plane *planes = animation_lod_planes.ptr();
+			for (uint32_t plane_index = 0; plane_index < 6; plane_index++) {
+				const Plane &plane = planes[plane_index];
+				const Vector3 test_point(
+						frustum_center.x + (plane.normal.x > 0.0f ? -half_extents.x : half_extents.x),
+						frustum_center.y + (plane.normal.y > 0.0f ? -half_extents.y : half_extents.y),
+						frustum_center.z + (plane.normal.z > 0.0f ? -half_extents.z : half_extents.z));
+				if (plane.is_point_over(test_point)) {
+					visible = false;
+					break;
+				}
+			}
+		}
+		if (visible) {
+			mesh_storage->skeleton_animation_lod_touch(inst->gdr_skeleton_rid, lod_level);
+		}
+	}
+	render_list[RENDER_LIST_ALPHA].elements = cache.alpha_traversal_order;
+	return true;
+#else
+	return false;
+#endif
+}
+
+/**
+ * Builds or invalidates the persistent opaque render-list layout cache.
+ *
+ * Purpose: Snapshots the eligible opaque fill layout after a full fill so
+ * subsequent frames can skip the instance/surface scan and opaque/motion sorts
+ * until a generation, parameter or instance change invalidates it. Captures
+ * per-instance LOD thresholds, the alpha traversal order (before sorting), the
+ * visible primitive delta and build-time parameters.
+ * Parameters: p_render_data - current render data; p_pass_mode - full-fill
+ * pass mode; p_using_sdfgi/p_using_opaque_gi/p_using_motion_pass - full-fill
+ * parameters; p_visible_primitives_delta - visible primitives the full fill
+ * added to render_info; p_track_animation_lod - whether animation-LOD
+ * publishing ran this fill.
+ * Returns: true when a reusable cache was built; false when invalidated.
+ * Side effects: Rewrites or clears gdr_persistent_render_list_layout.
+ * Thread safety: Render-thread only.
+ * Performance: O(instances * lod cap + surfaces) only on cache-build frames.
+ * Limitations: Rejects orthographic cameras, GI/lightmap configurations,
+ * non-mesh instances, fade and lightmap/voxel-GI instances; layouts where GPU
+ * LOD is not ready/active are rejected at build or reuse.
+ */
+bool RenderForwardClustered::_gdr_try_cache_render_list_fill(const RenderDataRD *p_render_data, PassMode p_pass_mode, bool p_using_sdfgi, bool p_using_opaque_gi, bool p_using_motion_pass, uint64_t p_visible_primitives_delta, bool p_track_animation_lod) {
+	if (!_gdr_render_list_cache_stage_ready() || p_pass_mode != PASS_MODE_COLOR || p_using_sdfgi || p_using_opaque_gi ||
+			p_render_data == nullptr || p_render_data->scene_data == nullptr || p_render_data->instances == nullptr ||
+			p_render_data->scene_data->cam_orthogonal || !gdr_render_list_gpu_lod_active[RENDER_LIST_OPAQUE]) {
+		_gdr_invalidate_render_list_cache();
+		return false;
+	}
+	GdrPersistentRenderListLayout &cache = gdr_persistent_render_list_layout;
+	cache.valid = false;
+	cache.instances.clear();
+	cache.alpha_traversal_order.clear();
+	const int instance_count = (int)p_render_data->instances->size();
+	cache.instances.resize(instance_count);
+	const uint64_t frame = RSG::rasterizer->get_frame_number();
+	for (int i = 0; i < instance_count; i++) {
+		GeometryInstanceForwardClustered *inst = static_cast<GeometryInstanceForwardClustered *>((*p_render_data->instances)[i]);
+		GdrRenderListInstanceEntry &entry = cache.instances[i];
+		if (!_gdr_build_cached_render_list_instance(inst, entry)) {
+			cache.instances.clear();
+			return false;
+		}
+		entry.mirror = inst->mirror;
+		entry.is_dynamic = _gdr_cached_instance_is_dynamic(inst, frame);
+		if (inst->flags_cache != _gdr_cached_instance_expected_flags(inst, p_using_motion_pass, entry.is_dynamic)) {
+			cache.instances.clear();
+			return false;
+		}
+	}
+	cache.alpha_traversal_order = render_list[RENDER_LIST_ALPHA].elements;
+	cache.layout_generation = gdr_layout_generation;
+	cache.state_generation = gdr_render_state_generation;
+	cache.input_generation = gdr_list_input_generation;
+	cache.lod_distance_multiplier = p_render_data->scene_data->lod_distance_multiplier;
+	cache.screen_mesh_lod_threshold = p_render_data->scene_data->screen_mesh_lod_threshold;
+	cache.visible_primitives_delta = p_visible_primitives_delta;
+	cache.using_motion_pass = p_using_motion_pass;
+	cache.track_animation_lod = p_track_animation_lod;
+	cache.valid = true;
+	return true;
+}
+
 void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, const RenderDataRD *p_render_data, PassMode p_pass_mode, bool p_using_sdfgi, bool p_using_opaque_gi, bool p_using_motion_pass, bool p_append) {
 	GodotProfileZone("RenderForwardClustered::_fill_render_list");
 	RuntimeProfileZone(RuntimeProfiler::SUB_RENDERING_FILL_RENDER_LIST);
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 	uint64_t frame = RSG::rasterizer->get_frame_number();
-
-	if (p_render_list == RENDER_LIST_OPAQUE) {
-		scene_state.used_sss = false;
-		scene_state.used_screen_texture = false;
-		scene_state.used_normal_texture = false;
-		scene_state.used_depth_texture = false;
-		scene_state.used_lightmap = false;
-		scene_state.used_opaque_stencil = false;
+	int64_t gdr_visible_primitives_before = 0;
+	if (p_render_list == RENDER_LIST_OPAQUE && p_pass_mode == PASS_MODE_COLOR && !p_append && p_render_data->render_info != nullptr) {
+		gdr_visible_primitives_before = p_render_data->render_info->info[RSE::VIEWPORT_RENDER_INFO_TYPE_VISIBLE][RSE::VIEWPORT_RENDER_INFO_PRIMITIVES_IN_FRAME];
 	}
+
 	uint32_t lightmap_captures_used = 0;
 
 	Plane near_plane = Plane(-p_render_data->scene_data->cam_transform.basis.get_column(Vector3::AXIS_Z), p_render_data->scene_data->cam_transform.origin);
@@ -4939,6 +5352,31 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 		gdr_layout_generation++;
 	}
 
+	// Persistent opaque render-list layout fast path: when GPU LOD makes the
+	// camera-dependent LOD/depth ordering irrelevant and no layout input
+	// changed, reuse last frame's opaque/motion element lists and skip the
+	// per-instance/per-surface scan (alpha is restored and re-sorted by the
+	// caller using refreshed depths). Falls back to the exact full fill below.
+	if (p_render_list == RENDER_LIST_OPAQUE && !p_append && p_pass_mode == PASS_MODE_COLOR) {
+		gdr_render_list_opaque_reused = _gdr_try_reuse_render_list_fill(p_render_data, p_pass_mode, p_using_sdfgi, p_using_opaque_gi, p_using_motion_pass);
+		if (gdr_render_list_opaque_reused) {
+			if (gdr_track_animation_lod) {
+				mesh_storage->skeleton_animation_lod_end_publish();
+			}
+			return;
+		}
+	} else if (p_render_list == RENDER_LIST_OPAQUE) {
+		gdr_render_list_opaque_reused = false;
+	}
+
+	if (p_render_list == RENDER_LIST_OPAQUE) {
+		scene_state.used_sss = false;
+		scene_state.used_screen_texture = false;
+		scene_state.used_normal_texture = false;
+		scene_state.used_depth_texture = false;
+		scene_state.used_lightmap = false;
+		scene_state.used_opaque_stencil = false;
+	}
 	if (!p_append) {
 		rl->clear();
 		if (p_render_list == RENDER_LIST_OPAQUE) {
@@ -5353,6 +5791,20 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 
 	if (gdr_track_animation_lod) {
 		mesh_storage->skeleton_animation_lod_end_publish();
+	}
+
+	// Snapshot this full opaque fill for the persistent render-list layout fast
+	// path (before the caller sorts opaque/motion/alpha lists, so the cached
+	// alpha traversal order matches the original fill input).
+	if (p_render_list == RENDER_LIST_OPAQUE && !p_append && p_pass_mode == PASS_MODE_COLOR) {
+		uint64_t visible_delta = 0;
+		if (p_render_data->render_info != nullptr) {
+			const int64_t visible_after = p_render_data->render_info->info[RSE::VIEWPORT_RENDER_INFO_TYPE_VISIBLE][RSE::VIEWPORT_RENDER_INFO_PRIMITIVES_IN_FRAME];
+			if (visible_after > gdr_visible_primitives_before) {
+				visible_delta = uint64_t(visible_after - gdr_visible_primitives_before);
+			}
+		}
+		_gdr_try_cache_render_list_fill(p_render_data, p_pass_mode, p_using_sdfgi, p_using_opaque_gi, p_using_motion_pass, visible_delta, gdr_track_animation_lod);
 	}
 }
 
@@ -6127,8 +6579,14 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 
 	_fill_render_list(RENDER_LIST_OPAQUE, p_render_data, PASS_MODE_COLOR, using_sdfgi, using_sdfgi || using_voxelgi, using_motion_pass);
 	const bool gdr_lod_sort = _gdr_gpu_lod_ready();
-	render_list[RENDER_LIST_OPAQUE].sort_by_key(gdr_lod_sort);
-	render_list[RENDER_LIST_MOTION].sort_by_key(gdr_lod_sort);
+	// A reused persistent opaque layout already holds last frame's LOD-stable
+	// opaque/motion sorted order (keys are unchanged), so only alpha needs the
+	// per-frame depth sort after its traversal order was restored and depths
+	// refreshed by the cached fill path.
+	if (!gdr_render_list_opaque_reused) {
+		render_list[RENDER_LIST_OPAQUE].sort_by_key(gdr_lod_sort);
+		render_list[RENDER_LIST_MOTION].sort_by_key(gdr_lod_sort);
+	}
 	render_list[RENDER_LIST_ALPHA].sort_by_reverse_depth_and_priority();
 
 	int *render_info = p_render_data->render_info ? p_render_data->render_info->info[RSE::VIEWPORT_RENDER_INFO_TYPE_VISIBLE] : (int *)nullptr;
@@ -9221,6 +9679,10 @@ RenderGeometryInstance *RenderForwardClustered::geometry_instance_create(RID p_b
 void RenderForwardClustered::GeometryInstanceForwardClustered::set_skeleton(RID p_skeleton) {
 	RenderGeometryInstanceBase::set_skeleton(p_skeleton);
 	gdr_skeleton_rid = p_skeleton;
+	RenderForwardClustered *renderer = RenderForwardClustered::get_singleton();
+	if (renderer != nullptr) {
+		renderer->gdr_list_input_generation++;
+	}
 }
 
 /**
@@ -9262,6 +9724,7 @@ void RenderForwardClustered::GeometryInstanceForwardClustered::set_gdr_attachmen
 	}
 	RenderForwardClustered *renderer = RenderForwardClustered::get_singleton();
 	if (renderer != nullptr) {
+		renderer->gdr_list_input_generation++;
 		renderer->_gdr_mark_instance_dirty(this);
 	}
 }
@@ -9269,8 +9732,68 @@ void RenderForwardClustered::GeometryInstanceForwardClustered::set_gdr_attachmen
 void RenderForwardClustered::GeometryInstanceForwardClustered::set_aabb(const AABB &p_aabb, const AABB &p_transformed_aabb) {
 	RenderGeometryInstanceBase::set_aabb(p_aabb, p_transformed_aabb);
 	RenderForwardClustered *renderer = RenderForwardClustered::get_singleton();
-	if (gdr_instance_id != UINT32_MAX && renderer != nullptr && renderer->gdr_spatial_bounds_tracking) {
+	if (renderer != nullptr && gdr_instance_id != UINT32_MAX && renderer->gdr_spatial_bounds_tracking) {
 		gdr_bounds_dirty = true;
+	}
+}
+
+/**
+ * Updates fade range and invalidates the persistent render-list layout.
+ *
+ * Purpose: Fade flags/alpha can change render-list membership and flags, so
+ * the cached layout must fall back to a full fill.
+ * Parameters: See RenderGeometryInstance::set_fade_range().
+ * Returns: Nothing.
+ * Side effects: Calls the base setter and bumps gdr_list_input_generation.
+ * Thread safety: Render-thread/main-thread setter.
+ * Performance: O(1).
+ * Limitations: None.
+ */
+void RenderForwardClustered::GeometryInstanceForwardClustered::set_fade_range(bool p_enable_near, float p_near_begin, float p_near_end, bool p_enable_far, float p_far_begin, float p_far_end) {
+	RenderGeometryInstanceBase::set_fade_range(p_enable_near, p_near_begin, p_near_end, p_enable_far, p_far_begin, p_far_end);
+	RenderForwardClustered *renderer = RenderForwardClustered::get_singleton();
+	if (renderer != nullptr) {
+		renderer->gdr_list_input_generation++;
+	}
+}
+
+/**
+ * Updates parent fade alpha and invalidates the persistent render-list layout.
+ *
+ * Purpose: Parent fade alpha participates in fade flags/alpha classification
+ * and must invalidate cached layout reuse.
+ * Parameters: p_alpha - parent fade alpha.
+ * Returns: Nothing.
+ * Side effects: Calls the base setter and bumps gdr_list_input_generation.
+ * Thread safety: Render-thread/main-thread setter.
+ * Performance: O(1).
+ * Limitations: None.
+ */
+void RenderForwardClustered::GeometryInstanceForwardClustered::set_parent_fade_alpha(float p_alpha) {
+	RenderGeometryInstanceBase::set_parent_fade_alpha(p_alpha);
+	RenderForwardClustered *renderer = RenderForwardClustered::get_singleton();
+	if (renderer != nullptr) {
+		renderer->gdr_list_input_generation++;
+	}
+}
+
+/**
+ * Updates forced alpha and invalidates the persistent render-list layout.
+ *
+ * Purpose: Transparency changes `force_alpha`, affecting fade flags and alpha
+ * list classification; cached layout reuse must be invalidated.
+ * Parameters: p_transparency - transparency value.
+ * Returns: Nothing.
+ * Side effects: Calls the base setter and bumps gdr_list_input_generation.
+ * Thread safety: Render-thread/main-thread setter.
+ * Performance: O(1).
+ * Limitations: None.
+ */
+void RenderForwardClustered::GeometryInstanceForwardClustered::set_transparency(float p_transparency) {
+	RenderGeometryInstanceBase::set_transparency(p_transparency);
+	RenderForwardClustered *renderer = RenderForwardClustered::get_singleton();
+	if (renderer != nullptr) {
+		renderer->gdr_list_input_generation++;
 	}
 }
 
@@ -9340,8 +9863,12 @@ void RenderForwardClustered::GeometryInstanceForwardClustered::set_use_lightmap(
 	lightmap_instance = p_lightmap_instance;
 	lightmap_uv_scale = p_lightmap_uv_scale;
 	lightmap_slice_index = p_lightmap_slice_index;
-	if (gdr_instance_id != UINT32_MAX) {
-		RenderForwardClustered::get_singleton()->_gdr_mark_instance_dirty(this);
+	RenderForwardClustered *renderer = RenderForwardClustered::get_singleton();
+	if (renderer != nullptr) {
+		renderer->gdr_list_input_generation++;
+		if (gdr_instance_id != UINT32_MAX) {
+			renderer->_gdr_mark_instance_dirty(this);
+		}
 	}
 
 	_mark_dirty();
@@ -9349,8 +9876,12 @@ void RenderForwardClustered::GeometryInstanceForwardClustered::set_use_lightmap(
 
 void RenderForwardClustered::GeometryInstanceForwardClustered::set_ignore_all_culling(bool p_enabled) {
 	RenderGeometryInstanceBase::set_ignore_all_culling(p_enabled);
-	if (gdr_instance_id != UINT32_MAX) {
-		RenderForwardClustered::get_singleton()->_gdr_mark_instance_dirty(this);
+	RenderForwardClustered *renderer = RenderForwardClustered::get_singleton();
+	if (renderer != nullptr) {
+		renderer->gdr_list_input_generation++;
+		if (gdr_instance_id != UINT32_MAX) {
+			renderer->_gdr_mark_instance_dirty(this);
+		}
 	}
 }
 
@@ -9366,6 +9897,10 @@ void RenderForwardClustered::GeometryInstanceForwardClustered::set_lightmap_capt
 			RenderForwardClustered::get_singleton()->geometry_instance_lightmap_sh.free(lightmap_sh);
 			lightmap_sh = nullptr;
 		}
+	}
+	RenderForwardClustered *renderer = RenderForwardClustered::get_singleton();
+	if (renderer != nullptr) {
+		renderer->gdr_list_input_generation++;
 	}
 	_mark_dirty();
 }
@@ -9482,6 +10017,10 @@ void RenderForwardClustered::GeometryInstanceForwardClustered::pair_voxel_gi_ins
 		voxel_gi_instances[1] = p_voxel_gi_instances[1];
 	} else {
 		voxel_gi_instances[1] = RID();
+	}
+	RenderForwardClustered *renderer = RenderForwardClustered::get_singleton();
+	if (renderer != nullptr) {
+		renderer->gdr_list_input_generation++;
 	}
 }
 

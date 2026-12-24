@@ -141,6 +141,7 @@ enum Stage {
 	STAGE_GPU_SPATIAL_PROCESSING, ///< GPU spatial processing.
 	STAGE_GPU_COMMAND_BINS, ///< Compact per-element command bins for opaque passes.
 	STAGE_GPU_ANIMATION_LOD, ///< Mesh-LOD-driven animation update throttling.
+	STAGE_GPU_RENDER_LIST, ///< Persistent render-list layout reuse for GPU-LOD lists.
 	STAGE_MAX ///< Sentinel; not a valid stage.
 };
 

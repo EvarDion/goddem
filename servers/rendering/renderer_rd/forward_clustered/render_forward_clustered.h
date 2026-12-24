@@ -2099,6 +2099,9 @@ private:
 		virtual void set_aabb(const AABB &p_aabb, const AABB &p_transformed_aabb) override;
 		virtual void set_lod_bias(float p_lod_bias) override;
 		virtual void set_layer_mask(uint32_t p_layer_mask) override;
+		virtual void set_fade_range(bool p_enable_near, float p_near_begin, float p_near_end, bool p_enable_far, float p_far_begin, float p_far_end) override;
+		virtual void set_parent_fade_alpha(float p_alpha) override;
+		virtual void set_transparency(float p_transparency) override;
 		virtual void set_instance_shader_uniforms_offset(int32_t p_offset) override;
 		virtual void reset_motion_vectors() override;
 		virtual void set_use_lightmap(RID p_lightmap_instance, const Rect2 &p_lightmap_uv_scale, int p_lightmap_slice_index) override;
@@ -2406,6 +2409,247 @@ private:
 	uint64_t gdr_render_state_generation = 1; ///< Bumped on structural draw-state changes.
 	uint64_t gdr_last_mesh_cache_generation = 0; ///< Last global MeshStorage surface cache generation seen by render lists.
 	uint64_t gdr_last_skeleton_atlas_buffer_generation = 0; ///< Last skeleton atlas buffer generation seen by render lists.
+
+	/** Maximum LOD levels tracked by the persistent render-list layout cache. */
+	static constexpr uint32_t GDR_RENDER_LIST_MAX_LOD_LEVELS = 16;
+
+	/**
+	 * One cached instance entry in the persistent opaque render-list layout.
+	 *
+	 * Purpose: Stores the per-instance skeleton RID-independent data needed to
+	 * reproduce `_fill_render_list`'s animation-LOD visibility/level publishing
+	 * without walking every surface on cached frames. The LOD edge thresholds
+	 * aggregate all surface LOD edge lengths so the effective minimum LOD
+	 * matches `mesh_surface_get_lod()` across the instance's parts.
+	 * Parameters: N/A (plain cache record).
+	 * Side effects: Rewritten when the persistent layout cache is rebuilt.
+	 * Thread safety: Render-thread only.
+	 * Performance: Fixed 64-byte array per instance; evaluated in O(lod cap).
+	 * Limitations: Only valid while the owning layout cache generations match;
+	 * lod_level_cap is capped at GDR_RENDER_LIST_MAX_LOD_LEVELS.
+	 */
+	struct GdrRenderListInstanceEntry {
+		GeometryInstanceForwardClustered *instance = nullptr; ///< Cached geometry instance pointer.
+		float lod_required_edge[GDR_RENDER_LIST_MAX_LOD_LEVELS] = {}; ///< Level k required edge length (index k-1).
+		uint32_t lod_level_cap = 0; ///< Maximum selectable LOD level across all surfaces.
+		bool has_surfaces = false; ///< True when the instance has at least one surface cache.
+		bool is_dynamic = false; ///< Cached dynamic classification used for flags/motion membership validation.
+		bool mirror = false; ///< Cached negative-determinant mirror state used for descriptor validation.
+	};
+
+	/**
+	 * Persistent opaque render-list layout cache (`gpu_render_list` stage).
+	 *
+	 * Purpose: Lets `_fill_render_list` skip its 10K-instance/102K-surface scan
+	 * and the opaque/motion list sorts when GPU LOD makes camera-dependent
+	 * LOD/depth ordering irrelevant and no layout-affecting input changed.
+	 * Cached frames still refresh instance depths (alpha sorting), dirty spatial
+	 * bounds, animation-LOD visibility/levels and cached render-info primitive
+	 * totals, and restore the cached alpha traversal order before sorting so
+	 * alpha tie ordering matches the full fill.
+	 * Parameters: N/A (plain cache record).
+	 * Side effects: Owns cached instance entries and alpha traversal order.
+	 * Thread safety: Render-thread only.
+	 * Performance: Validity check is O(instances) pointer compares; cached frame
+	 * refresh is O(instances * lod cap) instead of O(instances * surfaces).
+	 * Limitations: Only built for non-orthogonal opaque color fills without
+	 * fade/lightmap/voxel-GI/GI instances; transform/AABB changes are validated
+	 * per cached frame against recomputed flags and dynamic/mirror state, and
+	 * any mismatch falls back to the exact original fill path. Reported visible
+	 * primitives are the cached full-fill estimate until the next cache rebuild.
+	 */
+	struct GdrPersistentRenderListLayout {
+		bool valid = false; ///< True when the cached layout can be reused.
+		uint64_t layout_generation = 0; ///< gdr_layout_generation the cache was built with.
+		uint64_t state_generation = 0; ///< gdr_render_state_generation the cache was built with.
+		uint64_t input_generation = 0; ///< gdr_list_input_generation the cache was built with.
+		float lod_distance_multiplier = 0.0f; ///< Scene LOD multiplier at cache build.
+		float screen_mesh_lod_threshold = 0.0f; ///< Scene mesh LOD threshold at cache build.
+		uint64_t visible_primitives_delta = 0; ///< Visible primitive count added by the cached full fill.
+		bool using_motion_pass = false; ///< Motion-pass flag at cache build.
+		bool track_animation_lod = false; ///< Animation-LOD publish state at cache build.
+		LocalVector<GdrRenderListInstanceEntry> instances; ///< Cached instances in traversal order.
+		LocalVector<GeometryInstanceSurfaceDataCache *> alpha_traversal_order; ///< Alpha elements in traversal order before sorting.
+	};
+
+	/** Persistent opaque render-list layout cache state. */
+	GdrPersistentRenderListLayout gdr_persistent_render_list_layout;
+	/** Bumped when instance inputs that affect render-list fill output change. */
+	uint64_t gdr_list_input_generation = 1;
+	/** True when the current frame reused the persistent opaque render-list layout. */
+	bool gdr_render_list_opaque_reused = false;
+
+	/**
+	 * Returns whether the persistent render-list layout stage may run.
+	 *
+	 * Purpose: Central capability gate for `gpu_render_list`; requires float
+	 * builds, the stage switch, GPU LOD readiness and a non-orthogonal camera
+	 * context (the caller checks camera state too).
+	 * Parameters: None.
+	 * Returns: true when the stage is enabled and GPU LOD prerequisites exist.
+	 * Side effects: None.
+	 * Thread safety: Render-thread only.
+	 * Performance: O(1).
+	 * Limitations: Double builds always report false.
+	 */
+	bool _gdr_render_list_cache_stage_ready() const;
+
+	/**
+	 * Invalidates the persistent render-list layout cache.
+	 *
+	 * Purpose: Clears cached validity, instance entries and alpha traversal
+	 * order when the layout cannot be reused.
+	 * Parameters: None.
+	 * Returns: Nothing.
+	 * Side effects: Frees cache vectors and marks valid=false.
+	 * Thread safety: Render-thread only.
+	 * Performance: O(cached instances) only on invalidation.
+	 * Limitations: Does not modify render lists themselves.
+	 */
+	void _gdr_invalidate_render_list_cache();
+
+	/**
+	 * Attempts to reuse the cached opaque render-list layout for this frame.
+	 *
+	 * Purpose: Validates generations, pass parameters, camera-independent fill
+	 * inputs and the cached instance pointer list. On success refreshes
+	 * per-frame values the cached layout does not freeze (instance depths for
+	 * alpha sorting, spatial dirty-bounds queueing, animation-LOD publishing
+	 * and cached visible primitives) and returns true so `_fill_render_list`
+	 * skips the full scan. On any mismatch returns false with no list changes
+	 * (apart from benign cache invalidation) so the exact full fill runs.
+	 * Parameters: p_render_data - current render data; p_pass_mode - pass mode
+	 * being filled; p_using_sdfgi/p_using_opaque_gi/p_using_motion_pass - fill
+	 * parameters recorded at build time.
+	 * Returns: true when the cached layout was reused; false to run full fill.
+	 * Side effects: On success updates inst->depth, queues dirty bounds, touches
+	 * animation-LOD skeleton snapshots, restores alpha traversal order and adds
+	 * cached visible primitives to render_info.
+	 * Thread safety: Render-thread only.
+	 * Performance: O(instances * (1 + lod cap)) + O(alpha elements) copy.
+	 * Limitations: Requires an exact match with the build-time layout state.
+	 */
+	bool _gdr_try_reuse_render_list_fill(const RenderDataRD *p_render_data, PassMode p_pass_mode, bool p_using_sdfgi, bool p_using_opaque_gi, bool p_using_motion_pass);
+
+	/**
+	 * Builds or invalidates the persistent opaque render-list layout cache.
+	 *
+	 * Purpose: Called at the end of a full opaque color fill (before opaque/
+	 * alpha/motion sorting) to snapshot the eligible layout, per-instance LOD
+	 * thresholds and alpha traversal order for subsequent cached frames.
+	 * Parameters: p_render_data - current render data; p_pass_mode - fill pass
+	 * mode; p_using_sdfgi/p_using_opaque_gi/p_using_motion_pass - fill
+	 * parameters; p_visible_primitives_delta - visible primitives added by the
+	 * full fill; p_track_animation_lod - whether animation-LOD publishing ran.
+	 * Returns: true when a reusable cache was built; false when invalidated.
+	 * Side effects: Rewrites gdr_persistent_render_list_layout on success;
+	 * marks it invalid on any ineligible input or instance.
+	 * Thread safety: Render-thread only.
+	 * Performance: O(instances + surfaces) only on cache-build frames.
+	 * Limitations: Rejects fade, GI/lightmap instances, non-mesh base types and
+	 * orthographic cameras; transform/AABB churn is handled by per-frame
+	 * dynamic/flags/mirror validation in the reuse path.
+	 */
+	bool _gdr_try_cache_render_list_fill(const RenderDataRD *p_render_data, PassMode p_pass_mode, bool p_using_sdfgi, bool p_using_opaque_gi, bool p_using_motion_pass, uint64_t p_visible_primitives_delta, bool p_track_animation_lod);
+
+	/**
+	 * Fills one cached instance entry with its aggregated LOD thresholds.
+	 *
+	 * Purpose: Validates one geometry instance for persistent layout reuse and
+	 * computes the per-level required edge lengths used to reproduce the
+	 * effective minimum mesh LOD (`mesh_surface_get_lod()` across surfaces).
+	 * Parameters: p_instance - instance to validate and cache; r_entry - output
+	 * cache entry.
+	 * Returns: true when the instance is eligible and r_entry was filled; false
+	 * when the instance contains unsupported features (fade, lightmap, voxel GI,
+	 * non-mesh base, recent transform, LOD level cap overflow).
+	 * Side effects: Writes r_entry fields when returning true.
+	 * Thread safety: Render-thread only.
+	 * Performance: O(surfaces * lod cap) on cache-build frames only.
+	 * Limitations: Requires non-null instance/surfaces; caller must check cache
+	 * stage readiness.
+	 */
+	bool _gdr_build_cached_render_list_instance(GeometryInstanceForwardClustered *p_instance, GdrRenderListInstanceEntry &r_entry) const;
+
+	/**
+	 * Recomputes an instance's dynamic classification for cached-layout checks.
+	 *
+	 * Purpose: Mirrors `_fill_render_list`'s `is_dynamic` rule (transform
+	 * status, mesh instance, skeleton, attachment, recent-transform window and
+	 * particle flags) so the cached layout can be invalidated when a transform
+	 * or timing change would flip descriptor flags or motion-list membership.
+	 * Parameters: p_instance - cached geometry instance; p_frame - current
+	 * rasterizer frame number.
+	 * Returns: true when the instance would be classified dynamic this frame.
+	 * Side effects: None.
+	 * Thread safety: Render-thread only.
+	 * Performance: O(1).
+	 * Limitations: Mirrors the current fill rule; keep in sync if that rule
+	 * changes.
+	 */
+	bool _gdr_cached_instance_is_dynamic(const GeometryInstanceForwardClustered *p_instance, uint64_t p_frame) const;
+
+	/**
+	 * Recomputes an instance's expected fill flags for cached-layout checks.
+	 *
+	 * Purpose: Mirrors the non-GI, non-fade path of `_fill_render_list`'s
+	 * `flags_cache` computation (base flags, non-uniform scale, full fade alpha
+	 * and optional dynamic bit) so cached entries can detect any flag change
+	 * without walking surfaces.
+	 * Parameters: p_instance - cached geometry instance; p_using_motion_pass -
+	 * whether the fill runs in motion-pass mode (dynamic bit omitted, uses
+	 * motion membership instead); p_is_dynamic - dynamic classification value.
+	 * Returns: Expected flags_cache value.
+	 * Side effects: None.
+	 * Thread safety: Render-thread only.
+	 * Performance: O(1).
+	 * Limitations: Valid only for instances accepted by the cache eligibility
+	 * gate (no fade, lightmaps, VoxelGI or GI-buffer flags).
+	 */
+	uint32_t _gdr_cached_instance_expected_flags(const GeometryInstanceForwardClustered *p_instance, bool p_using_motion_pass, bool p_is_dynamic) const;
+
+	/**
+	 * Validates whether the persistent opaque render-list layout is reusable.
+	 *
+	 * Purpose: Checks stage readiness, pass/camera-independent parameters,
+	 * layout/state/input generations, cached build parameters and per-instance
+	 * pointer order plus recomputed dynamic/flags/mirror state. Mutates no
+	 * render-list or instance state so a failure falls back to the exact full
+	 * fill.
+	 * Parameters: p_render_data - current render data; p_pass_mode - fill pass
+	 * mode; p_using_sdfgi/p_using_opaque_gi/p_using_motion_pass - fill
+	 * parameters.
+	 * Returns: true when the cached layout may be reused this frame.
+	 * Side effects: None.
+	 * Thread safety: Render-thread only.
+	 * Performance: O(instances) per cached frame.
+	 * Limitations: Mirrors the build-time eligibility and per-frame validation
+	 * rules; keep in sync with `_fill_render_list`.
+	 */
+	bool _gdr_validate_cached_render_list_fill(const RenderDataRD *p_render_data, PassMode p_pass_mode, bool p_using_sdfgi, bool p_using_opaque_gi, bool p_using_motion_pass) const;
+
+	/**
+	 * Refreshes per-frame values overlaid on a reused render-list layout.
+	 *
+	 * Purpose: On a cached frame updates every cached instance's alpha-sort
+	 * depth, previous-transform rollover and GDR dirty state, queued spatial
+	 * dirty bounds and animation-LOD visibility/levels, adds the cached visible
+	 * primitive delta and restores cached alpha traversal order before the
+	 * caller sorts alpha. Does not modify opaque/motion element order or
+	 * per-surface descriptor fields.
+	 * Parameters: p_scene_data - current scene camera/projection/LOD data;
+	 * p_track_animation_lod - whether animation-LOD publishing runs;
+	 * p_instance_count - cached instance count; p_frame - rasterizer frame.
+	 * Returns: Nothing.
+	 * Side effects: Updates instance depths/transform status/dirty marks, queues
+	 * spatial dirty bounds, touches animation-LOD snapshots, mutates render_info
+	 * primitive totals and restores alpha traversal order.
+	 * Thread safety: Render-thread only.
+	 * Performance: O(instances * (1 + lod cap)) plus alpha-order copy.
+	 * Limitations: Requires a prior successful validation of the cached layout.
+	 */
+	void _gdr_refresh_cached_render_list_frame(const RenderSceneDataRD *p_scene_data, bool p_track_animation_lod, uint32_t p_instance_count, uint64_t p_frame);
+
 	CullShaderRD gdr_cull_shader;
 	RID gdr_cull_shader_version;
 	RID gdr_cull_pipeline;

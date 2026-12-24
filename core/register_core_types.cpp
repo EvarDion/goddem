@@ -388,6 +388,7 @@ void register_core_settings() {
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "goddem/gdr/gpu_spatial_processing", PROPERTY_HINT_ENUM, "Inherit,Disabled,Enabled"), 0);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "goddem/gdr/gpu_command_bins", PROPERTY_HINT_ENUM, "Inherit,Disabled,Enabled"), 0);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "goddem/gdr/gpu_animation_lod", PROPERTY_HINT_ENUM, "Inherit,Disabled,Enabled"), 0);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "goddem/gdr/gpu_render_list", PROPERTY_HINT_ENUM, "Inherit,Disabled,Enabled"), 0);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "goddem/gdr/animation_lod_profile", PROPERTY_HINT_ENUM, "Balanced,Aggressive"), 0);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "goddem/gdr/animation_scheduler_mode", PROPERTY_HINT_ENUM, "Disabled,PhaseBuckets"), 1);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "goddem/gdr/animation_lod_buckets", PROPERTY_HINT_ENUM, "Auto,1,2,4,8,16"), 0);

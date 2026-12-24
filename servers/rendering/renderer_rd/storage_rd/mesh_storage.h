@@ -821,6 +821,43 @@ public:
 		return s->lod_count > 0;
 	}
 
+	/**
+	 * Returns how many generated LOD levels one mesh surface carries.
+	 *
+	 * Purpose: Lets the render-list layout cache aggregate per-instance LOD
+	 * transition edge lengths without walking the surface LOD data itself.
+	 * Parameters: p_surface - opaque Mesh::Surface pointer (non-null).
+	 * Returns: Number of generated LOD entries in Surface::lods.
+	 * Side effects: None.
+	 * Thread safety: Read-only; surface must stay alive on the render thread.
+	 * Performance: One inline pointer load.
+	 * Limitations: No null/bounds validation; callers already validated the surface.
+	 */
+	_FORCE_INLINE_ uint32_t mesh_surface_get_lod_count(void *p_surface) const {
+		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+		return s->lod_count;
+	}
+
+	/**
+	 * Returns the LOD screen-size edge length of one generated LOD level.
+	 *
+	 * Purpose: Supplies the cached render-list layout with the exact edge
+	 * lengths used by mesh_surface_get_lod() so per-instance effective LOD can
+	 * be evaluated without re-walking every surface each cached frame.
+	 * Parameters: p_surface - opaque Mesh::Surface pointer (non-null);
+	 * p_lod - zero-based generated LOD index, must be below
+	 * mesh_surface_get_lod_count(p_surface).
+	 * Returns: LOD transition edge length for that level.
+	 * Side effects: None.
+	 * Thread safety: Read-only; surface must stay alive on the render thread.
+	 * Performance: One inline indexed load.
+	 * Limitations: No bounds validation; callers must check the LOD count first.
+	 */
+	_FORCE_INLINE_ float mesh_surface_get_lod_edge_length(void *p_surface, uint32_t p_lod) const {
+		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
+		return s->lods[p_lod].edge_length;
+	}
+
 	_FORCE_INLINE_ uint32_t mesh_surface_get_vertices_drawn_count(void *p_surface) const {
 		Mesh::Surface *s = reinterpret_cast<Mesh::Surface *>(p_surface);
 		return s->index_count ? s->index_count : s->vertex_count;

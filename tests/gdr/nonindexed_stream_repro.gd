@@ -606,7 +606,7 @@ func _gdr_string() -> String:
 	var stages: Dictionary = Engine.call("get_gdr_effective_stages")
 	var mode := str(stages.get("mode", "n/a"))
 	var enabled: Array[String] = []
-	for key in ["gpu_culling", "gpu_occlusion", "gpu_lod", "gpu_instance_prep", "gpu_indirect_draw", "gpu_animation", "gpu_skinning", "gpu_spatial_processing", "gpu_command_bins", "gpu_animation_lod"]:
+	for key in ["gpu_culling", "gpu_occlusion", "gpu_lod", "gpu_instance_prep", "gpu_indirect_draw", "gpu_animation", "gpu_skinning", "gpu_spatial_processing", "gpu_command_bins", "gpu_animation_lod", "gpu_render_list"]:
 		var info: Variant = stages.get(key, {})
 		if info is Dictionary and bool((info as Dictionary).get("enabled", false)):
 			enabled.append(key)

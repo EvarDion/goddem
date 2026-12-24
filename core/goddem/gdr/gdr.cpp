@@ -28,6 +28,7 @@ constexpr const char *STAGE_KEYS[STAGE_MAX] = {
 	"gpu_spatial_processing",
 	"gpu_command_bins",
 	"gpu_animation_lod",
+	"gpu_render_list",
 };
 
 std::atomic<int> runtime_mode{ MODE_DISABLED };
@@ -157,7 +158,8 @@ struct GdrSettingsInit {
 					(i == STAGE_GPU_COMMAND_BINS && command_bins_supported) ||
 					(i == STAGE_GPU_SPATIAL_PROCESSING && spatial_supported) ||
 					(i == STAGE_GPU_ANIMATION && animation_supported) ||
-					(i == STAGE_GPU_ANIMATION_LOD && animation_supported), std::memory_order_relaxed);
+					(i == STAGE_GPU_ANIMATION_LOD && animation_supported) ||
+					(i == STAGE_GPU_RENDER_LIST && spatial_supported), std::memory_order_relaxed);
 		}
 		recompute_enabled_mask();
 	}
