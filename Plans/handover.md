@@ -1305,3 +1305,99 @@ remains uncommitted in the working tree.
    processes and report GPU free afterwards. Default verification budget remains
    one 10K benchmark + one static 100-avatar parity (repeat pair only with owner
    approval if noisy).
+
+### M2 GPU BoneAttachment/prop transform path - landed and validated (2026-12-24, code `9f4ea5dbe91fb9`)
+
+**Git state:** M2 code committed on `feature/gdr` at `9f4ea5dbe91fb9` (docs commit
+follows); branch remains `feature/gdr`; release pin/tag `goddem-gdr-2026-12-24.2`
+unchanged and current; nothing pushed. `goddem-gdr.patch` remains untracked from
+earlier (do not delete without owner ask).
+
+**Critical finding during verification:** the uncommitted M2 WIP required direct
+`MeshInstance3D` children of `BoneAttachment3D`, but all four avatar GLBs wrap
+held props as `BoneAttachment3D -> attach-held-* Node3D -> MeshInstance3D[...]`
+(animation clips only target the 22 bones, no tracks under attachments). The WIP
+therefore returned ineligible for every skeleton and M2 was inactive. Fixed in
+the landed commit:
+- `_gdr_check_attachment_prop_gpu_eligible()` (leaf checks, rejects top-level,
+  scripts, children, skin/skeleton path, custom AABB, transparency/fade/overlay,
+  non-BaseMaterial3D or transparent materials),
+  `_gdr_check_attachment_subtree_gpu_eligible()` (recursively accepts static
+  Node3D wrappers + eligible leaves, rejects non-Node3D/scripted/top-level
+  descendants), and `_gdr_check_attachment_props_gpu_eligible()` (adds direct
+  parent == skeleton, inside tree, non-top-level attachment, >= 1 prop).
+- `_gdr_collect_attachment_props()` recursively registers every descendant prop
+  with composed local transform (`p_parent_xform * node_local`); refresh uses
+  `_gdr_get_attachment_mesh_local()` walking current parent chain up to the
+  attachment; `GdrAttachmentProp` stores `attachment_id` for refresh.
+
+**Validation (default budget + M2-specific parity; native Vulkan Forward+, RTX
+3060, 1280x720, shadows off, models=4, GPU free; artifacts
+`W:\Work\Godot\.tmp\gdr-m2-final\`):**
+- Final native editor build exit=0 in 45 s (`.tmp\m2_build3_final.log`); first
+  WIP build was `.tmp\m2_build1.log`; temporary debug build `.tmp\m2_build_dbg.log`
+  (debug prints removed before final build). `build_number.txt` restored.
+- Static 100-avatar `anim=0` parity disabled vs enabled: `different=0
+  max_delta=0`, both SHA-256
+  `50EFED21C67EF649AD2752254C2EE4D2A16FAF5D15F17C91199EAA79D35C0B0D`, primitives
+  515150 identical (draws 837 vs 1003 GPU-LOD grouping), no errors. (Scripts
+  `gdr-m2-parity.ps1`; logs/shots in `parity-static\`.)
+- Fixed-pose animated 100 parity (Walk seek 0.37 s, speed 0, `anim=1`, script
+  `fixed_pose_capture.gd`): disabled vs enabled `different=18 max_delta=194`;
+  pre-nested WIP binary (M2 inactive, GPU animation only) vs disabled was
+  `different=14 max_delta=1`; M2 adds 4 pixels: one prop silhouette edge pixel
+  (860,516) delta 194 and 3 pixels delta<=3 at x=1087..1089 y=586 (float rounding
+  in GPU composition). Logs/shots in `parity-fixed\` (`gdr-m2-fixed.ps1`).
+- Moving-skeleton refresh check (script `gdr_m2_move_capture.gd` moves/rotates
+  avatar roots at frames 20 and 45 after registration, capture frame 80):
+  disabled vs enabled `different=6 max_delta=2`; logs/shots in `parity-move\`
+  (`gdr-m2-move.ps1`). Proves the skeleton world-transform refresh path works
+  (props follow moved/rotated skeletons).
+- Activation probe (`gdr_m2_activation_probe.gd` + temporary engine debug prints,
+  removed): 3 models eligible/registered (elf-hunter 1 prop, dwarf-knight 2,
+  dwarf-berserker 1), human-priest ineligible (alpha `smoke` material) as
+  designed; GPU-owned CPU `BoneAttachment3D` transforms stayed frozen
+  (`moved=0.00000` between frames 400/460) while disabled and human-priest kept
+  animating. Headless asset probes `gdr_m2_eligibility_probe.gd` /
+  `gdr_m2_anim_tracks_probe.gd` confirmed nested GLB tree and no attachment
+  animation tracks.
+- 10K spiral B=4 quiet paired A/B (default budget, 1 pair, both `--gdr=enabled`,
+  `--flyby=1 --gdr_anim_lod_buckets=4 --flyby_timeline=0`, baseline = HEAD
+  `8e238106a9c68b` build saved at `.tmp\gdr-m2-base-bins`, candidate =
+  `.tmp\gdr-m2-cand-bins`; script `gdr-m2-ab.ps1`; logs in `ab-10k\`):
+  baseline **19.22 avg FPS / 52.03 ms** -> candidate **22.53 avg FPS / 44.39 ms**
+  (**+17.2% FPS / -14.7% frame time**); motion phase **19.89 -> 22.91 FPS**
+  (50.27 -> 43.64 ms, +15.2%), median 52.03 -> 43.72 ms, p95 57.19 -> 48.23,
+  p99 59.54 -> 49.89, max 61.31 -> 51.35, stddev 5.48 -> 2.98 ms, 0 spikes
+  >1.5x median both arms; spiral down 19.75 -> 23.30 FPS, spiral up 20.04 ->
+  22.53 FPS; sample animation cost 14.24/13.76 -> 11.09/11.37 ms (down/up); draws
+  100,003 identical, primitives 17,989,228 -> 17,989,710 (animated sampling),
+  VRAM peak 4,037.4 -> 4,085.4 MB (+48.0 MB for `skeleton_global_buffer` mirror
+  and attachment metadata), `gpi_simd_calls` 81,604 identical. Temp-bin copies
+  emitted only a non-fatal startup `.NET GodotSharp/Api/Debug missing` warning
+  (GodotSharp folder copied afterwards so future temp-bin runs are clean); no
+  runtime errors. All test processes closed; GPU free; no push.
+
+**Known limitations / notes:** runtime nested wrapper/prop local transform or
+descendant structure changes are not observed while GPU-owned unless skeleton
+transform changes or direct BoneAttachment child-order changes; runtime
+material/visibility changes do not invalidate eligibility; non-uniform bone
+scale normal-matrix edge not handled; shadow passes keep CPU animation;
+ineligible skeletons stay wholly on the exact CPU chain path. `git diff --check`
+still only reports the CRLF/trailing-whitespace lines in the `-text`-tracked
+`gdr_animation.glsl` (unchanged from before M2).
+
+**Next steps:**
+1. Owner direction after M2: next CPU hotspots are render-list fill (persistent/
+   GPU render-list layout for GPU-LOD opaque/motion lists, remaining ~9.5 ms)
+   and GPU dirty/BVH metadata (~6 ms), then AnimationLOD §15 follow-ups (Auto
+   relative/marginal budget, M4 floor, safe off-screen skip, LOD aggregation,
+   callback overhead, 10K B=8/B=16 curve, residual layout-gen fallback) and
+   `gpu_animation` generalisation / GPU skinning dispatch list. Defer
+   `gpu_occlusion`/shadow `gpu_lod` while CPU-bound.
+2. Keep default verification budget (one 10K paired A/B + one static 100-avatar
+   parity; repeat pairs only with owner approval). For M2-class changes also
+   verify an animated fixed-pose or moving-skeleton parity because static
+   `anim=0` does not activate M2.
+3. Do not change `goddem-gdr-2026-12-24.2` pin/tag; create a new immutable pin
+   only if the owner asks, and only push on request.

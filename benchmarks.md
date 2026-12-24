@@ -4419,3 +4419,75 @@ code tip, GPU free; artifacts
   both `EBD11645D151C7F4F09DBBCB06B266C55BB4B13FA39378DC70477EAABF5CBD12`;
   no runtime errors beyond the known shutdown exit `-1073740791`. All test
   processes closed; GPU free. No push.
+
+### M2 GPU BoneAttachment/prop transform path (2026-12-24, commit `9f4ea5dbe91fb9`)
+
+Implemented the M2 milestone from the 10K spiral CPU profile (~6.5 ms
+attachment/transform cluster): eligible visual-only BoneAttachment3D prop
+transforms and AABBs are computed on the GPU from a skeleton global-pose mirror
+instead of CPU attachment callbacks/chain sampling.
+
+- Per-skeleton eligibility: direct local non-override non-external script-free
+  BoneAttachment3D children bound to valid bones; descendants must be static
+  Node3D wrappers or unskinned opaque `BaseMaterial3D` MeshInstance3D leaves
+  (no scripts/children/custom AABB/transparency/fade/overlay/skin), at least one
+  prop per attachment. Actual avatar GLBs use
+  `BoneAttachment3D -> attach-held-* Node3D -> MeshInstance3D[...]`; the
+  initial WIP required direct MeshInstance3D children (never activated), so
+  nested wrapper eligibility, recursive registration/composed local transforms
+  and refresh `attachment_id` tracking were added. Any mismatch (e.g.
+  human-priest alpha `smoke`) keeps the exact CPU chain path for the skeleton.
+- GPU mirror: `MeshStorage::skeleton_global_buffer` parallel to the skeleton
+  atlas (same layout/capacity, preserved across growth via `buffer_copy`, freed
+  in destructor), binding 8 in `gdr_animation.glsl`; global rows are written
+  alongside skin rows.
+- Renderer path: `GdrAttachmentInfo` (128 B) in `GdrDirtyInstance` (232 -> 360 B
+  static_assert), persistent per-instance attachment buffer (prep binding 9),
+  AABB-pass bindings 5/6; `gdr_anim_aabb.glsl` composes `skeleton_world *
+  bone_global_pose * mesh_local`, sets prev/current transform, transform-cache
+  store and LOD model scale, and derives world AABB from the static surface
+  profile. New `RenderingServer::instance_set_gdr_attachment` / scene-cull /
+  geometry-instance hook; skeleton refreshes on world-transform changes and
+  unregisters on CPU fallback/exit/structure change.
+- Known limitations: runtime nested wrapper/prop local/structure changes are not
+  observed while GPU-owned (unless skeleton transform or direct attachment child
+  order changes); runtime material/visibility changes do not invalidate
+  eligibility; non-uniform bone-scale normal-matrix edge not handled; shadows
+  keep CPU animation.
+
+Verification (native Forward+/Vulkan, RTX 3060, 1280x720, GPU free; artifacts
+`W:\Work\Godot\.tmp\gdr-m2-final\`):
+- Static 100-avatar `anim=0` parity disabled vs enabled: `different=0
+  max_delta=0`, PNG SHA-256 both
+  `50EFED21C67EF649AD2752254C2EE4D2A16FAF5D15F17C91199EAA79D35C0B0D`, primitives
+  515150 identical (draws 837 CPU-GDR vs 1003 GPU-LOD grouping), no errors.
+- Fixed-pose animated 100-avatar parity (Walk 0.37 s, `anim=1`): disabled vs
+  enabled `different=18 max_delta=194`; pre-nested GPU-animation-only binary was
+  `different=14 max_delta=1`, leaving 4 M2-attributable pixels (one prop
+  silhouette edge at (860,516) delta 194 + three pixels delta<=3) from float
+  rounding. Moving-skeleton check (avatar roots moved/rotated after
+  registration): `different=6 max_delta=2`.
+- Activation probe (temporary diagnostics, removed before final build): 3
+  models registered (elf 1 prop, dwarf-knight 2, dwarf-berserker 1) and their
+  CPU attachment transforms stayed frozen; human-priest fell back CPU due to
+  alpha smoke, still moving.
+- 10K spiral B=4 quiet paired A/B vs previous commit/HEAD `8e238106a9c68b`
+  binary, both `--gdr=enabled` (1 pair): baseline **19.22 FPS / 52.03 ms** ->
+  candidate **22.53 FPS / 44.39 ms** (**+17.2% FPS / -14.7% frame time**);
+  motion phase **19.89 -> 22.91 FPS** (50.27 -> 43.64 ms, **+15.2% FPS**),
+  median 52.03 -> 43.72 ms, p95 57.19 -> 48.23, p99 59.54 -> 49.89, max 61.31
+  -> 51.35, stddev 5.48 -> 2.98 ms, 0 spikes >1.5x median both arms; spiral
+  down 19.75 -> 23.30 FPS, spiral up 20.04 -> 22.53 FPS; draws 100,003
+  identical, primitives 17,989,228 -> 17,989,710, VRAM peak 4,037.4 -> 4,085.4
+  MB (+48.0 MB), `gpi_simd_calls` 81,604 identical; sample animation cost
+  14.24/13.76 -> 11.09/11.37 ms (down/up). Temp-bin copies emitted one non-fatal
+  startup `.NET: GodotSharp/Api/Debug missing` error (binaries copied outside
+  `bin` without GodotSharp; fixed afterwards for future runs), no runtime
+  errors. All test processes closed; GPU free; no push; release pin/tag
+  unchanged.
+
+Next priorities: persistent/GPU render-list layout for the remaining ~9.5 ms
+fill, GPU dirty/BVH metadata (~6 ms), AnimationLOD §15 follow-ups (Auto
+relative/marginal budget, M4 floor, safe off-screen skip, LOD aggregation,
+callback overhead, 10K B=8/B=16 curve, residual layout-gen fallback), then
+`gpu_animation` generalisation/GPU skinning dispatch list.

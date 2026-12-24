@@ -1223,3 +1223,81 @@ unchanged. Artifacts: `W:\Work\Godot\.tmp\gdr-anim-earlyskip-10k\`. All test
 processes closed; GPU free. Remaining priorities: persistent/GPU render-list
 layout for the remaining ~9.5 ms fill, M2 GPU BoneAttachment/prop transform
 path, GPU dirty/BVH metadata.
+
+### M2 GPU BoneAttachment/prop transform path (2026-12-24, `9f4ea5dbe91fb9`)
+
+Implements the M2 milestone from the 10K CPU profile: visual-only
+BoneAttachment3D prop transforms/AABBs are derived on the GPU from the skeleton
+global-pose mirror instead of per-frame CPU attachment updates, chain sampling
+and transform flushes. Default remains `Disabled`; the path runs only when the
+existing `gpu_animation` stage and prerequisites are active (float builds).
+
+- Per-skeleton eligibility is conservative: every BoneAttachment3D must be a
+  direct, local, non-override, non-external, script-free child of the skeleton
+  bound to a valid bone, and every descendant must be either a static Node3D
+  wrapper or an unskinned opaque `BaseMaterial3D` MeshInstance3D leaf (no
+  scripts, children, custom AABB, transparency/fade, overlay or skeleton path),
+  with at least one prop per attachment. Real avatar GLBs wrap props as
+  `BoneAttachment3D -> attach-held-* Node3D -> MeshInstance3D[...]`; the WIP
+  check only accepted direct MeshInstance3D children and never activated, so
+  nested wrapper support, recursive collection, composed local transforms
+  (`_gdr_get_attachment_mesh_local`) and `attachment_id` refresh tracking are
+  included. Any mismatch (e.g. human-priest alpha `smoke`) keeps the exact
+  existing CPU chain path for the whole skeleton.
+- `MeshStorage` adds a GPU-only `skeleton_global_buffer` mirror parallel to the
+  skeleton atlas (same offsets/capacity; preserved on atlas growth by
+  `buffer_copy`, freed in destructor, bound as binding 8 of
+  `gdr_animation.glsl`), written alongside each bone's skin rows.
+- Renderer: `GdrAttachmentInfo` (128 B: flags, bone index, atlas offset,
+  skeleton-world and mesh-local row-major 3x4, lod bias) rides in
+  `GdrDirtyInstance` (232 -> 360 B, `static_assert`); per-instance
+  `gdr_instance_attachment_buffer` is bound at prep binding 9 and AABB-pass
+  bindings 5 (attachment info) / 6 (global-pose mirror). `gdr_anim_aabb.glsl`
+  composes `skeleton_world * bone_global_pose * mesh_local`, sets
+  `prev_transform = old transform`, `transform`,
+  `store_transform_cache = 1` and `lod_model_scale = max_axis_scale * lod_bias`,
+  then derives local/world AABBs from the prop's static surface profile.
+- `Skeleton3D` registers eligible descendant props once GPU animation takes
+  ownership, refreshes mappings on its `NOTIFICATION_TRANSFORM_CHANGED`,
+  unregisters on CPU fallback/setup change/exit/destructor/structure change and
+  skips CPU attachment callbacks/chain sampling while GPU-owned. Plumbing:
+  `RenderingServer::instance_set_gdr_attachment` (`FUNC6`),
+  `renderer_scene_cull` instance storage/reapply and
+  `RenderGeometryInstance::set_gdr_attachment` hook.
+- Known limitations: runtime changes to nested wrapper/prop local transforms or
+  descendant structure are not observed while GPU-owned unless the skeleton
+  world transform changes or a direct BoneAttachment child-order change fires a
+  refresh; runtime material/visibility changes do not invalidate eligibility;
+  non-uniform bone scale normal-matrix effects are not handled; shadow passes
+  keep exact CPU animation; ineligible rigs fall back whole-skeleton to CPU.
+
+Results (default budget, native Forward+/Vulkan, RTX 3060, GPU free):
+- 100-avatar static parity (1280x720, Walk, `anim=0`, shadows off): disabled vs
+  enabled `different=0 max_delta=0`, both PNG SHA-256
+  `50EFED21C67EF649AD2752254C2EE4D2A16FAF5D15F17C91199EAA79D35C0B0D`,
+  primitives 515150 identical (draws 837 CPU-GDR vs 1003 GPU-LOD grouping
+  unchanged), `counter_ok=true`, no errors.
+- Fixed-pose animated 100-avatar parity (Walk fixed at 0.37 s, `anim=1`, shadows
+  off): disabled vs enabled `different=18 max_delta=194`; the pre-nested
+  GPU-animation-only binary was `different=14 max_delta=1`, so M2 adds 4 pixels
+  (one prop silhouette edge pixel at (860,516) plus 3 pixels delta<=3 at
+  x=1087..1089 y=586) from float rounding in GPU composition. Moving-skeleton
+  check (avatar roots translated/rotated after registration, exercising the
+  refresh path): `different=6 max_delta=2`. Temporary diagnostics confirmed 3
+  models GPU-registered (elf-hunter 1 prop, dwarf-knight 2, dwarf-berserker 1)
+  with frozen CPU attachment transforms while human-priest stayed on CPU;
+  diagnostics were removed before the final build.
+- 10K spiral B=4 quiet paired A/B, baseline HEAD `8e238106a9c68b` vs M2
+  candidate, both `--gdr=enabled` (1 pair, default budget): avg **19.22 -> 22.53
+  FPS (+17.2%, 52.03 -> 44.39 ms, -14.7%)**, motion phase **19.89 -> 22.91 FPS
+  (+15.2%, 50.27 -> 43.64 ms)**, median 52.03 -> 43.72 ms, p95 57.19 -> 48.23,
+  p99 59.54 -> 49.89, max 61.31 -> 51.35, stddev 5.48 -> 2.98 ms, no >1.5x
+  median spikes in either arm; draws 100,003 identical, primitives 17,989,228
+  -> 17,989,710 (animated GPU sampling), VRAM peak 4,037.4 -> 4,085.4 MB
+  (+48.0 MB for the global-pose mirror and attachment metadata),
+  `gpi_simd_calls` 81,604 identical. Sample animation cost (spiral down/up)
+  14.24/13.76 -> 11.09/11.37 ms. Artifacts:
+  `W:\Work\Godot\.tmp\gdr-m2-final\`. All test processes closed; GPU free; no
+  push; release pin/tag unchanged. Next priorities: persistent/GPU render-list
+  layout for the remaining ~9.5 ms fill, GPU dirty/BVH metadata, AnimationLOD
+  §15 follow-ups and `gpu_animation` generalisation/skinning dispatch list.

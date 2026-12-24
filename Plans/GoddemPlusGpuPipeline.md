@@ -819,3 +819,28 @@ projects is explicitly chosen.
   `W:\Work\Godot\.tmp\gdr-anim-earlyskip-10k\`; all test processes closed; GPU
   free. Remaining: persistent/GPU render-list layout for ~9.5 ms fill, M2 GPU
   BoneAttachment/prop transform path, GPU dirty/BVH metadata.
+
+- **M2 GPU BoneAttachment/prop transform path landed (`9f4ea5dbe91fb9`):**
+  visual-only BoneAttachment3D descendant props derive transform/AABB on the
+  GPU from a new `skeleton_global_buffer` mirror written by `gdr_animation.glsl`
+  (binding 8); renderer carries `GdrAttachmentInfo` in `GdrDirtyInstance`
+  (360 B) with persistent attachment buffer (prep binding 9, AABB pass bindings
+  5/6) and `gdr_anim_aabb.glsl` composes `skeleton_world * global_pose *
+  mesh_local` (including nested `attach-held-*` Node3D wrapper chains present in
+  the avatar GLBs). `Skeleton3D` registers eligible descendant props once GPU
+  animation owns the skeleton, refreshes on world-transform changes, skips CPU
+  attachment callbacks/chain sampling while GPU-owned, and unregisters on
+  fallback/exit/structure change; ineligible rigs (e.g. human-priest alpha
+  smoke) keep exact CPU chain behavior. Results (default budget): static
+  100-avatar parity `different=0 max_delta=0` (SHA-256
+  `50EFED21C67EF649AD2752254C2EE4D2A16FAF5D15F17C91199EAA79D35C0B0D` both arms);
+  fixed-pose animated parity `different=18 max_delta=194` (4 pixels vs prior
+  GPU-animation-only, one prop silhouette edge from float rounding);
+  moving-skeleton refresh check `different=6 max_delta=2`; 10K spiral B=4 quiet
+  A/B vs HEAD `8e238106a9c68b` (1 pair) **19.22 -> 22.53 FPS (+17.2%, 52.03 ->
+  44.39 ms, -14.7%)**, motion phase **19.89 -> 22.91 FPS (+15.2%)**, draws
+  100,003 identical, VRAM +48.0 MB (4,037.4 -> 4,085.4 MB). Artifacts
+  `W:\Work\Godot\.tmp\gdr-m2-final\`; all test processes closed; GPU free; no
+  push; release pin unchanged. Remaining: persistent/GPU render-list layout,
+  GPU dirty/BVH metadata, AnimationLOD §15 follow-ups, `gpu_animation`
+  generalisation.
