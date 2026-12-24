@@ -318,11 +318,37 @@ void BoneAttachment3D::_notification(int p_what) {
 				_override_dirty = false;
 			}
 		} break;
+
+		case NOTIFICATION_CHILD_ORDER_CHANGED: {
+			if (bound_skeleton != nullptr) {
+				bound_skeleton->gdr_attachment_structure_changed();
+			}
+		} break;
 	}
 }
 
+/**
+ * Applies the bound bone's global pose to this attachment node.
+ *
+ * Purpose: Preserves exact CPU BoneAttachment transform updates while skipping
+ * them when the bound skeleton's M2 GPU visual-prop path owns all attachment
+ * children (renderer derives transforms from the GPU global-pose mirror).
+ * Parameters: None.
+ * Returns: Nothing.
+ * Side effects: Sets this node's local/global transform on the CPU path; no-op
+ * while GPU-owned. Supports local non-override fast path and generic fallback
+ * for external skeletons, override pose and dirty override handling.
+ * Thread safety: Main thread only.
+ * Performance: O(1) on the common local non-override path; skipped entirely
+ * while GPU-owned.
+ * Limitations: GPU-owned attachments assume the prop children are visual-only
+ * and do not read this node's transform from gameplay each frame.
+ */
 void BoneAttachment3D::on_skeleton_update() {
 	GodotProfileZone("BoneAttachment3D::on_skeleton_update");
+	if (bound_skeleton != nullptr && bound_skeleton->gdr_are_attachment_props_gpu_owned()) {
+		return;
+	}
 	// Common local non-override attachment path: bound_skeleton is cached at
 	// bind time, so avoid the generic unbind/external-skeleton branches.
 	if (likely(!updating && !override_pose && !use_external_skeleton && bound_skeleton != nullptr && bone_idx >= 0)) {

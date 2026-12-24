@@ -66,6 +66,23 @@ public:
 	virtual void set_extra_margin(float p_margin) {}
 	virtual void set_custom_aabb_active(bool p_active) {}
 
+	/**
+	 * Registers or clears a GPU-driven BoneAttachment prop transform source.
+	 *
+	 * Purpose: Base no-op hook; the Forward+ GDR renderer overrides it to store
+	 * the skeleton/bone/static transform mapping and refresh GPU metadata.
+	 * Parameters: p_skeleton - renderer skeleton RID; p_bone - bone index;
+	 * p_skeleton_world - skeleton node global transform; p_mesh_local - prop
+	 * MeshInstance3D local transform relative to its BoneAttachment3D;
+	 * p_enabled - true to use the GPU path, false to restore CPU transforms.
+	 * Returns: Nothing.
+	 * Side effects: Implementation-specific; base does nothing.
+	 * Thread safety: Render thread (called from RendererSceneCull).
+	 * Performance: Base no-op.
+	 * Limitations: Only supported by backends with GDR GPU attachment support.
+	 */
+	virtual void set_gdr_attachment(RID p_skeleton, int32_t p_bone, const Transform3D &p_skeleton_world, const Transform3D &p_mesh_local, bool p_enabled) {}
+
 	virtual void reset_motion_vectors() = 0;
 
 	virtual Transform3D get_transform() = 0;

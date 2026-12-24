@@ -781,6 +781,7 @@ void RendererSceneCull::instance_set_base(RID p_instance, RID p_base) {
 				ERR_FAIL_NULL(geom->geometry_instance);
 
 				geom->geometry_instance->set_skeleton(instance->skeleton);
+				geom->geometry_instance->set_gdr_attachment(instance->gdr_attachment_skeleton, instance->gdr_attachment_bone, instance->gdr_attachment_skeleton_world, instance->gdr_attachment_mesh_local, instance->gdr_attachment_enabled);
 				geom->geometry_instance->set_material_override(instance->material_override);
 				geom->geometry_instance->set_material_overlay(instance->material_overlay);
 				geom->geometry_instance->set_surface_materials(instance->materials);
@@ -1204,6 +1205,23 @@ void RendererSceneCull::instance_attach_skeleton(RID p_instance, RID p_skeleton)
 		InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(instance->base_data);
 		ERR_FAIL_NULL(geom->geometry_instance);
 		geom->geometry_instance->set_skeleton(p_skeleton);
+	}
+}
+
+void RendererSceneCull::instance_set_gdr_attachment(RID p_instance, RID p_skeleton, int32_t p_bone, const Transform3D &p_skeleton_world, const Transform3D &p_mesh_local, bool p_enabled) {
+	Instance *instance = instance_owner.get_or_null(p_instance);
+	ERR_FAIL_NULL(instance);
+
+	instance->gdr_attachment_skeleton = p_enabled ? p_skeleton : RID();
+	instance->gdr_attachment_bone = p_enabled ? p_bone : -1;
+	instance->gdr_attachment_skeleton_world = p_enabled ? p_skeleton_world : Transform3D();
+	instance->gdr_attachment_mesh_local = p_enabled ? p_mesh_local : Transform3D();
+	instance->gdr_attachment_enabled = p_enabled;
+
+	if ((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK && instance->base_data) {
+		InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(instance->base_data);
+		ERR_FAIL_NULL(geom->geometry_instance);
+		geom->geometry_instance->set_gdr_attachment(instance->gdr_attachment_skeleton, instance->gdr_attachment_bone, instance->gdr_attachment_skeleton_world, instance->gdr_attachment_mesh_local, instance->gdr_attachment_enabled);
 	}
 }
 

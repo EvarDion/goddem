@@ -22,13 +22,27 @@ struct InstanceMeta {
 	float lod_model_scale;
 };
 
-// Per-GDR-instance static data used to compute skinned local AABBs on GPU.
+// Per-GDR-instance static data used to compute skinned local AABBs and GPU
+// BoneAttachment prop transforms.
 struct InstanceAabbInfo {
 	uint atlas_offset;
 	uint surface_offset;
 	uint surface_count;
 	uint flags;
 	float extra_margin;
+	float pad[3];
+};
+
+// Per-instance GPU BoneAttachment prop mapping (128 bytes, mirrors
+// RenderForwardClustered::GdrAttachmentInfo).
+struct AttachmentInfo {
+	uint flags;
+	int bone_index;
+	uint atlas_offset;
+	uint pad0;
+	float skeleton_world[12];
+	float mesh_local[12];
+	float lod_bias;
 	float pad[3];
 };
 
@@ -72,6 +86,14 @@ layout(set = 0, binding = 3, std430) readonly buffer SurfaceAabbProfileBuffer {
 layout(set = 0, binding = 4, std430) readonly buffer BoneAabbEntryBuffer {
 	BoneAabbEntry data[];
 } bone_entries;
+
+layout(set = 0, binding = 5, std430) readonly buffer InstanceAttachmentBuffer {
+	AttachmentInfo data[];
+} instance_attachment;
+
+layout(set = 0, binding = 6, std430) readonly buffer SkeletonGlobalBuffer {
+	float data[];
+} skeleton_global;
 
 layout(push_constant, std430) uniform Params {
 	uint count;
@@ -132,14 +154,70 @@ void compute_world_aabb(vec3 p_local_min, vec3 p_local_max, float p_transform[12
 	xform_aabb(p_local_min, p_local_max, p_transform, r_out_min, r_out_max);
 }
 
+/**
+ * Composes two row-major 3x4 affine transforms with exact operand order.
+ *
+ * Purpose: Mirrors Transform3D multiplication / gdr_animation.glsl
+ * compose_affine() for skeleton_world * bone_global_pose * mesh_local prop
+ * transforms. Arrays store rows [m00 m01 m02 tx; m10 m11 m12 ty; m20 m21 m22 tz].
+ * Parameters: p_a - left affine; p_b - right affine; r_out - composed affine.
+ * Returns: Nothing; writes r_out.
+ * Side effects: None.
+ * Thread safety: Pure function.
+ * Performance: 36 multiplies/adds matching Skeleton3D's compose order.
+ * Limitations: Affine transforms only (bottom row [0 0 0 1]).
+ */
+void compose_affine_rows(const float p_a[12], const float p_b[12], out float r_out[12]) {
+	r_out[0] = (p_a[0] * p_b[0] + p_a[1] * p_b[4]) + p_a[2] * p_b[8];
+	r_out[1] = (p_a[0] * p_b[1] + p_a[1] * p_b[5]) + p_a[2] * p_b[9];
+	r_out[2] = (p_a[0] * p_b[2] + p_a[1] * p_b[6]) + p_a[2] * p_b[10];
+	r_out[3] = ((p_a[0] * p_b[3] + p_a[1] * p_b[7]) + p_a[2] * p_b[11]) + p_a[3];
+	r_out[4] = (p_a[4] * p_b[0] + p_a[5] * p_b[4]) + p_a[6] * p_b[8];
+	r_out[5] = (p_a[4] * p_b[1] + p_a[5] * p_b[5]) + p_a[6] * p_b[9];
+	r_out[6] = (p_a[4] * p_b[2] + p_a[5] * p_b[6]) + p_a[6] * p_b[10];
+	r_out[7] = ((p_a[4] * p_b[3] + p_a[5] * p_b[7]) + p_a[6] * p_b[11]) + p_a[7];
+	r_out[8] = (p_a[8] * p_b[0] + p_a[9] * p_b[4]) + p_a[10] * p_b[8];
+	r_out[9] = (p_a[8] * p_b[1] + p_a[9] * p_b[5]) + p_a[10] * p_b[9];
+	r_out[10] = (p_a[8] * p_b[2] + p_a[9] * p_b[6]) + p_a[10] * p_b[10];
+	r_out[11] = ((p_a[8] * p_b[3] + p_a[9] * p_b[7]) + p_a[10] * p_b[11]) + p_a[11];
+}
+
 void main() {
 	uint idx = gl_GlobalInvocationID.x;
 	if (idx >= params.count) {
 		return;
 	}
 	InstanceAabbInfo info = instance_aabb_info.data[idx];
-	if ((info.flags & 1u) == 0u || info.surface_count == 0u) {
+	if ((info.flags & 3u) == 0u || info.surface_count == 0u) {
 		return;
+	}
+	InstanceMeta im = instance_meta.data[idx];
+	if ((info.flags & 2u) != 0u) {
+		AttachmentInfo att = instance_attachment.data[idx];
+		if ((att.flags & 1u) != 0u && att.bone_index >= 0) {
+			// Derive skeleton_world * bone_global_pose * mesh_local from the
+			// GPU-written global-pose mirror for visual-only attached props.
+			float global_pose[12];
+			uint global_base = att.atlas_offset * 4u + uint(att.bone_index) * 12u;
+			for (uint k = 0u; k < 12u; k++) {
+				global_pose[k] = skeleton_global.data[global_base + k];
+			}
+			float world_pose[12];
+			compose_affine_rows(att.skeleton_world, global_pose, world_pose);
+			float final_transform[12];
+			compose_affine_rows(world_pose, att.mesh_local, final_transform);
+			for (uint k = 0u; k < 12u; k++) {
+				im.prev_transform[k] = im.transform[k];
+				im.transform[k] = final_transform[k];
+			}
+			im.store_transform_cache = 1u;
+			// Match RenderGeometryInstanceBase::set_transform()'s model scale.
+			vec3 col0 = vec3(final_transform[0], final_transform[4], final_transform[8]);
+			vec3 col1 = vec3(final_transform[1], final_transform[5], final_transform[9]);
+			vec3 col2 = vec3(final_transform[2], final_transform[6], final_transform[10]);
+			float max_scale = max(length(col0), max(length(col1), length(col2)));
+			im.lod_model_scale = max_scale * att.lod_bias;
+		}
 	}
 
 	vec3 local_min = vec3(1.0e30);
@@ -201,7 +279,6 @@ void main() {
 		local_max += margin;
 	}
 
-	InstanceMeta im = instance_meta.data[idx];
 	im.aabb_min[0] = local_min.x;
 	im.aabb_min[1] = local_min.y;
 	im.aabb_min[2] = local_min.z;

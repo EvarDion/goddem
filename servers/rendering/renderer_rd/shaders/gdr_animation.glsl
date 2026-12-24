@@ -76,6 +76,10 @@ layout(set = 0, binding = 7, std430) buffer SkeletonAtlasBuffer {
 	float data[];
 } skeleton_atlas;
 
+layout(set = 0, binding = 8, std430) buffer SkeletonGlobalBuffer {
+	float data[];
+} skeleton_global;
+
 
 shared float local_affine[MAX_BONES * 12u];
 
@@ -445,6 +449,9 @@ void main() {
 	uint atlas_base = info.atlas_offset * 4u + bone * 12u;
 	for (uint i = 0u; i < 12u; i++) {
 		skeleton_atlas.data[atlas_base + i] = skin_rows[i];
+		// Parallel GPU-only global-pose mirror for BoneAttachment prop
+		// transforms (GPU attachment path in instance prep/AABB compute).
+		skeleton_global.data[atlas_base + i] = global_rows[i];
 	}
 }
  

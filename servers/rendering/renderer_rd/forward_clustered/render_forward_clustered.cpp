@@ -3477,12 +3477,16 @@ void RenderForwardClustered::_gdr_ensure_prep_buffers(uint32_t p_instances, uint
 		if (gdr_instance_aabb_buffer.is_valid()) {
 			RD::get_singleton()->free_rid(gdr_instance_aabb_buffer);
 		}
+		if (gdr_instance_attachment_buffer.is_valid()) {
+			RD::get_singleton()->free_rid(gdr_instance_attachment_buffer);
+		}
 		if (gdr_anim_aabb_uniform_set.is_valid() && RD::get_singleton()->uniform_set_is_valid(gdr_anim_aabb_uniform_set)) {
 			RD::get_singleton()->free_rid(gdr_anim_aabb_uniform_set);
 		}
 		gdr_anim_aabb_uniform_set = RID();
 		gdr_instance_meta_buffer = RD::get_singleton()->storage_buffer_create(new_instance_cap * sizeof(GdrInstanceMeta));
 		gdr_instance_aabb_buffer = RD::get_singleton()->storage_buffer_create(new_instance_cap * sizeof(GdrAabbInstanceInfo));
+		gdr_instance_attachment_buffer = RD::get_singleton()->storage_buffer_create(new_instance_cap * sizeof(GdrAttachmentInfo));
 		gdr_instance_meta_capacity = new_instance_cap;
 		gdr_instance_aabb_capacity = new_instance_cap;
 		// New buffer is uninitialized: queue every live instance for upload.
@@ -3603,6 +3607,7 @@ RID RenderForwardClustered::_gdr_get_prep_uniform_set(RenderListType p_render_li
 	add_uniform(6, RD::UNIFORM_TYPE_STORAGE_BUFFER, gdr_dirty_bounds_buffer);
 	add_uniform(7, RD::UNIFORM_TYPE_STORAGE_BUFFER, gdr_lod_profile_buffer);
 	add_uniform(8, RD::UNIFORM_TYPE_STORAGE_BUFFER, gdr_instance_aabb_buffer);
+	add_uniform(9, RD::UNIFORM_TYPE_STORAGE_BUFFER, gdr_instance_attachment_buffer);
 
 	const RID shader = gdr_prep_shader.version_get_shader(gdr_prep_shader_version, 0);
 	gdr_prep_uniform_sets[p_render_list] = RD::get_singleton()->uniform_set_create(uniforms, shader, 0);
@@ -4060,20 +4065,27 @@ bool RenderForwardClustered::_gdr_get_mesh_aabb_profile(RID p_mesh, uint32_t &r_
  * Fills the static GPU AABB mapping for one GDR instance.
  *
  * Purpose: Captures skeleton atlas offset, mesh profile range and extra margin
- * so the GPU animation AABB pass can compute exact skinned bounds.
+ * so the GPU animation AABB pass can compute exact skinned bounds. Also maps
+ * GPU-driven BoneAttachment prop instances (GDR attachment path) onto the same
+ * profile table while deriving their transform from the skeleton global mirror.
  * Parameters: p_instance - GDR geometry instance; r_info - output record.
  * Returns: Nothing.
  * Side effects: May build the mesh's GPU AABB profile.
  * Thread safety: Render-thread only.
  * Performance: O(1) plus rare profile build.
- * Limitations: Disabled for non-mesh, non-skinned, custom-AABB instances.
+ * Limitations: Disabled for non-mesh, non-skinned/non-attachment or custom-AABB
+ * instances.
  */
 void RenderForwardClustered::_gdr_fill_instance_aabb_info(const GeometryInstanceForwardClustered *p_instance, GdrAabbInstanceInfo &r_info) {
 	memset(&r_info, 0, sizeof(r_info));
 	if (p_instance == nullptr || p_instance->data == nullptr || p_instance->data->base_type != RSE::INSTANCE_MESH) {
 		return;
 	}
-	if (p_instance->custom_aabb_active || !p_instance->data->skeleton.is_valid() || !p_instance->data->base.is_valid()) {
+	if (p_instance->custom_aabb_active || !p_instance->data->base.is_valid()) {
+		return;
+	}
+	const bool attachment = p_instance->gdr_attachment_enabled && p_instance->gdr_attachment_skeleton.is_valid() && p_instance->gdr_attachment_bone >= 0;
+	if (!attachment && !p_instance->data->skeleton.is_valid()) {
 		return;
 	}
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
@@ -4081,7 +4093,8 @@ void RenderForwardClustered::_gdr_fill_instance_aabb_info(const GeometryInstance
 		return;
 	}
 	uint32_t atlas_offset = 0;
-	if (!mesh_storage->skeleton_get_atlas_offset(p_instance->data->skeleton, atlas_offset)) {
+	const RID skeleton_rid = attachment ? p_instance->gdr_attachment_skeleton : p_instance->data->skeleton;
+	if (!mesh_storage->skeleton_get_atlas_offset(skeleton_rid, atlas_offset)) {
 		return;
 	}
 	uint32_t surface_offset = 0;
@@ -4092,7 +4105,7 @@ void RenderForwardClustered::_gdr_fill_instance_aabb_info(const GeometryInstance
 	r_info.atlas_offset = atlas_offset;
 	r_info.surface_offset = surface_offset;
 	r_info.surface_count = surface_count;
-	r_info.flags = 1u;
+	r_info.flags = attachment ? 2u : 1u;
 	r_info.extra_margin = p_instance->extra_margin;
 }
 
@@ -4148,14 +4161,15 @@ void RenderForwardClustered::_gdr_upload_aabb_profiles() {
 /**
  * Returns the cached GPU animation AABB compute uniform set.
  *
- * Purpose: Binds skeleton atlas, instance metadata, instance AABB info and
- * profile tables for the AABB compute pass.
+ * Purpose: Binds skeleton atlas/global-pose mirrors, instance metadata,
+ * instance AABB/attachment info and profile tables for the animation/attachment
+ * AABB compute pass.
  * Parameters: None.
  * Returns: Valid uniform set or invalid when a binding is unavailable.
  * Side effects: May free/recreate the cached set when any bound RID changes.
  * Thread safety: Render-thread only.
  * Performance: O(1) cache hit.
- * Limitations: Requires MeshStorage skeleton atlas buffer and all GDR buffers.
+ * Limitations: Requires MeshStorage skeleton atlas and global-pose buffers.
  */
 RID RenderForwardClustered::_gdr_get_anim_aabb_uniform_set() {
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
@@ -4163,14 +4177,19 @@ RID RenderForwardClustered::_gdr_get_anim_aabb_uniform_set() {
 		return RID();
 	}
 	const RID atlas_buffer = mesh_storage->get_skeleton_atlas_buffer();
-	if (!atlas_buffer.is_valid() || !gdr_instance_meta_buffer.is_valid() || !gdr_instance_aabb_buffer.is_valid() ||
+	const RID global_buffer = mesh_storage->get_skeleton_global_buffer();
+	if (!atlas_buffer.is_valid() || !global_buffer.is_valid() ||
+			!gdr_instance_meta_buffer.is_valid() || !gdr_instance_aabb_buffer.is_valid() ||
+			!gdr_instance_attachment_buffer.is_valid() ||
 			!gdr_aabb_surface_profile_buffer.is_valid() || !gdr_aabb_bone_entry_buffer.is_valid()) {
 		return RID();
 	}
 	if (gdr_anim_aabb_uniform_set.is_valid() &&
 			gdr_anim_aabb_uniform_atlas == atlas_buffer &&
+			gdr_anim_aabb_uniform_global == global_buffer &&
 			gdr_anim_aabb_uniform_meta == gdr_instance_meta_buffer &&
 			gdr_anim_aabb_uniform_info == gdr_instance_aabb_buffer &&
+			gdr_anim_aabb_uniform_attachment == gdr_instance_attachment_buffer &&
 			gdr_anim_aabb_uniform_profiles == gdr_aabb_surface_profile_buffer &&
 			gdr_anim_aabb_uniform_entries == gdr_aabb_bone_entry_buffer &&
 			RD::get_singleton()->uniform_set_is_valid(gdr_anim_aabb_uniform_set)) {
@@ -4192,11 +4211,15 @@ RID RenderForwardClustered::_gdr_get_anim_aabb_uniform_set() {
 	add_uniform(2, gdr_instance_aabb_buffer);
 	add_uniform(3, gdr_aabb_surface_profile_buffer);
 	add_uniform(4, gdr_aabb_bone_entry_buffer);
+	add_uniform(5, gdr_instance_attachment_buffer);
+	add_uniform(6, global_buffer);
 	const RID shader = gdr_anim_aabb_shader.version_get_shader(gdr_anim_aabb_shader_version, 0);
 	gdr_anim_aabb_uniform_set = RD::get_singleton()->uniform_set_create(uniforms, shader, 0);
 	gdr_anim_aabb_uniform_atlas = atlas_buffer;
+	gdr_anim_aabb_uniform_global = global_buffer;
 	gdr_anim_aabb_uniform_meta = gdr_instance_meta_buffer;
 	gdr_anim_aabb_uniform_info = gdr_instance_aabb_buffer;
+	gdr_anim_aabb_uniform_attachment = gdr_instance_attachment_buffer;
 	gdr_anim_aabb_uniform_profiles = gdr_aabb_surface_profile_buffer;
 	gdr_anim_aabb_uniform_entries = gdr_aabb_bone_entry_buffer;
 	return gdr_anim_aabb_uniform_set;
@@ -4206,8 +4229,10 @@ RID RenderForwardClustered::_gdr_get_anim_aabb_uniform_set() {
  * Dispatches the GPU animation AABB compute pass.
  *
  * Purpose: Derives local/world AABBs for skinned instances from the skeleton
- * atlas and uploaded mesh profiles, writing GdrInstanceMeta so GPU culling and
- * LOD consume exact GPU-animated bounds.
+ * atlas and uploaded mesh profiles, and updates transform/AABB for GPU-driven
+ * BoneAttachment props from the skeleton global-pose mirror, writing
+ * GdrInstanceMeta so GPU culling/LOD and instance-data expansion consume exact
+ * GPU-animated bounds.
  * Parameters: None.
  * Returns: Nothing.
  * Side effects: Uploads profiles if needed and records one compute dispatch.
@@ -4287,6 +4312,18 @@ void RenderForwardClustered::_gdr_collect_dirty_instances() {
 		m.lightmap_uv_scale[2] = lm.size.x;
 		m.lightmap_uv_scale[3] = lm.size.y;
 		m.store_transform_cache = inst->store_transform_cache ? 1u : 0u;
+		entry.attachment = GdrAttachmentInfo();
+		if (inst->gdr_attachment_enabled && inst->gdr_attachment_skeleton.is_valid() && inst->gdr_attachment_bone >= 0) {
+			uint32_t attachment_atlas_offset = 0;
+			if (mesh_storage != nullptr && mesh_storage->skeleton_get_atlas_offset(inst->gdr_attachment_skeleton, attachment_atlas_offset)) {
+				entry.attachment.flags = 1u;
+				entry.attachment.bone_index = inst->gdr_attachment_bone;
+				entry.attachment.atlas_offset = attachment_atlas_offset;
+				RendererRD::MaterialStorage::store_transform_transposed_3x4(inst->gdr_attachment_skeleton_world, entry.attachment.skeleton_world);
+				RendererRD::MaterialStorage::store_transform_transposed_3x4(inst->gdr_attachment_mesh_local, entry.attachment.mesh_local);
+				entry.attachment.lod_bias = inst->lod_bias;
+			}
+		}
 		// With GPU spatial processing active the metadata carries the local
 		// AABB; the spatial compute pass derives the world AABB on the GPU.
 		const AABB &aabb = spatial ? inst->aabb : inst->transformed_aabb;
@@ -5084,7 +5121,8 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 				// Keeping this stable prevents staggered animation updates from
 				// flipping descriptor flags and invalidating GPU-LOD layout caches /
 				// GPU-animation readiness.
-				bool is_dynamic = transform_changed || has_mesh_instance || has_skeleton || recently_transformed || uses_particles || is_multimesh_with_motion;
+				const bool has_gdr_attachment = inst->gdr_attachment_enabled;
+		bool is_dynamic = transform_changed || has_mesh_instance || has_skeleton || has_gdr_attachment || recently_transformed || uses_particles || is_multimesh_with_motion;
 				if (p_pass_mode == PASS_MODE_COLOR && p_using_motion_pass) {
 					uses_motion = is_dynamic;
 				} else if (is_dynamic) {
@@ -9185,6 +9223,49 @@ void RenderForwardClustered::GeometryInstanceForwardClustered::set_skeleton(RID 
 	gdr_skeleton_rid = p_skeleton;
 }
 
+/**
+ * Registers/clears GPU-driven BoneAttachment prop source metadata.
+ *
+ * Purpose: Stores the static skeleton/bone/local-transform mapping used by the
+ * GDR attachment pass to derive this prop's transform and bounds from the GPU
+ * global-pose mirror. Called only on registration transitions or skeleton
+ * world-transform refreshes, not per frame.
+ * Parameters: p_skeleton - renderer skeleton RID; p_bone - bone index;
+ * p_skeleton_world - skeleton node world transform; p_mesh_local - prop
+ * MeshInstance3D local transform; p_enabled - enable GPU path or clear it.
+ * Returns: Nothing.
+ * Side effects: Updates cached fields, forces transform storage when enabled
+ * and queues the instance's persistent metadata/attachment record for upload.
+ * Thread safety: Render-thread only.
+ * Performance: O(1); no surface rebuild or allocation.
+ * Limitations: Requires a mesh instance with a valid GDR id (allocated later
+ * automatically if needed) and float builds; render-list semantics are
+ * otherwise unchanged.
+ */
+void RenderForwardClustered::GeometryInstanceForwardClustered::set_gdr_attachment(RID p_skeleton, int32_t p_bone, const Transform3D &p_skeleton_world, const Transform3D &p_mesh_local, bool p_enabled) {
+	if (gdr_attachment_enabled == p_enabled &&
+			gdr_attachment_skeleton == p_skeleton &&
+			gdr_attachment_bone == p_bone &&
+			gdr_attachment_skeleton_world == p_skeleton_world &&
+			gdr_attachment_mesh_local == p_mesh_local) {
+		return;
+	}
+	gdr_attachment_skeleton = p_enabled ? p_skeleton : RID();
+	gdr_attachment_bone = p_enabled ? p_bone : -1;
+	gdr_attachment_skeleton_world = p_enabled ? p_skeleton_world : Transform3D();
+	gdr_attachment_mesh_local = p_enabled ? p_mesh_local : Transform3D();
+	gdr_attachment_enabled = p_enabled;
+	if (p_enabled) {
+		// The GPU-derived transform must be written even when the CPU-side
+		// initial transform is identity.
+		store_transform_cache = true;
+	}
+	RenderForwardClustered *renderer = RenderForwardClustered::get_singleton();
+	if (renderer != nullptr) {
+		renderer->_gdr_mark_instance_dirty(this);
+	}
+}
+
 void RenderForwardClustered::GeometryInstanceForwardClustered::set_aabb(const AABB &p_aabb, const AABB &p_transformed_aabb) {
 	RenderGeometryInstanceBase::set_aabb(p_aabb, p_transformed_aabb);
 	RenderForwardClustered *renderer = RenderForwardClustered::get_singleton();
@@ -9729,6 +9810,9 @@ RenderForwardClustered::~RenderForwardClustered() {
 	}
 	if (gdr_instance_aabb_buffer.is_valid()) {
 		RD::get_singleton()->free_rid(gdr_instance_aabb_buffer);
+	}
+	if (gdr_instance_attachment_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(gdr_instance_attachment_buffer);
 	}
 	if (gdr_aabb_surface_profile_buffer.is_valid()) {
 		RD::get_singleton()->free_rid(gdr_aabb_surface_profile_buffer);

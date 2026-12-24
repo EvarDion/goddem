@@ -2075,6 +2075,14 @@ private:
 		RID voxel_gi_instances[MAX_VOXEL_GI_INSTANCESS_PER_INSTANCE];
 		GeometryInstanceSurfaceDataCache *surface_caches = nullptr;
 		RID gdr_skeleton_rid; ///< Cached copy of data->skeleton to avoid per-frame heap pointer chase in render-list fill.
+		// Static GPU BoneAttachment prop source (M2). When enabled, the GPU
+		// derives this instance's transform/AABB from the skeleton global-pose
+		// mirror instead of relying on per-frame CPU transform updates.
+		RID gdr_attachment_skeleton; ///< Renderer skeleton RID supplying the attachment bone.
+		int32_t gdr_attachment_bone = -1; ///< Skeleton bone index driving the prop.
+		Transform3D gdr_attachment_skeleton_world; ///< Skeleton3D global transform at registration/refresh.
+		Transform3D gdr_attachment_mesh_local; ///< Prop MeshInstance3D local transform relative to BoneAttachment3D.
+		bool gdr_attachment_enabled = false; ///< True when GPU attachment transform/AABB path is active.
 		SelfList<GeometryInstanceForwardClustered> dirty_list_element;
 		uint32_t gdr_instance_id = UINT32_MAX; ///< Persistent GDR instance metadata id (or UINT32_MAX).
 		bool gdr_instance_dirty = false; ///< True when the instance is queued for GPU metadata upload.
@@ -2086,6 +2094,7 @@ private:
 		virtual void _mark_dirty() override;
 
 		virtual void set_skeleton(RID p_skeleton) override;
+		virtual void set_gdr_attachment(RID p_skeleton, int32_t p_bone, const Transform3D &p_skeleton_world, const Transform3D &p_mesh_local, bool p_enabled) override;
 		virtual void set_transform(const Transform3D &p_transform, const AABB &p_aabb, const AABB &p_transformed_aabb) override;
 		virtual void set_aabb(const AABB &p_aabb, const AABB &p_transformed_aabb) override;
 		virtual void set_lod_bias(float p_lod_bias) override;
@@ -2182,11 +2191,38 @@ private:
 		float pad[3]; ///< Padding to 32 bytes.
 	};
 
-	/** One dirty instance metadata entry uploaded to the compute scatter pass (232 bytes). */
+	/**
+	 * Per-GDR-instance static attachment transform mapping (128 bytes).
+	 *
+	 * Purpose: Lets the GPU animation/AABB pass derive a visual-only
+	 * BoneAttachment prop's transform from the GPU global-pose mirror and
+	 * update its instance metadata/AABB without CPU transform notifications.
+	 * Parameters: N/A (plain data record indexed by GDR instance id).
+	 * Side effects: Uploaded in GdrDirtyInstance entries and read by
+	 * gdr_anim_aabb.glsl.
+	 * Thread safety: Render-thread only.
+	 * Performance: One persistent record per instance; uploaded only on dirty
+	 * metadata (or atlas layout) changes.
+	 * Limitations: flags bit 0 must be clear unless the instance has a valid
+	 * skeleton atlas slot and bone index.
+	 */
+	struct GdrAttachmentInfo {
+		uint32_t flags = 0; ///< Bit 0: GPU attachment transform/AABB active.
+		int32_t bone_index = -1; ///< Skeleton bone driving the attachment.
+		uint32_t atlas_offset = 0; ///< Skeleton atlas/global-pose vec4 offset.
+		uint32_t pad0 = 0; ///< Padding.
+		float skeleton_world[12] = {}; ///< Skeleton3D global transform (row-major 3x4).
+		float mesh_local[12] = {}; ///< Prop MeshInstance3D local transform relative to BoneAttachment3D (row-major 3x4).
+		float lod_bias = 1.0f; ///< Instance LOD bias multiplied with GPU-derived model scale.
+		float pad[3] = {}; ///< Padding to 128 bytes.
+	};
+
+	/** One dirty instance metadata entry uploaded to the compute scatter pass (360 bytes). */
 	struct GdrDirtyInstance {
 		uint32_t id; ///< Target metadata slot.
 		GdrInstanceMeta meta; ///< New metadata contents.
 		GdrAabbInstanceInfo aabb; ///< Static skinned-AABB profile mapping for GPU animation bounds.
+		GdrAttachmentInfo attachment; ///< Static BoneAttachment prop transform mapping.
 	};
 
 	/** Per-mesh-surface static GPU AABB profile (96 bytes). */
@@ -2290,8 +2326,9 @@ private:
 	static_assert(sizeof(GdrSurfaceMeta) == 48);
 	static_assert(sizeof(GdrLodProfile) == 208);
 	static_assert(sizeof(GdrElementDesc) == 16);
-	static_assert(sizeof(GdrDirtyInstance) == 232);
+	static_assert(sizeof(GdrDirtyInstance) == 360);
 	static_assert(sizeof(GdrAabbInstanceInfo) == 32);
+	static_assert(sizeof(GdrAttachmentInfo) == 128);
 	static_assert(sizeof(GdrAabbSurfaceProfile) == 96);
 	static_assert(sizeof(GdrAabbBoneEntry) == 32);
 	static_assert(sizeof(GdrDirtySurface) == 260);
@@ -2306,6 +2343,7 @@ private:
 	RID gdr_surface_meta_buffer;
 	RID gdr_lod_profile_buffer;
 	RID gdr_instance_aabb_buffer; ///< Per-instance GPU AABB profile mapping (GdrAabbInstanceInfo).
+	RID gdr_instance_attachment_buffer; ///< Per-instance GPU BoneAttachment prop mapping (GdrAttachmentInfo).
 	RID gdr_aabb_surface_profile_buffer; ///< Surface AABB profile table for GPU animation bounds.
 	RID gdr_aabb_bone_entry_buffer; ///< Bone AABB entry table for GPU animation bounds.
 	RID gdr_element_desc_buffers[RENDER_LIST_MAX];
@@ -2380,6 +2418,8 @@ private:
 	RID gdr_anim_aabb_uniform_info;
 	RID gdr_anim_aabb_uniform_profiles;
 	RID gdr_anim_aabb_uniform_entries;
+	RID gdr_anim_aabb_uniform_attachment;
+	RID gdr_anim_aabb_uniform_global;
 
 	/** Cached GPU AABB profile offsets for one mesh RID. */
 	struct GdrMeshAabbProfileCache {

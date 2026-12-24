@@ -257,6 +257,9 @@ MeshStorage::~MeshStorage() {
 		}
 	}
 
+	if (skeleton_global_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(skeleton_global_buffer);
+	}
 	if (skeleton_atlas_buffer.is_valid()) {
 		RD::get_singleton()->free_rid(skeleton_atlas_buffer);
 	}
@@ -324,6 +327,21 @@ void MeshStorage::_skeleton_atlas_upload(uint32_t p_offset_bytes, uint32_t p_siz
 	}
 }
 
+/**
+ * Grows the shared skeleton atlas and its GPU global-pose mirror.
+ *
+ * Purpose: Keeps atlas storage geometry for all skeletons in one power-of-two
+ * buffer and re-uploads the authoritative CPU mirror after replacement.
+ * Parameters: p_floats_needed - minimum float capacity required.
+ * Returns: Nothing.
+ * Side effects: Frees/recreates skeleton_atlas_buffer and skeleton_global_buffer,
+ * copies existing GPU global poses into the new mirror, bumps atlas generation
+ * and invalidates cached uniform sets.
+ * Thread safety: Render-thread only.
+ * Performance: O(live atlas floats) only on rare growth events.
+ * Limitations: Global-pose mirror is GPU-only; previous values are preserved
+ * by buffer_copy rather than a CPU mirror.
+ */
 void MeshStorage::_skeleton_atlas_ensure_capacity(uint32_t p_floats_needed) {
 	if (p_floats_needed <= skeleton_atlas_capacity) {
 		return;
@@ -335,6 +353,20 @@ void MeshStorage::_skeleton_atlas_ensure_capacity(uint32_t p_floats_needed) {
 	}
 
 	const uint32_t live_floats = MIN(skeleton_atlas_used, skeleton_atlas_capacity);
+
+	// Preserve GPU-computed global poses for skeletons that may not be
+	// re-evaluated immediately after an atlas resize (for example LOD-skipped
+	// or temporarily static GPU-animated rigs).
+	const RID old_global_buffer = skeleton_global_buffer;
+	RID new_global_buffer = RD::get_singleton()->storage_buffer_create(new_capacity * sizeof(float));
+	if (old_global_buffer.is_valid() && live_floats > 0) {
+		RD::get_singleton()->buffer_copy(old_global_buffer, new_global_buffer, 0, 0, live_floats * sizeof(float));
+	}
+	if (old_global_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(old_global_buffer);
+	}
+	skeleton_global_buffer = new_global_buffer;
+	gdr_animation_uniform_set = RID(); // Animation shader binds both buffers.
 
 	if (skeleton_atlas_buffer.is_valid()) {
 		RD::get_singleton()->free_rid(skeleton_atlas_buffer);
@@ -3886,22 +3918,23 @@ void MeshStorage::_gdr_anim_ensure_buffer(RID &r_buffer, uint32_t &r_capacity, u
 /**
  * Returns the cached GPU animation compute uniform set.
  *
- * Purpose: Builds or reuses the set binding all animation buffers and the
- * current skeleton atlas buffer.
+ * Purpose: Builds or reuses the set binding all animation buffers, the current
+ * skeleton atlas buffer and its global-pose mirror.
  * Parameters: None.
  * Returns: Valid uniform set RID, or invalid when required buffers are missing.
  * Side effects: May free/recreate the cached set.
  * Thread safety: Render-thread only.
  * Performance: O(1) cache hit while buffer RIDs are stable.
- * Limitations: Requires all animation buffers and the skeleton atlas buffer.
+ * Limitations: Requires all animation buffers plus atlas and global buffers.
  */
 RID MeshStorage::_gdr_anim_get_uniform_set() {
 	if (gdr_animation_uniform_set.is_valid() &&
 			gdr_animation_uniform_atlas == skeleton_atlas_buffer &&
+			gdr_animation_uniform_global == skeleton_global_buffer &&
 			RD::get_singleton()->uniform_set_is_valid(gdr_animation_uniform_set)) {
 		return gdr_animation_uniform_set;
 	}
-	if (!skeleton_atlas_buffer.is_valid() ||
+	if (!skeleton_atlas_buffer.is_valid() || !skeleton_global_buffer.is_valid() ||
 			!gdr_anim_instance_info_buffer.is_valid() ||
 			!gdr_anim_setup_int_buffer.is_valid() ||
 			!gdr_anim_setup_float_buffer.is_valid() ||
@@ -3930,9 +3963,11 @@ RID MeshStorage::_gdr_anim_get_uniform_set() {
 	add_uniform(5, gdr_anim_clip_key_buffer);
 	add_uniform(6, gdr_anim_batch_item_buffer);
 	add_uniform(7, skeleton_atlas_buffer);
+	add_uniform(8, skeleton_global_buffer);
 	const RID shader = gdr_animation_shader.version_get_shader(gdr_animation_shader_version, 0);
 	gdr_animation_uniform_set = RD::get_singleton()->uniform_set_create(uniforms, shader, 0);
 	gdr_animation_uniform_atlas = skeleton_atlas_buffer;
+	gdr_animation_uniform_global = skeleton_global_buffer;
 	return gdr_animation_uniform_set;
 }
 

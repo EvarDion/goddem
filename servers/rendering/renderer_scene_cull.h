@@ -418,6 +418,13 @@ public:
 		RID base;
 		RID skeleton;
 		RID self;
+		// GPU-driven BoneAttachment prop transform source (GDR M2). Reapplied
+		// when a geometry instance is recreated from its base.
+		RID gdr_attachment_skeleton;
+		int32_t gdr_attachment_bone = -1;
+		Transform3D gdr_attachment_skeleton_world;
+		Transform3D gdr_attachment_mesh_local;
+		bool gdr_attachment_enabled = false;
 
 		Transform3D transform;
 		AABB aabb;
@@ -1053,6 +1060,7 @@ public:
 	virtual void instance_set_custom_aabb(RID p_instance, AABB p_aabb);
 
 	virtual void instance_attach_skeleton(RID p_instance, RID p_skeleton);
+	virtual void instance_set_gdr_attachment(RID p_instance, RID p_skeleton, int32_t p_bone, const Transform3D &p_skeleton_world, const Transform3D &p_mesh_local, bool p_enabled);
 
 	virtual void instance_set_extra_visibility_margin(RID p_instance, real_t p_margin);
 

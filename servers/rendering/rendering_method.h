@@ -103,6 +103,20 @@ public:
 
 	virtual void instance_attach_skeleton(RID p_instance, RID p_skeleton) = 0;
 
+	/**
+	 * Registers or clears a GPU-driven BoneAttachment prop transform source.
+	 *
+	 * Purpose: Lets the Forward+ GDR renderer derive visual-only attachment prop
+	 * transforms/AABBs from the GPU skeleton global-pose mirror.
+	 * Parameters: See RenderingServer::instance_set_gdr_attachment().
+	 * Returns: Nothing.
+	 * Side effects: Backend-specific; ignores unsupported backends.
+	 * Thread safety: Render thread.
+	 * Performance: O(1).
+	 * Limitations: Supported by GDR Forward+ float builds only.
+	 */
+	virtual void instance_set_gdr_attachment(RID p_instance, RID p_skeleton, int32_t p_bone, const Transform3D &p_skeleton_world, const Transform3D &p_mesh_local, bool p_enabled) {}
+
 	virtual void instance_set_extra_visibility_margin(RID p_instance, real_t p_margin) = 0;
 	virtual void instance_set_visibility_parent(RID p_instance, RID p_parent_instance) = 0;
 

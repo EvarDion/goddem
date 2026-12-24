@@ -492,6 +492,7 @@ private:
 	RID gdr_animation_pipeline;
 	RID gdr_animation_uniform_set;
 	RID gdr_animation_uniform_atlas;
+	RID gdr_animation_uniform_global;
 	RID gdr_anim_instance_info_buffer;
 	RID gdr_anim_setup_int_buffer;
 	RID gdr_anim_setup_float_buffer;
@@ -662,6 +663,20 @@ private:
 	// Skeleton atlas: single GPU buffer holding all bone data (bulk-upload optimization)
 	bool use_skeleton_atlas = false;
 	RID skeleton_atlas_buffer;
+	/**
+	 * Parallel GPU-only global-pose mirror for GPU-owned skeletons.
+	 *
+	 * Purpose: Stores each bone's skeleton-space global affine (same 12-float
+	 * layout and atlas offsets as skeleton_atlas_buffer) so GDR attachment/ prop
+	 * transforms can be derived without a GPU-to-CPU readback. Written by
+	 * gdr_animation.glsl alongside the skin transform.
+	 * Side effects: Resized/copied with skeleton_atlas_buffer; bound by the GPU
+	 * animation uniform set and the GDR attachment/AABB compute pass.
+	 * Thread safety: Render-thread only.
+	 * Limitations: Only valid for skeletons evaluated by gpu_animation; content
+	 * is preserved across atlas growth via buffer_copy.
+	 */
+	RID skeleton_global_buffer;
 	RID skeleton_atlas_uniform_set; // For compute skinning shader.
 	mutable RID skeleton_atlas_uniform_set_3d; // For scene draw shader (lazily created).
 	LocalVector<float> skeleton_atlas_data; // CPU mirror
@@ -1400,6 +1415,21 @@ public:
 
 	/** Returns the current skeleton atlas buffer RID. */
 	RID get_skeleton_atlas_buffer() const { return skeleton_atlas_buffer; }
+
+	/**
+	 * Returns the GPU global-pose mirror buffer for GPU-animated skeletons.
+	 *
+	 * Purpose: Supplies the GDR attachment transform/AABB compute pass with
+	 * skeleton-space global pose transforms written by gdr_animation.glsl.
+	 * Parameters: None.
+	 * Returns: Storage buffer RID, or invalid before the atlas is allocated.
+	 * Side effects: None.
+	 * Thread safety: Render-thread read.
+	 * Performance: O(1).
+	 * Limitations: Mirrors skeleton_atlas_buffer capacity/layout; entries are
+	 * only written for skeletons evaluated by the GPU animation stage.
+	 */
+	RID get_skeleton_global_buffer() const { return skeleton_global_buffer; }
 
 	/** Returns a generation bumped whenever the atlas buffer RID changes. */
 	uint64_t get_skeleton_atlas_buffer_generation() const { return skeleton_atlas_buffer_generation; }

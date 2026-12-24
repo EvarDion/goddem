@@ -968,6 +968,7 @@ public:
 	FUNC2(instance_set_custom_aabb, RID, AABB)
 
 	FUNC2(instance_attach_skeleton, RID, RID)
+	FUNC6(instance_set_gdr_attachment, RID, RID, int32_t, const Transform3D &, const Transform3D &, bool)
 
 	FUNC2(instance_set_extra_visibility_margin, RID, real_t)
 	FUNC2(instance_set_visibility_parent, RID, RID)

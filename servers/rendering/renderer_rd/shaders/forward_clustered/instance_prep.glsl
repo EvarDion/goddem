@@ -44,10 +44,22 @@ struct InstanceAabbInfo {
 	float pad[3];
 };
 
+struct AttachmentInfo {
+	uint flags;
+	int bone_index;
+	uint atlas_offset;
+	uint pad0;
+	float skeleton_world[12];
+	float mesh_local[12];
+	float lod_bias;
+	float pad[3];
+};
+
 struct DirtyInstance {
 	uint id;
 	InstanceMeta meta;
 	InstanceAabbInfo aabb;
+	AttachmentInfo attachment;
 };
 
 // Keep in sync with GdrLodProfile (max levels = 16).
@@ -131,6 +143,11 @@ layout(set = 0, binding = 8, std430) buffer InstanceAabbInfoBuffer {
 }
 instance_aabb_info;
 
+layout(set = 0, binding = 9, std430) buffer InstanceAttachmentBuffer {
+	AttachmentInfo data[];
+}
+instance_attachment;
+
 layout(push_constant, std430) uniform Params {
 	uint mode; // 0 = scatter dirty instances, 1 = scatter dirty surfaces, 2 = build instance data, 3 = scatter dirty bounds, 4 = compute world AABBs
 	uint count;
@@ -188,6 +205,7 @@ void main() {
 		uint id = dirty_instances.data[idx].id;
 		instance_meta.data[id] = dirty_instances.data[idx].meta;
 		instance_aabb_info.data[id] = dirty_instances.data[idx].aabb;
+		instance_attachment.data[id] = dirty_instances.data[idx].attachment;
 	} else if (params.mode == 1u) {
 		uint id = dirty_surfaces.data[idx].id;
 		surface_meta.data[id] = dirty_surfaces.data[idx].meta;

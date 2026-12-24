@@ -40,6 +40,8 @@ typedef int BoneId;
 
 class Skeleton3D;
 class BoneAttachment3D;
+class RenderingServer;
+class MeshInstance3D;
 
 class SkinReference : public RefCounted {
 	GDCLASS(SkinReference, RefCounted)
@@ -127,6 +129,23 @@ private:
 	uint32_t gdr_cpu_mask_serial = 0; ///< Bumped whenever the CPU bone mask is rebuilt.
 	bool gdr_cpu_mask_valid = false; ///< True when the CPU bone mask/order matches attachments.
 	uint32_t gdr_cpu_pose_frames = 0; ///< CPU warm-up frames before GPU animation takes over.
+	/**
+	 * One GPU-driven BoneAttachment prop registration record.
+	 *
+	 * Purpose: Lets the skeleton update the renderer attachment mapping when
+	 * its own world transform changes and cleanly disable props when leaving
+	 * the GPU animation path, without scanning unrelated nodes per frame.
+	 */
+	struct GdrAttachmentProp {
+		ObjectID node_id; ///< Prop MeshInstance3D object id.
+		ObjectID attachment_id; ///< BoneAttachment3D ancestor object id (chain root).
+		int32_t bone_index = -1; ///< Skeleton bone driving the prop.
+		Transform3D mesh_local; ///< Prop local transform relative to its attachment.
+	};
+	bool gdr_attachment_props_gpu_eligible = false; ///< True when all attachments are visual-only prop eligible.
+	bool gdr_attachment_props_gpu_registered = false; ///< True when renderer attachment metadata is enabled.
+	LocalVector<GdrAttachmentProp> gdr_attachment_props; ///< Registered prop nodes for refresh/disable.
+	Transform3D gdr_attachment_prop_skeleton_world; ///< Last skeleton world transform sent to the renderer.
 	double update_delta = 0.0;
 	// Animation LOD scheduler state (phase-bucket scheduler module).
 	GDR::AnimationScheduleState gdr_anim_lod_sched;
@@ -423,6 +442,37 @@ public:
 	bool gdr_should_sample_cpu_bone(int p_bone) const;
 
 	/**
+	 * Returns whether BoneAttachment prop transforms are GPU-driven.
+	 *
+	 * Purpose: Lets BoneAttachment3D skip CPU transform updates and lets
+	 * Skeleton3D skip emitting attachment update callbacks while props remain
+	 * fully GPU-derived.
+	 * Parameters: None.
+	 * Returns: true when all attachments are eligible and registered on GPU.
+	 * Side effects: None.
+	 * Thread safety: Main thread only.
+	 * Performance: O(1).
+	 * Limitations: False whenever any attachment/prop falls back to CPU.
+	 */
+	bool gdr_are_attachment_props_gpu_owned() const { return gdr_attachment_props_gpu_registered && gdr_attachment_props_gpu_eligible; }
+
+	/**
+	 * Invalidates cached attachment/prop GPU mapping after a structural change.
+	 *
+	 * Purpose: Called when BoneAttachment bindings or child nodes change so the
+	 * skeleton unregisters stale prop mappings, rebuilds eligibility/mask and
+	 * falls back exactly if the new structure is unsupported.
+	 * Parameters: None.
+	 * Returns: Nothing.
+	 * Side effects: Disables renderer attachment metadata when registered and
+	 * invalidates CPU mask/eligibility caches.
+	 * Thread safety: Main thread only.
+	 * Performance: O(registered props), rare structural event.
+	 * Limitations: Next GPU animation queue re-evaluates eligibility.
+	 */
+	void gdr_attachment_structure_changed();
+
+	/**
 	 * Queues this skeleton for GPU animation evaluation this frame.
 	 * Purpose: Called by AnimationMixer's compact single-animation fast path
 	 * when the gpu_animation stage is ready; the GPU evaluates sampling/FK/skin
@@ -554,6 +604,14 @@ public:
 	void _force_update_all_bone_transforms() const;
 	static void flush_pending_pose_updates();
 	void _gdr_build_cpu_bone_mask();
+	bool _gdr_check_attachment_props_gpu_eligible() const;
+	bool _gdr_check_attachment_prop_gpu_eligible(MeshInstance3D *p_prop) const;
+	bool _gdr_check_attachment_subtree_gpu_eligible(const Node *p_parent, int &r_prop_count) const;
+	bool _gdr_get_attachment_mesh_local(const Node3D *p_prop, const Node *p_attachment, Transform3D &r_mesh_local) const;
+	void _gdr_collect_attachment_props(RenderingServer *p_rs, RID p_skeleton_rid, const Transform3D &p_skeleton_world, BoneAttachment3D *p_attachment, Node *p_parent, const Transform3D &p_parent_xform);
+	void _gdr_register_attachment_props();
+	void _gdr_unregister_attachment_props();
+	void _gdr_refresh_attachment_prop_transforms();
 	bool _gdr_can_use_gpu_animation();
 	bool _gdr_ensure_gpu_animation_setup(RID p_clip, uint64_t p_clip_revision, const LocalVector<GDR::AnimationBoneTrack> &p_bindings);
 	void _gdr_compute_cpu_chain_globals();

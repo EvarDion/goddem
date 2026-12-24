@@ -40,7 +40,10 @@
 #include "core/profiling/profiling.h"
 #include "main/runtime_profiler.h"
 #include "scene/3d/bone_attachment_3d.h"
+#include "scene/3d/mesh_instance_3d.h"
 #include "scene/3d/skeleton_modifier_3d.h"
+#include "scene/resources/material.h"
+#include "scene/resources/mesh.h"
 #if !defined(DISABLE_DEPRECATED) && !defined(PHYSICS_3D_DISABLED)
 #include "scene/3d/physics/physical_bone_simulator_3d.h"
 #endif // _DISABLE_DEPRECATED && PHYSICS_3D_DISABLED
@@ -96,7 +99,12 @@ void Skeleton3D::_register_bone_attachment(BoneAttachment3D *p_attachment) {
 	if (!bone_attachments.has(p_attachment)) {
 		bone_attachments.push_back(p_attachment);
 	}
-	gdr_cpu_mask_valid = false;
+	if (gdr_attachment_props_gpu_registered) {
+		gdr_attachment_structure_changed();
+	} else {
+		gdr_cpu_mask_valid = false;
+		gdr_attachment_props_gpu_eligible = false;
+	}
 }
 
 void Skeleton3D::_unregister_bone_attachment(BoneAttachment3D *p_attachment) {
@@ -104,6 +112,35 @@ void Skeleton3D::_unregister_bone_attachment(BoneAttachment3D *p_attachment) {
 	if (idx >= 0) {
 		bone_attachments.remove_at((uint32_t)idx);
 	}
+	if (gdr_attachment_props_gpu_registered) {
+		gdr_attachment_structure_changed();
+	} else {
+		gdr_cpu_mask_valid = false;
+		gdr_attachment_props_gpu_eligible = false;
+	}
+}
+
+/**
+ * Invalidates cached attachment/prop GPU mapping after a structural change.
+ *
+ * Purpose: Unregisters renderer attachment metadata before the attachment list
+ * or prop children change, clears eligibility and forces the CPU bone mask to
+ * rebuild on the next GPU animation queue so unsupported structures fall back
+ * exactly to the existing BoneAttachment chain path.
+ * Parameters: None.
+ * Returns: Nothing.
+ * Side effects: Disables registered GPU prop mappings, clears eligibility and
+ * marks the CPU bone mask invalid.
+ * Thread safety: Main thread only.
+ * Performance: O(registered props); structural changes only.
+ * Limitations: Does not retroactively fix a mid-frame render; next queue
+ * re-evaluates and either re-registers or uses CPU chain updates.
+ */
+void Skeleton3D::gdr_attachment_structure_changed() {
+	if (gdr_attachment_props_gpu_registered) {
+		_gdr_unregister_attachment_props();
+	}
+	gdr_attachment_props_gpu_eligible = false;
 	gdr_cpu_mask_valid = false;
 }
 
@@ -111,8 +148,11 @@ void Skeleton3D::_emit_skeleton_updated() {
 	if (is_blocking_signals()) {
 		return;
 	}
-	for (uint32_t i = 0; i < bone_attachments.size(); i++) {
-		bone_attachments[i]->on_skeleton_update();
+	const bool skip_gpu_props = gdr_are_attachment_props_gpu_owned();
+	if (!skip_gpu_props) {
+		for (uint32_t i = 0; i < bone_attachments.size(); i++) {
+			bone_attachments[i]->on_skeleton_update();
+		}
 	}
 	if (has_connections_fast(SceneStringName(skeleton_updated))) {
 		emit_signal(SceneStringName(skeleton_updated));
@@ -557,6 +597,9 @@ void Skeleton3D::_notification(int p_what) {
 			if (gdr_gpu_animation_active) {
 				gdr_gpu_animation_active = false;
 			}
+			if (gdr_attachment_props_gpu_registered) {
+				_gdr_unregister_attachment_props();
+			}
 			// Update bone transforms to apply unprocessed poses.
 			{
 				GodotProfileZone("Skeleton3D::global_pose");
@@ -871,6 +914,16 @@ void Skeleton3D::_notification(int p_what) {
 		} break;
 		case NOTIFICATION_INTERNAL_PHYSICS_PROCESS: {
 			advance(get_physics_process_delta_time());
+		} break;
+		case NOTIFICATION_EXIT_TREE: {
+			if (gdr_attachment_props_gpu_registered) {
+				_gdr_unregister_attachment_props();
+			}
+		} break;
+		case NOTIFICATION_TRANSFORM_CHANGED: {
+			if (gdr_attachment_props_gpu_registered) {
+				_gdr_refresh_attachment_prop_transforms();
+			}
 		} break;
 	}
 }
@@ -1884,20 +1937,357 @@ bool Skeleton3D::_gdr_can_use_gpu_animation() {
 }
 
 /**
+ * Checks whether one MeshInstance3D descendant can run as a GPU attachment prop.
+ *
+ * Purpose: Conservative visual-only leaf test for M2 GPU attachment props.
+ * Rejects skinned/skeleton-bound instances, custom AABBs, transparency/fade,
+ * overlay materials, child nodes, scripts and top-level transforms. Any
+ * mismatch keeps the whole skeleton on the exact existing CPU chain path.
+ * Parameters: p_prop - candidate prop MeshInstance3D (must be non-null).
+ * Returns: true when the prop is eligible for GPU transform/AABB derivation.
+ * Side effects: None.
+ * Thread safety: Main thread only.
+ * Performance: O(surface count); runs when the CPU bone mask rebuilds.
+ * Limitations: Assumes materials/visibility do not change without a structural
+ * notification during GPU ownership.
+ */
+bool Skeleton3D::_gdr_check_attachment_prop_gpu_eligible(MeshInstance3D *p_prop) const {
+	if (p_prop == nullptr || p_prop->get_child_count() != 0 || p_prop->get_script_instance() != nullptr) {
+		return false;
+	}
+	if (p_prop->is_set_as_top_level() || !p_prop->is_inside_tree() || !p_prop->get_instance().is_valid()) {
+		return false;
+	}
+	if (!p_prop->get_skin_reference().is_null() || p_prop->get_skin().is_valid() || !p_prop->get_skeleton_path().is_empty()) {
+		return false;
+	}
+	if (p_prop->get_transparency() != 0.0f || p_prop->get_custom_aabb() != AABB() || p_prop->get_material_overlay().is_valid() ||
+			p_prop->get_visibility_range_fade_mode() != GeometryInstance3D::VISIBILITY_RANGE_FADE_DISABLED) {
+		return false;
+	}
+	Ref<Mesh> mesh = p_prop->get_mesh();
+	if (mesh.is_null()) {
+		return false;
+	}
+	const int surface_count = mesh->get_surface_count();
+	if (surface_count <= 0) {
+		return false;
+	}
+	for (int s = 0; s < surface_count; s++) {
+		Ref<Material> material = p_prop->get_active_material(s);
+		if (material.is_null()) {
+			return false;
+		}
+		BaseMaterial3D *base_material = Object::cast_to<BaseMaterial3D>(material.ptr());
+		if (base_material == nullptr || base_material->get_transparency() != BaseMaterial3D::TRANSPARENCY_DISABLED) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/**
+ * Checks one BoneAttachment3D subtree for GPU-eligible prop leaves.
+ *
+ * Purpose: Walks nested Node3D wrapper chains (for example the imported
+ * "attach-held-*" Node3D slots between BoneAttachment3D and the real prop
+ * MeshInstance3D) and validates every visual leaf. Non-Node3D helpers,
+ * scripts, top-level wrappers and ineligible MeshInstance3D leaves reject the
+ * whole subtree so the exact CPU path handles unsupported structures.
+ * Parameters: p_parent - subtree root to scan; r_prop_count - incremented per
+ * eligible leaf MeshInstance3D found.
+ * Returns: true when every descendant is an eligible wrapper or prop leaf.
+ * Side effects: Increments r_prop_count for each eligible prop leaf.
+ * Thread safety: Main thread only.
+ * Performance: O(subtree node count + prop surfaces).
+ * Limitations: Requires all transforms below the attachment to be static at
+ * runtime while GPU-owned (see M2 known limitations).
+ */
+bool Skeleton3D::_gdr_check_attachment_subtree_gpu_eligible(const Node *p_parent, int &r_prop_count) const {
+	if (p_parent == nullptr) {
+		return false;
+	}
+	const int child_count = p_parent->get_child_count();
+	for (int c = 0; c < child_count; c++) {
+		Node *child = p_parent->get_child(c);
+		if (child == nullptr || child->get_script_instance() != nullptr) {
+			return false;
+		}
+		MeshInstance3D *mi = Object::cast_to<MeshInstance3D>(child);
+		if (mi != nullptr) {
+			if (!_gdr_check_attachment_prop_gpu_eligible(mi)) {
+				return false;
+			}
+			r_prop_count++;
+			continue;
+		}
+		Node3D *wrapper = Object::cast_to<Node3D>(child);
+		if (wrapper == nullptr || wrapper->is_set_as_top_level()) {
+			return false;
+		}
+		if (!_gdr_check_attachment_subtree_gpu_eligible(wrapper, r_prop_count)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/**
+ * Checks whether every BoneAttachment descendant prop can run on the GPU path.
+ *
+ * Purpose: Conservative visual-only eligibility gate for M2 GPU attachment
+ * props. Requires all attachments to be direct local children of this
+ * skeleton, non-override, non-external, script-free and bound to a valid bone,
+ * with every descendant being either a static Node3D wrapper or an eligible
+ * unskinned opaque MeshInstance3D leaf, and at least one prop per attachment.
+ * Any mismatch keeps the exact existing CPU chain path for the whole skeleton.
+ * Parameters: None (scans bone_attachments and descendant nodes).
+ * Returns: true when all attachments/props are eligible (or no attachments).
+ * Side effects: None.
+ * Thread safety: Main thread only.
+ * Performance: O(attachments * descendant nodes and surfaces); runs when the
+ * CPU bone mask rebuilds.
+ * Limitations: Assumes prop materials/children and wrapper/prop local
+ * transforms do not change without a structural notification during GPU
+ * ownership.
+ */
+bool Skeleton3D::_gdr_check_attachment_props_gpu_eligible() const {
+	if (bone_attachments.is_empty()) {
+		return true;
+	}
+	for (uint32_t i = 0; i < bone_attachments.size(); i++) {
+		const BoneAttachment3D *attachment = bone_attachments[i];
+		if (attachment == nullptr || attachment->get_override_pose() || attachment->get_use_external_skeleton() ||
+				attachment->get_script_instance() != nullptr || attachment->get_parent() != this || attachment->is_set_as_top_level()) {
+			return false;
+		}
+		const int bone = attachment->get_bone_idx();
+		if (bone < 0 || bone >= int(bones.size()) || !attachment->is_inside_tree()) {
+			return false;
+		}
+		int prop_count = 0;
+		if (!_gdr_check_attachment_subtree_gpu_eligible(attachment, prop_count) || prop_count <= 0) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/**
+ * Computes a prop's local transform relative to its BoneAttachment3D.
+ *
+ * Purpose: Composes the static local transforms of the Node3D wrapper chain
+ * between the BoneAttachment3D (whose transform is replaced by the bone pose)
+ * and the prop MeshInstance3D, matching the CPU global transform chain
+ * skeleton_world * bone_global_pose * wrapper * ... * prop_local.
+ * Parameters: p_prop - prop MeshInstance3D; p_attachment - owning
+ * BoneAttachment3D ancestor; r_mesh_local - receives the composed transform.
+ * Returns: true when the chain reaches p_attachment without a top-level or
+ * non-Node3D/script-free break; false otherwise (output untouched).
+ * Side effects: Writes r_mesh_local on success.
+ * Thread safety: Main thread only.
+ * Performance: O(wrapper chain depth).
+ * Limitations: Uses current local transforms; runtime local changes are only
+ * picked up when this helper is called (registration or skeleton world move).
+ */
+bool Skeleton3D::_gdr_get_attachment_mesh_local(const Node3D *p_prop, const Node *p_attachment, Transform3D &r_mesh_local) const {
+	Transform3D xform;
+	const Node3D *current = p_prop;
+	while (current != nullptr && current != p_attachment) {
+		if (current->is_set_as_top_level()) {
+			return false;
+		}
+		xform = current->get_transform() * xform;
+		const Node *parent = current->get_parent();
+		if (parent == p_attachment) {
+			r_mesh_local = xform;
+			return true;
+		}
+		current = Object::cast_to<Node3D>(parent);
+	}
+	return false;
+}
+
+/**
+ * Recursively registers one BoneAttachment3D subtree's GPU prop mappings.
+ *
+ * Purpose: Collects each prop MeshInstance3D under nested wrapper Node3Ds and
+ * sends the skeleton renderer RID, bone, skeleton world transform and composed
+ * local transform to the renderer attachment metadata path. Called only on
+ * registration transitions.
+ * Parameters: p_rs - active RenderingServer; p_skeleton_rid - renderer skeleton
+ * RID; p_skeleton_world - skeleton node global transform; p_attachment - owning
+ * BoneAttachment3D (bone index source); p_parent - subtree root being walked;
+ * p_parent_xform - composed transform from the attachment down to p_parent.
+ * Returns: Nothing.
+ * Side effects: Appends to gdr_attachment_props and queues
+ * instance_set_gdr_attachment(enabled=true) for live prop instances.
+ * Thread safety: Main thread only.
+ * Performance: O(descendant nodes + props).
+ * Limitations: Skips non-live/invalid prop instances; assumes eligibility was
+ * validated before registration.
+ */
+void Skeleton3D::_gdr_collect_attachment_props(RenderingServer *p_rs, RID p_skeleton_rid, const Transform3D &p_skeleton_world, BoneAttachment3D *p_attachment, Node *p_parent, const Transform3D &p_parent_xform) {
+	const int child_count = p_parent->get_child_count();
+	for (int c = 0; c < child_count; c++) {
+		Node *child = p_parent->get_child(c);
+		if (child == nullptr) {
+			continue;
+		}
+		MeshInstance3D *mi = Object::cast_to<MeshInstance3D>(child);
+		if (mi != nullptr) {
+			if (!mi->is_inside_tree() || !mi->get_instance().is_valid()) {
+				continue;
+			}
+			GdrAttachmentProp prop;
+			prop.node_id = mi->get_instance_id();
+			prop.attachment_id = p_attachment->get_instance_id();
+			prop.bone_index = p_attachment->get_bone_idx();
+			prop.mesh_local = p_parent_xform * mi->get_transform();
+			gdr_attachment_props.push_back(prop);
+			p_rs->instance_set_gdr_attachment(mi->get_instance(), p_skeleton_rid, prop.bone_index, p_skeleton_world, prop.mesh_local, true);
+			continue;
+		}
+		Node3D *wrapper = Object::cast_to<Node3D>(child);
+		if (wrapper != nullptr) {
+			_gdr_collect_attachment_props(p_rs, p_skeleton_rid, p_skeleton_world, p_attachment, wrapper, p_parent_xform * wrapper->get_transform());
+		}
+	}
+}
+
+/**
+ * Registers this skeleton's eligible BoneAttachment descendant props on the GPU.
+ *
+ * Purpose: Sends the skeleton renderer RID/bone/static transform mapping for
+ * each prop MeshInstance3D once when GPU animation takes ownership, allowing
+ * the GDR attachment pass to derive prop transforms from the global-pose mirror.
+ * Parameters: None.
+ * Returns: Nothing.
+ * Side effects: Records registered prop nodes and queues RenderingServer
+ * instance_set_gdr_attachment(enabled=true) commands.
+ * Thread safety: Main thread only.
+ * Performance: O(attachments + descendant nodes); only on transition into GPU
+ * ownership.
+ * Limitations: Requires prior eligibility check and valid renderer skeleton RID.
+ */
+void Skeleton3D::_gdr_register_attachment_props() {
+	if (gdr_attachment_props_gpu_registered || !gdr_attachment_props_gpu_eligible ||
+			!gdr_anim_binding_skeleton.is_valid() || !is_inside_tree()) {
+		return;
+	}
+	RenderingServer *rs = RenderingServer::get_singleton();
+	if (rs == nullptr) {
+		return;
+	}
+	const Transform3D skeleton_world = get_global_transform();
+	gdr_attachment_props.clear();
+	for (uint32_t i = 0; i < bone_attachments.size(); i++) {
+		BoneAttachment3D *attachment = bone_attachments[i];
+		if (attachment == nullptr) {
+			continue;
+		}
+		_gdr_collect_attachment_props(rs, gdr_anim_binding_skeleton, skeleton_world, attachment, attachment, Transform3D());
+	}
+	gdr_attachment_prop_skeleton_world = skeleton_world;
+	gdr_attachment_props_gpu_registered = !gdr_attachment_props.is_empty();
+}
+
+/**
+ * Disables renderer GPU attachment metadata for all registered props.
+ *
+ * Purpose: Restores exact CPU transform ownership when the skeleton falls back
+ * to CPU animation, exits the tree or changes attachment structure.
+ * Parameters: None.
+ * Returns: Nothing.
+ * Side effects: Queues instance_set_gdr_attachment(enabled=false) for live
+ * registered prop nodes and clears registration state.
+ * Thread safety: Main thread only.
+ * Performance: O(registered props); transition-only.
+ * Limitations: Nodes already freed or outside the tree are skipped.
+ */
+void Skeleton3D::_gdr_unregister_attachment_props() {
+	if (gdr_attachment_props_gpu_registered) {
+		RenderingServer *rs = RenderingServer::get_singleton();
+		if (rs != nullptr) {
+			for (uint32_t i = 0; i < gdr_attachment_props.size(); i++) {
+				MeshInstance3D *mi = ObjectDB::get_instance<MeshInstance3D>(gdr_attachment_props[i].node_id);
+				if (mi != nullptr && mi->is_inside_tree() && mi->get_instance().is_valid()) {
+					rs->instance_set_gdr_attachment(mi->get_instance(), RID(), -1, Transform3D(), Transform3D(), false);
+				}
+			}
+		}
+	}
+	gdr_attachment_props.clear();
+	gdr_attachment_props_gpu_registered = false;
+}
+
+/**
+ * Refreshes registered prop static transforms after skeleton world changes.
+ *
+ * Purpose: Keeps the GPU attachment base matrices in sync when the skeleton
+ * node (or ancestor) moves, while avoiding per-frame RenderingServer calls.
+ * Parameters: None.
+ * Returns: Nothing.
+ * Side effects: Queues updated attachment mappings when the skeleton world or
+ * child local transform changed.
+ * Thread safety: Main thread only.
+ * Performance: O(registered props * wrapper chain depth); only when the
+ * skeleton transform changes.
+ * Limitations: Nested wrapper/prop local transform changes alone are not
+ * observed until the next skeleton transform/setup refresh (static visual-only
+ * props are assumed while GPU-owned).
+ */
+void Skeleton3D::_gdr_refresh_attachment_prop_transforms() {
+	if (!gdr_attachment_props_gpu_registered || !gdr_anim_binding_skeleton.is_valid() || !is_inside_tree()) {
+		return;
+	}
+	const Transform3D skeleton_world = get_global_transform();
+	if (skeleton_world == gdr_attachment_prop_skeleton_world) {
+		return;
+	}
+	RenderingServer *rs = RenderingServer::get_singleton();
+	if (rs == nullptr) {
+		return;
+	}
+	for (uint32_t i = 0; i < gdr_attachment_props.size(); i++) {
+		GdrAttachmentProp &prop = gdr_attachment_props[i];
+		MeshInstance3D *mi = ObjectDB::get_instance<MeshInstance3D>(prop.node_id);
+		if (mi == nullptr || !mi->is_inside_tree() || !mi->get_instance().is_valid()) {
+			continue;
+		}
+		BoneAttachment3D *attachment = ObjectDB::get_instance<BoneAttachment3D>(prop.attachment_id);
+		if (attachment == nullptr) {
+			continue;
+		}
+		Transform3D mesh_local;
+		if (!_gdr_get_attachment_mesh_local(mi, attachment, mesh_local)) {
+			continue;
+		}
+		prop.mesh_local = mesh_local;
+		rs->instance_set_gdr_attachment(mi->get_instance(), gdr_anim_binding_skeleton, prop.bone_index, skeleton_world, prop.mesh_local, true);
+	}
+	gdr_attachment_prop_skeleton_world = skeleton_world;
+}
+
+/**
  * Builds the CPU attachment-chain bone mask for GPU animation.
  *
  * Purpose: Marks each BoneAttachment3D bone and all ancestors so CPU sampling
  * and FK can provide exact global transforms for attached props while the GPU
- * evaluates the full skeleton for skinning.
+ * evaluates the full skeleton for skinning. When every attachment child prop
+ * is eligible for the M2 GPU attachment path, the CPU mask stays empty because
+ * prop transforms are derived on the GPU instead.
  * Parameters: None (reads bone_attachments and bone_parents).
  * Returns: Nothing.
- * Side effects: Resizes/fills gdr_cpu_bone_mask and gdr_cpu_bone_count.
+ * Side effects: Resizes/fills gdr_cpu_bone_mask and gdr_cpu_bone_count; caches
+ * attachment prop GPU eligibility.
  * Thread safety: Main thread only.
- * Performance: O(attachments * chain length).
+ * Performance: O(attachments * (chain length + prop surfaces)).
  * Limitations: Bone indices outside the skeleton are ignored.
  */
 void Skeleton3D::_gdr_build_cpu_bone_mask() {
 	const uint32_t bone_count = bones.size();
+	gdr_attachment_props_gpu_eligible = _gdr_check_attachment_props_gpu_eligible();
 	gdr_cpu_bone_mask.resize(bone_count);
 	gdr_cpu_bone_order.clear();
 	gdr_cpu_bone_count = 0;
@@ -1907,6 +2297,11 @@ void Skeleton3D::_gdr_build_cpu_bone_mask() {
 		return;
 	}
 	memset(gdr_cpu_bone_mask.ptr(), 0, bone_count);
+	if (gdr_attachment_props_gpu_eligible) {
+		// All attachments are GPU-driven visual props; no CPU chain bones
+		// need to be sampled or FK'd.
+		return;
+	}
 	for (uint32_t i = 0; i < bone_attachments.size(); i++) {
 		BoneAttachment3D *attachment = bone_attachments[i];
 		if (attachment == nullptr) {
@@ -2135,6 +2530,9 @@ bool Skeleton3D::_gdr_ensure_gpu_animation_setup(RID p_clip, uint64_t p_clip_rev
 	gdr_anim_setup_pose_serial = gdr_pose_change_serial;
 	gdr_anim_binding = binding;
 	gdr_anim_binding_skeleton = binding->skeleton;
+	if (gdr_attachment_props_gpu_registered) {
+		_gdr_unregister_attachment_props();
+	}
 	gdr_cpu_mask_valid = false;
 	return true;
 }
@@ -2482,7 +2880,10 @@ void Skeleton3D::_flush_gdr_gpu_animation(const LocalVector<Skeleton3D *> &p_ite
 		if (!sk->dirty) {
 			sk->dirty = true;
 		}
-		chain_items.push_back(sk);
+		sk->_gdr_register_attachment_props();
+		if (sk->gdr_has_cpu_bone_mask()) {
+			chain_items.push_back(sk);
+		}
 	}
 	const uint32_t chain_count = chain_items.size();
 	if (chain_count == 0) {
@@ -3010,10 +3411,16 @@ void Skeleton3D::physical_bones_remove_collision_exception(RID p_exception) {
 
 Skeleton3D::Skeleton3D() {
 	bone_batch_upload = GLOBAL_GET("rendering/skinning/bone_batch_upload");
+	// Needed for GPU-driven BoneAttachment prop skeleton_world refreshes when
+	// the skeleton node (or an ancestor) moves.
+	set_notify_transform(true);
 }
 
 Skeleton3D::~Skeleton3D() {
 	RenderingServer *rs = RenderingServer::get_singleton();
+	if (rs != nullptr && gdr_attachment_props_gpu_registered) {
+		_gdr_unregister_attachment_props();
+	}
 	if (rs != nullptr && gdr_anim_instance.is_valid()) {
 		rs->free_rid(gdr_anim_instance);
 	}

@@ -764,6 +764,24 @@ public:
 
 	virtual void instance_attach_skeleton(RID p_instance, RID p_skeleton) = 0;
 
+	/**
+	 * Registers or clears a GPU-driven BoneAttachment prop transform source.
+	 *
+	 * Purpose: Lets visual-only prop MeshInstance3D nodes under a BoneAttachment3D
+	 * derive their model transform/AABB on the GPU from the skeleton global-pose
+	 * mirror instead of per-frame CPU transform updates.
+	 * Parameters: p_instance - mesh instance RID; p_skeleton - renderer skeleton
+	 * RID; p_bone - skeleton bone index; p_skeleton_world - skeleton node global
+	 * transform; p_mesh_local - prop local transform relative to attachment;
+	 * p_enabled - true to enable GPU derivation, false to restore CPU transforms.
+	 * Returns: Nothing.
+	 * Side effects: Queued to the scene-culling/render thread.
+	 * Thread safety: Safe from main thread; executed on render thread in order.
+	 * Performance: O(1) per registration/refresh/disable event.
+	 * Limitations: Forward+ GDR float builds only; ignored otherwise.
+	 */
+	virtual void instance_set_gdr_attachment(RID p_instance, RID p_skeleton, int32_t p_bone, const Transform3D &p_skeleton_world, const Transform3D &p_mesh_local, bool p_enabled) = 0;
+
 	virtual void instance_set_extra_visibility_margin(RID p_instance, real_t p_margin) = 0;
 	virtual void instance_set_visibility_parent(RID p_instance, RID p_parent_instance) = 0;
 
