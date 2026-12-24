@@ -4944,3 +4944,8 @@ Not landed (measured and reverted):
 - Remaining targets unchanged: exact alpha-blended `smoke` GPU eligibility,
   GPU dirty/BVH metadata, `fill_instance_data`, GPU skinning dispatch list / M4
   floor, Auto relative/marginal budget and LOD aggregation.
+
+Push readiness: all code and documentation changes listed above are committed
+on `feature/gdr` (code tip `a42da91632b740`); working tree clean; release tag
+and pin `goddem-gdr-2026-12-25` unchanged; all test processes closed; GPU free;
+nothing pushed.

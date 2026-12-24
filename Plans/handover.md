@@ -1,5 +1,16 @@
 # Goddem Handover (2026-12-23)
 
+> **Current state (2026-12-25, push-ready):** branch `feature/gdr` is clean;
+> latest code tip is `a42da91632b740` (`rendering: bulk prefix compare for
+> cached render-list validation`); results documentation is at
+> `5532a7fe16da0c` plus this push-readiness handover note; all post-pin work is
+> committed and nothing is pushed. Release tag/pin `goddem-gdr-2026-12-25` are
+> unchanged. The latest
+> AnimationMixer/CPU callback and render-fill pass is summarised in the
+> "Final AnimationMixer/CPU callback and render-fill optimization pass" section
+> at the bottom of this file and in `benchmarks.md` / `docs/gdr.md`. All test
+> processes are closed and the GPU is free.
+
 **Repo:** `W:\Work\Godot\goddem` (formerly `godot-mt-webgpu`)  
 **Remote:** `origin` = `https://github.com/EvarDion/goddem.git`  
 **Branch:** `feature/gdr` (active GDR work; created from canonical `feature/gpi`)  
@@ -1713,8 +1724,8 @@ aggregation, and exact alpha-blended prop GPU eligibility.
 frame cache (`animation_scheduler_try_fast_bucket_skip`) plus lazy root-motion
 output reset measured ~8-9% slower than the committed baseline in both A/B
 orders (including diagnostics-only slow-path runs), with identical per-frame
-scheduler decisions and valid static parity, so it was reverted; working tree
-is clean at `caaef41b64469e`. No tag/pin/push changes.
+scheduler decisions and valid static parity, so it was reverted before the
+subsequent optimization pass. No tag/pin/push changes.
 
 ### Final AnimationMixer/CPU callback and render-fill optimization pass (2026-12-25)
 
