@@ -1115,3 +1115,43 @@ Verification (same quiet 25 s spiral, GPU free; logs in
   non-indexed terrain repro enabled vs disabled PNG SHA-256 identical
   `615C0E1E5543158B329F8EBFD13D58EF1C8A184C2B30A6424F4A2637588B2615`.
 - All test processes closed; GPU free.
+
+### 10K spiral post-release Tracy + RuntimeProfiler breakdown (2026-12-24)
+
+Profiled pinned release `goddem-gdr-2026-12-24.2` on the unchanged 10K
+spiral (forced B=4, diagnostics off, RTX 3060) with a fresh Tracy build at
+`2ce624d77` and RuntimeProfiler `--profile=1 --gpu-profile --gpu_txn=1`.
+Artifacts: `W:\Work\Godot\.tmp\gdr-spiral-profile-10k\`; full tables and
+candidate analysis in `benchmarks.md`. All processes closed; GPU free.
+
+- **Still CPU-bound with large GPU headroom:** GPU timestamped render-pass
+  execution ~16 ms/frame (depth prepass 6.08, opaque 7.76, setup 2.05,
+  transparent 0.10, tonemap 0.04; 24 one-second averages), marker span
+  22.47 ms incl. 6.14 ms starvation; `nvidia-smi` GPU utilization 36.8% mean
+  (24-52%), VRAM ~5.7-5.9 GB used, engine VRAM 4041.5 MB. CPU frame 58.7 ms
+  in Tracy capture / 61-66 ms clean.
+- **Top CPU hotspot is now `_fill_render_list`:** 16.28 ms/frame (27.7% of
+  the 58.7 ms Tracy frame; 16.79 ms in the RuntimeProfiler frame), a single
+  scope looping all 10K instances / 102,501 surfaces every frame (depth, LOD,
+  flags, GDR descriptor/layout updates, list fill, scheduler skeleton
+  visibility/touch/publish). No-lod control (`gpu_animation_lod=disabled`)
+  measured 14.77 vs 16.79 ms -> ~14.8 ms is base fill, ~2.0 ms scheduler
+  visibility/publish. All surfaces are still processed when GPU culling
+  leaves ~9,678 skeletons off-screen at spiral bottom.
+- **Second hotspot is fixed AnimationMixer callback overhead:** 18.04 ms
+  (30.7%; 10,071 callbacks/frame for ~2,893 evaluated skeletons; median
+  1.50 us/callback; `_blend_pre_process` 3.65 ms).
+- **Attachment/transform path ~6.5 ms:** `Skeleton3D::update_skeleton` 3.98 ms
+  (mostly `BoneAttachment3D::on_skeleton_update` 3.75 ms) +
+  `flush_transform_notifications` 2.70 ms (+ `flush_pending_pose_updates`
+  1.11 ms).
+- **Rendering instance prep:** `dirty_instances` 3.10 ms, `_fill_instance_data`
+  1.77 ms, `update_mesh_instances` 1.32 ms; `_render_list` only 0.24 ms, 87
+  actual draws / 41 dispatches per frame, so submit/RD plumbing is not a top
+  target.
+- **Recommended next order:** (1) move/cache render-list construction and
+  descriptor layout on GPU/persistent bins for GPU-LOD opaque/motion lists;
+  (2) gate AnimationMixer bucket skip before callback/pre-process and batch or
+  GPU-schedule advances; (3) proceed with M2 GPU BoneAttachment/prop transform
+  path; (4) extend GPU dirty/BVH metadata. GPU budget has ample room for these
+  compute additions.

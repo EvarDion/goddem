@@ -4198,3 +4198,142 @@ toggle loop. Non-GPU-LOD paths keep the old stability gate.
   non-indexed terrain repro enabled/disabled PNG SHA-256 both
   `615C0E1E5543158B329F8EBFD13D58EF1C8A184C2B30A6424F4A2637588B2615`.
 - All test processes closed; GPU free.
+
+### 10K spiral Tracy + RuntimeProfiler breakdown (2026-12-24)
+
+First post-release profile of the 10K spiral after the scheduler/handoff
+fixes. Native Forward+/Vulkan, RTX 3060 driver 617.14, 1280x720, 10K
+avatars, 4 models, Walk, shadows off, pinned release
+`goddem-gdr-2026-12-24.2` (`2ce624d77b9137`) with `--gdr=enabled`,
+`--gdr_anim_lod_buckets=4` (PhaseBuckets forced B=4), diagnostics off,
+`--flyby=1 --flyby_timeline=0 --sample_seconds=25`; GPU confirmed free.
+Tracy binary was rebuilt at the same tag (`profiler=tracy
+profiler_path=W:\Work\Godot\.tmp\tracy debug_symbols=yes
+extra_suffix=tracy_prof`); the previous `tracy_prof` binary was stale at
+`c3a717e6f`. Artifacts:
+`W:\Work\Godot\.tmp\gdr-spiral-profile-10k\` (`runtime_profile.log`,
+`runtime_profile_no_lod.log`, `tracy.tracy`, `tracy.csv`,
+`clean_gpu_profile.log`, `clean2.log`, `gpu_smi_clean.csv`,
+`capture_tracy_spiral.ps1`). All test processes closed; GPU free. Known
+pre-existing shutdown exit `-1073740791`; no other runtime errors.
+
+Runs:
+- Clean spiral: 16.37 FPS / 61.10 ms (run 1), 15.23 FPS / 65.66 ms (run 2
+  with `nvidia-smi -l 1` sampling); draws 100,004, engine VRAM peak
+  4041.5 MB.
+- RuntimeProfiler (`--profile=1 --profile_nodes=250 --gpu-profile
+  --gpu_txn=1`): 14.77 FPS / 67.69 ms, final blob frame 69.48 ms, GPU
+  timestamps available; 24 one-second averaged GPU task profiles across the
+  spiral. (A clean `--gpu-profile` arm produced no timestamps because the
+  harness disables RuntimeProfiler/timestamp capture when `profile=0`.)
+- Tracy capture: attached 5.5 s into the sample for 12 s, covering spiral
+  down + bottom; 204 frames, 58.72 ms mean main-loop frame (median 57.88,
+  p95 66.11, min 51.17, max 71.75); 25 s result 16.24 FPS / 61.57 ms.
+- Scheduler-disabled control (`--gdr_stage=gpu_animation_lod=disabled`,
+  RuntimeProfiler): frame 111.93 ms, `rendering_fill_render_list` 14.77 ms
+  vs 16.79 ms with the scheduler enabled -> ~2.0 ms of the fill is
+  scheduler visibility/touch/publish and ~14.8 ms is base render-list fill.
+
+CPU breakdown (Tracy averages per frame over 204 spiral frames; main loop
+58.72 ms):
+
+| Scope | ms/frame | Share |
+|---|---:|---:|
+| `RenderForwardClustered::_fill_render_list` | **16.28** | **27.7%** |
+| `AnimationMixer::_process_animation` (10,071 calls/frame) | **18.04** | **30.7%** |
+| - `AnimationPlayer::_blend_pre_process` (10,071 calls/frame) | 3.65 | 6.2% |
+| - remaining `_process_animation` (skipped path included) | 14.39 | 24.5% |
+| `Skeleton3D::update_skeleton` (incl. attachments; 2,040 calls/frame) | 3.98 | 6.8% |
+| - `BoneAttachment3D::on_skeleton_update` (3,059 calls/frame) | 3.75 | 6.4% |
+| `SceneTree::flush_transform_notifications` | 2.70 | 4.6% |
+| `RendererSceneCull::dirty_instances` | 3.10 | 5.3% |
+| `RendererSceneCull::_scene_cull` (4 calls/frame) | 3.83 | 6.5% |
+| `RenderForwardClustered::_fill_instance_data` | 1.77 | 3.0% |
+| `MeshStorage::update_mesh_instances` | 1.32 | 2.2% |
+| `Skeleton3D::flush_pending_pose_updates` | 1.11 | 1.9% |
+| `RenderForwardClustered::_render_list` (3 calls/frame) | 0.24 | 0.4% |
+| `RenderingServer::draw` total | 30.61 | 52.1% |
+| `SceneTree::process` total | 28.28 | 48.2% |
+
+- `_fill_render_list` dominates `_render_scene` (23.13 ms total; residual
+  after fill 16.28 + fill_instance_data 1.77 + render_list 0.24 is ~4.8 ms
+  for setup/sort/GDR dispatch). It is a single uninstrumented scope looping
+  all 10K instances / 102,501 surfaces every frame: depth, LOD selection,
+  fade/flags, per-surface GDR descriptor/layout field updates,
+  opaque/motion/alpha list fill and scheduler skeleton visibility/touch/
+  publish. The full list is processed even when GPU culling keeps
+  out-of-frustum instances in the CPU list (~9,678 skeletons off-screen at
+  spiral bottom). RuntimeProfiler's single-frame blob gave
+  `rendering_fill_render_list` 16.79 ms (24.2% of its 69.48 ms frame).
+- AnimationMixer still runs ~10,071 callbacks per frame although B=4
+  evaluates only ~2,893 skeletons (callback median 1.50 us, p95 3.37 us,
+  max 188 us). Fixed callback/pre-process overhead dominates; bucketing
+  cannot remove it.
+- `Skeleton3D::update_skeleton` is mostly `BoneAttachment3D::on_skeleton_update`
+  (3.75 of 3.98 ms); with `flush_transform_notifications` the attachment/
+  transform path is ~6.5 ms/frame. GPU-owned skeletons skip CPU FK/skinning
+  but still pay attachment callbacks and transform notifications.
+
+GPU breakdown (RuntimeProfiler `--gpu-profile` averages over 24 sample
+blocks across the 25 s spiral):
+
+| GPU timestamp row | Mean ms | Range ms |
+|---|---:|---:|
+| Render Depth Pre-Pass | 6.08 | 2.62-8.00 |
+| Render Opaque Pass | 7.76 | 4.43-10.39 |
+| Setup 3D Scene | 2.05 | 1.47-3.10 |
+| Render 3D Transparent Pass | 0.10 | 0.06-0.13 |
+| Tonemap | 0.04 | 0.02-0.06 |
+| Actual pass execution sum | **16.02** | - |
+| Cull 3D Scene (GPU starvation gap) | 6.14 | 4.35-8.35 |
+| GPU marker timeline span | 22.47 | 13.82-27.72 |
+
+- Actual GPU pass execution is ~16 ms/frame (~24% of the 67.7 ms
+  RuntimeProfiler frame, ~27% of the 58.7 ms Tracy frame); CPU is ~3-4x
+  the GPU work. The 6.14 ms "Cull 3D Scene" row is the timestamp delta
+  between markers, i.e. GPU starvation/wait while CPU builds the next list,
+  not rendering pass execution (the profiler itself documents gpu deltas as
+  execution + starvation).
+- `nvidia-smi` steady-window sampling on the clean2 run: GPU utilization
+  36.8% mean (24-52%), memory-controller 14% (8-21%), VRAM 5.66-5.92 GB
+  used (engine VRAM peak 4041.5 MB), power 41.7 W mean, graphics clock
+  ~1192 MHz median, memory 5001-7501 MHz. Large GPU headroom.
+- `gpu_txn=1` frame summary: 87 draws (84 `draw_indexed_indirect`, 2
+  `draw_indexed`, 1 `draw`), 41 dispatches (33 skinning + 8 other), 2
+  submits, 1 sync wait, 23 barriers, 2.91 MB `buffer_update`, 0.88 MB
+  `copy_buffer`, 13 uploads; `graph_execute` ~340 us. Submission/transaction
+  counts are low and not the bottleneck.
+
+#### GPU-offload candidates from this profile (priority order)
+
+1. **Render-list construction (`_fill_render_list`, 16.3 ms / 27.7%):**
+   largest CPU hotspot and still fully CPU per frame. Move main-view
+   opaque/motion element layout and descriptor preparation to persistent GPU
+   bins / compute: keep per-element static descriptor fields, material/
+   shader/geometry bins and GPU-LOD masks persistent; update only dirty or
+   structural changes; let GPU cull/LOD-select from the persistent list. Stop
+   gap alternatives: cache unchanged layout/descriptors, skip CPU LOD
+   selection while GPU LOD is active, parallelize the fill. All 102,501
+   surfaces are processed even when most avatars are off-screen.
+2. **AnimationMixer fixed callback overhead (18.0 ms / 30.7%):** ~10K
+   callbacks/frame at ~1.5 us median despite only ~2.9K evaluated skeletons.
+   Gate bucket-skip before expensive `_blend_pre_process`/capture/post work,
+   batch skipped callbacks, or move playback/advance scheduling into the GPU
+   dispatch list; target most of the fixed ~14 ms callback tail plus 3.65 ms
+   pre-process.
+3. **Skeleton/attachment/transform path (~6.5 ms):** `BoneAttachment3D`
+   callbacks 3.75 ms + `flush_transform_notifications` 2.70 ms. Implement
+   plan M2 GPU BoneAttachment/prop transform path from skeleton atlas + GPU
+   AABB; skip CPU attachment callbacks and transform notifications for
+   visual-only props (exact CPU fallback).
+4. **Dirty instance / BVH / instance prep (~6.2 ms):** `dirty_instances`
+   3.10 ms, `_fill_instance_data` 1.77 ms, `update_mesh_instances` 1.32 ms.
+   Extend GPU spatial processing to persistent dirty metadata/BVH updates;
+   lower priority.
+5. **Submission/RD plumbing is not a top target:** `_render_list` 0.24 ms,
+   87 actual draws / 41 dispatches per frame, small `gpu_txn` cost.
+   `_render_scene` residual (~4.8 ms setup/sort/GDR dispatch) should be
+   trimmed alongside item 1.
+
+- No engine code changes in this pass; docs only. Prior parity checks and
+  release pin unchanged.

@@ -666,17 +666,26 @@ regression.
   `gpu_occlusion`/render-list work. Stop and report at each milestone; GPU
   confirmation required before each benchmark/capture. Details in
   `benchmarks.md` and `docs/gdr.md`.
-- **Remaining Phase 1 work (next target):** M2 GPU BoneAttachment/prop transform
-  path (the ~20 ms CPU attachment update, ~17 ms transform flush and
-  attachment-prop dirty work remain), then M3 `gpu_animation` generalisation
-  (multi-animation/blending/more rigs) and GPU skinning dispatch-list work.
-  Defer `gpu_occlusion` research and `gpu_lod` shadow/secondary list support
-  while CPU-bound. GPU animation covers the
+- **Remaining Phase 1 work (next target):** Promote render-list GPU/persistent
+  bin construction to the top offload candidate (10K spiral profile 2026-12-24
+  at pinned `2026-12-24.2`: `_fill_render_list` **16.28 ms / 27.7%** of a
+  58.7 ms Tracy frame; still loops all 10K instances / 102,501 surfaces per
+  frame even with GPU culling/LOD active; GPU pass execution only ~16 ms,
+  GPU utilization 36.8%), alongside fixed `AnimationMixer` callback overhead
+  (**18.04 ms / 30.7%**, 10,071 callbacks/frame for ~2,893 evaluated
+  skeletons at B=4). M2 GPU BoneAttachment/prop transform path remains the
+  next milestone for the ~6.5 ms attachment + transform-flush cluster
+  (`Skeleton3D::update_skeleton` 3.98 ms incl. `BoneAttachment3D` 3.75 ms,
+  `flush_transform_notifications` 2.70 ms), then M3 `gpu_animation`
+  generalisation (multi-animation/blending/more rigs) and GPU skinning
+  dispatch-list work. Defer `gpu_occlusion` research and `gpu_lod`
+  shadow/secondary list support while CPU-bound. GPU animation covers the
   main view without shadows; shadow passes keep exact CPU animation, CPU pose
   arrays only update attachment chains while GPU-owned, and fixed-pose parity
   has 14 pixels at delta 1 from float-vs-double sampling. `gpu_lod` currently
   covers main-view lists and ungroups LOD-bearing repeated elements
-  (draw-group count rises; primitives and pixels unchanged).
+  (draw-group count rises; primitives and pixels unchanged). Details in
+  `benchmarks.md` (`10K spiral Tracy + RuntimeProfiler breakdown`).
 - Note: `gpu_indirect_draw`, `gpu_instance_prep`, `gpu_culling`, `gpu_lod`,
   `gpu_command_bins`, `gpu_spatial_processing` and `gpu_animation` report
   `supported=true` (float builds); other stage switches exist but are no-ops

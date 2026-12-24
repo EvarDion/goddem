@@ -1085,3 +1085,38 @@ POC (still uncommitted over `4023b337743667`):
     relative/marginal budget, M4 floor, safe off-screen skip, LOD
     aggregation, callback overhead, 10K B=8/B=16 curve, residual layout-gen
     fallback) are still open.
+
+### Spiral 10K post-release Tracy + RuntimeProfiler profile (2026-12-24)
+
+- Artifacts: `W:\Work\Godot\.tmp\gdr-spiral-profile-10k\` (`runtime_profile.log`,
+  `runtime_profile_no_lod.log`, `tracy.tracy`, `tracy.csv`,
+  `clean_gpu_profile.log`, `clean2.log`, `gpu_smi_clean.csv`,
+  `capture_tracy_spiral.ps1`). Pinned release `2ce624d77` (`2026-12-24.2`),
+  10K spiral forced B=4, diagnostics off, GPU free; Tracy binary rebuilt at
+  the tag. All test processes closed; GPU free.
+- CPU vs GPU: CPU still ~3-4x GPU. Tracy capture mean frame 58.72 ms
+  (204 frames over spiral down+bottom); RuntimeProfiler final frame 69.48 ms
+  (14.77 FPS). GPU timestamped pass execution ~16.0 ms/frame (depth prepass
+  6.08, opaque 7.76, setup 2.05; marker span 22.47 ms incl. 6.14 ms
+  starvation); `nvidia-smi` GPU utilization 36.8% mean (24-52%), VRAM
+  ~5.7-5.9 GB used. GPU headroom remains large.
+- Top CPU hotspots: `RenderForwardClustered::_fill_render_list` 16.28 ms
+  (27.7% of frame; top hotspot now), `AnimationMixer::_process_animation`
+  18.04 ms (30.7%; 10,071 callbacks/frame despite ~2,893 evaluated),
+  `Skeleton3D::update_skeleton` 3.98 ms (mostly BoneAttachment3D
+  `on_skeleton_update` 3.75 ms), `flush_transform_notifications` 2.70 ms,
+  `dirty_instances` 3.10 ms, `_fill_instance_data` 1.77 ms,
+  `update_mesh_instances` 1.32 ms. `_render_list` only 0.24 ms; 87 draws /
+  41 dispatches per frame (`gpu_txn`) -> submission not a target.
+- `_fill_render_list` loops all 10K instances / 102,501 surfaces every frame
+  even with GPU culling/LOD active (~9,678 off-screen at spiral bottom);
+  no-lod control shows ~14.8 ms base fill + ~2.0 ms scheduler
+  visibility/touch/publish. It is the largest remaining CPU-only stage.
+- Next actions: (1) GPU/persistent-bin render-list + descriptor construction
+  for GPU-LOD opaque/motion lists (cache unchanged layout, skip CPU LOD when
+  GPU LOD active; goal most of the 16.3 ms), (2) gate AnimationMixer bucket
+  skip before callback/pre-process and batch/GPU-schedule advances (target
+  fixed ~14 ms callback tail), (3) implement M2 GPU BoneAttachment/prop
+  transform path (~6.5 ms attachment/transform path), (4) lower priority
+  GPU dirty/BVH metadata (~6.2 ms). Details in `benchmarks.md` and
+  `docs/gdr.md`.
