@@ -659,11 +659,13 @@ void RenderForwardClustered::_gdr_fill_opaque_bin_entries(const GeometryInstance
  * are active for the scene-cull bypass.
  *
  * Purpose: Lets RendererSceneCull skip only the main-view geometry frustum
- * test when the Forward+ renderer can actually cull elements on the GPU and
- * the render-list layout has been stable across frames.
+ * test when the Forward+ renderer can actually cull elements on the GPU. The
+ * handoff stays open while the opaque layout is stable or while the GPU-LOD
+ * path is active (its masked signature is meant to absorb animated churn, and
+ * closing the handoff on a transient change would itself alter the element set).
  * Parameters: None.
  * Returns: true when the culling, indirect-draw and instance-prep stages are
- * enabled in a float build and the adaptive layout stability guard is open.
+ * enabled in a float build and either layout or GPU-LOD handoff is active.
  * Side effects: None.
  * Thread safety: Render-thread / worker-thread read of GDR atomics and the
  * previous frame's stability flag.
@@ -682,7 +684,14 @@ bool RenderForwardClustered::_gdr_culling_stage_ready() const {
 }
 
 bool RenderForwardClustered::is_gdr_gpu_culling_active() const {
-	return _gdr_culling_stage_ready() && gdr_gpu_culling_scene_active;
+	// Once a GPU-LOD list is active, its masked layout signature is designed to
+	// absorb animated LOD/depth churn. Keep the CPU frustum-culling handoff open
+	// through transient layout instability: letting a single element-count change
+	// re-enable CPU frustum culling changes the opaque element set itself, which
+	// drops layout stability again and creates a self-sustaining fallback loop
+	// that also forces GPU animation onto the exact full-rate CPU path.
+	const bool gpu_lod_layout = _gdr_gpu_lod_ready() && gdr_render_list_gpu_lod_active[RENDER_LIST_OPAQUE];
+	return _gdr_culling_stage_ready() && (gdr_gpu_culling_scene_active || gpu_lod_layout);
 }
 
 /**
