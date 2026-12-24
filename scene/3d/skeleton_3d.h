@@ -509,7 +509,10 @@ public:
 	 * chains for BoneAttachment3D.
 	 * Parameters: p_clip - registered clip RID; p_clip_revision - clip content
 	 * revision; p_time - clip time in seconds; p_bindings - per-bone track
-	 * mapping/initial pose from the mixer cache.
+	 * mapping/initial pose from the mixer cache; p_prevalidated - true when the
+	 * caller already verified GPU-animation stage/readiness/eligibility for this
+	 * same callback through the animation-LOD precheck, so those duplicate
+	 * checks are skipped.
 	 * Returns: true when queued; false to use the exact CPU path.
 	 * Side effects: May create/update the GPU animation instance, builds the CPU
 	 * bone mask, marks the skeleton dirty and queues deferred skeleton update.
@@ -517,9 +520,10 @@ public:
 	 * Performance: O(bones) validation; setup upload only on change.
 	 * Limitations: Safe subset only (<=64 bones, identity single binding,
 	 * linear transform tracks, no modifiers/overrides, atlas mode, GPU culling
-	 * ready).
+	 * ready). Prevalidation is valid only within the same callback that ran the
+	 * early-skip check with no intervening skeleton state change.
 	 */
-	bool gdr_queue_gpu_animation(RID p_clip, uint64_t p_clip_revision, double p_time, const LocalVector<GDR::AnimationBoneTrack> &p_bindings);
+	bool gdr_queue_gpu_animation(RID p_clip, uint64_t p_clip_revision, double p_time, const LocalVector<GDR::AnimationBoneTrack> &p_bindings, bool p_prevalidated = false);
 
 	/**
 	 * Returns whether this callback should be skipped by the animation LOD
@@ -534,7 +538,10 @@ public:
 	 * animation callback delta in seconds; p_allow_lod - true only for idle
 	 * internal process callbacks eligible for throttling; p_prevalidated - true
 	 * when the caller already verified stage/readiness/scheduler preconditions
-	 * for this callback (skips duplicate checks).
+	 * for this callback (skips duplicate checks); r_gpu_eligible - optional
+	 * output set to true when the GPU-animation stage/readiness/safe-subset
+	 * eligibility check succeeded for this callback, letting a due callback
+	 * skip the duplicate eligibility check when queueing GPU animation.
 	 * Returns: true when the caller should skip GPU queueing/pose apply for this
 	 * callback (playback clock/signals/lifecycle remain handled by the mixer);
 	 * false when evaluation is due or the exact fallback must run.
@@ -545,7 +552,7 @@ public:
 	 * Limitations: POC fast path only; requires the existing GPU animation
 	 * eligibility rules and does not alter them.
 	 */
-	bool gdr_animation_lod_should_skip(RID p_clip, uint64_t p_clip_revision, double p_time, double p_delta, bool p_allow_lod, bool p_prevalidated = false);
+	bool gdr_animation_lod_should_skip(RID p_clip, uint64_t p_clip_revision, double p_time, double p_delta, bool p_allow_lod, bool p_prevalidated = false, bool *r_gpu_eligible = nullptr);
 
 	/**
 	 * Returns whether the animation LOD scheduler currently holds live state.

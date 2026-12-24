@@ -667,6 +667,7 @@ void AnimationMixer::_init_root_motion_cache() {
 	root_motion_position_accumulator = Vector3(0, 0, 0);
 	root_motion_rotation_accumulator = Quaternion(0, 0, 0, 1);
 	root_motion_scale_accumulator = Vector3(1, 1, 1);
+	root_motion_outputs_dirty = false;
 }
 
 /**
@@ -1208,13 +1209,55 @@ bool AnimationMixer::_update_caches() {
 /* -- Blending processor ---------------------- */
 /* -------------------------------------------- */
 
+/**
+ * Resets animation root-motion outputs to their defaults when modified.
+ *
+ * Purpose: Preserves the original per-callback output reset semantics while
+ * skipping the six output stores when no root-motion data was written since the
+ * previous reset (the common case for the 10K skipped callbacks).
+ * Parameters: None.
+ * Returns: Nothing.
+ * Side effects: When root_motion_outputs_dirty is true, writes default values
+ * to all output/accumulator fields and clears the flag.
+ * Thread safety: Main thread only.
+ * Performance: One boolean branch on the clean path; no stores unless dirty.
+ * Limitations: Every write of non-default root-motion outputs must set
+ * root_motion_outputs_dirty = true (currently _blend_apply()).
+ */
 void AnimationMixer::_reset_root_motion_outputs() {
+	if (!root_motion_outputs_dirty) {
+		return;
+	}
 	root_motion_position = Vector3(0, 0, 0);
 	root_motion_rotation = Quaternion(0, 0, 0, 1);
 	root_motion_scale = Vector3(0, 0, 0);
 	root_motion_position_accumulator = Vector3(0, 0, 0);
 	root_motion_rotation_accumulator = Quaternion(0, 0, 0, 1);
 	root_motion_scale_accumulator = Vector3(1, 1, 1);
+	root_motion_outputs_dirty = false;
+}
+
+/**
+ * Clears GDR callback precheck hints before a new mixer callback.
+ *
+ * Purpose: Ensures cached track-cache, skeleton, animation and GPU-eligibility
+ * hints filled by the early-skip hook only live for the callback that created
+ * them, preventing stale pointer reuse if playback/caches change later.
+ * Parameters: None.
+ * Returns: Nothing.
+ * Side effects: Resets gdr_lod_precheck_valid and all precheck hint fields.
+ * Thread safety: Main thread only.
+ * Performance: Six scalar stores per callback.
+ * Limitations: Must run before _try_gdr_animation_lod_skip().
+ */
+void AnimationMixer::_clear_gdr_callback_hints() {
+	gdr_lod_precheck_valid = false;
+	gdr_precheck_track_cache = nullptr;
+	gdr_precheck_track_cache_generation = 0;
+	gdr_precheck_animation = nullptr;
+	gdr_precheck_skeleton = nullptr;
+	gdr_precheck_skeleton_id = ObjectID();
+	gdr_precheck_gpu_eligible = false;
 }
 
 /**
@@ -1279,11 +1322,35 @@ void AnimationMixer::_process_animation(double p_delta, bool p_update_only) {
 	GodotProfileZone("AnimationMixer::_process_animation");
 	RuntimeProfileZone(RuntimeProfiler::SUB_ANIMATION_MIXER);
 	GDR::AnimationSchedulerCostScope gdr_animation_cost_scope;
-	gdr_lod_precheck_valid = false;
+	_clear_gdr_callback_hints();
 	_reset_root_motion_outputs();
 	if (_try_gdr_animation_lod_skip(p_delta)) {
 		return;
 	}
+	_process_animation_after_precheck(p_delta, p_update_only);
+}
+
+/**
+ * Runs the animation callback body after the early-skip hook declined to skip.
+ *
+ * Purpose: Shared continuation for the regular _process_animation() wrapper and
+ * the idle notification fast path, which invokes the early-skip hook directly
+ * so skipped callbacks avoid the wrapper call while still creating the same
+ * profile/cost scopes and output reset. Performs cache validation, pre-process,
+ * capture, compact fast single-animation or generic blend pipeline and
+ * post-process/signal emission.
+ * Parameters: p_delta - callback delta in seconds; p_update_only - true when
+ * only cached values should be updated.
+ * Returns: Nothing.
+ * Side effects: Updates animation caches/instances/poses, may emit
+ * `mixer_applied`, and mutates skeleton/object state through the blend passes.
+ * Thread safety: Main thread only.
+ * Performance: Fast single-animation skips avoid instance hash lookups; all
+ * scope setup is done by the caller once per callback.
+ * Limitations: Caller must have reset GDR callback hints, reset root-motion
+ * outputs and run _try_gdr_animation_lod_skip() (returning early on skip).
+ */
+void AnimationMixer::_process_animation_after_precheck(double p_delta, bool p_update_only) {
 	if (!cache_valid) {
 		if (!_update_caches()) {
 			clear_animation_instances();
@@ -1595,7 +1662,13 @@ bool AnimationMixer::_can_fast_single_animation_blend(AnimationTrackCache *&r_t_
 	if (ai.playback_info.weight != (real_t)1.0 || !ai.playback_info.track_weights.is_empty() || !root_motion_track.is_empty()) {
 		return false;
 	}
-	r_t_cache = animation_track_num_to_track_cache.getptr(ai.animation);
+	if (gdr_precheck_track_cache != nullptr &&
+			gdr_precheck_track_cache_generation == animation_track_cache_generation &&
+			gdr_precheck_animation == ai.animation.ptr()) {
+		r_t_cache = gdr_precheck_track_cache;
+	} else {
+		r_t_cache = animation_track_num_to_track_cache.getptr(ai.animation);
+	}
 	return r_t_cache != nullptr && r_t_cache->all_transform;
 }
 
@@ -1632,7 +1705,12 @@ bool AnimationMixer::_try_fast_single_animation(AnimationTrackCache *p_t_cache, 
 	if (!t_cache || !t_cache->fast_single_skeleton) {
 		return false;
 	}
-	Skeleton3D *skeleton = ObjectDB::get_instance<Skeleton3D>(t_cache->fast_skeleton_id);
+	Skeleton3D *skeleton = nullptr;
+	if (gdr_precheck_skeleton != nullptr && gdr_precheck_skeleton_id == t_cache->fast_skeleton_id) {
+		skeleton = gdr_precheck_skeleton;
+	} else {
+		skeleton = ObjectDB::get_instance<Skeleton3D>(t_cache->fast_skeleton_id);
+	}
 	if (!skeleton) {
 		return false;
 	}
@@ -1659,11 +1737,12 @@ bool AnimationMixer::_try_fast_single_animation(AnimationTrackCache *p_t_cache, 
 			}
 		} else {
 			bool gdr_animation_lod_skip = false;
+			const bool gdr_prechecked_this_callback = gdr_lod_precheck_valid;
 			if (!GDR::is_stage_enabled(GDR::STAGE_GPU_ANIMATION_LOD) || !p_allow_animation_lod) {
 				if (skeleton->gdr_animation_lod_is_active()) {
 					skeleton->gdr_animation_lod_reset();
 				}
-			} else if (gdr_lod_precheck_valid) {
+			} else if (gdr_prechecked_this_callback) {
 				// An early skip hook already advanced the playback clock and
 				// queried the scheduler for this callback; reuse its decision so
 				// a due callback is not scheduled twice.
@@ -1679,7 +1758,7 @@ bool AnimationMixer::_try_fast_single_animation(AnimationTrackCache *p_t_cache, 
 				// skeleton dirtying for this callback.
 				return true;
 			}
-			gpu_queued = skeleton->gdr_queue_gpu_animation(t_cache->gdr_clip, t_cache->gdr_clip_revision, time, t_cache->fast_entries);
+			gpu_queued = skeleton->gdr_queue_gpu_animation(t_cache->gdr_clip, t_cache->gdr_clip_revision, time, t_cache->fast_entries, gdr_prechecked_this_callback && gdr_precheck_gpu_eligible);
 		}
 	}
 #endif
@@ -2633,6 +2712,7 @@ void AnimationMixer::_blend_apply() {
 					root_motion_position_accumulator = t->loc;
 					root_motion_rotation_accumulator = t->rot;
 					root_motion_scale_accumulator = t->scale;
+					root_motion_outputs_dirty = true;
 				} else if (t->skeleton_id.is_valid() && t->bone_idx >= 0) {
 					if (t->skeleton_id != cached_skeleton_id || cached_skeleton == nullptr) {
 						flush_pending_skeleton_updates();
@@ -3147,7 +3227,22 @@ void AnimationMixer::_notification(int p_what) {
 		case NOTIFICATION_INTERNAL_PROCESS: {
 			if (active && callback_mode_process == ANIMATION_CALLBACK_MODE_PROCESS_IDLE) {
 				idle_process_active = true;
-				_process_animation(get_process_delta_time());
+				const double delta = get_process_delta_time();
+				{
+					GodotProfileZone("AnimationMixer::_process_animation");
+					RuntimeProfileZone(RuntimeProfiler::SUB_ANIMATION_MIXER);
+					GDR::AnimationSchedulerCostScope gdr_animation_cost_scope;
+					_clear_gdr_callback_hints();
+					_reset_root_motion_outputs();
+					// Idle callbacks run the early-skip hook directly: skipped
+					// callbacks avoid the outer _process_animation() call while
+					// preserving profiling zones, scheduler cost accounting and
+					// root-motion reset. Due callbacks continue through the shared
+					// post-precheck body.
+					if (!_try_gdr_animation_lod_skip(delta)) {
+						_process_animation_after_precheck(delta, false);
+					}
+				}
 				idle_process_active = false;
 			}
 		} break;

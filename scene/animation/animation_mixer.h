@@ -39,6 +39,7 @@
 #include "scene/resources/audio/audio_stream_polyphonic.h"
 
 class AnimatedValuesBackup;
+class Skeleton3D;
 
 class AnimationMixer : public Node {
 	GDCLASS(AnimationMixer, Node);
@@ -387,6 +388,29 @@ protected:
 	bool gdr_lod_precheck_valid = false;
 	/** Cached scheduler decision for the current callback when prechecked. */
 	bool gdr_lod_precheck_skip = false;
+	/**
+	 * Early-skip resolved targets forwarded to the due callback fast path.
+	 *
+	 * Purpose: The GDR early-skip hook already resolves the single-animation
+	 * track cache, its skeleton and the GPU-animation eligibility decision to
+	 * make the scheduler query. Reusing those results inside the same callback
+	 * avoids an AHashMap lookup, ObjectDB lookup and duplicate eligibility
+	 * checks on every due evaluation. Hints are cleared at the start of every
+	 * animation callback and never outlive the callback that produced them.
+	 * Side effects: Written by _try_gdr_animation_lod_skip(); read only by
+	 * _can_fast_single_animation_blend() and _try_fast_single_animation().
+	 * Thread safety: Main thread only.
+	 * Performance: Avoids repeated lookups on due callbacks.
+	 * Limitations: Track-cache hint requires matching generation and animation;
+	 * skeleton hint requires matching ObjectID; eligibility hint only valid when
+	 * the same callback produced the scheduler precheck.
+	 */
+	AnimationTrackCache *gdr_precheck_track_cache = nullptr;
+	uint64_t gdr_precheck_track_cache_generation = 0;
+	const Animation *gdr_precheck_animation = nullptr;
+	Skeleton3D *gdr_precheck_skeleton = nullptr;
+	ObjectID gdr_precheck_skeleton_id;
+	bool gdr_precheck_gpu_eligible = false;
 	// True only during the idle NOTIFICATION_INTERNAL_PROCESS callback; kept so
 	// the animation LOD scheduler can exclude manual/advance/physics paths.
 	bool idle_process_active = false;
@@ -424,6 +448,16 @@ protected:
 	Vector3 root_motion_position_accumulator = Vector3(0, 0, 0);
 	Quaternion root_motion_rotation_accumulator = Quaternion(0, 0, 0, 1);
 	Vector3 root_motion_scale_accumulator = Vector3(1, 1, 1);
+	/**
+	 * True when root-motion outputs differ from their reset defaults.
+	 *
+	 * Purpose: Lets skipped animation-LOD callbacks avoid rewriting six output
+	 * fields that are already at their defaults, while preserving the exact
+	 * per-callback reset semantics whenever _blend_apply() wrote root motion.
+	 * Side effects: Set by _blend_apply() on root-motion output writes; cleared
+	 * by _reset_root_motion_outputs() and _init_root_motion_cache().
+	 */
+	bool root_motion_outputs_dirty = false;
 
 	bool _set(const StringName &p_name, const Variant &p_value);
 	bool _get(const StringName &p_name, Variant &r_ret) const;
@@ -457,6 +491,38 @@ protected:
 	virtual void _blend_capture(double p_delta);
 	void _blend_calc_total_weight(); // For indeterministic blending.
 	void _reset_root_motion_outputs();
+	/**
+	 * Clears per-callback GDR precheck hints before a new mixer callback.
+	 *
+	 * Purpose: Guarantees cached track-cache, skeleton and GPU-eligibility
+	 * hints from the previous callback can never be reused by a later one.
+	 * Parameters: None.
+	 * Returns: Nothing.
+	 * Side effects: Resets the precheck validity flag and hint fields.
+	 * Thread safety: Main thread only.
+	 * Performance: Six scalar stores per callback; only meaningful for the GDR
+	 * early-skip path.
+	 * Limitations: Must run before _try_gdr_animation_lod_skip().
+	 */
+	void _clear_gdr_callback_hints();
+	/**
+	 * Runs the body of one animation callback after the early-skip hook.
+	 *
+	 * Purpose: Shared continuation for callers that already created the
+	 * profile/cost scope, reset root motion and ran the early-skip hook
+	 * (including the idle notification fast path that bypasses the outer
+	 * _process_animation wrapper for skipped callbacks).
+	 * Parameters: p_delta - callback delta in seconds; p_update_only - true when
+	 * only cached values are updated.
+	 * Returns: Nothing.
+	 * Side effects: Runs caches/pre-process/capture/blend/apply/post-process and
+	 * may emit `mixer_applied`.
+	 * Thread safety: Main thread only.
+	 * Performance: Skips the wrapper call and scope setup on skipped callbacks.
+	 * Limitations: Caller must have run the early-skip hook and returned early
+	 * when it reported a completed skip.
+	 */
+	void _process_animation_after_precheck(double p_delta, bool p_update_only);
 	bool _can_fast_single_animation_blend(AnimationTrackCache *&r_t_cache);
 	bool _try_fast_single_animation(AnimationTrackCache *p_t_cache, double p_delta, bool p_allow_animation_lod);
 	void _blend_process(double p_delta, bool p_update_only = false, bool p_fast_single_animation = false);

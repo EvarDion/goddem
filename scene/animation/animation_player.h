@@ -110,6 +110,8 @@ private:
 	StringName gdr_fast_track_cache_name;
 	uint64_t gdr_fast_track_cache_generation = 0;
 	AnimationMixer::AnimationTrackCache *gdr_fast_track_cache = nullptr;
+	/** Animation resource matching gdr_fast_track_cache for due-path reuse. */
+	const Animation *gdr_fast_animation = nullptr;
 	// Stable lifetime token caching the fast-single-animation skeleton pointer
 	// so skipped callbacks avoid ObjectDB::get_instance() spinlock + cast.
 	const GDR::AnimationSkipSkeletonToken *gdr_fast_skeleton_token = nullptr;

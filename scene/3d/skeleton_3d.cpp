@@ -2710,13 +2710,15 @@ bool Skeleton3D::_gdr_ensure_gpu_animation_setup(RID p_clip, uint64_t p_clip_rev
  * Performance: O(bones) validation; setup upload only on change.
  * Limitations: Safe subset only (see _gdr_can_use_gpu_animation()).
  */
-bool Skeleton3D::gdr_queue_gpu_animation(RID p_clip, uint64_t p_clip_revision, double p_time, const LocalVector<GDR::AnimationBoneTrack> &p_bindings) {
+bool Skeleton3D::gdr_queue_gpu_animation(RID p_clip, uint64_t p_clip_revision, double p_time, const LocalVector<GDR::AnimationBoneTrack> &p_bindings, bool p_prevalidated) {
 #ifndef REAL_T_IS_DOUBLE
-	if (!GDR::is_stage_enabled(GDR::STAGE_GPU_ANIMATION)) {
-		return false;
-	}
-	if (!_gdr_can_use_gpu_animation()) {
-		return false;
+	if (!p_prevalidated) {
+		if (!GDR::is_stage_enabled(GDR::STAGE_GPU_ANIMATION)) {
+			return false;
+		}
+		if (!_gdr_can_use_gpu_animation()) {
+			return false;
+		}
 	}
 	if (!_gdr_ensure_gpu_animation_setup(p_clip, p_clip_revision, p_bindings)) {
 		return false;
@@ -2773,8 +2775,11 @@ void Skeleton3D::gdr_animation_lod_reset() {
  * Limitations: POC fast path only; requires _gdr_can_use_gpu_animation() and
  * single skin binding; does not weaken any existing eligibility guard.
  */
-bool Skeleton3D::gdr_animation_lod_should_skip(RID p_clip, uint64_t p_clip_revision, double p_time, double p_delta, bool p_allow_lod, bool p_prevalidated) {
+bool Skeleton3D::gdr_animation_lod_should_skip(RID p_clip, uint64_t p_clip_revision, double p_time, double p_delta, bool p_allow_lod, bool p_prevalidated, bool *r_gpu_eligible) {
 #ifndef REAL_T_IS_DOUBLE
+	if (r_gpu_eligible != nullptr) {
+		*r_gpu_eligible = false;
+	}
 	GDR::record_animation_lod_check();
 	if (!p_allow_lod) {
 		GDR::record_animation_lod_fallback(1);
@@ -2805,6 +2810,9 @@ bool Skeleton3D::gdr_animation_lod_should_skip(RID p_clip, uint64_t p_clip_revis
 	if (!skeleton_rid.is_valid()) {
 		gdr_animation_lod_reset();
 		return false;
+	}
+	if (r_gpu_eligible != nullptr) {
+		*r_gpu_eligible = true;
 	}
 
 	const GDR::AnimationLodProfile profile = GDR::get_animation_lod_profile();

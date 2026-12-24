@@ -314,7 +314,8 @@ void AnimationPlayer::_blend_playback_data(double p_delta, bool p_started) {
  * Parameters: p_animation_name - current playback animation name.
  * Returns: Cached track-cache pointer, or nullptr when the animation is missing
  * or has no track cache.
- * Side effects: Updates gdr_fast_track_cache_name/generation/pointer on hit.
+ * Side effects: Updates gdr_fast_track_cache_name/generation/pointer and
+ * gdr_fast_animation on a hit.
  * Thread safety: Main thread only.
  * Performance: One name and generation compare on a cache hit.
  * Limitations: Cache must be revalidated whenever
@@ -337,6 +338,7 @@ AnimationMixer::AnimationTrackCache *AnimationPlayer::_gdr_resolve_fast_track_ca
 	gdr_fast_track_cache_name = p_animation_name;
 	gdr_fast_track_cache_generation = animation_track_cache_generation;
 	gdr_fast_track_cache = resolved_track_cache;
+	gdr_fast_animation = animation_data->animation.ptr();
 	return resolved_track_cache;
 }
 
@@ -352,7 +354,8 @@ AnimationMixer::AnimationTrackCache *AnimationPlayer::_gdr_resolve_fast_track_ca
  * false when the normal mixer pipeline must run (including due callbacks whose
  * prechecked scheduler result is forwarded to _try_fast_single_animation()).
  * Side effects: On skip advances playback.current.pos and resets transient
- * finish fields; on a due decision stores the prechecked scheduler outcome.
+ * finish fields; records the resolved track cache, skeleton and GPU eligibility
+ * hints and the prechecked scheduler result for _try_fast_single_animation().
  * Thread safety: Main thread only.
  * Performance: No allocations; validates cheap state and reuses the cached
  * track-cache pointer, then runs the existing scheduler query once.
@@ -429,7 +432,17 @@ bool AnimationPlayer::_try_gdr_animation_lod_skip(double p_delta) {
 	} else {
 		next_pos = Math::fposmod(raw_pos - start, end - start) + start;
 	}
-	const bool skip = skeleton->gdr_animation_lod_should_skip(animation_track_cache->gdr_clip, animation_track_cache->gdr_clip_revision, next_pos, p_delta, true, true);
+	bool gpu_eligible = false;
+	const bool skip = skeleton->gdr_animation_lod_should_skip(animation_track_cache->gdr_clip, animation_track_cache->gdr_clip_revision, next_pos, p_delta, true, true, &gpu_eligible);
+	// Reuse the targets already resolved for this callback inside the due fast
+	// path instead of repeating the map/ObjectDB lookups and GPU-eligibility
+	// checks. Hints are cleared at the start of the next mixer callback.
+	gdr_precheck_track_cache = animation_track_cache;
+	gdr_precheck_track_cache_generation = animation_track_cache_generation;
+	gdr_precheck_animation = gdr_fast_animation;
+	gdr_precheck_skeleton = skeleton;
+	gdr_precheck_skeleton_id = animation_track_cache->fast_skeleton_id;
+	gdr_precheck_gpu_eligible = gpu_eligible;
 	gdr_lod_precheck_valid = true;
 	gdr_lod_precheck_skip = skip;
 	if (!skip) {
