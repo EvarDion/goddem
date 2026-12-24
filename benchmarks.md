@@ -4371,3 +4371,51 @@ free; artifacts `W:\Work\Godot\.tmp\gdr-fill-prefetch-10k\`):
   `615C0E1E5543158B329F8EBFD13D58EF1C8A184C2B30A6424F4A2637588B2615`.
 - All test processes closed; GPU free. Known pre-existing shutdown exit
   `-1073740791`; no other runtime errors. No push.
+
+### GDR AnimationMixer LOD early-skip callback path (2026-12-24, commit `7621e0fbf3313c`)
+
+Implemented the second hotspot fix from the 10K spiral profile: the fixed
+per-callback `AnimationMixer::_process_animation` overhead (~18.0 ms/frame,
+30.7%) was paid for all ~10K callbacks even though only ~2.9K skeletons were
+due at forced B=4.
+
+Changes (all opt-in behind the existing phase-bucket scheduler/GPU-animation
+stages and exact original fallback):
+- New virtual `AnimationMixer::_try_gdr_animation_lod_skip()` hook called once at
+  the start of `_process_animation()` after resetting root-motion outputs, before
+  cache validation/pre-process/capture/post-process.
+- `AnimationPlayer` override handles only idle callbacks with a single enabled
+  linear-loop playback, no blends/queue/seek/start/finish, no capture, no
+  `mixer_applied` connections, no root-motion track and a fast single-skeleton
+  transform-only `AnimationTrackCache` with a valid GPU clip. It advances
+  `playback.current.pos` with the exact original speed/fposmod arithmetic, then
+  queries `Skeleton3D::gdr_animation_lod_should_skip()` once. On a skip it
+  performs the minimal finish/bookkeeping side effects and returns before
+  animation-instance construction, Ref/hash lookups, capture, fast-path setup,
+  cleanup and post-process. On a due decision it stores the prechecked result so
+  `_try_fast_single_animation()` does not query the scheduler twice.
+- Resolved `AnimationTrackCache*` is cached per player and invalidated by a new
+  `animation_track_cache_generation` bumped on cache map clear/insert/erase.
+- Every complex case (blending, finite loops, ping-pong, queue, capture,
+  `mixer_applied`, root motion, non-fast rigs, non-idle/manual/physics) keeps the
+  exact original path. Diagnostics/readiness fallbacks behave unchanged.
+
+Verification (native Forward+/Vulkan, RTX 3060, 1280x720, 10K spiral, forced B=4,
+diagnostics off, paired against previous commit `ed23e7fa3580a6`/fill-prefetch
+code tip, GPU free; artifacts
+`W:\Work\Godot\.tmp\gdr-anim-earlyskip-10k\`):
+- Clean repeat paired A/B (approved because the preceding pair had a candidate
+  spiral-up outlier): baseline **18.73 FPS / 53.39 ms** -> candidate **20.77 FPS
+  / 48.15 ms** (**+10.9% FPS / -9.8% frame time**); median 55.34 -> 50.27 ms,
+  p95 59.00 -> 55.81, p99 83.88 -> 76.45 ms, max 133.25 -> 136.45 ms, frames
+  469 -> 520; draws 100,004 identical, VRAM peak 4,041.5 MB unchanged.
+- Spiral down 19.24 -> 21.47 FPS (51.98 -> 46.57 ms, p95 58.60 -> 54.59);
+  spiral up 19.29 -> 21.64 FPS (51.84 -> 46.21 ms, p95 58.28 -> 54.03).
+- An earlier same-binary-direction pair measured 18.96 -> 20.91 FPS (+10.3%),
+  consistent with the clean repeat pair; the noisy intermediate pair was
+  18.01 -> 18.55 FPS with a candidate spiral-up p95 outlier before the approved
+  repeat. Primitives vary slightly with animated sampling; draws identical.
+- Correctness: 100-avatar `anim=0` parity candidate-enabled vs disabled SHA-256
+  both `EBD11645D151C7F4F09DBBCB06B266C55BB4B13FA39378DC70477EAABF5CBD12`;
+  no runtime errors beyond the known shutdown exit `-1073740791`. All test
+  processes closed; GPU free. No push.

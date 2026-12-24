@@ -803,3 +803,19 @@ projects is explicitly chosen.
    stable/static layouts. Next: handle animated command-stream churn or move to
    Phase 2 GPU animation/FK, using the default 10K + single 100-avatar
    verification budget.
+
+- **AnimationMixer LOD early-skip callback path landed (`7621e0fbf3313c`):**
+  virtual `AnimationMixer::_try_gdr_animation_lod_skip()` runs before
+  pre-process/capture/post-process; `AnimationPlayer` advances linear-loop
+  playback with exact original math, queries the scheduler once, and returns
+  before animation-instance construction/hash lookups when skipped. Due
+  callbacks reuse the prechecked decision; cached track-cache pointer is
+  generation-guarded. Clean repeat 10K spiral B=4 A/B vs previous commit:
+  **18.73 -> 20.77 FPS (+10.9%)**, avg **53.39 -> 48.15 ms (-9.8%)**, median
+  55.34 -> 50.27 ms, draws 100,004 identical, VRAM unchanged; parity
+  `EBD11645D151C7F4F09DBBCB06B266C55BB4B13FA39378DC70477EAABF5CBD12` unchanged.
+  Earlier same-direction pair 18.96 -> 20.91 FPS (+10.3%); approved repeat used
+  after an intermediate pair's candidate spiral-up outlier. Artifacts
+  `W:\Work\Godot\.tmp\gdr-anim-earlyskip-10k\`; all test processes closed; GPU
+  free. Remaining: persistent/GPU render-list layout for ~9.5 ms fill, M2 GPU
+  BoneAttachment/prop transform path, GPU dirty/BVH metadata.

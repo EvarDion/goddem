@@ -1183,3 +1183,43 @@ unchanged. Artifacts: `W:\Work\Godot\.tmp\gdr-fill-prefetch-10k\`; full details
 in `benchmarks.md`. All test processes closed; GPU free. Remaining priorities:
 render-list GPU/persistent bins for the remaining ~9.5 ms fill, fixed
 AnimationMixer callback overhead, M2 GPU BoneAttachment path, GPU dirty/BVH.
+
+### GDR AnimationMixer LOD early-skip callback path (2026-12-24, `7621e0fbf3313c`)
+
+Following the 10K spiral profile, removed most fixed per-callback
+`AnimationMixer::_process_animation` work for callbacks the animation LOD
+scheduler skips, without changing due/evaluated callbacks or complex-path
+semantics:
+- `AnimationMixer::_process_animation()` calls a new virtual
+  `_try_gdr_animation_lod_skip()` once after root-motion reset and before
+  pre-process/capture/post-process. Default mixers (AnimationTree etc.) return
+  false unchanged.
+- `AnimationPlayer::_try_gdr_animation_lod_skip()` qualifies only idle,
+  enabled, linear-loop, single-animation playback with no blend/queue/seek/
+  start/finish/capture/root-motion/`mixer_applied` signal and a fast
+  single-skeleton transform-only cache with valid GPU clip. It advances the
+  playback clock with the exact original speed/fposmod math, queries the
+  scheduler once, and on skip reproduces the minimal finish bookkeeping before
+  returning early (skipping animation-instance construction, Ref/hash lookups,
+  capture, fast-path setup, cleanup and post-process). Due callbacks reuse the
+  prechecked decision in `_try_fast_single_animation()` so the scheduler is not
+  called twice.
+- `AnimationTrackCache*` lookup cache in `AnimationPlayer` is invalidated by
+  `animation_track_cache_generation`, bumped on animation track-cache map clear,
+  insert and erase.
+- None of the eligibility guards for generic blending, finite/ping-pong loops,
+  manual/physics processing, capture, events/signals or unsupported rigs are
+  weakened; all such paths fall back exactly.
+
+Results (10K spiral B=4 quiet, previous commit baseline vs candidate, GPU free):
+clean repeat paired A/B **18.73 -> 20.77 FPS (+10.9%)**, avg frame **53.39 ->
+48.15 ms (-9.8%)**, median 55.34 -> 50.27 ms, p95 59.00 -> 55.81, p99 83.88 ->
+76.45 ms; spiral down 19.24 -> 21.47 FPS, spiral up 19.29 -> 21.64 FPS; draws
+100,004 identical, VRAM peak 4,041.5 MB unchanged. Earlier same-direction pair
+18.96 -> 20.91 FPS (+10.3%); an intermediate pair was noisy (candidate
+spiral-up outlier) and the approved repeat resolved it at +10.9%. 100-avatar
+parity SHA-256 `EBD11645D151C7F4F09DBBCB06B266C55BB4B13FA39378DC70477EAABF5CBD12`
+unchanged. Artifacts: `W:\Work\Godot\.tmp\gdr-anim-earlyskip-10k\`. All test
+processes closed; GPU free. Remaining priorities: persistent/GPU render-list
+layout for the remaining ~9.5 ms fill, M2 GPU BoneAttachment/prop transform
+path, GPU dirty/BVH metadata.

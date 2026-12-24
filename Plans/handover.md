@@ -1149,3 +1149,31 @@ POC (still uncommitted over `4023b337743667`):
   earlier hot-path micro-opts gave no measurable release A/B gain and were
   reverted); then M2 GPU BoneAttachment/prop transform path (~6.5 ms) and GPU
   dirty/BVH (~6 ms). Keep docs/results in `benchmarks.md` and `docs/gdr.md`.
+
+### AnimationMixer LOD early-skip callback path (2026-12-24, `7621e0fbf3313c`)
+
+- Landed the second hotspot fix from the 10K spiral profile: new virtual
+  `AnimationMixer::_try_gdr_animation_lod_skip()` hook before pre-process/
+  capture/post-process, overridden by `AnimationPlayer` for idle linear-loop
+  single animations. It advances playback time with exact original math,
+  queries the scheduler once, and returns early on skipped callbacks (approximately
+  10K callbacks/frame vs ~2.9K due at B=4). Due callbacks reuse the prechecked
+  scheduler decision; cached `AnimationTrackCache*` is guarded by
+  `animation_track_cache_generation`. Blends, finite/ping-pong loops, queue,
+  capture, root motion, `mixer_applied`, manual/physics and non-fast rigs keep
+  the exact original path. No workload changes.
+- Clean repeat 10K spiral B=4 paired A/B (approved after an intermediate pair
+  had a candidate spiral-up outlier; baseline previous commit/ed23e7):
+  **18.73 -> 20.77 FPS (+10.9%)**, avg **53.39 -> 48.15 ms (-9.8%)**, median
+  55.34 -> 50.27 ms, p95 59.00 -> 55.81, p99 83.88 -> 76.45; spiral down/up
+  19.24/19.29 -> 21.47/21.64 FPS. Draws 100,004 identical, VRAM 4,041.5 MB
+  unchanged. Earlier same-direction pair 18.96 -> 20.91 FPS (+10.3%).
+- Correctness: 100-avatar `anim=0` parity candidate-enabled vs disabled SHA-256
+  both `EBD11645D151C7F4F09DBBCB06B266C55BB4B13FA39378DC70477EAABF5CBD12`; no
+  runtime errors beyond known shutdown exit `-1073740791`.
+- Artifacts `W:\Work\Godot\.tmp\gdr-anim-earlyskip-10k\`; all test processes
+  closed; GPU free; no push. Docs in `benchmarks.md` and `docs/gdr.md`.
+- Next: persistent/GPU render-list layout for the remaining ~9.5 ms fill; then
+  M2 GPU BoneAttachment/prop transform path (~6.5 ms attachment/transform
+  cluster) and GPU dirty/BVH (~6 ms). Keep verifying with the default 10K +
+  single 100-avatar parity budget and owner GPU-free confirmation.
