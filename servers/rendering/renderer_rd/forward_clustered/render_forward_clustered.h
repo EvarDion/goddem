@@ -2458,15 +2458,14 @@ private:
 	};
 
 	/**
-	 * One skinned instance part cached for animation-LOD refresh.
+	 * Per-part LOD thresholds cached for animation-LOD refresh.
 	 *
-	 * Purpose: Compacts only the fields needed by
-	 * `_gdr_refresh_cached_render_list_animation_lod()` so cached frames avoid
-	 * scanning non-skinned render-list entries and re-reading the larger cache
-	 * entry array for every part.
+	 * Purpose: Kept in a separate array from the compact part-instance pointer
+	 * list so the visibility pass streams only pointers and touches these
+	 * thresholds for visible parts (and only when screen LOD thresholds are
+	 * active).
 	 */
-	struct GdrRenderListAnimationLodPart {
-		GeometryInstanceForwardClustered *instance = nullptr; ///< Owner instance supplying live AABB/scale.
+	struct GdrRenderListAnimationLodLod {
 		float lod_required_edge[GDR_RENDER_LIST_MAX_LOD_LEVELS] = {}; ///< Copied per-level required edge thresholds.
 		uint32_t lod_level_cap = 0; ///< Maximum selectable LOD level for this instance.
 	};
@@ -2521,7 +2520,8 @@ private:
 		bool track_animation_lod = false; ///< Animation-LOD publish state at cache build.
 		LocalVector<GdrRenderListInstanceEntry> instances; ///< Cached instances in traversal order.
 		LocalVector<GdrRenderListAnimationLodGroup> animation_lod_groups; ///< Skinned-instance groups keyed by skeleton RID.
-		LocalVector<GdrRenderListAnimationLodPart> animation_lod_parts; ///< Compact skinned-instance parts for animation-LOD refresh.
+		LocalVector<GeometryInstanceForwardClustered *> animation_lod_part_instances; ///< Compact skinned-instance pointer array for animation-LOD visibility.
+		LocalVector<GdrRenderListAnimationLodLod> animation_lod_part_lods; ///< Per-part LOD thresholds parallel to animation_lod_part_instances.
 		LocalVector<GeometryInstanceForwardClustered *> validation_instances; ///< Compact instance-order snapshot for cache validation.
 		LocalVector<uint32_t> ephemeral_dynamic_indices; ///< Cached entry indices lacking a permanent dynamic source and needing per-frame checks.
 		LocalVector<GeometryInstanceSurfaceDataCache *> alpha_traversal_order; ///< Alpha elements in traversal order before sorting.
@@ -2827,12 +2827,32 @@ private:
 	 * Returns: Nothing.
 	 * Side effects: Touches MeshStorage skeleton animation-LOD publish state.
 	 * Thread safety: Render-thread only.
-	 * Performance: O(skinned parts * (1 + lod cap)), with early exit for
-	 * visible level-0 skeletons and no non-skinned scan.
+	 * Performance: O(skinned parts * 6 frustum planes + visible parts * lod cap),
+	 * with early exit for visible level-0 skeletons and no non-skinned scan;
+	 * off-screen parts skip distance/LOD math entirely.
 	 * Limitations: Runs only when the GPU animation and animation-LOD stages
 	 * are active; camera frustum planes must remain available.
 	 */
 	void _gdr_refresh_cached_render_list_animation_lod(const RenderSceneDataRD *p_scene_data);
+
+	/**
+	 * Tests one cached skinned part AABB against the animation-LOD frustum.
+	 *
+	 * Purpose: Shared per-part visibility test for cached animation-LOD
+	 * refresh. Uses precomputed per-plane vertex signs so the arithmetic stays
+	 * bitwise equivalent to the original per-axis ternary corner selection
+	 * without branching per plane.
+	 * Parameters: p_aabb - instance transformed AABB; p_planes - six camera
+	 * frustum planes; p_vertex_signs - per-plane corner sign vectors;
+	 * p_frustum_valid - false skips the test (conservative visible).
+	 * Returns: true when the AABB is not rejected by any frustum plane.
+	 * Side effects: None.
+	 * Thread safety: Render-thread only.
+	 * Performance: Up to six plane tests, early exit on first rejection.
+	 * Limitations: Requires six valid planes and matching sign vectors when
+	 * p_frustum_valid is true.
+	 */
+	_FORCE_INLINE_ bool _gdr_animation_lod_part_visible(const AABB &p_aabb, const Plane *p_planes, const Vector3 *p_vertex_signs, bool p_frustum_valid) const;
 
 	CullShaderRD gdr_cull_shader;
 	RID gdr_cull_shader_version;
