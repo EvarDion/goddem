@@ -17,6 +17,8 @@
 
 namespace GDR {
 
+GdrHotState gdr_hot_state;
+
 namespace {
 
 constexpr const char *STAGE_KEYS[STAGE_MAX] = {
@@ -36,18 +38,7 @@ constexpr const char *STAGE_KEYS[STAGE_MAX] = {
 std::atomic<int> runtime_mode{ MODE_DISABLED };
 std::atomic<int> runtime_stage_override[STAGE_MAX];
 std::atomic<bool> runtime_stage_supported[STAGE_MAX];
-std::atomic<uint32_t> runtime_enabled_mask{ 0 };
 std::atomic<bool> runtime_debug_validation{ true };
-std::atomic<bool> runtime_gpu_animation_ready{ false };
-std::atomic<int> runtime_animation_lod_profile{ ANIMATION_LOD_BALANCED };
-
-// Built-in proof-of-concept profile tables indexed by selected mesh LOD level.
-// Index 0 is explicitly 0 (unthrottled every callback) so LOD0 preserves exact
-// full-rate parity even above 60 FPS.
-constexpr double ANIMATION_LOD_UPDATE_HZ[2][ANIMATION_LOD_MAX_LEVEL + 1] = {
-	{ 0.0, 30.0, 15.0, 8.0, 4.0, 2.0 }, // Balanced.
-	{ 0.0, 15.0, 4.0, 2.0, 1.0, 0.5 }, // Aggressive.
-};
 
 // Dense animation LOD snapshot slots. Slot storage uses fixed 1024-slot blocks
 // whose base pointers never move, so a slot id is valid for direct lock-free
@@ -56,12 +47,7 @@ constexpr uint32_t ANIMATION_LOD_SLOT_BLOCK_SHIFT = 10;
 constexpr uint32_t ANIMATION_LOD_SLOT_BLOCK_SIZE = 1u << ANIMATION_LOD_SLOT_BLOCK_SHIFT;
 constexpr uint32_t ANIMATION_LOD_SLOT_BLOCK_COUNT = 256;
 constexpr uint32_t ANIMATION_LOD_SLOT_CAPACITY = ANIMATION_LOD_SLOT_BLOCK_SIZE * ANIMATION_LOD_SLOT_BLOCK_COUNT;
-constexpr uint64_t ANIMATION_LOD_EPOCH_MASK = (uint64_t(1) << 56) - 1;
 constexpr uint32_t ANIMATION_LOD_SLOT_INVALID = UINT32_MAX;
-
-struct AnimationLodSlot {
-	std::atomic<uint64_t> packed{ 0 }; ///< Low 56 bits: publish epoch; top 8 bits: effective mesh LOD level. 0 = unpublished.
-};
 
 AnimationLodSlot *animation_lod_slot_blocks[ANIMATION_LOD_SLOT_BLOCK_COUNT] = {};
 LocalVector<uint32_t> animation_lod_free_slots;
@@ -69,6 +55,17 @@ uint32_t animation_lod_next_slot = 0;
 uint32_t animation_lod_published_slots = 0;
 HashMap<RID, uint32_t> animation_lod_rid_slots;
 SpinLock animation_lod_registry_lock;
+
+// Skip-path skeleton pointer tokens (main-thread lifetime cache).
+constexpr uint32_t ANIMATION_SKIP_TOKEN_BLOCK_SHIFT = 10;
+constexpr uint32_t ANIMATION_SKIP_TOKEN_BLOCK_SIZE = 1u << ANIMATION_SKIP_TOKEN_BLOCK_SHIFT;
+constexpr uint32_t ANIMATION_SKIP_TOKEN_BLOCK_COUNT = 64;
+constexpr uint32_t ANIMATION_SKIP_TOKEN_CAPACITY = ANIMATION_SKIP_TOKEN_BLOCK_SIZE * ANIMATION_SKIP_TOKEN_BLOCK_COUNT;
+AnimationSkipSkeletonToken *animation_skip_token_blocks[ANIMATION_SKIP_TOKEN_BLOCK_COUNT] = {};
+uint32_t animation_skip_token_next = 0;
+LocalVector<AnimationSkipSkeletonToken *> animation_skip_token_free;
+HashMap<uint64_t, AnimationSkipSkeletonToken *> animation_skip_token_map;
+SpinLock animation_skip_token_lock;
 std::atomic<uint64_t> animation_lod_publish_seq{ 0 }; ///< Seqlock: even = stable epoch << 1, odd = publish in progress.
 uint64_t animation_lod_publish_epoch = 0; ///< Writer-private current snapshot epoch.
 uint64_t animation_lod_publish_frame = 0; ///< Renderer frame id for latest epoch.
@@ -129,7 +126,7 @@ std::atomic<bool> runtime_gpu_anim_ready_prev_valid{ false };
  * load by resolving all stage rules in one place.
  * Parameters: None (reads the module-level atomics).
  * Returns: Nothing.
- * Side effects: Stores the resulting bitmask in runtime_enabled_mask.
+ * Side effects: Stores the resulting bitmask in gdr_hot_state.enabled_stage_mask.
  * Thread safety: Not synchronised against concurrent writers; intended to be
  * called after any single-threaded setting change. Readers see either the old
  * or new mask (relaxed store).
@@ -155,7 +152,7 @@ void recompute_enabled_mask() {
 			mask |= (1u << i);
 		}
 	}
-	runtime_enabled_mask.store(mask, std::memory_order_relaxed);
+	gdr_hot_state.enabled_stage_mask.store(mask, std::memory_order_relaxed);
 }
 
 /**
@@ -254,7 +251,7 @@ void initialize() {
 	if (lod_profile < ANIMATION_LOD_BALANCED || lod_profile > ANIMATION_LOD_AGGRESSIVE) {
 		lod_profile = ANIMATION_LOD_BALANCED;
 	}
-	runtime_animation_lod_profile.store(lod_profile, std::memory_order_relaxed);
+	gdr_hot_state.animation_lod_profile.store(lod_profile, std::memory_order_relaxed);
 
 	animation_scheduler_initialize();
 
@@ -507,38 +504,6 @@ bool is_stage_supported(Stage p_stage) {
 }
 
 /**
- * Resolves whether a stage is effectively enabled right now.
- * Purpose: Hot-path query combining mode, override and capability without
- * locking or re-evaluating settings.
- * Parameters: p_stage - stage to query; invalid returns false.
- * Returns: true when the stage GPU backend should run.
- * Side effects: None.
- * Thread safety: Any thread (single relaxed atomic mask load).
- * Performance: One relaxed atomic load and bit test.
- * Limitations: Does not evaluate Auto-mode workload thresholds.
- */
-bool is_stage_enabled(Stage p_stage) {
-	if (p_stage < 0 || p_stage >= STAGE_MAX) {
-		return false;
-	}
-	return (runtime_enabled_mask.load(std::memory_order_relaxed) & (1u << p_stage)) != 0;
-}
-
-/**
- * Returns the cached bitmask of effectively enabled stages.
- * Purpose: Lets diagnostics/callers snapshot all active stages at once.
- * Parameters: None.
- * Returns: Bit i set when Stage(i) is effectively enabled.
- * Side effects: None.
- * Thread safety: Any thread (single relaxed atomic load).
- * Performance: O(1).
- * Limitations: Snapshot may become stale under concurrent setting changes.
- */
-uint32_t get_enabled_stage_mask() {
-	return runtime_enabled_mask.load(std::memory_order_relaxed);
-}
-
-/**
  * Returns whether GDR debug validation is enabled.
  * Purpose: Controls optional validation in GPU-driven paths.
  * Parameters: None.
@@ -567,20 +532,6 @@ void set_debug_validation_enabled(bool p_enabled) {
 }
 
 /**
- * Returns whether GPU animation may take over skeletons this frame.
- * Purpose: Gates Skeleton3D GPU animation on renderer readiness.
- * Parameters: None.
- * Returns: Current readiness flag.
- * Side effects: None.
- * Thread safety: Any thread (atomic relaxed load).
- * Performance: O(1).
- * Limitations: Reflects the last rendered frame.
- */
-bool is_gpu_animation_ready() {
-	return runtime_gpu_animation_ready.load(std::memory_order_relaxed);
-}
-
-/**
  * Updates the GPU animation readiness flag.
  * Purpose: Lets Forward+ publish whether GPU animation bounds can be consumed.
  * Parameters: p_ready - readiness state.
@@ -602,21 +553,7 @@ void set_gpu_animation_ready(bool p_ready) {
 	}
 	runtime_gpu_anim_ready_prev_valid.store(true, std::memory_order_relaxed);
 	runtime_gpu_anim_ready_prev.store(p_ready, std::memory_order_relaxed);
-	runtime_gpu_animation_ready.store(p_ready, std::memory_order_relaxed);
-}
-
-/**
- * See gdr.h: returns the active built-in animation LOD profile.
- * Purpose: Supplies the profile table selection to the scheduler.
- * Parameters: None.
- * Returns: Active profile enum.
- * Side effects: None.
- * Thread safety: Relaxed atomic load.
- * Performance: Constant time.
- * Limitations: POC only supports the built-in profiles.
- */
-AnimationLodProfile get_animation_lod_profile() {
-	return AnimationLodProfile(runtime_animation_lod_profile.load(std::memory_order_relaxed));
+	gdr_hot_state.gpu_animation_ready.store(p_ready, std::memory_order_relaxed);
 }
 
 /**
@@ -633,7 +570,7 @@ void set_animation_lod_profile(AnimationLodProfile p_profile) {
 	if (p_profile < ANIMATION_LOD_BALANCED || p_profile > ANIMATION_LOD_AGGRESSIVE) {
 		p_profile = ANIMATION_LOD_BALANCED;
 	}
-	runtime_animation_lod_profile.store(p_profile, std::memory_order_relaxed);
+	gdr_hot_state.animation_lod_profile.store(p_profile, std::memory_order_relaxed);
 }
 
 /**
@@ -678,38 +615,6 @@ bool parse_animation_lod_profile(const String &p_name, AnimationLodProfile &r_pr
 		return true;
 	}
 	return false;
-}
-
-/**
- * See gdr.h: returns the highest POC animation LOD level.
- * Purpose: Provides clamp/offscreen fallback level.
- * Parameters: None.
- * Returns: ANIMATION_LOD_MAX_LEVEL.
- * Side effects: None.
- * Thread safety: Pure function.
- * Performance: Constant time.
- * Limitations: Fixed by POC profile layout.
- */
-uint32_t get_animation_lod_max_level() {
-	return ANIMATION_LOD_MAX_LEVEL;
-}
-
-/**
- * See gdr.h: maps a selected mesh LOD level to animation update frequency.
- * Purpose: Reuses the existing mesh LOD selection as the single measure and
- * maps levels to the active profile's update frequencies.
- * Parameters: p_mesh_lod_level - existing mesh LOD index (0 = highest detail).
- * Returns: Update rate in Hz, or 0 for unthrottled level 0.
- * Side effects: None.
- * Thread safety: Atomic profile load; pure table lookup.
- * Performance: O(1), no allocation.
- * Limitations: Levels above the table clamp to the last entry.
- */
-double get_animation_lod_update_hz(uint32_t p_mesh_lod_level) {
-	const int profile = runtime_animation_lod_profile.load(std::memory_order_relaxed);
-	const int profile_index = (profile >= ANIMATION_LOD_BALANCED && profile <= ANIMATION_LOD_AGGRESSIVE) ? profile : 0;
-	const uint32_t level = MIN(p_mesh_lod_level, ANIMATION_LOD_MAX_LEVEL);
-	return ANIMATION_LOD_UPDATE_HZ[profile_index][level];
 }
 
 /**
@@ -974,21 +879,77 @@ uint64_t animation_lod_snapshot_epoch() {
 	return 0;
 }
 
-AnimationLodVisibility animation_lod_read_slot_snapshot(const void *p_slot_handle, uint64_t p_epoch, uint8_t &r_level) {
-	if (p_slot_handle == nullptr) {
-		return ANIMATION_LOD_VISIBILITY_UNKNOWN;
+/**
+ * See gdr.h: returns the stable skip-path token for a live skeleton object.
+ * Purpose: Allocates/reuses a stable token for AnimationPlayer's cached
+ * skeleton pointer without per-callback ObjectDB lookups.
+ * Parameters: p_object_id - skeleton ObjectID; p_skeleton - live pointer.
+ * Returns: Token pointer or nullptr when invalid/pool exhausted.
+ * Side effects: Updates token map/free list under the token spinlock.
+ * Thread safety: Main thread only.
+ * Performance: One map lookup under a spinlock on cache miss only.
+ * Limitations: Token pointers stay valid process-wide; recycled tokens carry
+ * a new object_id.
+ */
+const AnimationSkipSkeletonToken *animation_skip_skeleton_token_get(uint64_t p_object_id, void *p_skeleton) {
+	if (p_object_id == 0 || p_skeleton == nullptr) {
+		return nullptr;
 	}
-	const AnimationLodSlot *slot_ptr = static_cast<const AnimationLodSlot *>(p_slot_handle);
-	const uint64_t packed = slot_ptr->packed.load(std::memory_order_relaxed);
-	if (packed == 0) {
-		return ANIMATION_LOD_VISIBILITY_UNKNOWN;
+	animation_skip_token_lock.lock();
+	AnimationSkipSkeletonToken **existing = animation_skip_token_map.getptr(p_object_id);
+	if (existing != nullptr) {
+		AnimationSkipSkeletonToken *token = *existing;
+		token->skeleton = p_skeleton;
+		animation_skip_token_lock.unlock();
+		return token;
 	}
-	const uint64_t packed_epoch = packed & ANIMATION_LOD_EPOCH_MASK;
-	if (packed_epoch == p_epoch) {
-		r_level = uint8_t(packed >> 56);
-		return ANIMATION_LOD_VISIBILITY_VISIBLE;
+	AnimationSkipSkeletonToken *token = nullptr;
+	if (!animation_skip_token_free.is_empty()) {
+		const uint32_t last = animation_skip_token_free.size() - 1;
+		token = animation_skip_token_free[last];
+		animation_skip_token_free.remove_at(last);
+	} else if (animation_skip_token_next < ANIMATION_SKIP_TOKEN_CAPACITY) {
+		const uint32_t index = animation_skip_token_next++;
+		const uint32_t block = index >> ANIMATION_SKIP_TOKEN_BLOCK_SHIFT;
+		if (animation_skip_token_blocks[block] == nullptr) {
+			animation_skip_token_blocks[block] = memnew_arr(AnimationSkipSkeletonToken, ANIMATION_SKIP_TOKEN_BLOCK_SIZE);
+		}
+		token = &animation_skip_token_blocks[block][index & (ANIMATION_SKIP_TOKEN_BLOCK_SIZE - 1)];
 	}
-	return ANIMATION_LOD_VISIBILITY_OFFSCREEN;
+	if (token != nullptr) {
+		token->object_id = p_object_id;
+		token->skeleton = p_skeleton;
+		animation_skip_token_map.insert(p_object_id, token);
+	}
+	animation_skip_token_lock.unlock();
+	return token;
+}
+
+/**
+ * See gdr.h: releases the skip-path token owned by a destroyed skeleton.
+ * Purpose: Clears cached skeleton pointers before destruction and recycles
+ * the token slot.
+ * Parameters: p_object_id - skeleton ObjectID being destroyed.
+ * Returns: Nothing.
+ * Side effects: Clears token fields, erases the map entry, frees the token.
+ * Thread safety: Main thread only.
+ * Performance: One map lookup under the token spinlock.
+ * Limitations: No-op if no token was allocated for the id.
+ */
+void animation_skip_skeleton_token_release(uint64_t p_object_id) {
+	if (p_object_id == 0) {
+		return;
+	}
+	animation_skip_token_lock.lock();
+	AnimationSkipSkeletonToken **existing = animation_skip_token_map.getptr(p_object_id);
+	if (existing != nullptr) {
+		AnimationSkipSkeletonToken *token = *existing;
+		token->object_id = 0;
+		token->skeleton = nullptr;
+		animation_skip_token_map.erase(p_object_id);
+		animation_skip_token_free.push_back(token);
+	}
+	animation_skip_token_lock.unlock();
 }
 
 /**

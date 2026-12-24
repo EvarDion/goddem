@@ -39,6 +39,62 @@ constexpr uint32_t ANIMATION_MAX_BONES = 64;
 constexpr uint32_t ANIMATION_LOD_MAX_LEVEL = 5;
 
 /**
+ * Built-in animation LOD update frequency tables (Hz) indexed by profile and
+ * mesh LOD level. Level 0 is unthrottled (0 Hz means every callback).
+ * Thread safety: Constant data.
+ */
+inline constexpr double ANIMATION_LOD_UPDATE_HZ[2][ANIMATION_LOD_MAX_LEVEL + 1] = {
+	{ 0.0, 30.0, 15.0, 8.0, 4.0, 2.0 }, // Balanced.
+	{ 0.0, 15.0, 4.0, 2.0, 1.0, 0.5 }, // Aggressive.
+};
+
+/** Low 56 bits of a dense animation-LOD slot hold the publish epoch. */
+constexpr uint64_t ANIMATION_LOD_EPOCH_MASK = (uint64_t(1) << 56) - 1;
+
+/**
+ * One dense animation-LOD snapshot slot.
+ *
+ * Purpose: Single atomic word read lock-free by the scheduler and written by
+ * the renderer publish batch. Low 56 bits are the publish epoch, top 8 bits the
+ * effective mesh LOD level; 0 means never published.
+ */
+struct AnimationLodSlot {
+	std::atomic<uint64_t> packed{ 0 }; ///< Packed epoch (low 56 bits) and visible LOD level (top 8 bits).
+};
+
+/**
+ * Hot GDR state read by per-callback and per-stage inline queries.
+ *
+ * Purpose: Exposes the small set of atomics queried on hot paths so
+ * is_stage_enabled(), is_gpu_animation_ready() and the animation-LOD profile
+ * getters can inline without out-of-line calls.
+ * Thread safety: All fields are relaxed atomics; callers see eventual state.
+ */
+struct GdrHotState {
+	std::atomic<uint32_t> enabled_stage_mask{ 0 }; ///< Effective enabled stage bitmask.
+	std::atomic<bool> gpu_animation_ready{ false }; ///< Renderer GPU-animation readiness.
+	std::atomic<int> animation_lod_profile{ 0 }; ///< Active built-in LOD profile (0 = balanced, 1 = aggressive).
+};
+
+/** Process-wide hot GDR state. */
+extern GdrHotState gdr_hot_state;
+
+/**
+ * Lifetime token caching one Skeleton3D pointer for the animation skip path.
+ *
+ * Purpose: Lets AnimationPlayer skip repeated ObjectDB::get_instance()
+ * spinlock lookups on every animation callback while staying safe when the
+ * skeleton is destroyed: Skeleton3D's destructor clears the token, and the
+ * object id guards against a recycled token slot.
+ * Thread safety: Main thread only (skeleton destruction and mixer processing
+ * both run on the main thread).
+ */
+struct AnimationSkipSkeletonToken {
+	uint64_t object_id = 0; ///< Live skeleton ObjectID, or 0 when released/recycled.
+	void *skeleton = nullptr; ///< Live Skeleton3D pointer, or nullptr when released.
+};
+
+/**
  * Built-in animation LOD frequency profile selection.
  *
  * Purpose: Selects the per-mesh-LOD animation update frequency progression
@@ -55,6 +111,39 @@ enum AnimationLodProfile {
 	ANIMATION_LOD_BALANCED = 0, ///< Moderate throttling for distant mesh LODs.
 	ANIMATION_LOD_AGGRESSIVE = 1, ///< Stronger throttling for distant mesh LODs.
 };
+
+/**
+ * Returns the stable skip-path token for a live skeleton object.
+ *
+ * Purpose: Allocates or reuses a stable token storing the skeleton pointer and
+ * ObjectID for AnimationPlayer's fast skip path.
+ * Parameters: p_object_id - skeleton ObjectID (non-zero); p_skeleton - live
+ * Skeleton3D pointer.
+ * Returns: Stable token pointer, or nullptr when the pool is exhausted or the
+ * arguments are invalid (caller must fall back to ObjectDB lookup).
+ * Side effects: Registers/updates the object-id to token map under a rare
+ * registry spinlock.
+ * Thread safety: Main thread only.
+ * Performance: One map lookup under a spinlock on cache miss only.
+ * Limitations: Token pointers stay valid process-wide; released tokens may be
+ * recycled and are distinguished by their cleared/reassigned object_id.
+ */
+const AnimationSkipSkeletonToken *animation_skip_skeleton_token_get(uint64_t p_object_id, void *p_skeleton);
+
+/**
+ * Releases the skip-path token owned by a skeleton being destroyed.
+ *
+ * Purpose: Clears the cached skeleton pointer before the Skeleton3D object is
+ * freed so AnimationPlayer never dereferences a dangling pointer.
+ * Parameters: p_object_id - skeleton ObjectID being destroyed.
+ * Returns: Nothing.
+ * Side effects: Clears the token's object_id/skeleton and recycles it under
+ * the registry spinlock.
+ * Thread safety: Main thread only.
+ * Performance: One map lookup under a spinlock per skeleton destruction.
+ * Limitations: No-op when no token was ever allocated for the id.
+ */
+void animation_skip_skeleton_token_release(uint64_t p_object_id);
 
 /**
  * Renderer-published visibility state for one tracked skeleton.
@@ -340,12 +429,16 @@ bool is_stage_supported(Stage p_stage);
  * Returns: true when the stage's GPU backend should run.
  * Side effects: None.
  * Thread safety: Safe from any thread (single relaxed atomic mask load).
- * Performance: One relaxed atomic load and bit test; intended for per-call
- * and per-element boundaries, not inside tight inner loops.
+ * Performance: One relaxed atomic load and bit test; inline in hot paths.
  * Limitations: Does not consider workload-size heuristics (Auto mode
  * thresholds are applied by the renderer).
  */
-bool is_stage_enabled(Stage p_stage);
+_FORCE_INLINE_ bool is_stage_enabled(Stage p_stage) {
+	if (p_stage < 0 || p_stage >= STAGE_MAX) {
+		return false;
+	}
+	return (gdr_hot_state.enabled_stage_mask.load(std::memory_order_relaxed) & (1u << p_stage)) != 0;
+}
 
 /**
  * Returns the cached bitmask of effectively enabled stages.
@@ -356,11 +449,13 @@ bool is_stage_enabled(Stage p_stage);
  * Returns: Bit i is set when Stage(i) is effectively enabled.
  * Side effects: None.
  * Thread safety: Safe from any thread (single relaxed atomic load).
- * Performance: One relaxed atomic load.
+ * Performance: One relaxed atomic load; inline.
  * Limitations: A snapshot can become stale if another thread changes mode
  * or overrides concurrently; change settings at a frame boundary.
  */
-uint32_t get_enabled_stage_mask();
+_FORCE_INLINE_ uint32_t get_enabled_stage_mask() {
+	return gdr_hot_state.enabled_stage_mask.load(std::memory_order_relaxed);
+}
 
 /**
  * Returns whether GDR debug validation is enabled.
@@ -387,11 +482,13 @@ bool is_debug_validation_enabled();
  * ready to consume GPU animation bounds.
  * Side effects: None.
  * Thread safety: Any thread (atomic relaxed load).
- * Performance: One relaxed atomic load.
+ * Performance: One relaxed atomic load; inline.
  * Limitations: Set by the Forward+ renderer during render-list fill; reflects
  * the most recently rendered frame.
  */
-bool is_gpu_animation_ready();
+_FORCE_INLINE_ bool is_gpu_animation_ready() {
+	return gdr_hot_state.gpu_animation_ready.load(std::memory_order_relaxed);
+}
 
 /**
  * Updates the GPU animation readiness flag from the Forward+ renderer.
@@ -416,10 +513,12 @@ void set_gpu_animation_ready(bool p_ready);
  * Returns: Active AnimationLodProfile value.
  * Side effects: None.
  * Thread safety: Any thread (relaxed atomic load).
- * Performance: Single atomic load.
+ * Performance: Single atomic load; inline.
  * Limitations: POC supports only the two built-in profiles.
  */
-AnimationLodProfile get_animation_lod_profile();
+_FORCE_INLINE_ AnimationLodProfile get_animation_lod_profile() {
+	return AnimationLodProfile(gdr_hot_state.animation_lod_profile.load(std::memory_order_relaxed));
+}
 
 /**
  * Changes the active built-in animation LOD frequency profile.
@@ -471,10 +570,12 @@ bool parse_animation_lod_profile(const String &p_name, AnimationLodProfile &r_pr
  * Returns: ANIMATION_LOD_MAX_LEVEL.
  * Side effects: None.
  * Thread safety: Any thread; pure function.
- * Performance: Constant time.
+ * Performance: Constant time; inline.
  * Limitations: Fixed by the POC profile layout.
  */
-uint32_t get_animation_lod_max_level();
+_FORCE_INLINE_ uint32_t get_animation_lod_max_level() {
+	return ANIMATION_LOD_MAX_LEVEL;
+}
 
 /**
  * Returns the configured animation update frequency for a mesh LOD level.
@@ -486,10 +587,15 @@ uint32_t get_animation_lod_max_level();
  * Returns: Update frequency in Hz, or 0 for unthrottled/full-rate.
  * Side effects: None.
  * Thread safety: Any thread (atomic profile load).
- * Performance: O(1) table lookup; safe in hot paths.
+ * Performance: O(1) table lookup; inline, safe in hot paths.
  * Limitations: Levels above ANIMATION_LOD_MAX_LEVEL clamp to the last entry.
  */
-double get_animation_lod_update_hz(uint32_t p_mesh_lod_level);
+_FORCE_INLINE_ double get_animation_lod_update_hz(uint32_t p_mesh_lod_level) {
+	const int profile = gdr_hot_state.animation_lod_profile.load(std::memory_order_relaxed);
+	const int profile_index = (profile >= ANIMATION_LOD_BALANCED && profile <= ANIMATION_LOD_AGGRESSIVE) ? profile : 0;
+	const uint32_t level = MIN(p_mesh_lod_level, ANIMATION_LOD_MAX_LEVEL);
+	return ANIMATION_LOD_UPDATE_HZ[profile_index][level];
+}
 
 /**
  * Publishes the renderer's touched-slot animation LOD snapshot.
@@ -618,11 +724,25 @@ uint64_t animation_lod_snapshot_epoch();
  * Thread safety: Main-thread use while no renderer publish is in flight; safe
  * under Godot's process-before-draw ordering. For concurrent publishers use
  * get_animation_lod_visibility() instead.
- * Performance: One relaxed atomic load plus epoch compare.
+ * Performance: One relaxed atomic load plus epoch compare; inline.
  * Limitations: A concurrent publisher can make a slot appear one epoch stale;
  * do not use from threads that overlap renderer publishing.
  */
-AnimationLodVisibility animation_lod_read_slot_snapshot(const void *p_slot_handle, uint64_t p_epoch, uint8_t &r_level);
+_FORCE_INLINE_ AnimationLodVisibility animation_lod_read_slot_snapshot(const void *p_slot_handle, uint64_t p_epoch, uint8_t &r_level) {
+	if (p_slot_handle == nullptr) {
+		return ANIMATION_LOD_VISIBILITY_UNKNOWN;
+	}
+	const uint64_t packed = static_cast<const AnimationLodSlot *>(p_slot_handle)->packed.load(std::memory_order_relaxed);
+	if (packed == 0) {
+		return ANIMATION_LOD_VISIBILITY_UNKNOWN;
+	}
+	const uint64_t packed_epoch = packed & ANIMATION_LOD_EPOCH_MASK;
+	if (packed_epoch == p_epoch) {
+		r_level = uint8_t(packed >> 56);
+		return ANIMATION_LOD_VISIBILITY_VISIBLE;
+	}
+	return ANIMATION_LOD_VISIBILITY_OFFSCREEN;
+}
 
 /**
  * Records one scheduler callback outcome for diagnostics/benchmark logs.

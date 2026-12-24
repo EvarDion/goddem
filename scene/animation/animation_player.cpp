@@ -406,13 +406,30 @@ bool AnimationPlayer::_try_gdr_animation_lod_skip(double p_delta) {
 			!animation_track_cache->fast_single_skeleton || !animation_track_cache->gdr_clip.is_valid()) {
 		return false;
 	}
-	Skeleton3D *skeleton = ObjectDB::get_instance<Skeleton3D>(animation_track_cache->fast_skeleton_id);
+	Skeleton3D *skeleton = nullptr;
+	if (gdr_fast_skeleton_token != nullptr &&
+			gdr_fast_skeleton_token->object_id == uint64_t(animation_track_cache->fast_skeleton_id)) {
+		skeleton = static_cast<Skeleton3D *>(gdr_fast_skeleton_token->skeleton);
+	}
 	if (skeleton == nullptr) {
-		return false;
+		skeleton = ObjectDB::get_instance<Skeleton3D>(animation_track_cache->fast_skeleton_id);
+		if (skeleton == nullptr) {
+			gdr_fast_skeleton_token = nullptr;
+			return false;
+		}
+		gdr_fast_skeleton_token = GDR::animation_skip_skeleton_token_get(uint64_t(animation_track_cache->fast_skeleton_id), skeleton);
 	}
 	const double speed = speed_scale * current.speed_scale;
-	const double next_pos = Math::fposmod(current.pos + p_delta * speed - start, end - start) + start;
-	const bool skip = skeleton->gdr_animation_lod_should_skip(animation_track_cache->gdr_clip, animation_track_cache->gdr_clip_revision, next_pos, p_delta, true);
+	const double raw_pos = current.pos + p_delta * speed;
+	double next_pos;
+	if (raw_pos >= start && raw_pos < end) {
+		// Math::fposmod(raw_pos - start, end - start) is exact in-range; keep
+		// the same arithmetic order to preserve bitwise playback position.
+		next_pos = (raw_pos - start) + start;
+	} else {
+		next_pos = Math::fposmod(raw_pos - start, end - start) + start;
+	}
+	const bool skip = skeleton->gdr_animation_lod_should_skip(animation_track_cache->gdr_clip, animation_track_cache->gdr_clip_revision, next_pos, p_delta, true, true);
 	gdr_lod_precheck_valid = true;
 	gdr_lod_precheck_skip = skip;
 	if (!skip) {

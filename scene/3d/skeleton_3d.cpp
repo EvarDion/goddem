@@ -1996,7 +1996,8 @@ bool Skeleton3D::_gdr_gpu_anim_structure_eligible_cached() {
  * path. Also requires the GPU culling/spatial path to be ready so GPU-computed
  * skinned bounds drive visibility and LOD. Structural checks are cached and
  * version-invalidated; only cheap dynamic blockers run per callback.
- * Parameters: None.
+ * Parameters: p_stage_ready_prechecked - true when the caller already verified
+ * the GPU animation stage is enabled and the renderer is ready for this callback.
  * Returns: true when the skeleton may be queued for GPU animation.
  * Side effects: May refresh the modifier list when modifiers_dirty is set.
  * Thread safety: Main thread only.
@@ -2004,9 +2005,11 @@ bool Skeleton3D::_gdr_gpu_anim_structure_eligible_cached() {
  * Limitations: Does not inspect the animation clip itself; structural setters
  * must keep the version cache coherent.
  */
-bool Skeleton3D::_gdr_can_use_gpu_animation() {
-	if (!GDR::is_stage_enabled(GDR::STAGE_GPU_ANIMATION) || !GDR::is_gpu_animation_ready()) {
-		return false;
+bool Skeleton3D::_gdr_can_use_gpu_animation(bool p_stage_ready_prechecked) {
+	if (!p_stage_ready_prechecked) {
+		if (!GDR::is_stage_enabled(GDR::STAGE_GPU_ANIMATION) || !GDR::is_gpu_animation_ready()) {
+			return false;
+		}
 	}
 	if (!is_inside_tree() || !Thread::is_main_thread()) {
 		return false;
@@ -2695,7 +2698,8 @@ void Skeleton3D::gdr_animation_lod_reset() {
  * unknown/ineligible paths keep the exact existing full-rate behaviour.
  * Parameters: p_clip - registered GPU clip RID; p_clip_revision - clip revision;
  * p_time - current absolute playback time; p_delta - callback delta; p_allow_lod
- * - true only for idle internal process callbacks.
+ * - true only for idle internal process callbacks; p_prevalidated - true when
+ * the caller already checked stage/readiness/scheduler preconditions.
  * Returns: true to skip GPU animation queueing/pose apply for this callback;
  * false when evaluation is due or exact fallback is required.
  * Side effects: Updates scheduler timers/state for this skeleton.
@@ -2704,23 +2708,30 @@ void Skeleton3D::gdr_animation_lod_reset() {
  * Limitations: POC fast path only; requires _gdr_can_use_gpu_animation() and
  * single skin binding; does not weaken any existing eligibility guard.
  */
-bool Skeleton3D::gdr_animation_lod_should_skip(RID p_clip, uint64_t p_clip_revision, double p_time, double p_delta, bool p_allow_lod) {
+bool Skeleton3D::gdr_animation_lod_should_skip(RID p_clip, uint64_t p_clip_revision, double p_time, double p_delta, bool p_allow_lod, bool p_prevalidated) {
 #ifndef REAL_T_IS_DOUBLE
 	GDR::record_animation_lod_check();
-	if (!GDR::is_stage_enabled(GDR::STAGE_GPU_ANIMATION_LOD) || !p_allow_lod ||
-			!GDR::is_stage_enabled(GDR::STAGE_GPU_ANIMATION) || !GDR::animation_scheduler_is_enabled()) {
+	if (!p_allow_lod) {
 		GDR::record_animation_lod_fallback(1);
 		gdr_animation_lod_reset();
 		return false;
 	}
-	if (!GDR::is_gpu_animation_ready()) {
-		// Transient renderer readiness loss falls back to exact existing
-		// full-rate processing, but keep the last schedule so a brief
-		// readiness flicker does not force every returning frame due.
-		GDR::record_animation_lod_fallback(4);
-		return false;
+	if (!p_prevalidated) {
+		if (!GDR::is_stage_enabled(GDR::STAGE_GPU_ANIMATION_LOD) ||
+				!GDR::is_stage_enabled(GDR::STAGE_GPU_ANIMATION) || !GDR::animation_scheduler_is_enabled()) {
+			GDR::record_animation_lod_fallback(1);
+			gdr_animation_lod_reset();
+			return false;
+		}
+		if (!GDR::is_gpu_animation_ready()) {
+			// Transient renderer readiness loss falls back to exact existing
+			// full-rate processing, but keep the last schedule so a brief
+			// readiness flicker does not force every returning frame due.
+			GDR::record_animation_lod_fallback(4);
+			return false;
+		}
 	}
-	if (!_gdr_can_use_gpu_animation()) {
+	if (!_gdr_can_use_gpu_animation(p_prevalidated)) {
 		GDR::record_animation_lod_fallback(2);
 		gdr_animation_lod_reset();
 		return false;
@@ -3510,6 +3521,7 @@ Skeleton3D::Skeleton3D() {
 
 Skeleton3D::~Skeleton3D() {
 	RenderingServer *rs = RenderingServer::get_singleton();
+	GDR::animation_skip_skeleton_token_release(uint64_t(get_instance_id()));
 	if (rs != nullptr && gdr_attachment_props_gpu_registered) {
 		_gdr_unregister_attachment_props();
 	}

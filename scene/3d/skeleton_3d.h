@@ -514,7 +514,9 @@ public:
 	 * Parameters: p_clip - registered GPU clip RID; p_clip_revision - clip
 	 * revision; p_time - current absolute clip playback time; p_delta -
 	 * animation callback delta in seconds; p_allow_lod - true only for idle
-	 * internal process callbacks eligible for throttling.
+	 * internal process callbacks eligible for throttling; p_prevalidated - true
+	 * when the caller already verified stage/readiness/scheduler preconditions
+	 * for this callback (skips duplicate checks).
 	 * Returns: true when the caller should skip GPU queueing/pose apply for this
 	 * callback (playback clock/signals/lifecycle remain handled by the mixer);
 	 * false when evaluation is due or the exact fallback must run.
@@ -525,7 +527,7 @@ public:
 	 * Limitations: POC fast path only; requires the existing GPU animation
 	 * eligibility rules and does not alter them.
 	 */
-	bool gdr_animation_lod_should_skip(RID p_clip, uint64_t p_clip_revision, double p_time, double p_delta, bool p_allow_lod);
+	bool gdr_animation_lod_should_skip(RID p_clip, uint64_t p_clip_revision, double p_time, double p_delta, bool p_allow_lod, bool p_prevalidated = false);
 
 	/**
 	 * Returns whether the animation LOD scheduler currently holds live state.
@@ -623,7 +625,7 @@ public:
 	void _gdr_register_attachment_props();
 	void _gdr_unregister_attachment_props();
 	void _gdr_refresh_attachment_prop_transforms();
-	bool _gdr_can_use_gpu_animation();
+	bool _gdr_can_use_gpu_animation(bool p_stage_ready_prechecked = false);
 	void _gdr_invalidate_gpu_anim_structure() const;
 	bool _gdr_gpu_anim_structure_eligible_cached();
 	bool _gdr_ensure_gpu_animation_setup(RID p_clip, uint64_t p_clip_revision, const LocalVector<GDR::AnimationBoneTrack> &p_bindings);
