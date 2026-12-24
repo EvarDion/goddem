@@ -807,19 +807,21 @@ shadow/secondary `gpu_lod` while CPU-bound.
 
 ## Immediate next steps for the new agent
 
-- **Release pin (2026-12-24):** tag `goddem-gdr-2026-12-24.2`, pin
-  `W:\Work\Godot\pinned\goddem-gdr\2026-12-24.2\` (old `.1` preserved;
-  `current` junction retargeted). All test processes closed; GPU free; not
-  pushed.
+- **Release pin (2026-12-25):** tag `goddem-gdr-2026-12-25`, pin
+  `W:\Work\Godot\pinned\goddem-gdr\2026-12-25\` (old `2026-12-24.2` preserved;
+  `current` junction retargeted). Code tip `c9c4db2227e9ef`; release adds the
+  fast cached render-list/stall fix, adaptive dirty chunks, compact animation-LOD
+  cache, structural eligibility cache, frustum-first cached fill and skip-path
+  fast changes. All test processes closed; GPU free; not pushed.
 
 1. Read `W:\Work\Godot\AGENTS.md` (including the **Goddem Renderer Coding
    Standard**), `Plans/handover.md`, `Plans/GoddemPlusGpuPipeline.md`,
    `docs/gdr.md`, and `benchmarks.md`.
 2. Check `git status` / branch; active branch is `feature/gdr` clean at
-   release tag `goddem-gdr-2026-12-24.2` (code tip `5bb68533be4a14`; pin
-   `W:\Work\Godot\pinned\goddem-gdr\2026-12-24.2\`, from `feature/gpi` at
-   `759a1466b4fac2`). The prior `.1` pin remains immutable and
-   `pinned\goddem-gdr\current` points at `.2`. Old WIP
+   release tag `goddem-gdr-2026-12-25` (code tip `c9c4db2227e9ef`; pin
+   `W:\Work\Godot\pinned\goddem-gdr\2026-12-25\`, from `feature/gpi` at
+   `759a1466b4fac2`). The prior `2026-12-24.2` pin remains immutable and
+   `pinned\goddem-gdr\current` points at `2026-12-25`. Old WIP
    `wip/gdr-instance-prep` (`3bcfb66dbbceab`) and
    `wip/gdr-instance-prep-v2` are superseded/merged. Push only if the owner
    asks.

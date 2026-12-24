@@ -1683,3 +1683,39 @@ is tracked and reported in `ANIM_BENCH_FLYBY_STABILITY`; explicit
 `--sample_seconds` values scale the phases proportionally. A/B/profile runs
 must use the same camera arguments on both arms; the baseline artifacts above
 predate this harness change.
+
+### Release pin `goddem-gdr-2026-12-25`
+
+Native Windows x64 Forward+/Vulkan editor release pinned as tag
+`goddem-gdr-2026-12-25` (code tip `c9c4db2227e9ef`) and PC pin
+`W:\Work\Godot\pinned\goddem-gdr\2026-12-25\` (`current` junction retargeted;
+`2026-12-24.2` and earlier pins preserved). Default `goddem/gdr/mode` remains
+`Disabled`; all GDR stages stay opt-in with exact CPU fallback.
+
+Changes since `goddem-gdr-2026-12-24.2`:
+- Fast cached render-list validation and event-tracked refresh, including the
+  fix for the parallel dirty-update intrusive-list corruption stall.
+- Adaptive parallel dirty-instance chunks (`clamp(ceil(count/32),128,4096)`).
+- Compact animation-LOD cache in cached render-list refresh (skinned groups by
+  skeleton RID, early exit at visible level 0, single min-level touch) plus the
+  mixer visibility/cost-scope fast path and inline/gated cost measurement.
+- Versioned structural GPU-animation eligibility cache on `Skeleton3D`
+  (dynamic blockers per callback; structural checks invalidated by setters and
+  registration paths; cached skeleton RID for slot creation).
+- Frustum-first cached animation-LOD refresh with split instance-pointer and
+  LOD-threshold arrays, precomputed branchless plane corner signs and two-ahead
+  prefetch.
+- AnimationMixer skip-path fast path: inline GDR hot state
+  (`gdr_hot_state`), stable GDR skeleton lifetime token replacing per-callback
+  `ObjectDB::get_instance()` lookups, prevalidated stage/readiness checks and
+  in-range fposmod fast path.
+- External benchmark harness flyby retimed to the 50 s cinematic window (8 s
+  settle, 14 s descent, 8 s close-up hold, 20 s accelerating ascent).
+
+Validation carried into the pin: static 100 `anim=0` parity `different=0`
+(`50EFED21...C0B0D`); fixed-pose/moving-skeleton stage-isolated parity exact
+SHA (`AF1C2266...` / `3ED3D23E...`); look-away stats and playback position
+identical; 10K paired A/B wins of +10.15% (eligibility cache), +4.39% (cached
+fill frustum-first/split arrays) and +9.06% (skip-path fast changes) on the
+50 s flyby. Full stock-vs-pinned 100/1K/5K/10K sweep results are recorded in
+`benchmarks.md`.
