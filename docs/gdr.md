@@ -7,6 +7,15 @@ the opaque command-bin fast path (`gpu_command_bins`), GPU spatial bounds
 (`gpu_animation`) implemented on `feature/gdr`. Master mode default is still
 `Disabled` (pure CPU Forward+).
 
+**Current release pin (2026-12-24):** tag `goddem-gdr-2026-12-24.2`, native pin
+`W:\Work\Godot\pinned\goddem-gdr\2026-12-24.2\` (repointed by the
+`pinned\goddem-gdr\current` junction). This release adds the opt-in adaptive
+phase-bucket animation LOD scheduler (`gpu_animation_lod`), balanced permanent
+phases, the Auto minimum-pose-refresh guard, split controller/diagnostic reset,
+quiet timing/jank/trace harness support, and the GPU-LOD culling handoff fix
+that eliminates camera-motion readability fallback. See the pin's `PIN.txt` for
+hashes/validation.
+
 GDR is the opt-in GPU-driven frame-preparation path inside the existing
 Forward+ renderer. It is not a separate renderer and never removes the CPU
 fallback: every stage has its own switch and the default path is unchanged.

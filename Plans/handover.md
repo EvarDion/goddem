@@ -807,13 +807,20 @@ shadow/secondary `gpu_lod` while CPU-bound.
 
 ## Immediate next steps for the new agent
 
+- **Release pin (2026-12-24):** tag `goddem-gdr-2026-12-24.2`, pin
+  `W:\Work\Godot\pinned\goddem-gdr\2026-12-24.2\` (old `.1` preserved;
+  `current` junction retargeted). All test processes closed; GPU free; not
+  pushed.
+
 1. Read `W:\Work\Godot\AGENTS.md` (including the **Goddem Renderer Coding
    Standard**), `Plans/handover.md`, `Plans/GoddemPlusGpuPipeline.md`,
    `docs/gdr.md`, and `benchmarks.md`.
 2. Check `git status` / branch; active branch is `feature/gdr` clean at
-   release tag `goddem-gdr-2026-12-24.1` (code fix `80435bb6728e62`; pin
-   `W:\Work\Godot\pinned\goddem-gdr\2026-12-24.1\`, from `feature/gpi` at
-   `759a1466b4fac2`). Old WIP `wip/gdr-instance-prep` (`3bcfb66dbbceab`) and
+   release tag `goddem-gdr-2026-12-24.2` (code tip `5bb68533be4a14`; pin
+   `W:\Work\Godot\pinned\goddem-gdr\2026-12-24.2\`, from `feature/gpi` at
+   `759a1466b4fac2`). The prior `.1` pin remains immutable and
+   `pinned\goddem-gdr\current` points at `.2`. Old WIP
+   `wip/gdr-instance-prep` (`3bcfb66dbbceab`) and
    `wip/gdr-instance-prep-v2` are superseded/merged. Push only if the owner
    asks.
 3. Ask the owner to confirm the GPU is free before any benchmark/capture; close
