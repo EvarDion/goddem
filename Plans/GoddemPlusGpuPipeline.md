@@ -885,3 +885,35 @@ projects is explicitly chosen.
   §15 items (Auto relative budget, M4 floor, offscreen skip pacing, LOD
   aggregation, callback floor, B=8/16 curve), `gpu_animation` generalisation /
   GPU skinning dispatch list, later `gpu_occlusion` research.
+
+- **Fast cached render-list validation and event-tracked refresh
+  (`63b937903e04fe`):** compact `validation_instances` pointer snapshot plus
+  `ephemeral_dynamic_indices`; generation bumps for layout-affecting setters;
+  alpha-owner-only depth refresh; thread-safe event lists for transform rollover
+  and spatial dirty bounds (`gdr_render_list_event_lock`, queue/remove helpers);
+  cache membership epoch; split animation-LOD refresh helper. Fixed a 10K stall
+  caused by unsynchronized worker-thread `SelfList` pushes corrupting the event
+  lists into a cycle. Validation: static 100 `anim=0` exact, stage-isolated
+  fixed/moving exact, spawn/non-indexed exact. RuntimeProfiler fill 12.75 ->
+  5.35 ms (`runtime-cand.log`; baseline/candidate profile cameras differ). 10K
+  A/B old 25 s fast spiral **25.42 -> 29.04 avg FPS (+14.24%)**, motion **26.50
+  -> 31.10 (+17.37%)**; new 50 s cinematic flyby **27.87 -> 29.07 avg FPS
+  (+4.31%)**, motion **28.96 -> 30.30 (+4.63%)**, median 35.50 -> 30.44 ms,
+  motion p99 45.3 -> 75.4 ms (`spiral_down` tail needs monitoring). Artifacts
+  `W:\Work\Godot\.tmp\profile-10k-current\`; no push; release pin unchanged.
+  Harness flyby retimed to 50 s cinematic (8/14/8/20 s; `closeup_hold` phase).
+
+- **Adaptive parallel dirty-instance chunks (working tree, 2026-12-25):**
+  `RendererSceneCull::_prepare_dirty_instance_batch()` counts the live dirty list
+  and uses `clamp(ceil(count/32), 128, 4096)` worker chunks so the 10K
+  benchmark's ~2.7K animated prop updates split across workers instead of
+  forming one 4096-node chunk and falling back to serial generic updates.
+  Static 100 parity exact; RuntimeProfiler `rendering_dirty_instances` 3.61 ->
+  1.56 ms, profiled frame 39.65 -> 37.28 ms (mostly zone overhead); clean 10K
+  A/B vs `63b9379` on the 50 s flyby: 35.31 -> 35.57 avg FPS (+0.74%), motion
+  36.70 -> 36.96 (+0.73%), p99 35.39 -> 34.78 ms, draws/primitives/VRAM
+  identical. A scheduler/early-skip fast-path experiment was reverted
+  (`animation_mixer` 11.52 -> 11.45 ms; A/B noisy/negative).
+  Remaining: AnimationMixer structural fast path (~11.5 ms), compact
+  animation-LOD refresh (~7.2 ms Tracy), GPU dirty/BVH metadata, fill_instance_data,
+  GPU skinning dispatch list, M4 floor, Auto budget, LOD aggregation.

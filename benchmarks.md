@@ -4567,6 +4567,59 @@ Verification (native Forward+/Vulkan, RTX 3060, 1280x720, GPU free; artifacts
   +1.4%, but a 25s A/B pair was -2.2% motion FPS with worse p99 from return
   bursts; revisit with return pacing/owner approval.
 
-Next priorities: Auto controller relative/marginal budget and M4 floor, LOD
-aggregation, residual callback overhead, 10K B=8/B=16 curve, residual
-layout-gen fallback, GPU dirty/BVH metadata, `gpu_animation` generalisation.
+### Fast cached render-list validation and event-tracked refresh (2026-12-25, commit `63b937903e04fe`)
+
+Reduced cached `gpu_render_list` frame cost by replacing the full per-instance
+validation/refresh walk with generation-tracked validation and event lists.
+Added compact `validation_instances`/`ephemeral_dynamic_indices`, generation
+bumps for layout-affecting setters, thread-safe intrusive event lists for
+transform rollover/spatial dirty bounds (`gdr_render_list_event_lock`), alpha
+owner-only depth refresh, cache membership epochs and split refresh helpers.
+The first candidate stalled on 10K because parallel dirty-update workers
+corrupted the unsynchronized intrusive lists into a cycle; all list mutations
+now use the lock-protected queue/remove helpers.
+
+Verification (native Forward+/Vulkan, RTX 3060, artifacts
+`W:\Work\Godot\.tmp\profile-10k-current\`):
+- Static 100 `anim=0` parity `different=0 max_delta=0`; stage-isolated fixed-pose
+  and moving-skeleton exact SHA-256; spawn/non-indexed repro exact.
+- RuntimeProfiler `runtime-cand.log`: frame 48.67 -> 39.65 ms,
+  `rendering_fill_render_list` 12.75 -> 5.35 ms. Note baseline and candidate
+  profile logs used different flyby camera timings; exact profile deltas are not
+  camera-matched.
+- 10K paired A/B old 25 s fast spiral (`ab-cand2/`): 25.42 -> 29.04 avg FPS
+  (**+14.24%**), motion 26.50 -> 31.10 (**+17.37%**), draws 100,003 identical,
+  VRAM 4,085.4 MB unchanged.
+- 10K paired A/B new 50 s cinematic flyby (`ab-final-clean/`): 27.87 -> 29.07
+  avg FPS (**+4.31%**), motion 28.96 -> 30.30 (**+4.63%**), median 35.50 ->
+  30.44 ms; motion p99 45.3 -> 75.4 ms (`spiral_down` spikes) needs monitoring.
+- Tracy breakdown (`tracy_instr2.csv`): validation ~1.0 ms, alpha depths
+  ~0.09 ms, animation-LOD refresh ~7.2 ms under instrumentation. Shutdown still
+  reports the pre-existing `-1073740791`/`0xC0000409` exit after result output.
+- Harness flyby default retimed to 50 s cinematic (8 s settle, 14 s descent,
+  8 s close-up hold, 20 s accelerating ascent) with `closeup_hold` phase.
+
+### Adaptive parallel dirty-instance chunks (2026-12-25)
+
+The parallel dirty-instance path used a fixed 4096-node chunk, so the 10K
+benchmark's ~2.7K per-frame animated prop updates produced one chunk and ran
+serially through generic `_update_instance`. `_prepare_dirty_instance_batch()`
+now counts the live list and uses `clamp(ceil(count / 32), 128, 4096)` chunks,
+engaging the existing parallel fast transform+AABB body.
+
+Validation (`W:\Work\Godot\.tmp\profile-10k-current\`): static 100 `anim=0`
+parity `different=0 max_delta=0`; RuntimeProfiler `rendering_dirty_instances`
+3.61 -> 1.56 ms and profiled frame 39.65 -> 37.28 ms (mostly per-instance zone
+overhead removed); clean 10K paired A/B vs `63b9379` on the 50 s flyby base
+35.31 -> 35.57 avg FPS (**+0.74%**), motion 36.70 -> 36.96 (**+0.73%**), p99
+35.39 -> 34.78 ms, draws/primitives/VRAM identical, stderr empty.
+
+A scheduler/early-skip fast-path experiment (cost-scope gating, cached
+stage/profile/interval checks, split structural eligibility) was reverted:
+`animation_mixer` moved only 11.52 -> 11.45 ms and the A/B was noisy/negative.
+
+Next priorities: AnimationMixer early-skip/scheduler structural fast path
+(~11.5 ms total; atomic/cost-scope trims alone were neutral), compact
+animation-LOD refresh in cached fill (~7.2 ms Tracy), GPU dirty/BVH metadata,
+fill_instance_data, GPU skinning dispatch list, M4 floor, Auto relative/marginal
+budget, LOD aggregation.

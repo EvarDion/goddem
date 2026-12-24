@@ -1090,3 +1090,13 @@ No further code changes were made after these low-hanging items; the remaining
 - Remaining §15 items: Auto relative/marginal budget, M4 task floor (~3k/frame),
   safe offscreen skip (needs pacing), LOD aggregation across parts, residual
   fixed callback overhead, 10K B=8/B=16 curve, residual layout-gen fallback.
+
+### 15.8 Scheduler/early-skip fast path experiment (2026-12-25, reverted)
+
+Tried gating `AnimationSchedulerCostScope` to Auto/diagnostics, caching
+per-frame stage/profile/interval inputs, and splitting
+`_gdr_can_use_gpu_animation()` into stage/readiness plus structural checks.
+RuntimeProfiler showed no measurable `animation_mixer` gain (11.52 -> 11.45 ms
+release) and the 10K A/B was noisy/negative; caching stage readiness also
+shifted startup fallback classification until made live. Reverted all code
+changes. Next target is the ~2.7K/frame dirty-instance update path.

@@ -1443,3 +1443,97 @@ artifacts `W:\Work\Godot\.tmp\anim-lod-slot\`):
   MB identical; spiral sample animation cost 11.76/11.65 -> 10.12/10.06 ms
   (down/up), M4 tasks 17,817/17,709 -> 17,570/17,114; no errors. All test
   processes closed; GPU free; no push; release pin/tag unchanged.
+
+### Fast cached render-list validation and event-tracked refresh (2026-12-25, `63b937903e04fe`)
+
+Follow-up to `gpu_render_list`: the cached fill still validated every cached
+instance and refreshed depth/rollover/bounds/animation-LOD for the whole
+instance list. This commit reduces the cached frame work:
+
+- **Validation:** stores a compact `validation_instances` pointer snapshot and
+  validates pointer order linearly; entries with a permanent dynamic source
+  (`mesh_instance`, skeleton or GPU attachment) rely on generation bumps added
+  to the layout-affecting setters (`set_mesh_instance`, `set_layer_mask`,
+  fade/transparency, lightmap, VoxelGI pairing, ignore-culling, skeleton and
+  attachment changes). Entries without a permanent dynamic source are kept in
+  `ephemeral_dynamic_indices` and still rechecked per frame.
+- **Refresh:** alpha depths now update only owners of cached alpha-list
+  elements (`_gdr_refresh_cached_render_list_alpha_depths`), transform rollover
+  and spatial dirty bounds are processed through thread-safe event lists
+  (`gdr_pending_transform_list`, `gdr_bounds_dirty_list`) instead of scanning
+  all cached instances, and animation-LOD publishing is split into
+  `_gdr_refresh_cached_render_list_animation_lod`. Cache membership epoch
+  stamping filters stale event-list entries.
+- **Thread-safety fix:** the first candidate stalled on the 10K spiral because
+  parallel dirty-update workers call `set_transform()`/`set_aabb()` while the
+  initial implementation pushed onto shared intrusive `SelfList`s without
+  synchronization, corrupting the list into a cycle that the cached refresh
+  loop followed forever. All queue/remove/iteration operations now use
+  `gdr_render_list_event_lock` and the documented queue/remove helpers.
+- Known limitations: validation is still an O(instances) pointer compare;
+  animation-LOD refresh still walks all cached instances and is now the largest
+  residual fill cost (~7.2 ms under Tracy instrumentation); cached reuse relies
+  on the generation-bump contract for permanent-dynamic entries.
+
+Validation (native Forward+/Vulkan, RTX 3060, GPU free; artifacts
+`W:\Work\Godot\.tmp\profile-10k-current\`):
+- Static 100-avatar `anim=0` parity disabled vs enabled `different=0
+  max_delta=0` (`50EFED21...C0B0D` both); stage-isolated `gpu_render_list`
+  disabled vs enabled fixed-pose and moving-skeleton exact SHA-256 matches;
+  spawn/non-indexed repro `different=0 max_delta=0`.
+- RuntimeProfiler (`runtime-cand.log`): frame 48.67 -> 39.65 ms,
+  `rendering_fill_render_list` 12.75 -> 5.35 ms, profiled avg FPS 24.21 ->
+  28.02. Note the baseline and post-change logs used different flyby camera
+  timings (old 25 s fast spiral vs new 25 s-scaled cinematic path); the fill
+  reduction is clear, but exact profile deltas are not camera-matched.
+- 10K paired A/B on the old 25 s fast spiral (`ab-cand2/`): base 25.42 ->
+  cand 29.04 avg FPS (**+14.24%**), motion 26.50 -> 31.10 (**+17.37%**);
+  draws 100,003 identical, VRAM 4,085.4 MB unchanged.
+- 10K paired A/B on the new 50 s cinematic flyby (`ab-final-clean/`): base
+  27.87 -> cand 29.07 avg FPS (**+4.31%**), motion 28.96 -> 30.30 (**+4.63%**),
+  median 35.50 -> 30.44 ms; motion p99 45.3 -> 75.4 ms with `spiral_down`
+  spikes, so the tail needs monitoring. Both A/Bs are valid for their camera;
+  candidate absolute average is ~29 FPS in both, while the old faster camera
+  penalizes the base more through layout/cache churn.
+- Tracy (`tracy_instr2.csv`, with temporary sub-zones removed before commit):
+  cached fill breakdown was validation ~1.0 ms, alpha depths ~0.09 ms and
+  animation-LOD refresh ~7.2 ms under instrumentation. Process shutdown still
+  reports the pre-existing `-1073740791` / `0xC0000409` exit after printing
+  `ANIM_BENCH_RESULT`; judge runs by result lines, not exit code.
+
+### Adaptive parallel dirty-instance chunks (2026-12-25)
+
+`RendererSceneCull::_prepare_dirty_instance_batch()` now counts the live
+dirty-instance list and sizes worker chunks adaptively
+(`clamp(ceil(count / 32), 128, 4096)`) instead of using a fixed 4096-node
+chunk. The 10K benchmark's ~2.7K per-frame animated prop updates previously
+produced one chunk and fell back to the serial generic update path; they now
+split across workers and use the existing fast transform+AABB body.
+
+Validation (native Forward+/Vulkan, RTX 3060, artifacts
+`W:\Work\Godot\.tmp\profile-10k-current\`):
+- Static 100-avatar `anim=0` parity disabled vs enabled `different=0
+  max_delta=0` (`50EFED21...C0B0D` both).
+- RuntimeProfiler (`runtime-dirty-adapt.log`): `rendering_dirty_instances`
+  3.61 -> 1.56 ms, profiled frame 39.65 -> 37.28 ms, profiled avg FPS 28.02 ->
+  30.04. Most of this profiled delta is per-instance RuntimeProfiler zone
+  overhead removed by the fast parallel path; clean A/B gain is smaller.
+- 10K paired A/B vs `63b937903e04fe` on the 50 s cinematic flyby
+  (`ab-dirty-adapt/`): base 35.31 -> cand 35.57 avg FPS (**+0.74%**), motion
+  36.70 -> 36.96 FPS (**+0.73%**), motion p99 35.39 -> 34.78 ms, draws 100,003
+  and primitives 17,992,268 identical, VRAM 4,085.4 MB unchanged, stderr empty.
+- A scheduler/early-skip fast-path experiment (cost-scope gating, cached
+  stage/profile/interval checks, split structural eligibility) was measured and
+  reverted: `animation_mixer` changed only 11.52 -> 11.45 ms in RuntimeProfiler
+  and the A/B was noisy/negative.
+
+### Cinematic flyby harness update (2026-12-25, external `main.gd`)
+
+`animation-bench-webgpu/main.gd` default flyby was retimed to a 50 s cinematic
+window: 8 s top settle, 14 s eased descent (0.25 turns, max ~9.6 deg/s), 8 s
+close-up detail hold (0.10 turns, max ~6.75 deg/s), then 20 s accelerating
+zoom-out ascent (0.50 turns, final ~18 deg/s). An explicit `closeup_hold` phase
+is tracked and reported in `ANIM_BENCH_FLYBY_STABILITY`; explicit
+`--sample_seconds` values scale the phases proportionally. A/B/profile runs
+must use the same camera arguments on both arms; the baseline artifacts above
+predate this harness change.

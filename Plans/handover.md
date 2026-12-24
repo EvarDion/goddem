@@ -1578,3 +1578,82 @@ teardown only). Offscreen idle-skip experiment not landed (see above).
    static 100 parity); repeat pairs only with owner approval if noisy.
 2. Do not change `goddem-gdr-2026-12-24.2` pin/tag; create/push only on owner
    request.
+
+### Fast cached render-list validation and event-tracked refresh (2026-12-25, code `63b937903e04fe`)
+
+**Git state:** code committed on `feature/gdr` at `63b937903e04fe`; previous
+`db170d3abcd1bc` (dense-slot docs). Release pin/tag `goddem-gdr-2026-12-24.2`
+unchanged; nothing pushed. Docs for `63b9379` and the cinematic flyby update
+are in the working tree (docs commit follows).
+
+**Work done:**
+- Cached `gpu_render_list` fill optimized: compact `validation_instances`
+  pointer snapshot; per-frame checks only for `ephemeral_dynamic_indices`
+  entries lacking a permanent dynamic source; generation bumps for
+  layout-affecting setters (`set_mesh_instance`, `set_layer_mask`,
+  fade/transparency, lightmap, VoxelGI pairing, ignore-culling, skeleton and
+  attachment changes); alpha-owner-only depth refresh; event-driven transform
+  rollover and spatial dirty bounds via thread-safe intrusive lists
+  (`gdr_pending_transform_list`, `gdr_bounds_dirty_list`,
+  `gdr_render_list_event_lock`, queue/remove helpers); cache membership epoch
+  stamping; split refresh helpers including
+  `_gdr_refresh_cached_render_list_animation_lod`.
+- **Stall root cause/fix:** initial WIP pushed onto shared intrusive `SelfList`s
+  from parallel dirty-update workers (`RendererSceneCull::_parallel_dirty_update_chunk`
+  -> `set_transform()`/`set_aabb()`) without synchronization. Concurrent list
+  mutation corrupted links into a cycle; `_gdr_refresh_cached_render_list_frame`
+  spun forever. All list mutations/iteration now use the event spinlock. A 10K
+  run that previously timed out completes.
+- RuntimeProfiler (`W:\Work\Godot\.tmp\profile-10k-current\runtime-cand.log`):
+  frame 48.67 -> 39.65 ms, `rendering_fill_render_list` 12.75 -> 5.35 ms.
+  Baseline and candidate profile logs used different flyby camera timings
+  (old 25 s fast spiral vs new 25 s-scaled cinematic path), so exact profile
+  deltas are not camera-matched.
+- Tracy (`tracy_instr2.csv`, temporary sub-zones removed): validation ~1.0 ms,
+  alpha depths ~0.09 ms, animation-LOD refresh ~7.2 ms under instrumentation;
+  residual fill dominated by animation-LOD refresh.
+
+**Validation (native Forward+/Vulkan, RTX 3060, 1280x720; artifacts
+`W:\Work\Godot\.tmp\profile-10k-current\`):**
+- Static 100 `anim=0` disabled vs enabled `different=0 max_delta=0`
+  (`50EFED21...C0B0D` both); stage-isolated `gpu_render_list` off vs on
+  fixed-pose SHA `AF1C2266...` both, moving-skeleton SHA `3ED3D23E...` both;
+  spawn/non-indexed repro `different=0 max_delta=0`.
+- 10K paired A/B old 25 s fast spiral (`ab-cand2/`): base 25.42 -> cand 29.04
+  avg FPS (**+14.24%**), motion 26.50 -> 31.10 (**+17.37%**); draws 100,003
+  identical, VRAM 4,085.4 MB unchanged; primitives varied by animated sampling.
+- 10K paired A/B new 50 s cinematic flyby (`ab-final-clean/`): base 27.87 ->
+  cand 29.07 avg FPS (**+4.31%**), motion 28.96 -> 30.30 (**+4.63%**), median
+  35.50 -> 30.44 ms; motion p99 45.3 -> 75.4 ms with `spiral_down` spikes, so
+  the tail needs monitoring. Candidate absolute average ~29 FPS in both; old
+  faster camera penalizes base more via layout/cache churn.
+- Shutdown still reports pre-existing `-1073740791` / `0xC0000409` exit after
+  printing `ANIM_BENCH_RESULT`; judge by result lines.
+
+**Harness flyby update (external `animation-bench-webgpu/main.gd`):** default
+flyby is now a 50 s cinematic window: 8 s top settle, 14 s eased descent
+(0.25 turns, max ~9.6 deg/s), 8 s close-up hold (0.10 turns, max ~6.75 deg/s),
+20 s accelerating zoom-out ascent (0.50 turns, final ~18 deg/s); adds
+`closeup_hold` phase. Explicit `--sample_seconds` scales phases. Keep camera
+arguments identical across A/B/profile arms.
+
+**Next steps:**
+1. Adaptive parallel dirty-instance chunks (2026-12-25): `_prepare_dirty_instance_batch()`
+   counts the live list and uses `clamp(ceil(count/32), 128, 4096)` chunks;
+   the ~2.7K animated prop updates now use the parallel fast transform+AABB
+   path instead of one 4096-node chunk falling back to serial generic updates.
+   Static 100 parity exact; RuntimeProfiler `rendering_dirty_instances` 3.61 ->
+   1.56 ms, frame 39.65 -> 37.28 ms (mostly zone overhead); clean 10K A/B vs
+   `63b9379` on the 50 s flyby: 35.31 -> 35.57 avg FPS (+0.74%), motion 36.70
+   -> 36.96 (+0.73%), p99 35.39 -> 34.78 ms, draws/primitives/VRAM identical.
+   A scheduler/early-skip fast-path experiment was measured and reverted
+   (`animation_mixer` 11.52 -> 11.45 ms, A/B noisy/negative).
+2. AnimationMixer early-skip/scheduler fast path (~11.5 ms total): needs
+   structural work beyond atomic/cost-scope trims (cached eligibility, fewer
+   per-callback checks, or batching).
+3. Compact animation-LOD refresh in cached fill (~7.2 ms Tracy residual).
+4. Then GPU dirty/BVH metadata (~3.6 ms), fill_instance_data (~1.5 ms), GPU
+   skinning dispatch list (~2.1 ms), M4 floor, Auto relative/marginal budget,
+   LOD aggregation, GPU animation generalisation.
+5. Do not change `goddem-gdr-2026-12-24.2` pin/tag; create/push only on owner
+   request.
