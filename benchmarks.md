@@ -4684,9 +4684,30 @@ p99 was noisy (31.75 -> 47.11 ms, spikes concentrated in `spiral_up`/`top_settle
 while averages improved; likely external load during the first arm; single pair
 per default budget).
 
+### AnimationMixer skip path: inline GDR state, skeleton token, fposmod fast path (2026-12-25)
+
+GDR hot state (`gdr_hot_state`: enabled-stage mask, GPU-animation readiness,
+active LOD profile) is now exposed for inline per-callback queries in `gdr.h`
+(stage enabled, stage mask, GPU animation ready, LOD profile/max level/update
+Hz, dense slot snapshot read). `AnimationPlayer` caches the fast-single-
+animation `Skeleton3D*` through a stable GDR lifetime token
+(`animation_skip_skeleton_token_get/release`, released by `Skeleton3D`'s
+destructor, guarded by the token's object id) instead of calling
+`ObjectDB::get_instance()` per callback. The early hook passes a prevalidated
+flag so `gdr_animation_lod_should_skip()` / `_gdr_can_use_gpu_animation()` skip
+duplicate stage/readiness checks, and an in-range fposmod fast path avoids the
+`fmod` call for non-wrapping playback advances.
+
+Validation (`W:\Work\Godot\.tmp\profile-10k-current\`): static 100 parity
+`different=0 max_delta=0`; fixed-pose/moving-skeleton stage-isolated parity exact
+SHA; look-away stats and playback position identical; RuntimeProfiler
+`animation_mixer` 10.00 -> 8.31 ms (exclusive 7.52 -> 5.96 ms), frame 32.02 ->
+31.57 ms; clean 10K paired A/B vs `f664f566` on the 50 s flyby base 44.25 ->
+48.26 avg FPS (**+9.06%**), motion 46.63 -> 51.04 (**+9.45%**), p99 30.42 ->
+29.25 ms, draws 100,003 identical, VRAM 4,085.4 MB unchanged, stderr empty;
+primitives 17,992,268 -> 17,992,142 (animated sampling).
+
 Next priorities: remaining AnimationMixer fixed callback path (player state
-validation ~2.8 ms incl scope, ObjectDB skeleton lookup/fposmod ~1 ms, skeleton
-setup/request ~1 ms, redundant stage/ready checks), GPU dirty/BVH metadata,
-fill_instance_data, GPU skinning dispatch list, M4 floor, Auto
-relative/marginal budget, LOD aggregation, human-priest transparent prop GPU
-eligibility.
+validation, skeleton setup/request), GPU dirty/BVH metadata, fill_instance_data,
+GPU skinning dispatch list, M4 floor, Auto relative/marginal budget, LOD
+aggregation, human-priest transparent prop GPU eligibility.

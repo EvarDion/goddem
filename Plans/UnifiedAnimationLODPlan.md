@@ -1121,9 +1121,12 @@ GPU-animation eligibility cache:
   look-away stats identical; clean 10K A/B vs `06bc0301` avg 35.73 -> 36.64 FPS
   (+2.55%), motion 37.14 -> 38.22 (+2.93%), p99 34.86 -> 34.11 ms; clean A/B vs
   `15939d07` avg 36.74 -> 40.47 FPS (+10.15%), motion 38.20 -> 42.29 (+10.70%),
-  p99 34.54 -> 32.30 ms; RuntimeProfiler `animation_mixer` 12.40 -> 12.12 ->
-  10.00 ms, frame 37.28 -> 37.02 -> 35.26 ms.
+  p99 34.54 -> 32.30 ms; clean A/B vs `f664f566` (inline GDR hot state, skeleton
+  lifetime token, prevalidated stage checks, in-range fposmod fast path) avg
+  44.25 -> 48.26 FPS (+9.06%), motion 46.63 -> 51.04 (+9.45%), p99 30.42 ->
+  29.25 ms; RuntimeProfiler `animation_mixer` 12.40 -> 12.12 -> 10.00 -> 8.31
+  ms, frame 37.28 -> 37.02 -> 35.26 -> 31.57 ms.
 - Remaining §15 items stay open: Auto relative/marginal budget, M4 floor,
   safe off-screen skip pacing, LOD aggregation, deeper AnimationMixer fixed
-  callback path (player validation/cached skeleton lookup/redundant checks),
-  B=8/B=16 curve, residual layout-gen fallback.
+  callback path (player validation/skeleton setup), B=8/B=16 curve, residual
+  layout-gen fallback.

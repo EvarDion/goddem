@@ -1635,6 +1635,44 @@ Validation (native Forward+/Vulkan, RTX 3060, 1280x720, artifacts
   no per-frame allocations or logic change can explain tail-only spikes, so
   likely external load during the first arm; single pair per default budget).
 
+### AnimationMixer skip path: inline GDR state, skeleton token, fposmod fast path (2026-12-25)
+
+- GDR's hot per-callback queries now inline through `GdrHotState`
+  (`gdr_hot_state`: enabled-stage mask, GPU-animation readiness, active LOD
+  profile) in `gdr.h`: `is_stage_enabled`, `get_enabled_stage_mask`,
+  `is_gpu_animation_ready`, `get_animation_lod_profile`,
+  `get_animation_lod_max_level`, `get_animation_lod_update_hz` and
+  `animation_lod_read_slot_snapshot` are inline, removing several out-of-line
+  calls per animation callback.
+- `AnimationPlayer`'s early skip hook caches the fast-single-animation
+  `Skeleton3D*` through a stable GDR lifetime token
+  (`animation_skip_skeleton_token_get/release`), avoiding
+  `ObjectDB::get_instance()` spinlock + cast per callback. `Skeleton3D`'s
+  destructor releases the token; recycled tokens carry a new `object_id` so a
+  stale cached token re-resolves through ObjectDB safely.
+- The skip hook passes a prevalidated flag to
+  `Skeleton3D::gdr_animation_lod_should_skip()` and
+  `_gdr_can_use_gpu_animation()` so stage/readiness/scheduler checks already
+  performed by the hook are not repeated for the same callback. In-range
+  playback advance uses a bitwise-equivalent fposmod fast path that avoids the
+  `fmod` call for the common non-wrapping case.
+
+Validation (native Forward+/Vulkan, RTX 3060, 1280x720, artifacts
+`W:\Work\Godot\.tmp\profile-10k-current\`):
+- Static 100 `anim=0` parity `different=0 max_delta=0` (`50EFED21...C0B0D` both);
+  stage-isolated `gpu_render_list` fixed-pose SHA `AF1C2266...` both and
+  moving-skeleton SHA `3ED3D23E...` both; deterministic look-away stats
+  identical (`checks=16100 evaluated=9577 skipped=5923 offscreen_skipped=5923
+  forced_updates=393 due_promotion=100 fallback_not_ready=600`), playback
+  position identical.
+- Clean RuntimeProfiler (`runtime-skip-fast.log`): `animation_mixer` 10.00 ->
+  8.31 ms (exclusive 7.52 -> 5.96 ms), frame 32.02 -> 31.57 ms.
+- Clean 10K paired A/B vs `f664f566` on the 50 s cinematic flyby
+  (`ab-skipfast/`): base 44.25 -> cand 48.26 avg FPS (**+9.06%**), motion
+  46.63 -> 51.04 FPS (**+9.45%**), p99 30.42 -> 29.25 ms, draws 100,003
+  identical, VRAM 4,085.4 MB unchanged, stderr empty. Primitives 17,992,268 ->
+  17,992,142 (animated sampling).
+
 ### Cinematic flyby harness update (2026-12-25, external `main.gd`)
 
 `animation-bench-webgpu/main.gd` default flyby was retimed to a 50 s cinematic

@@ -903,6 +903,20 @@ projects is explicitly chosen.
   `W:\Work\Godot\.tmp\profile-10k-current\`; no push; release pin unchanged.
   Harness flyby retimed to 50 s cinematic (8/14/8/20 s; `closeup_hold` phase).
 
+- **AnimationMixer skip path inline GDR state + skeleton token + fposmod fast
+  path (working tree, 2026-12-25):** GDR hot state inlined via `gdr_hot_state`;
+  `AnimationPlayer` caches skeleton pointer via a stable GDR token released by
+  `Skeleton3D` destructor (object-id guarded recycling); prevalidated flag
+  skips duplicate stage/ready checks; in-range fposmod avoids `fmod`. Validation:
+  static 100 parity exact, fixed/moving stage parity exact, look-away stats and
+  playback position identical; RuntimeProfiler `animation_mixer` 10.00 -> 8.31
+  ms; clean 10K A/B vs `f664f566` on 50 s flyby 44.25 -> 48.26 avg FPS
+  (+9.06%), motion 46.63 -> 51.04 (+9.45%), p99 30.42 -> 29.25 ms, draws
+  100,003 identical. Remaining: AnimationMixer player-state validation/setup,
+  GPU dirty/BVH metadata, fill_instance_data, GPU skinning dispatch list, M4
+  floor, Auto budget, LOD aggregation, human-priest transparent prop GPU
+  eligibility.
+
 - **Cached animation-LOD refresh frustum-first + split arrays (working tree,
   2026-12-25):** visibility is tested before LOD distance/threshold math so
   off-screen parts skip it; plane corner signs are precomputed branchlessly in

@@ -1649,22 +1649,23 @@ arguments identical across A/B/profile arms.
    identical; clean 10K A/B vs `06bc0301` on 50 s flyby: 35.73 -> 36.64 avg FPS
    (+2.55%), motion 37.14 -> 38.22 (+2.93%), p99 34.86 -> 34.11 ms,
    draws/primitives/VRAM identical.
-1. Cached animation-LOD refresh frustum-first/split arrays (2026-12-25):
-   attribution showed animation-LOD refresh ~3.2-3.4 ms of the ~4.3 ms cached
-   fill. Visibility is now tested before LOD math (offscreen parts skip LOD
-   work), plane corner signs are precomputed branchlessly in
-   `_gdr_animation_lod_part_visible()`, and cached parts are split into compact
-   instance-pointer and threshold/cap arrays with two-ahead prefetch.
-   Validation: static 100 parity exact, fixed/moving stage parity exact,
-   look-away stats identical; RuntimeProfiler fill 4.69 -> ~3.2-3.9 ms; clean
-   10K paired A/B vs `affcc0f5` on the 50 s flyby: 41.46 -> 43.28 avg FPS
-   (+4.39%), motion 43.40 -> 46.00 (+6.01%), draws 100,003 identical,
-   VRAM unchanged, stderr empty; candidate motion p99 noisy (31.75 -> 47.11 ms
-   spikes concentrated in spiral_up/top_settle, likely external load).
+1. AnimationMixer skip-path fast changes (2026-12-25): GDR hot state inlined
+   via `gdr_hot_state` (stage/ready/LOD profile/max level/update Hz/slot
+   snapshot); `AnimationPlayer` caches the skeleton pointer through a stable
+   GDR lifetime token released by `Skeleton3D::~Skeleton3D()` (object-id guarded
+   recycling) instead of per-callback ObjectDB lookup; skip hook passes a
+   prevalidated flag to avoid duplicate stage/ready checks; in-range fposmod
+   fast path avoids `fmod` for non-wrapping advances. Validation: static 100
+   parity exact, fixed/moving stage parity exact, look-away stats and playback
+   position identical; RuntimeProfiler `animation_mixer` 10.00 -> 8.31 ms
+   (exclusive 7.52 -> 5.96 ms), frame 32.02 -> 31.57 ms; clean 10K paired A/B vs
+   `f664f566` on the 50 s flyby: 44.25 -> 48.26 avg FPS (+9.06%), motion 46.63
+   -> 51.04 (+9.45%), p99 30.42 -> 29.25 ms, draws 100,003 identical, VRAM
+   unchanged, stderr empty.
 2. Remaining AnimationMixer fixed callback path (player state validation,
-   cached skeleton lookup/token, skeleton setup/request, redundant stage/ready
-   checks); GPU dirty/BVH metadata, fill_instance_data (~1.5 ms), GPU skinning
-   dispatch list (~1.5-2.1 ms), M4 floor, Auto relative/marginal budget, LOD
-   aggregation, human-priest transparent prop GPU eligibility.
+   skeleton setup/request); GPU dirty/BVH metadata, fill_instance_data
+   (~1.5 ms), GPU skinning dispatch list (~1.5-2.1 ms), M4 floor, Auto
+   relative/marginal budget, LOD aggregation, human-priest transparent prop GPU
+   eligibility.
 3. Do not change `goddem-gdr-2026-12-24.2` pin/tag; create/push only on owner
    request.
