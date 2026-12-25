@@ -1825,10 +1825,10 @@ findings".
   existing arms are unchanged) to reproduce a low-sun long-shadow pass; validate
   the mirror path at a small negative elevation (e.g. `-8`) before promoting it.
 
-### R1-B implementation (in progress, 2026-12-25, `feature/gdr` working tree)
+### R1-B implementation (landed, 2026-12-25, `feature/gdr` `59ef522350f0bf`)
 
-First slice landed on the working tree (uncommitted; native editor built as
-`b49.309d15b76`):
+First slice committed as `gdr: keep GPU animation active with shadows via GPU
+skinned bounds` (native editor `b49.309d15b76`):
 
 - `gdr_anim_aabb.glsl` now writes a 6-float world-space skinned AABB per GDR
   instance id into a new `binding = 7` shadow-bounds buffer (1e30 sentinel when
@@ -1846,8 +1846,10 @@ First slice landed on the working tree (uncommitted; native editor built as
 
 Validation so far: static 100 `anim=0` shadows-on parity `different=0 max_delta=0`
 (`009F7CDB...`); fixed-pose animated 100 shadows-on parity `different=0`
-(`17560698...`); both arms reported `gpu_animation` enabled. 10K shadows-on A/B
-vs pinned b48 plus low-sun long-shadow parity still pending. The readback uses a
+(`17560698...`); low-sun (`--sun-elevation=-8`) fixed-pose parity `different=0`
+(`0F1069...`, `spatial_false=0`); no-shadow static parity unchanged
+(`50EFED21...`); 10K shadows-on paired A/B vs pinned b48 **4.56 -> 12.15 FPS
+(+166.45%) / 219.33 -> 82.29 ms**, draws 100,003 identical. The readback uses a
 synchronous `buffer_get_data` (documented stall-only); if the stall is material a
 `buffer_get_data_async` mirror is the follow-up.
 - **Confirmed: moving roots defeat cached render prep.** `--move=1` 10K is
