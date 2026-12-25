@@ -1773,3 +1773,30 @@ alpha sorting; currently unique mixed CPU leaf), GPU dirty/BVH metadata,
 `fill_instance_data`, GPU skinning dispatch list / M4 floor, Auto
 relative/marginal budget, LOD aggregation. Release baseline remains
 `goddem-gdr-2026-12-25`; new pin only if owner asks.
+
+### SurvivorDemo engine-issue replication (2026-12-25, `feature/gdr` `cc28aa84936d22`)
+
+Working from `W:\Work\Visual Studio\AlphiSoft\AlphiSoft.Simulation.SurvivorDemo\handover.md`.
+Two default-off benchmark arms added (`--lights=N`, `--move=0|1`) and the b48
+pin diff (bulk skinned transforms + script-callback profiling) verified against
+the pin's `source-changes.diff` and committed as `cc28aa84936d22`. Measurements
+and full attribution are in `benchmarks.md` "Shadow / moving-root engine
+findings".
+
+- **Confirmed: shadows force CPU animation.** `render_forward_clustered.cpp:5677`
+  gates `gpu_animation_ready` on `render_shadow_count == 0`; 10K shadows-on is
+  42.2 -> 4.5 FPS (~125 ms CPU animation + ~52 ms CPU AABB dirty loop). The gate
+  exists because shadow culling reads the CPU instance AABB.
+- **R1-A not viable:** every guaranteed-superset animated bound is too loose on
+  the 1.8 m grid. **R1-B (next):** feed GPU-derived skinned bounds into
+  shadow/secondary caster culling (extend `gpu_culling`/GPU AABB to
+  `RENDER_LIST_SECONDARY`, excluded today at `render_forward_clustered.cpp:2999`
+  and `:5646`).
+- **Confirmed: moving roots defeat cached render prep.** `--move=1` 10K is
+  42.2 -> 4.2 FPS: `fill_instance_data` 0.6 -> 39.2 ms, `fill_render_list`
+  2.7 -> 33.5 ms, `update_instance_bvh` 0 -> 17.8 ms, `dirty_loop` 0.4 -> 42.0 ms;
+  animation stays GPU-owned. `set_transform` already avoids bumping
+  `gdr_list_input_generation`, so the invalidation is in GDR per-instance
+  dirty/descriptor/BVH work, not the layout generation.
+- Default GDR mode stays `Disabled`; both arms default off; release tag/pin
+  `goddem-gdr-2026-12-25` untouched; nothing pushed; test processes closed; GPU free.

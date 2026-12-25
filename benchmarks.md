@@ -4949,3 +4949,57 @@ Push readiness: all code and documentation changes listed above are committed
 on `feature/gdr` (code tip `a42da91632b740`); working tree clean; release tag
 and pin `goddem-gdr-2026-12-25` unchanged; all test processes closed; GPU free;
 nothing pushed.
+
+### Shadow / moving-root engine findings (2026-12-25, `feature/gdr` `cc28aa84936d22`)
+
+Cross-check of the SurvivorDemo `W:\Work\Visual Studio\AlphiSoft\AlphiSoft.Simulation.SurvivorDemo\handover.md`
+engine claims against the 10K avatar benchmark. Two new default-off harness arms
+were added to `animation-bench-webgpu/main.gd` (`--lights=N` shadow-casting ring
+lights, `--move=0|1` per-frame avatar-root churn) so the shadow and moving-root
+paths can be measured; existing arms are unchanged (both default 0). The
+uncommitted b48 pin diff (bulk skinned transforms + script-callback profiling)
+was verified byte-for-byte against the pin's `source-changes.diff` and committed
+as `cc28aa84936d22` `engine: expose bulk skinned transforms and script callback
+profiling`.
+
+Measurement: pinned b48 native Forward+/Vulkan, 1280x720, `Walk`, `anim=1`,
+`models=4`, `gdr=enabled`, RuntimeProfiler on (so numbers are consistently
+profiled, hence lower than the profile-off 66 FPS), 10K, 25 s flyby
+(`W:\Work\Godot\.tmp\r1c\`):
+
+| Arm | avg FPS | frame ms | draws | primitives | dominant engine cost |
+|---|---:|---:|---:|---:|---|
+| `ref` (shadows off, static) | 42.20 | 27.34 | 100003 | 17,992,016 | `animation_mixer` 8.9/6.5, GPU animation active (`skeleton_update` 659) |
+| `sh` (shadows on) | 4.51 | 178.44 | 100003 | 27,554,295 | CPU animation: `animation_mixer` 37.7, `skeleton_update` 32.2 (10000), `animation_blend_process` 19.2, `skeleton_emit_updated` 18.1, `skeleton_skin_write` 9.5; `rendering_dirty_loop` 52.5 |
+| `sh_l1` (shadows + 1 omni light) | 2.67 | 503.78 | 184700 | 40,211,376 | `rendering_viewport_draw` 322.9, `rendering_render_list` 115.1 (13 fills), `fill_render_list` 77.3 (11), `fill_instance_data` 43.6 (13) |
+| `mv` (shadows off, moving roots) | 4.18 | 234.58 | 100003 | 18,359,160 | `fill_instance_data` 39.2 (was 0.6), `fill_render_list` 33.5 (was 2.7), `update_instance_bvh` 17.8, `dirty_loop` 42.0 |
+| `mv_sh` (both) | 2.83 | 288.36 | 100003 | 27,423,903 | combined CPU animation + render-prep |
+
+**Confirmed root cause 1 — shadows disable GDR GPU animation (measured).**
+`render_forward_clustered.cpp:5677` sets `gpu_animation_ready` false when
+`render_shadow_count > 0`, so every rig falls back to CPU animation. With
+shadows on the frame is ~6.5x slower: ~125 ms of CPU animation
+(`animation_mixer` 37.7 + `skeleton_update` 32.2 + `blend_process` 19.2 +
+`emit_updated` 18.1 + `skin_write` 9.5 + atlas mirror) plus a ~52 ms CPU AABB
+`dirty_loop`, versus ~9 ms with GPU animation. The gate exists because shadow
+culling reads the CPU instance AABB, which GPU-owned skeletons no longer update.
+
+**R1-A (conservative bound) is not viable.** Any guaranteed-superset animated
+bound (e.g. skeleton-root sphere of the max bone-chain reach) is ~2 m+ radius;
+on the 1.8 m benchmark grid that over-includes ~5-6x the casters per cascade,
+negating the win. A clip-sampled bound is tighter but needs new per-clip skinned
+AABB precomputation. The correct fix is **R1-B: feed GPU-derived skinned bounds
+to shadow/secondary caster culling** (extend `gpu_culling`/GPU AABB to
+`RENDER_LIST_SECONDARY`, currently excluded at `render_forward_clustered.cpp:2999`
+and `:5646`). That is an architectural change, not a gate edit.
+
+**Confirmed root cause 2 — moving roots defeat the cached render paths (measured).**
+Moving every avatar root costs 27 ms -> 235 ms: `fill_instance_data` 0.6 -> 39.2 ms,
+`fill_render_list` 2.7 -> 33.5 ms, `update_instance_bvh` 0 -> 17.8 ms, `dirty_loop`
+0.4 -> 42.0 ms. Animation stays GPU-owned (`skeleton_update` 809), so this is
+purely render prep: the persistent render-list layout reuse
+(`_gdr_try_reuse_render_list_fill`, `_gdr_try_reuse_gpu_lod_layout`) and GDR
+instance-prep/bin reuse are invalidated by per-frame transform churn.
+
+Reverted/negative: none yet (measurement only). All test processes closed; GPU
+free; release tag/pin unchanged; nothing pushed.
