@@ -102,6 +102,7 @@ static const char *subsystem_names[RuntimeProfiler::SUB_MAX] = {
 	"rendering_dirty_resources",
 	"rendering_dirty_parallel",
 	"rendering_scene_cull",
+	"script_callbacks",
 };
 
 // Static display hierarchy. Runtime exclusive accounting always uses the
@@ -193,6 +194,7 @@ static const int32_t subsystem_parents[RuntimeProfiler::SUB_MAX] = {
 	RuntimeProfiler::SUB_RENDERING_DIRTY_INSTANCES, // rendering_dirty_resources
 	RuntimeProfiler::SUB_RENDERING_DIRTY_INSTANCES, // rendering_dirty_parallel
 	RuntimeProfiler::SUB_RENDERING_VIEWPORT_DRAW, // rendering_scene_cull
+	RuntimeProfiler::SUB_SCENE_TREE_PROCESS, // script_callbacks
 };
 
 void RuntimeProfiler::_bind_methods() {
@@ -491,6 +493,16 @@ void RuntimeProfiler::publish_frame(uint64_t p_frame_time_us, uint64_t p_process
 	_last_physics_us = p_physics_us;
 	_last_navigation_us = p_navigation_us;
 	_last_physics_steps = p_physics_steps;
+	// Snapshot script callback time now: the accumulators are reset by the next frame's
+	// script callbacks before the blob for this frame is read.
+	uint64_t script_us = 0;
+	for (int32_t slot = 0; slot < MAX_THREAD_SLOTS; slot++) {
+		const SubsystemAccum &accum = _subsystem_accums[slot][SUB_SCRIPT_CALLBACKS];
+		if (accum.epoch == _current_process_epoch) {
+			script_us += accum.inclusive_us;
+		}
+	}
+	_last_script_us = script_us;
 	for (int i = 0; i < COUNTER_MAX; i++) {
 		_published_counters[i] = _frame_counters[i];
 	}
@@ -684,6 +696,22 @@ Dictionary RuntimeProfiler::get_frame_profile_blob(double p_min_total_us, int64_
 		blob["render_profile_frame"] = render_profile_frame;
 		blob["render_profile"] = render_profile;
 		blob["render_counts"] = render_counts;
+		// Whole-frame GPU total and main-thread CPU submission total from the render
+		// timestamp capture (lag the CPU blob frame like render_profile).
+		double render_gpu_frame_us = 0.0;
+		double render_cpu_submit_us = 0.0;
+		if (gpu_available || render_profile.size() > 0) {
+			RenderingServer *rs_profile = RenderingServer::get_singleton();
+			if (rs_profile != nullptr) {
+				Vector<RenderingServerTypes::FrameProfileArea> areas = rs_profile->get_frame_profile();
+				if (areas.size() > 0) {
+					render_gpu_frame_us = MAX(0.0, areas[areas.size() - 1].gpu_msec * 1000.0);
+					render_cpu_submit_us = MAX(0.0, areas[areas.size() - 1].cpu_msec * 1000.0);
+				}
+			}
+		}
+		blob["render_gpu_us"] = (int64_t)render_gpu_frame_us;
+		blob["render_cpu_submit_us"] = (int64_t)render_cpu_submit_us;
 	}
 
 	Dictionary counters;
@@ -699,6 +727,14 @@ Dictionary RuntimeProfiler::get_frame_profile_blob(double p_min_total_us, int64_
 		unattributed = _subsystem_accums[0][SUB_FRAME].exclusive_us;
 	}
 	blob["unattributed_us"] = (int64_t)unattributed;
+
+	// Frame time split. process_us is the main-thread process step (scene tree process +
+	// rendering draw submit); script_us is the inclusive time inside script callbacks
+	// (CSharpInstance::callp: _process, _physics_process, signals, ...) snapshotted in
+	// publish_frame; engine_cpu_us is the rest of the process step in engine C++.
+	uint64_t script_us = _last_script_us;
+	blob["script_us"] = (int64_t)script_us;
+	blob["engine_cpu_us"] = (int64_t)(_last_process_us > script_us ? _last_process_us - script_us : 0);
 
 	blob["subsystems"] = get_subsystem_stats();
 	blob["threads"] = get_thread_stats();

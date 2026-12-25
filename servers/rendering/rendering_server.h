@@ -753,6 +753,13 @@ public:
 	virtual void instance_set_layer_mask(RID p_instance, uint32_t p_mask) = 0;
 	virtual void instance_set_pivot_data(RID p_instance, float p_sorting_offset, bool p_use_aabb_center) = 0;
 	virtual void instance_set_transform(RID p_instance, const Transform3D &p_transform) = 0;
+	/**
+	 * Applies a batch of instance transforms in one call (bulk entity transform upload).
+	 * p_instance_ids holds one RID id (RID::get_id()) per entry; p_transforms holds 12 floats
+	 * per entry: Basis columns X(3), Y(3), Z(3), then Origin(3). See
+	 * RenderingMethod::instance_set_transforms_bulk().
+	 */
+	virtual void instance_set_transforms_bulk(const Vector<int64_t> &p_instance_ids, const Vector<float> &p_transforms) = 0;
 	virtual void instance_attach_object_instance_id(RID p_instance, ObjectID p_id) = 0;
 	virtual void instance_set_blend_shape_weight(RID p_instance, int p_shape, float p_weight) = 0;
 	virtual void instance_set_surface_override_material(RID p_instance, int p_surface, RID p_material) = 0;

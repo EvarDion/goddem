@@ -140,6 +140,9 @@ public:
 		SUB_RENDERING_DIRTY_RESOURCES,
 		SUB_RENDERING_DIRTY_PARALLEL,
 		SUB_RENDERING_SCENE_CULL,
+		// Script callbacks (C# / GDScript callp): _process, _physics_process, signals, etc.
+		// Appended so existing subsystem IDs never shift.
+		SUB_SCRIPT_CALLBACKS,
 		SUB_MAX,
 	};
 
@@ -218,6 +221,9 @@ private:
 	uint64_t _last_process_us = 0;
 	uint64_t _last_physics_us = 0;
 	uint64_t _last_navigation_us = 0;
+	// Snapshot of SUB_SCRIPT_CALLBACKS inclusive time, taken in publish_frame() while the
+	// frame's epoch accumulators are still current (a later frame's script callbacks reset them).
+	uint64_t _last_script_us = 0;
 	int64_t _last_physics_steps = 0;
 	uint32_t _frame_counters[COUNTER_MAX] = {};
 	uint32_t _published_counters[COUNTER_MAX] = {};

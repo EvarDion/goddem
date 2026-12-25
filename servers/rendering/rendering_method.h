@@ -91,6 +91,33 @@ public:
 	virtual void instance_set_layer_mask(RID p_instance, uint32_t p_mask) = 0;
 	virtual void instance_set_pivot_data(RID p_instance, float p_sorting_offset, bool p_use_aabb_center) = 0;
 	virtual void instance_set_transform(RID p_instance, const Transform3D &p_transform) = 0;
+	/**
+	 * Applies a batch of instance transforms in one call.
+	 *
+	 * Purpose: Bulk entity transform upload for large crowds (one C#->native crossing per
+	 * frame instead of one per instance). p_instance_ids holds one RID id
+	 * (RID::get_id() / RID::from_uint64) per entry; p_transforms holds 12 floats per entry:
+	 * Basis column X (3), Y (3), Z (3), then Origin (3). Entries whose transform equals the
+	 * instance's current transform are ignored by instance_set_transform's own equality check.
+	 * Parameters: p_instance_ids - N instance RID ids; p_transforms - 12 floats per id.
+	 * Returns: Nothing.
+	 * Side effects: Queues dirty-instance updates exactly like instance_set_transform.
+	 * Thread safety: Same as instance_set_transform (threaded through the command queue).
+	 * Performance: O(N); the default implementation forwards to instance_set_transform in a
+	 * tight native loop (no method binding / Variant conversion per instance).
+	 */
+	virtual void instance_set_transforms_bulk(const Vector<int64_t> &p_instance_ids, const Vector<float> &p_transforms) {
+		const int count = p_instance_ids.size();
+		if (p_transforms.size() < count * 12) {
+			ERR_FAIL_MSG("instance_set_transforms_bulk: transforms array too small for the instance count.");
+		}
+		const float *src = p_transforms.ptr();
+		for (int i = 0; i < count; i++) {
+			const float *f = src + i * 12;
+			Transform3D transform(Basis(Vector3(f[0], f[1], f[2]), Vector3(f[3], f[4], f[5]), Vector3(f[6], f[7], f[8])), Vector3(f[9], f[10], f[11]));
+			instance_set_transform(RID::from_uint64((uint64_t)p_instance_ids[i]), transform);
+		}
+	}
 	virtual void instance_attach_object_instance_id(RID p_instance, ObjectID p_id) = 0;
 	virtual void instance_set_blend_shape_weight(RID p_instance, int p_shape, float p_weight) = 0;
 	virtual void instance_set_surface_override_material(RID p_instance, int p_surface, RID p_material) = 0;

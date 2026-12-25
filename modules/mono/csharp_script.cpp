@@ -32,6 +32,7 @@
 
 #include "godotsharp_defs.h"
 #include "godotsharp_dirs.h"
+#include "main/runtime_profiler.h"
 #include "mono_gd/gd_mono_cache.h"
 #include "signal_awaiter_utils.h"
 #include "utils/macros.h"
@@ -1813,6 +1814,9 @@ Variant CSharpInstance::_callp(const StringName &p_method, const Variant **p_arg
 }
 
 Variant CSharpInstance::callp(const StringName &p_method, const Variant **p_args, int p_argcount, Callable::CallError &r_error) {
+	// Frame time split: everything dispatched from the engine into C# (node _process /
+	// _physics_process, signals, callbacks) is measured as script_callbacks subsystem time.
+	RuntimeProfileZone(RuntimeProfiler::SUB_SCRIPT_CALLBACKS);
 	return _callp(p_method, p_args, p_argcount, r_error);
 }
 
