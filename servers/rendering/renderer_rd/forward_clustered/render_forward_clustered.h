@@ -2096,6 +2096,15 @@ private:
 		float gdr_shadow_world_min[3] = { 0.0f, 0.0f, 0.0f }; ///< Mirrored world AABB minimum.
 		float gdr_shadow_world_max[3] = { 0.0f, 0.0f, 0.0f }; ///< Mirrored world AABB maximum.
 		bool gdr_shadow_world_valid = false; ///< True when the mirrored bounds are present.
+		// Cached GPU AABB mapping (atlas offset + surface profile range) so
+		// per-frame transform churn does not repeat the mesh/skeleton lookups.
+		uint32_t gdr_cached_aabb_atlas_offset = 0; ///< Cached atlas vec4 offset.
+		uint32_t gdr_cached_aabb_surface_offset = 0; ///< Cached first surface profile index.
+		uint32_t gdr_cached_aabb_surface_count = 0; ///< Cached surface profile count.
+		uint32_t gdr_cached_aabb_flags = 0; ///< Cached AABB info flags.
+		float gdr_cached_aabb_extra_margin = 0.0f; ///< Cached extra margin.
+		uint64_t gdr_cached_aabb_key = 0; ///< Hash of the inputs the cache was built from.
+		bool gdr_cached_aabb_valid = false; ///< True when the cached AABB mapping is usable.
 
 		/**
 		 * Constructs an instance with its intrusive list elements bound.

@@ -4465,7 +4465,43 @@ void RenderForwardClustered::_gdr_collect_dirty_instances() {
 		m.world_aabb_max[3] = 0.0f;
 		m.cull_flags = inst->ignore_all_culling ? 1u : 0u;
 		m.lod_model_scale = inst->lod_model_scale * inst->lod_bias;
-		_gdr_fill_instance_aabb_info(inst, entry.aabb);
+		// The per-instance GPU AABB mapping (atlas offset + surface profile
+		// range) depends only on the skeleton atlas layout, the mesh profile
+		// generation, the attachment mapping and the extra margin. Cache it so a
+		// pure transform change (moving root) does not repeat the mesh/skeleton
+		// lookups for every part every frame.
+		uint32_t aabb_margin_bits = 0;
+		memcpy(&aabb_margin_bits, &inst->extra_margin, sizeof(aabb_margin_bits));
+		const uint64_t aabb_key =
+				uint64_t(gdr_aabb_profile_generation) * 0x9E3779B97F4A7C15ULL ^
+				(mesh_storage != nullptr ? mesh_storage->get_skeleton_atlas_layout_generation() : 0ULL) * 0xC2B2AE3D27D4EB4FULL ^
+				(uint64_t(inst->gdr_attachment_enabled ? 1u : 0u) << 5) ^
+				(uint64_t(uint32_t(inst->gdr_attachment_bone)) << 6) ^
+				(uint64_t(inst->gdr_attachment_skeleton.is_valid() ? 1u : 0u) << 46) ^
+				(uint64_t(inst->custom_aabb_active ? 1u : 0u) << 47) ^
+				(uint64_t(inst->data->skeleton.is_valid() ? 1u : 0u) << 48) ^
+				inst->data->base.get_id() ^
+				(inst->data->skeleton.is_valid() ? inst->data->skeleton.get_id() : 0ULL) ^
+				(uint64_t(aabb_margin_bits) * 0x2545F4914F6CDD1DULL);
+		if (inst->gdr_cached_aabb_valid && inst->gdr_cached_aabb_key == aabb_key) {
+			entry.aabb.atlas_offset = inst->gdr_cached_aabb_atlas_offset;
+			entry.aabb.surface_offset = inst->gdr_cached_aabb_surface_offset;
+			entry.aabb.surface_count = inst->gdr_cached_aabb_surface_count;
+			entry.aabb.flags = inst->gdr_cached_aabb_flags;
+			entry.aabb.extra_margin = inst->gdr_cached_aabb_extra_margin;
+			entry.aabb.pad[0] = 0.0f;
+			entry.aabb.pad[1] = 0.0f;
+			entry.aabb.pad[2] = 0.0f;
+		} else {
+			_gdr_fill_instance_aabb_info(inst, entry.aabb);
+			inst->gdr_cached_aabb_atlas_offset = entry.aabb.atlas_offset;
+			inst->gdr_cached_aabb_surface_offset = entry.aabb.surface_offset;
+			inst->gdr_cached_aabb_surface_count = entry.aabb.surface_count;
+			inst->gdr_cached_aabb_flags = entry.aabb.flags;
+			inst->gdr_cached_aabb_extra_margin = entry.aabb.extra_margin;
+			inst->gdr_cached_aabb_key = aabb_key;
+			inst->gdr_cached_aabb_valid = true;
+		}
 		gdr_dirty_instance_upload.push_back(entry);
 	}
 	gdr_dirty_instance_ids.clear();
