@@ -2016,3 +2016,43 @@ Remaining for R4: understand the interval-2 toggling pathology and the occasiona
 open-draw-list on toggling; only then consider promoting a default interval. The
 change-generation dirty gate is not viable for phase-spread crowds but would still
 help truly-static scenes.
+
+### Release pin 2026-12-26 and SATShadows branch (2026-12-26)
+
+**Pinned release: `2026-12-26`** (tag `goddem-gdr-2026-12-26`, pin directory
+`W:\Work\Godot\pinned\goddem-gdr\2026-12-26\`, `current` junction repointed).
+Native Windows x64 Forward+/Vulkan editor build, version
+`4.8.stable.mono.2dog.b50.<commit8>`; see `PIN.txt` there for hashes and exact
+commit. The old pins (`2026-12-25`, `2026-12-25.1`) are preserved untouched; the
+release tag `goddem-gdr-2026-12-25` remains immutable.
+
+**Since pinned b48 (`2026-12-25.1`), this release carries:**
+- R1-B: GPU animation stays active with shadows via mirrored GPU skinned world
+  AABBs (`gdr_anim_aabb.glsl` binding 7, `_gdr_readback_shadow_bounds`,
+  `gdr_get_animated_instance_bounds`); 10K shadows-on 4.56 -> 12.15 FPS (+166%).
+- R2: `set_gdr_attachment` layout-cache fix (`0719b08c75ebea`, moving 10K +12.88%)
+  and per-instance GPU AABB cache (`36f271d0e46553`, cumulative moving vs b48
+  +18.74%, 4.27 -> 5.07 FPS). Attachment-block split measured and reverted.
+- R4: directional shadow measurement switch
+  (`goddem/gdr/directional_shadow_update`, default `true`), staggered refresh
+  (`goddem/gdr/directional_shadow_update_interval`, default `1`; interval 4
+  static 10K +160% vs async baseline, +19.8% flyby), async R1-B shadow-bounds
+  read-back (`buffer_get_data_async`, default path ~+30% static / ~+54% flyby),
+  and the **interval-2 prohibition guard** (`sanitize_directional_shadow_interval`
+  forces 2 -> 1 with one WARN_PRINT_ONCE, never an error).
+- Full-screen spiral 10K **shadows-on** reference run (default shadow settings):
+  **18.67 avg FPS / 53.57 ms**, median 25.98 ms, p99 315.73 ms, 2,240 frames over
+  120 s, draws 100,004, primitives 40,263,240; flyby phases: top_settle 33.26 FPS,
+  spiral_down 25.16, spiral_up 17.95, closeup_hold **3.66 FPS** (273 ms). Error
+  log empty. Full stats in `benchmarks.md` "Fullscreen spiral 10K, shadows on —
+  reference run (2026-12-26)".
+- Guard verification: requesting interval 2 emits the warning, forces 1, and no
+  longer produces the open-draw-list error.
+- No benchmark workload changes; all new settings remain default-off/unchanged
+  (GDR master mode default `Disabled`; `directional_shadow_update=true`, interval
+  `1`).
+
+**Next branch:** `SATShadows` is created at this release commit (the intended
+workspace for eliminating the ugly/expensive shadow appearance and cost, e.g. the
+3.66 FPS close-up phase above). `feature/gdr` remains at the same commit as the
+release baseline.

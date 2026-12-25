@@ -5254,3 +5254,54 @@ clean), but it is unresolved. Because of the interval-2 pathology and this
 toggling error, the interval stays **opt-in** (default 1) and the recommendation
 is interval 4; the feature should not be promoted to default until both are
 understood. Default GDR mode stays `Disabled`; nothing pushed.
+
+## Fullscreen spiral 10K, shadows on — reference run (2026-12-26)
+
+A visible full-screen run of the spiral flyby with shadows enabled was captured
+for the release pin and to show the current default behaviour on screen.
+
+- **Command/config:** full-screen 3277x1732 desktop, Vulkan Forward+ (RTX 3060),
+  `--count=10000 --clip=Walk --anim=1 --shadows=1 --lights=0 --move=0 --models=4
+  --flyby=1 --sample_seconds=120 --gdr=enabled
+  --gdr_stage=gpu_animation_lod=enabled --gdr_anim_scheduler=phase_buckets
+  --gdr_anim_lod_buckets=4 --gdr_anim_lod_lod0=bucket
+  --gdr_anim_lod_profile=balanced`, uncapped (`--disable-vsync --max-fps 0`),
+  HUD on. Shadow knobs at defaults (`directional_shadow_update=true`, interval 1,
+  async shadow-bounds read-back active).
+- **Engine:** `4.8.stable.mono.2dog.b50.c01dc0810` (working tree = guard commit
+  `840dfb8a31e722`; binary built before that commit, source identical).
+- **GDR stages active:** `gpu_culling, gpu_lod, gpu_instance_prep,
+  gpu_indirect_draw, gpu_animation, gpu_spatial_processing, gpu_command_bins,
+  gpu_animation_lod, gpu_render_list`.
+- **Result (120.003 s, 2,240 frames, warmup 7.149 s):** **avg 18.67 FPS /
+  53.57 ms**, median **25.98 ms**, p95 235.44 ms, p99 315.73 ms, p999 420.73 ms;
+  fastest 48.94 FPS, slowest 1.87 FPS, low-1% 2.62 FPS, low-0.1% 2.16 FPS,
+  stddev 75.38 ms; over 16.7 ms = 2240, over 33.3 ms = 313, over 50 ms = 300;
+  `time_process_avg_ms` 67.89, p95 249.12; draws **100,004**, primitives
+  **40,263,240**; `counter_ok=true`.
+- **Flyby phase breakdown (avg FPS / avg ms / frames):** top_settle 33.26 / 30.07
+  / 266; spiral_down 25.16 / 39.75 / 935; spiral_up 17.95 / 55.70 / 961;
+  closeup_hold **3.66 / 273.25 / 78**; motion overall 17.62 / 56.74 / 1974.
+  The close-up hold (full-screen crowd, all in shadow range) is the heavy phase —
+  this is the shadow-appearance/performance target for the `SATShadows` branch.
+- **Memory:** sys RAM 21,484.2 -> 25,967.7 MB peak (delta 4,483.5); VRAM peak
+  4,389.0 MB (tex peak 203.7, buffer peak 3,891.2); static 74.7 -> 1,545.6 MB.
+- **Animation/skinning:** `bucket_count=4`, `m4_skinning_tasks_last=21698`,
+  peak 82,500, total 64,138,611; `mesh_lod_vis_0=7660`, `mesh_lod_vis_1=2340`
+  (top); `gpu_lod_reuse_ok=1956`, `gpu_lod_reuse_fail_layout_gen=284`;
+  `gpu_anim_ready_frames=2240`; all 16 phases assigned 625 skeletons.
+- **Error log:** empty (no errors/warnings); the frozen/interval-2 toggling error
+  is absent at default interval 1.
+
+This is a single reference run (not an A/B); it is the "shadows on, default
+settings" number for the pinned release. The spiral flyby with shadows off was
+the earlier ~30 FPS reference; the static-camera paired A/B numbers for the R1-B
+and R4 shadow work are above.
+
+**Guard verification (interval 2 prohibited):** requesting
+`--dir_shadow_interval=2` runs a paired session that emits the WARN_PRINT_ONCE
+from `sanitize_directional_shadow_interval` (confirmed in both runs' stderr),
+forces the interval to 1, shows no `open draw list` error, and matches the
+interval-1 baseline (one pair 10.65 vs 10.73 FPS; another pair was skewed by
+external desktop load with the warning still present). See commit
+`840dfb8a31e722` and `Plans/handover.md`.
