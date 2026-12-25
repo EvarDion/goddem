@@ -2156,6 +2156,34 @@ bool Engine::is_gdr_directional_shadow_update_enabled() const {
 }
 
 /**
+ * See core_bind.h: sets the directional shadow refresh interval in frames.
+ * Purpose: GDScript-facing stagger for the directional shadow refresh.
+ * Parameters: p_interval - frames between refreshes; < 1 clamps to 1.
+ * Returns: Nothing.
+ * Side effects: Updates the global directional-shadow interval.
+ * Thread safety: Atomic store; the renderer sees the change on the next frame.
+ * Performance: O(1).
+ * Limitations: A larger interval increases shadow lag; opt-in only.
+ */
+void Engine::set_gdr_directional_shadow_update_interval(int p_interval) {
+	GDR::set_directional_shadow_update_interval(p_interval);
+}
+
+/**
+ * See core_bind.h: returns the directional shadow refresh interval in frames.
+ * Purpose: GDScript-facing getter for the directional-shadow stagger.
+ * Parameters: None.
+ * Returns: Refresh interval N >= 1 (1 = every frame).
+ * Side effects: None.
+ * Thread safety: Any thread (atomic relaxed load).
+ * Performance: O(1).
+ * Limitations: None.
+ */
+int Engine::get_gdr_directional_shadow_update_interval() const {
+	return GDR::directional_shadow_update_interval();
+}
+
+/**
  * See core_bind.h: sets the animation LOD profile from a string.
  * Purpose: GDScript-facing selection of balanced/aggressive profiles.
  * Parameters: p_profile - profile name.
@@ -2522,6 +2550,8 @@ void Engine::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("is_gdr_debug_validation_enabled"), &Engine::is_gdr_debug_validation_enabled);
 	ClassDB::bind_method(D_METHOD("set_gdr_directional_shadow_update", "enabled"), &Engine::set_gdr_directional_shadow_update);
 	ClassDB::bind_method(D_METHOD("is_gdr_directional_shadow_update_enabled"), &Engine::is_gdr_directional_shadow_update_enabled);
+	ClassDB::bind_method(D_METHOD("set_gdr_directional_shadow_update_interval", "interval"), &Engine::set_gdr_directional_shadow_update_interval);
+	ClassDB::bind_method(D_METHOD("get_gdr_directional_shadow_update_interval"), &Engine::get_gdr_directional_shadow_update_interval);
 	ClassDB::bind_method(D_METHOD("set_gdr_animation_lod_profile", "profile"), &Engine::set_gdr_animation_lod_profile);
 	ClassDB::bind_method(D_METHOD("get_gdr_animation_lod_profile"), &Engine::get_gdr_animation_lod_profile);
 	ClassDB::bind_method(D_METHOD("set_gdr_animation_scheduler_mode", "mode"), &Engine::set_gdr_animation_scheduler_mode);

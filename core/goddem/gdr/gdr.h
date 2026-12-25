@@ -75,6 +75,7 @@ struct GdrHotState {
 	std::atomic<bool> gpu_animation_ready{ false }; ///< Renderer GPU-animation readiness.
 	std::atomic<int> animation_lod_profile{ 0 }; ///< Active built-in LOD profile (0 = balanced, 1 = aggressive).
 	std::atomic<bool> directional_shadow_update{ true }; ///< Rebuild directional shadow maps each frame.
+	std::atomic<int> directional_shadow_interval{ 1 }; ///< Update directional shadows at most every N frames.
 };
 
 /** Process-wide hot GDR state. */
@@ -480,6 +481,26 @@ _FORCE_INLINE_ bool directional_shadow_update_enabled() {
 }
 
 /**
+ * Returns the directional shadow refresh interval in frames.
+ *
+ * Purpose: Bounds the per-frame cost of the directional (sun/moon) shadow pass
+ * by refreshing the whole shadow map at most once every N frames, i.e. at a
+ * cadence no faster than the animation bucket cadence, instead of every frame.
+ * A large phase-spread crowd changes some caster's pose every frame, so the
+ * shadow map cannot be skipped entirely; the interval trades a small shadow
+ * lag for a proportional cost reduction.
+ * Parameters: None.
+ * Returns: Refresh interval N >= 1 (1 = update every frame; the default).
+ * Side effects: None.
+ * Thread safety: Safe from any thread (single relaxed atomic load); inline.
+ * Performance: One relaxed atomic load; read once per frame.
+ * Limitations: Values < 1 are treated as 1 by the setter.
+ */
+_FORCE_INLINE_ int directional_shadow_update_interval() {
+	return gdr_hot_state.directional_shadow_interval.load(std::memory_order_relaxed);
+}
+
+/**
  * Returns whether GDR debug validation is enabled.
  *
  * Purpose: Controls optional extra validation in GPU-driven paths without
@@ -507,6 +528,21 @@ bool is_debug_validation_enabled();
  * Limitations: When false the directional shadow becomes stale; measurement only.
  */
 void set_directional_shadow_update_enabled(bool p_enabled);
+
+/**
+ * Sets the directional shadow refresh interval in frames.
+ *
+ * Purpose: Runtime toggle so a harness/owner can stagger the directional shadow
+ * refresh (e.g. every 2-4 frames) to bound its per-frame cost without restarting.
+ * Parameters: p_interval - frames between refreshes; values < 1 are clamped to 1
+ * (1 = update every frame, the default/unchanged behaviour).
+ * Returns: Nothing.
+ * Side effects: Stores the interval read once per frame by the renderer.
+ * Thread safety: Atomic store; readers see the change on the next frame.
+ * Performance: O(1).
+ * Limitations: A larger interval increases shadow lag; opt-in only.
+ */
+void set_directional_shadow_update_interval(int p_interval);
 
 /**
  * Returns whether the GPU animation stage may take over skeletons this frame.

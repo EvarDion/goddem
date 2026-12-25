@@ -727,6 +727,31 @@ public:
 	bool is_gdr_directional_shadow_update_enabled() const;
 
 	/**
+	 * Sets the directional shadow refresh interval in frames.
+	 * Purpose: GDScript-facing stagger for the directional shadow refresh so a
+	 * harness/owner can bound its per-frame cost.
+	 * Parameters: p_interval - frames between refreshes; < 1 clamps to 1.
+	 * Returns: Nothing.
+	 * Side effects: Updates the global directional-shadow interval.
+	 * Thread safety: Atomic store; the renderer sees the change next frame.
+	 * Performance: O(1).
+	 * Limitations: A larger interval increases shadow lag; opt-in only.
+	 */
+	void set_gdr_directional_shadow_update_interval(int p_interval);
+
+	/**
+	 * Returns the directional shadow refresh interval in frames.
+	 * Purpose: GDScript-facing getter for the directional-shadow stagger.
+	 * Parameters: None.
+	 * Returns: Refresh interval N >= 1 (1 = every frame).
+	 * Side effects: None.
+	 * Thread safety: Any thread (atomic relaxed load).
+	 * Performance: O(1).
+	 * Limitations: None.
+	 */
+	int get_gdr_directional_shadow_update_interval() const;
+
+	/**
 	 * Sets the built-in animation LOD frequency profile from a string.
 	 * Purpose: GDScript-facing runtime/CLI-equivalent switch for balanced vs
 	 * aggressive POC profiles without editing project settings.

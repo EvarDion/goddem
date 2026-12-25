@@ -1957,3 +1957,39 @@ shadow precision available? Findings (no code changed yet):
   dirty gate; (Phase 3) optional update-interval. Validate with shadows-on
   static/fixed-pose/moving parity plus paired A/B. Keep default `Disabled`; arms
   default off; do not alter benchmark workload.
+
+### R4 directional shadow: measurement switch + staggered refresh (2026-12-25)
+
+**Landed (uncommitted at time of writing -> see commit).** The directional (sun)
+shadow pass is rebuilt every frame unconditionally (no dirty check), costing
+~56 ms/frame at 10K even with a static camera and sun. Two opt-in knobs were
+added; default behaviour is unchanged:
+
+- `goddem/gdr/directional_shadow_update` (bool, default `true`): freeze —
+  skip the directional shadow setup/secondary fill/draws and reuse the last
+  shadow map. A pure measurement switch.
+- `goddem/gdr/directional_shadow_update_interval` (int, default `1`): stagger —
+  when `N > 1`, refresh the directional shadow only on frames where
+  `Engine.get_frames_drawn() % N == 0`, reusing the last map on other frames.
+  This is the workable lever: a pose-based dirty gate cannot help because the
+  animation scheduler phase-spreads updates (`animation_scheduler.cpp:824`,
+  `:911-912`), so some caster's pose changes every frame.
+- Both exposed as `Engine.set_gdr_directional_shadow_update[_interval]()` +
+  getters, and harness arms `--dir_shadow=0|1`, `--dir_shadow_interval=N`.
+
+Measured (paired A/B, 10K, shadows on, `--anim=1`):
+
+- Static camera: interval 3/4/8 = **+225% / +204% / +268%** (base ~12 FPS/80 ms
+  -> ~37-41 FPS/24-27 ms); freeze = +226%.
+- Moving camera (`--flyby=1`), interval 4 = **+85%** (10.7 -> 19.8 FPS).
+- **Interval 2 is pathological (-46%, ~500 ms CPU stalls)** while 3/4/8 are all
+  fast; reproducible over 3 interleaved runs, not yet root-caused (suspected
+  per-frame `gdr_shadow_pass_present` toggle resonance). Avoid 2; use >= 3 or 4.
+- Correctness: default (interval 1) static 100 shadows-on = `009F7CDB...`
+  (unchanged hash); interval 4 on the same static scene is pixel-identical
+  (`different=0`) — skipping does not clear the shadow.
+
+Remaining for R4: root-cause the interval-2 anomaly; consider promoting a
+default interval (e.g. 4) once the anomaly is understood and the owner accepts
+the shadow lag; the change-generation dirty gate is not viable for phase-spread
+crowds but would still help truly-static scenes.

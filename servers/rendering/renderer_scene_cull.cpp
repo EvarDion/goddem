@@ -3741,7 +3741,22 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 	// previously rendered directional shadow map is reused, so the last state
 	// stays on screen; this is a measurement/diagnostic switch, not a shipping
 	// configuration. Read once per frame at this boundary.
-	const bool gdr_update_directional_shadow = GDR::directional_shadow_update_enabled();
+	//
+	// On top of the boolean freeze, an optional interval staggers the refresh so
+	// the pass runs at most once every N frames. With a large phase-spread crowd
+	// some caster's pose changes every frame, so the shadow map cannot be skipped
+	// entirely (that would freeze it); the interval instead bounds the pass cost
+	// proportionally, at the cost of up to N-1 frames of shadow lag. Interval 1
+	// (default) updates every frame, preserving existing behaviour.
+	const bool gdr_update_directional_shadow_base = GDR::directional_shadow_update_enabled();
+	bool gdr_update_directional_shadow = gdr_update_directional_shadow_base;
+	if (gdr_update_directional_shadow_base) {
+		const int gdr_dir_shadow_interval = GDR::directional_shadow_update_interval();
+		if (gdr_dir_shadow_interval > 1) {
+			const uint64_t gdr_frame_drawn = Engine::get_singleton()->get_frames_drawn();
+			gdr_update_directional_shadow = (gdr_frame_drawn % uint64_t(gdr_dir_shadow_interval)) == 0;
+		}
+	}
 	// directional lights
 	{
 		cull.shadow_count = 0;

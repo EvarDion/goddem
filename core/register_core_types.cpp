@@ -403,6 +403,7 @@ void register_core_settings() {
 	GLOBAL_DEF("goddem/gdr/animation_lod_diagnostics", false);
 	GLOBAL_DEF("goddem/gdr/debug_validation", true);
 	GLOBAL_DEF("goddem/gdr/directional_shadow_update", true);
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "goddem/gdr/directional_shadow_update_interval", PROPERTY_HINT_RANGE, "1,8,1"), 1);
 }
 
 void register_early_core_singletons() {

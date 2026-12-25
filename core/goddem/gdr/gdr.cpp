@@ -250,6 +250,12 @@ void initialize() {
 	}
 	gdr_hot_state.directional_shadow_update.store(directional_shadow_update, std::memory_order_relaxed);
 
+	int directional_shadow_interval = 1;
+	if (ProjectSettings::get_singleton() && ProjectSettings::get_singleton()->has_setting("goddem/gdr/directional_shadow_update_interval")) {
+		directional_shadow_interval = GLOBAL_GET("goddem/gdr/directional_shadow_update_interval");
+	}
+	gdr_hot_state.directional_shadow_interval.store(MAX(1, directional_shadow_interval), std::memory_order_relaxed);
+
 	int lod_profile = ANIMATION_LOD_BALANCED;
 	if (ProjectSettings::get_singleton() && ProjectSettings::get_singleton()->has_setting("goddem/gdr/animation_lod_profile")) {
 		lod_profile = GLOBAL_GET("goddem/gdr/animation_lod_profile");
@@ -552,6 +558,22 @@ void set_debug_validation_enabled(bool p_enabled) {
  */
 void set_directional_shadow_update_enabled(bool p_enabled) {
 	gdr_hot_state.directional_shadow_update.store(p_enabled, std::memory_order_relaxed);
+}
+
+/**
+ * Sets the directional shadow refresh interval in frames.
+ * Purpose: Runtime toggle for the directional-shadow stagger so a harness/owner
+ * can bound its per-frame cost without restarting the engine.
+ * Parameters: p_interval - frames between refreshes; values < 1 clamp to 1
+ * (1 = update every frame, the default/unchanged behaviour).
+ * Returns: Nothing.
+ * Side effects: Stores the interval read once per frame by the renderer.
+ * Thread safety: Atomic store; readers see the change on the next frame.
+ * Performance: O(1).
+ * Limitations: A larger interval increases shadow lag; opt-in only.
+ */
+void set_directional_shadow_update_interval(int p_interval) {
+	gdr_hot_state.directional_shadow_interval.store(MAX(1, p_interval), std::memory_order_relaxed);
 }
 
 /**

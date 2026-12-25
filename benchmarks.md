@@ -5142,3 +5142,51 @@ is a change-generation dirty gate so the sun shadow is rebuilt only when the
 camera/sun/caster transform or a skeleton pose actually changed — i.e. in sync
 with the animation cadence — instead of every frame. Default GDR mode stays
 `Disabled`; `directional_shadow_update` defaults `true`; nothing pushed.
+
+### Directional shadow update interval (staggered refresh, 2026-12-25)
+
+Follow-up to the finding above. A pose-based dirty gate does **not** help this
+workload: the animation scheduler assigns permanent phases to skeletons and
+updates ~1/N per frame (`animation_scheduler.cpp:824`, `:911-912`
+`frame & (bucket_count-1)`), so some caster's pose changes every frame and any
+"did a pose change?" gate fires every frame. The workable lever is a temporal
+stagger: refresh the whole directional shadow map at most once every N frames.
+
+Added `goddem/gdr/directional_shadow_update_interval` (int, default `1` = update
+every frame, unchanged). When `N > 1` the renderer skips the directional shadow
+setup/secondary fill/draws on frames where `Engine.get_frames_drawn() % N != 0`,
+reusing the last shadow map (same path as the freeze switch). Runtime setter +
+Engine bindings; harness arm `--dir_shadow_interval=N`.
+
+Paired A/B, 10K, shadows on, `--anim=1`, static camera (`--flyby=0`,`--move=0`),
+interval N vs 1 (`W:\Work\Godot\.tmp\r4-10k-int*`):
+
+| Interval | avg FPS | avg ms | delta vs 1 |
+| --- | --- | --- | --- |
+| 1 (baseline) | 11.2-12.9 | 78-89 | - |
+| 2 | 6.3-6.9 | 150-158 | **-46%** (pathological) |
+| 3 | 37.4 | 26.7 | **+225%** |
+| 4 (2 pairs) | 36.6-38.9 | 25.7-27.3 | **+204%** |
+| 8 | 41.2 | 24.3 | **+268%** |
+| freeze (`dir_shadow=0`) | 38.6-41.5 | 24.1-25.9 | +226% |
+
+Moving camera (`--flyby=1`), interval 4 vs 1: **10.69 -> 19.78 FPS (+85%)**,
+93.5 -> 50.5 ms. So the stagger helps even under camera motion (with a visible
+shadow lag of up to N-1 frames).
+
+Correctness:
+- **Default unchanged:** static 100 `anim=0` shadows-on, interval 1 ->
+  `009F7CDB90BD2FEC8F805AA3368048BBD25AC260C3EA2012B571C3906131A66A`, matching
+  the pre-change recorded hash exactly.
+- **Skip reuses the shadow map:** the same static 100 scene at interval 4 is
+  pixel-identical to interval 1 (`different=0 max_delta=0`), so skipping does not
+  clear the directional shadow.
+
+**Interval 2 anomaly (open):** interval 2 is reproducibly ~46% *slower* than
+baseline (3 separate runs, interleaved with interval-1 arms in the same session),
+while 3/4/8 are all much faster. The interval logs show sporadic ~500 ms CPU
+stalls (`time_process_p95_ms` 524-534 ms) on the interval-2 arms only. It looks
+like a per-frame shadow-pass presence toggle resonance (`gdr_shadow_pass_present`
+alternates every frame at N=2), but it is not yet root-caused. Recommendation:
+do not use 2; use >= 3, or `4` to match the animation bucket count. Default
+stays 1 (feature off); nothing pushed.
