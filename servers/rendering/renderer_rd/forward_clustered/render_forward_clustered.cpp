@@ -5410,7 +5410,7 @@ bool RenderForwardClustered::_gdr_validate_cached_render_list_fill(const RenderD
 		const GeometryInstanceForwardClustered *inst = entry.instance;
 		const bool is_dynamic = _gdr_cached_instance_is_dynamic(inst, frame);
 		if (entry.is_dynamic != is_dynamic || entry.mirror != inst->mirror ||
-				inst->flags_cache != _gdr_cached_instance_expected_flags(inst, p_using_motion_pass, is_dynamic)) {
+				inst->gdr_opaque_flags_cache != _gdr_cached_instance_expected_flags(inst, p_using_motion_pass, is_dynamic)) {
 			return false;
 		}
 	}
@@ -5770,7 +5770,7 @@ bool RenderForwardClustered::_gdr_try_cache_render_list_fill(const RenderDataRD 
 		}
 		entry.mirror = inst->mirror;
 		entry.is_dynamic = _gdr_cached_instance_is_dynamic(inst, frame);
-		if (inst->flags_cache != _gdr_cached_instance_expected_flags(inst, p_using_motion_pass, entry.is_dynamic)) {
+		if (inst->gdr_opaque_flags_cache != _gdr_cached_instance_expected_flags(inst, p_using_motion_pass, entry.is_dynamic)) {
 			_gdr_invalidate_render_list_cache();
 			return false;
 		}
@@ -6113,6 +6113,9 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 			}
 		}
 		inst->flags_cache = flags;
+		if (p_render_list == RENDER_LIST_OPAQUE && p_pass_mode == PASS_MODE_COLOR) {
+			inst->gdr_opaque_flags_cache = flags;
+		}
 
 		GeometryInstanceSurfaceDataCache *surf = inst->surface_caches;
 		uint32_t gdr_instance_animation_lod = UINT32_MAX;
@@ -6160,7 +6163,8 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 			uint64_t old_key1_masked = 0;
 			uint64_t old_key2 = 0;
 			if (gdr_track_lod_layout) {
-				layout_changed = surf->gdr_desc_flags != gdr_desc_flags ||
+				layout_changed = !surf->gdr_opaque_layout_valid ||
+						surf->gdr_desc_flags != gdr_desc_flags ||
 						surf->gdr_desc_gi_offset != gdr_desc_gi_offset ||
 						surf->gdr_desc_cant_repeat != gdr_desc_cant_repeat ||
 						surf->gdr_desc_mirror != gdr_desc_mirror ||
@@ -6168,19 +6172,30 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 						surf->gdr_desc_xforms_uniform_set != gdr_desc_xforms_uniform_set ||
 						surf->gdr_desc_instance_empty != gdr_desc_instance_empty ||
 						surf->gdr_desc_instance_single != gdr_desc_instance_single;
-				old_uses_flags = uint32_t(surf->sort.uses_forward_gi) | (uint32_t(surf->sort.uses_lightmap) << 1) | (uint32_t(surf->uses_lightmap_specular ? 1u : 0u) << 2);
-				old_color_mask = surf->color_pass_inclusion_mask;
-				old_key1_masked = surf->sort.sort_key1 & ~uint64_t(0xF0FFu);
-				old_key2 = surf->sort.sort_key2;
+				// Compare against the last opaque fill, not against the live
+				// surf->sort/color_pass_inclusion_mask which a shadow pass may
+				// have overwritten earlier in the same frame.
+				old_uses_flags = surf->gdr_opaque_layout_uses_flags;
+				old_color_mask = surf->gdr_opaque_layout_color_mask;
+				old_key1_masked = surf->gdr_opaque_layout_key1_masked;
+				old_key2 = surf->gdr_opaque_layout_key2;
 			}
-			surf->gdr_desc_flags = gdr_desc_flags;
-			surf->gdr_desc_gi_offset = gdr_desc_gi_offset;
-			surf->gdr_desc_cant_repeat = gdr_desc_cant_repeat;
-			surf->gdr_desc_mirror = gdr_desc_mirror;
-			surf->gdr_desc_owner_flags = new_owner_flags;
-			surf->gdr_desc_xforms_uniform_set = gdr_desc_xforms_uniform_set;
-			surf->gdr_desc_instance_empty = gdr_desc_instance_empty;
-			surf->gdr_desc_instance_single = gdr_desc_instance_single;
+			// Cache descriptor fields only for the primary opaque fill. A shadow
+			// (secondary) pass fills the same surfaces with different transient
+			// flags/gi_offset values; writing them here made the next opaque fill
+			// see layout_changed on every shadow caster every frame and bump
+			// gdr_layout_generation/render_state_generation, invalidating the GDR
+			// render-list cache whenever any shadow caster exists.
+			if (p_render_list != RENDER_LIST_SECONDARY) {
+				surf->gdr_desc_flags = gdr_desc_flags;
+				surf->gdr_desc_gi_offset = gdr_desc_gi_offset;
+				surf->gdr_desc_cant_repeat = gdr_desc_cant_repeat;
+				surf->gdr_desc_mirror = gdr_desc_mirror;
+				surf->gdr_desc_owner_flags = new_owner_flags;
+				surf->gdr_desc_xforms_uniform_set = gdr_desc_xforms_uniform_set;
+				surf->gdr_desc_instance_empty = gdr_desc_instance_empty;
+				surf->gdr_desc_instance_single = gdr_desc_instance_single;
+			}
 			surf->sort.uses_forward_gi = 0;
 			surf->sort.uses_lightmap = 0;
 			surf->uses_lightmap_specular = false;
@@ -6286,11 +6301,14 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 			// skip the per-element descriptor/hash build while unchanged.
 			if (gdr_track_lod_layout) {
 				const uint32_t new_uses_flags = uint32_t(surf->sort.uses_forward_gi) | (uint32_t(surf->sort.uses_lightmap) << 1) | (uint32_t(surf->uses_lightmap_specular ? 1u : 0u) << 2);
-				if (layout_changed ||
-						new_uses_flags != old_uses_flags ||
-						surf->color_pass_inclusion_mask != old_color_mask ||
-						(surf->sort.sort_key1 & ~uint64_t(0xF0FFu)) != old_key1_masked ||
-						surf->sort.sort_key2 != old_key2) {
+				const uint32_t new_color_mask = surf->color_pass_inclusion_mask;
+				const uint64_t new_key1_masked = surf->sort.sort_key1 & ~uint64_t(0xF0FFu);
+				const uint64_t new_key2 = surf->sort.sort_key2;
+				const bool opaque_signature_changed = new_uses_flags != old_uses_flags ||
+						new_color_mask != old_color_mask ||
+						new_key1_masked != old_key1_masked ||
+						new_key2 != old_key2;
+				if (layout_changed || opaque_signature_changed) {
 					gdr_layout_generation++;
 					if (layout_changed) {
 						// Changed surface descriptor fields (for example a new
@@ -6300,6 +6318,11 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 						gdr_render_state_generation++;
 					}
 				}
+				surf->gdr_opaque_layout_uses_flags = new_uses_flags;
+				surf->gdr_opaque_layout_color_mask = new_color_mask;
+				surf->gdr_opaque_layout_key1_masked = new_key1_masked;
+				surf->gdr_opaque_layout_key2 = new_key2;
+				surf->gdr_opaque_layout_valid = true;
 			}
 
 			surf = surf->next;

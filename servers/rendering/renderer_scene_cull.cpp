@@ -3598,37 +3598,48 @@ void RendererSceneCull::_scene_cull(CullData &cull_data, InstanceCullResult &cul
 			// GPU animation owns skinned skeletons, so their CPU instance AABB is
 			// stale. When the renderer has mirrored GPU skinned bounds for this
 			// instance, cull shadow casters with those exact bounds instead.
-			InstanceBounds gdr_shadow_bounds_storage;
-			const InstanceBounds *gdr_shadow_bounds = &cull_data.scenario->instance_aabbs[i];
-			bool gdr_shadow_bounds_override = false;
-			if (cull_data.cull->shadow_count > 0 && scene_render != nullptr && idata.instance_geometry != nullptr) {
-				float gdr_min[3];
-				float gdr_max[3];
-				if (scene_render->gdr_get_animated_instance_bounds(idata.instance_geometry, gdr_min, gdr_max)) {
-					AABB gdr_aabb(Vector3(gdr_min[0], gdr_min[1], gdr_min[2]), Vector3(gdr_max[0] - gdr_min[0], gdr_max[1] - gdr_min[1], gdr_max[2] - gdr_min[2]));
-					gdr_shadow_bounds_storage = InstanceBounds(gdr_aabb);
-					gdr_shadow_bounds = &gdr_shadow_bounds_storage;
-					gdr_shadow_bounds_override = true;
-				}
-			}
-
-			for (uint32_t j = 0; j < cull_data.cull->shadow_count; j++) {
-				for (uint32_t k = 0; k < cull_data.cull->shadows[j].cascade_count; k++) {
-					if (!light_culler->cull_directional_light(*gdr_shadow_bounds, j, k)) { // pass the cascade index
-						continue;
+			//
+			// Instances that cannot cast shadows (not a geometry type, or
+			// FLAG_CAST_SHADOWS cleared e.g. by a SAT shadow-tier substitution)
+			// are rejected before the per-cascade culler/frustum work. The
+			// acceptance below already required the same predicates, so this is
+			// only an early exit; without it, a sat-only population still pays
+			// the full per-instance shadow cull for every mesh part.
+			const uint32_t gdr_shadow_base_type = idata.flags & InstanceData::FLAG_BASE_TYPE_MASK;
+			const bool gdr_shadow_candidate = cull_data.cull->shadow_count > 0 &&
+					((1u << gdr_shadow_base_type) & RSE::INSTANCE_GEOMETRY_MASK) &&
+					(idata.flags & InstanceData::FLAG_CAST_SHADOWS) != 0;
+			if (gdr_shadow_candidate) {
+				InstanceBounds gdr_shadow_bounds_storage;
+				const InstanceBounds *gdr_shadow_bounds = &cull_data.scenario->instance_aabbs[i];
+				bool gdr_shadow_bounds_override = false;
+				if (scene_render != nullptr && idata.instance_geometry != nullptr) {
+					float gdr_min[3];
+					float gdr_max[3];
+					if (scene_render->gdr_get_animated_instance_bounds(idata.instance_geometry, gdr_min, gdr_max)) {
+						AABB gdr_aabb(Vector3(gdr_min[0], gdr_min[1], gdr_min[2]), Vector3(gdr_max[0] - gdr_min[0], gdr_max[1] - gdr_min[1], gdr_max[2] - gdr_min[2]));
+						gdr_shadow_bounds_storage = InstanceBounds(gdr_aabb);
+						gdr_shadow_bounds = &gdr_shadow_bounds_storage;
+						gdr_shadow_bounds_override = true;
 					}
-					const bool cascade_in_frustum = gdr_shadow_bounds_override
-							? gdr_shadow_bounds->in_frustum(cull_data.cull->shadows[j].cascades[k].frustum)
-							: (shadow_frustums_precomputed
-											? (shadow_frustum_visible[(uint64_t)(shadow_cascade_offsets[j] + k) * slice_count + (i - p_from)] != 0)
-											: IN_FRUSTUM(cull_data.cull->shadows[j].cascades[k].frustum));
-					if (cascade_in_frustum && VIS_CHECK) {
-						uint32_t base_type = idata.flags & InstanceData::FLAG_BASE_TYPE_MASK;
+				}
 
-						const bool is_inactive_particle = (base_type == RSE::INSTANCE_PARTICLES) && RSG::particles_storage->particles_is_inactive(idata.base_rid);
-						if (((1 << base_type) & RSE::INSTANCE_GEOMETRY_MASK) && idata.flags & InstanceData::FLAG_CAST_SHADOWS && (LAYER_CHECK & cull_data.cull->shadows[j].caster_mask) && !is_inactive_particle) {
-							cull_result.directional_shadows[j].cascade_geometry_instances[k].push_back(idata.instance_geometry);
-							mesh_visible = true;
+				for (uint32_t j = 0; j < cull_data.cull->shadow_count; j++) {
+					for (uint32_t k = 0; k < cull_data.cull->shadows[j].cascade_count; k++) {
+						if (!light_culler->cull_directional_light(*gdr_shadow_bounds, j, k)) { // pass the cascade index
+							continue;
+						}
+						const bool cascade_in_frustum = gdr_shadow_bounds_override
+								? gdr_shadow_bounds->in_frustum(cull_data.cull->shadows[j].cascades[k].frustum)
+								: (shadow_frustums_precomputed
+												? (shadow_frustum_visible[(uint64_t)(shadow_cascade_offsets[j] + k) * slice_count + (i - p_from)] != 0)
+												: IN_FRUSTUM(cull_data.cull->shadows[j].cascades[k].frustum));
+						if (cascade_in_frustum && VIS_CHECK) {
+							const bool is_inactive_particle = (gdr_shadow_base_type == RSE::INSTANCE_PARTICLES) && RSG::particles_storage->particles_is_inactive(idata.base_rid);
+							if ((LAYER_CHECK & cull_data.cull->shadows[j].caster_mask) && !is_inactive_particle) {
+								cull_result.directional_shadows[j].cascade_geometry_instances[k].push_back(idata.instance_geometry);
+								mesh_visible = true;
+							}
 						}
 					}
 				}

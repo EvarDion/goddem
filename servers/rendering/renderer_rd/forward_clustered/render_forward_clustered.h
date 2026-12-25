@@ -1657,6 +1657,18 @@ private:
 		bool gdr_gpu_lod_safe_value = false; ///< Cached _gdr_gpu_lod_element_safe() result.
 		bool gdr_gpu_lod_safe_valid = false; ///< True when gdr_gpu_lod_safe_key/value are populated.
 
+		// Last opaque-pass layout signature used by the GDR render-list cache
+		// validity check. Kept separately from surf->sort/color_pass_inclusion_mask
+		// because a directional shadow pass overwrites those shared fields on the
+		// same surface before the opaque fill runs; comparing against them made
+		// gdr_layout_generation bump every frame whenever a shadow pass was
+		// present (opaque layout cache miss -> full descriptor rebuild each frame).
+		uint32_t gdr_opaque_layout_uses_flags = 0; ///< uses_forward_gi/lightmap bits of the last opaque fill.
+		uint32_t gdr_opaque_layout_color_mask = 0; ///< color_pass_inclusion_mask of the last opaque fill.
+		uint64_t gdr_opaque_layout_key1_masked = 0; ///< sort_key1 of the last opaque fill (masked).
+		uint64_t gdr_opaque_layout_key2 = 0; ///< sort_key2 of the last opaque fill.
+		bool gdr_opaque_layout_valid = false; ///< True once an opaque fill recorded the signature.
+
 		void *surface_shadow = nullptr;
 		RID material_uniform_set_shadow;
 		SceneShaderForwardClustered::ShaderData *shader_shadow = nullptr;

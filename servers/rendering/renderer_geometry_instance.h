@@ -103,6 +103,11 @@ public:
 	// setup
 	uint32_t base_flags = 0;
 	uint32_t flags_cache = 0;
+	/// Fill flags computed by the primary opaque fill; used by the persistent
+	/// render-list cache validation. Kept separate from flags_cache because a
+	/// shadow (secondary) fill recomputes flags_cache without the opaque-only
+	/// dynamic/GI bits and must not invalidate the opaque layout cache.
+	uint32_t gdr_opaque_flags_cache = 0;
 
 	// used during rendering
 	float depth = 0;
