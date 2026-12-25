@@ -1825,6 +1825,33 @@ findings".
   existing arms are unchanged) to reproduce a low-sun long-shadow pass; validate
   the mirror path at a small negative elevation (e.g. `-8`) before promoting it.
 
+### R2 investigation lead (2026-12-25, moving-root render prep)
+
+Diagnosed with temporary instrumentation (since reverted; no behaviour change).
+For `--move=1` 10K, the persistent opaque render-list layout cache is **not
+reused**: `_gdr_validate_cached_render_list_fill` reports `cache_invalid`, and
+`_gdr_try_cache_render_list_fill` reports the guard failing on
+`gdr_render_list_gpu_lod_active[RENDER_LIST_OPAQUE] == false`. In other words the
+moving scene drops out of the GPU-LOD path and falls back to the full CPU fill +
+CPU culling per frame (`rendering_fill_render_list` 2.7 -> 33.5 ms), plus the
+generic per-moved-instance AABB/BVH work (`rendering_update_instance_bvh`
+0 -> 17.8 ms, `rendering_dirty_loop` 0.4 -> 42.0 ms) and GDR instance-metadata
+staging (`rendering_fill_instance_data` 0.6 -> 39 ms).
+
+The GPU-LOD flag is cleared either by `_gdr_try_cache_render_list_fill`'s
+`!build_signature` branch (`render_forward_clustered.cpp:3973`) or, more likely
+here, the indirect-stream safety net at `:3049`: `_gdr_build_indirect_render_list`
+sets `gdr_lod_stream_unsafe` when a LOD-bearing element is ineligible for the
+indirect item path (`_gdr_queue_element_draw`, `:2561-2587`), which then disables
+GPU LOD and `gdr_gpu_culling_scene_active` for the frame. The moving case prints
+`GDR: GPU LOD active list=0 elements=102501` on some frames, so the flag toggles.
+Next step: instrument `gdr_lod_stream_unsafe` (which element and why it was
+ineligible) and make the GPU-LOD stream robust to moving instances instead of
+disabling the whole list. Note the harness `--move` writes per-node `Node3D`
+transforms in GDScript; the simulation uses `instance_set_transforms_bulk`, so the
+harness may overstate the engine cost — a bulk-transform `--move` variant is a
+useful follow-up for fidelity.
+
 ### R1-B implementation (landed, 2026-12-25, `feature/gdr` `59ef522350f0bf`)
 
 First slice committed as `gdr: keep GPU animation active with shadows via GPU
