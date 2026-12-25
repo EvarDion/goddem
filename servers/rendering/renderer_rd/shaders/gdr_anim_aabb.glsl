@@ -95,6 +95,14 @@ layout(set = 0, binding = 6, std430) readonly buffer SkeletonGlobalBuffer {
 	float data[];
 } skeleton_global;
 
+// GPU-computed world-space skinned AABB per GDR instance id, mirrored back to the
+// CPU for shadow/secondary caster culling when GPU animation owns the skeleton.
+// 6 floats per instance: [min.x, min.y, min.z, max.x, max.y, max.z]. A sentinel
+// (min = 1e30) marks instances the AABB pass did not cover this frame.
+layout(set = 0, binding = 7, std430) writeonly buffer ShadowBoundsBuffer {
+	float data[];
+} shadow_bounds;
+
 layout(push_constant, std430) uniform Params {
 	uint count;
 	uint pad0;
@@ -187,6 +195,15 @@ void main() {
 	if (idx >= params.count) {
 		return;
 	}
+	// Mark this instance's shadow-bounds slot invalid until world bounds are
+	// produced below; the CPU mirror treats the sentinel as "no override".
+	uint sb = idx * 6u;
+	shadow_bounds.data[sb + 0u] = 1.0e30;
+	shadow_bounds.data[sb + 1u] = 1.0e30;
+	shadow_bounds.data[sb + 2u] = 1.0e30;
+	shadow_bounds.data[sb + 3u] = -1.0e30;
+	shadow_bounds.data[sb + 4u] = -1.0e30;
+	shadow_bounds.data[sb + 5u] = -1.0e30;
 	InstanceAabbInfo info = instance_aabb_info.data[idx];
 	if ((info.flags & 3u) == 0u || info.surface_count == 0u) {
 		return;
@@ -300,4 +317,12 @@ void main() {
 	im.world_aabb_max[2] = world_max.z;
 	im.world_aabb_max[3] = 0.0f;
 	instance_meta.data[idx] = im;
+
+	// Publish the world bounds for CPU shadow caster culling.
+	shadow_bounds.data[sb + 0u] = world_min.x;
+	shadow_bounds.data[sb + 1u] = world_min.y;
+	shadow_bounds.data[sb + 2u] = world_min.z;
+	shadow_bounds.data[sb + 3u] = world_max.x;
+	shadow_bounds.data[sb + 4u] = world_max.y;
+	shadow_bounds.data[sb + 5u] = world_max.z;
 }

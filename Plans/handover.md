@@ -1792,6 +1792,64 @@ findings".
   shadow/secondary caster culling (extend `gpu_culling`/GPU AABB to
   `RENDER_LIST_SECONDARY`, excluded today at `render_forward_clustered.cpp:2999`
   and `:5646`).
+- **R1-B implementation recipe (scoped, not yet started).** The GPU already
+  computes exact skinned world AABBs into `GdrInstanceMeta.world_aabb_min/max`
+  (`gdr_anim_aabb.glsl:291-302`) and maps id -> instance via
+  `gdr_instance_owners`/`gdr_instance_alive`
+  (`render_forward_clustered.cpp:3265`). Two candidate realisations:
+  1. *GPU-side secondary cull (intended):* extend the cull compute/LOD and
+     indirect command path to `RENDER_LIST_SECONDARY` so shadow casters are
+     classified against cascade frustums + light volumes on the GPU using the
+     existing `world_aabb_*`, and the CPU stops needing an animated instance
+     AABB. Touches `_gdr_use_gpu_culling` (`:709`, currently excludes
+     `RENDER_LIST_SECONDARY` at `:2999`), `gdr_track_lod_layout` (`:5646`), the
+     secondary fill/`_fill_instance_data` at `:7892-8168`, and `cull.glsl`.
+  2. *Async bounds mirror (fallback):* `buffer_get_data_async` on a compact
+     world-AABB output buffer (add an output binding to the AABB shader) with
+     1-2 frame latency, applied to `scenario->instance_aabbs` before
+     `_scene_cull`'s cascade tests (`renderer_scene_cull.cpp:3598-3616`). Note
+     `buffer_get_data` is stall-only (`rendering_device.h:297`), so sync readback
+     is discouraged.
+  Shadow culling currently reads `cull_data.scenario->instance_aabbs[i]` at
+  `renderer_scene_cull.cpp:3600/3605`; the gate at
+  `render_forward_clustered.cpp:5677` must stop requiring `ready_shadows == 0`
+  once the above supplies correct bounds for GPU-owned skeletons. Keep the exact
+  CPU fallback and a default-off opt-in stage; validate with shadows-on 100-avatar
+  animated parity (enabled vs disabled) plus one paired 10K shadows-on A/B.
+- **RTS/city-builder long shadows (owner requirement, 2026-12-25).** Sunrise and
+  sunset cast long shadows: the directional light sits near the horizon, the
+  shadow volume covers most of the scene and nearly every caster lands in a
+  cascade. Correctness must hold there (no dropped casters) and cost must stay
+  sane when most instances are shadow casters. The benchmark harness now accepts
+  `--sun-elevation=<deg>` / `--sun-azimuth=<deg>` (default `-50` / `-30`, so
+  existing arms are unchanged) to reproduce a low-sun long-shadow pass; validate
+  the mirror path at a small negative elevation (e.g. `-8`) before promoting it.
+
+### R1-B implementation (in progress, 2026-12-25, `feature/gdr` working tree)
+
+First slice landed on the working tree (uncommitted; native editor built as
+`b49.309d15b76`):
+
+- `gdr_anim_aabb.glsl` now writes a 6-float world-space skinned AABB per GDR
+  instance id into a new `binding = 7` shadow-bounds buffer (1e30 sentinel when
+  the pass did not cover the slot).
+- `RenderForwardClustered` allocates the shadow-bounds buffer with the instance
+  metadata, binds it, and `_gdr_readback_shadow_bounds()` mirrors it to the CPU
+  (one frame behind) into each `GeometryInstanceForwardClustered` while
+  `gdr_shadow_pass_present` and GPU animation are active.
+- New virtual `RendererSceneRender::gdr_get_animated_instance_bounds()` lets
+  `RendererSceneCull::_scene_cull` cull shadow casters with the mirrored GPU
+  bounds instead of the stale CPU instance AABB (per-instance override in the
+  cascade loop; the SIMD precompute is bypassed for overridden instances).
+- The `render_forward_clustered.cpp:5677` gate no longer requires
+  `ready_shadows == 0`; GPU animation stays active with shadow passes.
+
+Validation so far: static 100 `anim=0` shadows-on parity `different=0 max_delta=0`
+(`009F7CDB...`); fixed-pose animated 100 shadows-on parity `different=0`
+(`17560698...`); both arms reported `gpu_animation` enabled. 10K shadows-on A/B
+vs pinned b48 plus low-sun long-shadow parity still pending. The readback uses a
+synchronous `buffer_get_data` (documented stall-only); if the stall is material a
+`buffer_get_data_async` mirror is the follow-up.
 - **Confirmed: moving roots defeat cached render prep.** `--move=1` 10K is
   42.2 -> 4.2 FPS: `fill_instance_data` 0.6 -> 39.2 ms, `fill_render_list`
   2.7 -> 33.5 ms, `update_instance_bvh` 0 -> 17.8 ms, `dirty_loop` 0.4 -> 42.0 ms;

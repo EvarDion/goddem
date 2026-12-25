@@ -695,6 +695,34 @@ bool RenderForwardClustered::is_gdr_gpu_culling_active() const {
 }
 
 /**
+ * Returns the mirrored GPU-animated world AABB for a geometry instance.
+ *
+ * Purpose: Supplies RendererSceneCull with exact GPU skinned bounds for shadow
+ * caster culling while GPU animation owns the skeleton (the CPU instance AABB is
+ * stale then). Only set for Forward+ GDR geometry instances whose AABB pass
+ * produced bounds on a recent frame.
+ * Parameters: p_instance - geometry instance; r_min/r_max - outputs (world AABB).
+ * Returns: true when valid mirrored bounds were written.
+ * Side effects: Writes r_min/r_max.
+ * Thread safety: Render-thread only.
+ * Performance: O(1).
+ * Limitations: Bounds lag one frame; only GPU-animated skinned instances.
+ */
+bool RenderForwardClustered::gdr_get_animated_instance_bounds(const RenderGeometryInstance *p_instance, float r_min[3], float r_max[3]) const {
+	const GeometryInstanceForwardClustered *inst = static_cast<const GeometryInstanceForwardClustered *>(p_instance);
+	if (inst == nullptr || !inst->gdr_shadow_world_valid) {
+		return false;
+	}
+	r_min[0] = inst->gdr_shadow_world_min[0];
+	r_min[1] = inst->gdr_shadow_world_min[1];
+	r_min[2] = inst->gdr_shadow_world_min[2];
+	r_max[0] = inst->gdr_shadow_world_max[0];
+	r_max[1] = inst->gdr_shadow_world_max[1];
+	r_max[2] = inst->gdr_shadow_world_max[2];
+	return true;
+}
+
+/**
  * See render_forward_clustered.h: decides whether GPU culling runs for a call.
  *
  * Purpose: Evaluates the stage switches, prerequisite stages, float-build
@@ -3484,11 +3512,18 @@ void RenderForwardClustered::_gdr_ensure_prep_buffers(uint32_t p_instances, uint
 			RD::get_singleton()->free_rid(gdr_anim_aabb_uniform_set);
 		}
 		gdr_anim_aabb_uniform_set = RID();
+		if (gdr_anim_aabb_shadow_buffer.is_valid()) {
+			RD::get_singleton()->free_rid(gdr_anim_aabb_shadow_buffer);
+		}
 		gdr_instance_meta_buffer = RD::get_singleton()->storage_buffer_create(new_instance_cap * sizeof(GdrInstanceMeta));
 		gdr_instance_aabb_buffer = RD::get_singleton()->storage_buffer_create(new_instance_cap * sizeof(GdrAabbInstanceInfo));
 		gdr_instance_attachment_buffer = RD::get_singleton()->storage_buffer_create(new_instance_cap * sizeof(GdrAttachmentInfo));
+		// 6 floats per instance: world AABB min (xyz) then max (xyz).
+		gdr_anim_aabb_shadow_buffer = RD::get_singleton()->storage_buffer_create(new_instance_cap * 6u * sizeof(float));
+		gdr_shadow_bounds_cpu.resize(new_instance_cap * 6u);
 		gdr_instance_meta_capacity = new_instance_cap;
 		gdr_instance_aabb_capacity = new_instance_cap;
+		gdr_anim_aabb_shadow_capacity = new_instance_cap;
 		// New buffer is uninitialized: queue every live instance for upload.
 		for (uint32_t i = 0; i < gdr_instance_alive.size(); i++) {
 			if (gdr_instance_alive[i] && gdr_instance_owners[i] != nullptr) {
@@ -4180,7 +4215,7 @@ RID RenderForwardClustered::_gdr_get_anim_aabb_uniform_set() {
 	const RID global_buffer = mesh_storage->get_skeleton_global_buffer();
 	if (!atlas_buffer.is_valid() || !global_buffer.is_valid() ||
 			!gdr_instance_meta_buffer.is_valid() || !gdr_instance_aabb_buffer.is_valid() ||
-			!gdr_instance_attachment_buffer.is_valid() ||
+			!gdr_instance_attachment_buffer.is_valid() || !gdr_anim_aabb_shadow_buffer.is_valid() ||
 			!gdr_aabb_surface_profile_buffer.is_valid() || !gdr_aabb_bone_entry_buffer.is_valid()) {
 		return RID();
 	}
@@ -4192,6 +4227,7 @@ RID RenderForwardClustered::_gdr_get_anim_aabb_uniform_set() {
 			gdr_anim_aabb_uniform_attachment == gdr_instance_attachment_buffer &&
 			gdr_anim_aabb_uniform_profiles == gdr_aabb_surface_profile_buffer &&
 			gdr_anim_aabb_uniform_entries == gdr_aabb_bone_entry_buffer &&
+			gdr_anim_aabb_uniform_shadow == gdr_anim_aabb_shadow_buffer &&
 			RD::get_singleton()->uniform_set_is_valid(gdr_anim_aabb_uniform_set)) {
 		return gdr_anim_aabb_uniform_set;
 	}
@@ -4213,6 +4249,7 @@ RID RenderForwardClustered::_gdr_get_anim_aabb_uniform_set() {
 	add_uniform(4, gdr_aabb_bone_entry_buffer);
 	add_uniform(5, gdr_instance_attachment_buffer);
 	add_uniform(6, global_buffer);
+	add_uniform(7, gdr_anim_aabb_shadow_buffer);
 	const RID shader = gdr_anim_aabb_shader.version_get_shader(gdr_anim_aabb_shader_version, 0);
 	gdr_anim_aabb_uniform_set = RD::get_singleton()->uniform_set_create(uniforms, shader, 0);
 	gdr_anim_aabb_uniform_atlas = atlas_buffer;
@@ -4222,6 +4259,7 @@ RID RenderForwardClustered::_gdr_get_anim_aabb_uniform_set() {
 	gdr_anim_aabb_uniform_attachment = gdr_instance_attachment_buffer;
 	gdr_anim_aabb_uniform_profiles = gdr_aabb_surface_profile_buffer;
 	gdr_anim_aabb_uniform_entries = gdr_aabb_bone_entry_buffer;
+	gdr_anim_aabb_uniform_shadow = gdr_anim_aabb_shadow_buffer;
 	return gdr_anim_aabb_uniform_set;
 }
 
@@ -4265,6 +4303,88 @@ void RenderForwardClustered::_gdr_dispatch_anim_aabb() {
 	RD::get_singleton()->compute_list_set_push_constant(compute_list, &params, sizeof(params));
 	RD::get_singleton()->compute_list_dispatch_threads(compute_list, params.count, 1, 1);
 	RD::get_singleton()->compute_list_end();
+	if (_gdr_should_read_shadow_bounds()) {
+		_gdr_readback_shadow_bounds(params.count);
+	}
+}
+
+/**
+ * Decides whether the GPU shadow-bounds mirror must run this frame.
+ *
+ * Purpose: The mirror is only needed when GPU animation owns skeletons and the
+ * CPU shadow caster cull would otherwise use stale bounds, i.e. a shadow pass is
+ * present. Keeping it conditional avoids a per-frame readback stall in the
+ * common shadow-free path.
+ * Parameters: None.
+ * Returns: true when a shadow pass exists and GPU animation is ready.
+ * Side effects: None.
+ * Thread safety: Render-thread only.
+ * Performance: O(1).
+ * Limitations: Depends on the current frame's shadow readiness inputs.
+ */
+bool RenderForwardClustered::_gdr_should_read_shadow_bounds() const {
+	if (!GDR::is_stage_enabled(GDR::STAGE_GPU_ANIMATION) || !GDR::is_gpu_animation_ready()) {
+		return false;
+	}
+	if (!gdr_shadow_pass_present) {
+		return false;
+	}
+	return gdr_anim_aabb_shadow_buffer.is_valid() && !gdr_instance_owners.is_empty();
+}
+
+/**
+ * Mirrors GPU skinned world AABBs back to the CPU for shadow caster culling.
+ *
+ * Purpose: Reads the AABB pass's world-bounds output and stores each GDR
+ * instance's world AABB (and validity) so `_scene_cull` can cull shadow casters
+ * with GPU bounds while GPU animation owns the skeletons.
+ * Parameters: p_count - Number of dispatched instances to read back.
+ * Returns: Nothing.
+ * Side effects: Writes owner gdr_shadow_world_min/max/valid.
+ * Thread safety: Render-thread only.
+ * Performance: One synchronous buffer read of p_count*6 floats; called only
+ * when shadows require it.
+ * Limitations: One frame behind the producing pass; the AABB shader writes a
+ * 1e30 sentinel for slots it did not cover, which clears validity here.
+ */
+void RenderForwardClustered::_gdr_readback_shadow_bounds(uint32_t p_count) {
+	if (!gdr_anim_aabb_shadow_buffer.is_valid() || p_count == 0u) {
+		return;
+	}
+	const uint32_t capped = MIN(p_count, gdr_anim_aabb_shadow_capacity);
+	if (capped == 0u) {
+		return;
+	}
+	const uint32_t float_count = capped * 6u;
+	if ((uint32_t)gdr_shadow_bounds_cpu.size() < float_count) {
+		gdr_shadow_bounds_cpu.resize(float_count);
+	}
+	Vector<uint8_t> data = RD::get_singleton()->buffer_get_data(gdr_anim_aabb_shadow_buffer, 0u, float_count * (uint32_t)sizeof(float));
+	if ((uint32_t)data.size() < float_count * (uint32_t)sizeof(float)) {
+		return;
+	}
+	const float *src = reinterpret_cast<const float *>(data.ptr());
+	for (uint32_t id = 0u; id < capped; id++) {
+		if (id >= gdr_instance_alive.size() || !gdr_instance_alive[id]) {
+			continue;
+		}
+		GeometryInstanceForwardClustered *inst = gdr_instance_owners[id];
+		if (inst == nullptr) {
+			continue;
+		}
+		const float *b = src + id * 6u;
+		if (b[0] >= 1.0e29f) {
+			inst->gdr_shadow_world_valid = false;
+			continue;
+		}
+		inst->gdr_shadow_world_min[0] = b[0];
+		inst->gdr_shadow_world_min[1] = b[1];
+		inst->gdr_shadow_world_min[2] = b[2];
+		inst->gdr_shadow_world_max[0] = b[3];
+		inst->gdr_shadow_world_max[1] = b[4];
+		inst->gdr_shadow_world_max[2] = b[5];
+		inst->gdr_shadow_world_valid = true;
+	}
 }
 
 void RenderForwardClustered::_gdr_collect_dirty_instances() {
@@ -5673,9 +5793,14 @@ void RenderForwardClustered::_fill_render_list(RenderListType p_render_list, con
 		const bool ready_spatial = _gdr_spatial_stage_ready();
 		const bool ready_scene = gdr_gpu_culling_scene_active;
 		const uint32_t ready_shadows = p_render_data->render_shadow_count;
+		gdr_shadow_pass_present = ready_shadows > 0u;
 		GDR::record_gpu_animation_ready_inputs(ready_spatial, ready_scene, ready_shadows);
+		// GPU animation may stay active with shadow passes: shadow caster culling
+		// consumes the GPU skinned world AABBs mirrored back by
+		// _gdr_readback_shadow_bounds() instead of the stale CPU bounds. Without
+		// the spatial/culling prerequisites the exact CPU path still applies.
 		GDR::set_gpu_animation_ready(GDR::is_stage_enabled(GDR::STAGE_GPU_ANIMATION) && ready_spatial &&
-				ready_scene && ready_shadows == 0);
+				ready_scene);
 		// Recomputed by _gdr_build_element_descriptors once the layout is
 		// known; reset so an empty opaque list cannot keep the guard open.
 		gdr_gpu_culling_scene_active = false;

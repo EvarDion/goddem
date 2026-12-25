@@ -5003,3 +5003,46 @@ instance-prep/bin reuse are invalidated by per-frame transform churn.
 
 Reverted/negative: none yet (measurement only). All test processes closed; GPU
 free; release tag/pin unchanged; nothing pushed.
+
+### R1-B: GPU skinned bounds for shadow caster culling (2026-12-25, `feature/gdr`)
+
+Landing the shadow fix the R1-C measurement called for: GPU animation now stays
+active with shadow passes, and shadow/secondary caster culling consumes the GPU
+skinned world AABBs the AABB pass already computes (`GdrInstanceMeta.world_aabb_*`)
+instead of the stale CPU instance AABB.
+
+Implementation:
+- `gdr_anim_aabb.glsl` writes a 6-float world AABB per GDR instance id into a new
+  `binding = 7` shadow-bounds buffer (1e30 sentinel for uncovered slots).
+- `RenderForwardClustered` allocates/binds the buffer with the instance metadata
+  and `_gdr_readback_shadow_bounds()` mirrors it to the CPU (one frame behind)
+  when a shadow pass is present and GPU animation is ready.
+- `RendererSceneRender::gdr_get_animated_instance_bounds()` (new virtual) lets
+  `RendererSceneCull::_scene_cull` cull shadow casters with the mirrored GPU
+  bounds per instance; the SIMD cascade precompute is bypassed for overridden
+  instances.
+- The gate at `render_forward_clustered.cpp:5677` no longer requires
+  `ready_shadows == 0`.
+
+Validation (native Forward+/Vulkan RTX 3060, `gdr=enabled`, shadows on, GPU
+animation confirmed engaged via `spatial_false=0`):
+- Static 100 `anim=0`: `different=0 max_delta=0` (`009F7CDB...`).
+- Fixed-pose animated 100 (Walk 0.37): `different=0 max_delta=0`
+  (`17560698...`).
+- Fixed-pose animated 100, low sun `--sun-elevation=-8` (long RTS/city-builder
+  shadows): `different=0 max_delta=0` (`0F1069...`), `gpu_anim_ready_frames=39`,
+  `spatial_false=0`.
+- No-shadow static 100 regression check: `different=0`, `50EFED21...` unchanged.
+- 10K shadows-on paired A/B vs pinned b48 (`W:\Work\Godot\.tmp\r1b-ab-10k`,
+  `--shadows=1`, `--sample_seconds=25`, profile off): base **4.56 FPS / 219.33 ms**
+  (`gpu_anim_ready_frames=114`, `shadow_false=114`) -> candidate **12.15 FPS /
+  82.29 ms** (`gpu_anim_ready_frames=304`), **+166.45% avg FPS, -62.48% avg ms**,
+  draws 100,003 identical, primitives 27,537,985 -> 25,519,432 (GPU-vs-CPU
+  animation sampling/LOD), p99 502.34 -> 385.93 ms.
+
+Notes: the mirror uses a synchronous `buffer_get_data` (documented stall-only);
+at these CPU-bound frame times the stall is minor. Bounds lag one frame; with
+exact GPU bounds and the fixed-pose parity exact, no caster is dropped. New
+default-off harness arms added: `--sun-elevation` / `--sun-azimuth` (default
+`-50`/`-30`) for low-sun long-shadow passes. Release tag/pin unchanged; nothing
+pushed.

@@ -324,6 +324,24 @@ public:
 
 	virtual bool is_gdr_gpu_culling_active() const { return false; }
 
+	/**
+	 * Returns the GPU-computed animated world AABB for a geometry instance.
+	 *
+	 * Purpose: Lets RendererSceneCull cull shadow/secondary casters using the
+	 * exact GPU-animated skinned bounds when GPU animation owns a skeleton and
+	 * the CPU instance AABB is stale. Implemented by Forward+ when GDR GPU
+	 * animation is active; the base returns false so CPU culling is unchanged.
+	 * Parameters: p_instance - geometry instance to query; r_min/r_max - outputs
+	 * filled with the world AABB when true is returned.
+	 * Returns: true when valid GPU-animated bounds were produced for the instance.
+	 * Side effects: Writes r_min/r_max.
+	 * Thread safety: Render-thread only.
+	 * Performance: O(1).
+	 * Limitations: Bounds lag the producing pass by one frame; only skinned GPU
+	 * instances are covered.
+	 */
+	virtual bool gdr_get_animated_instance_bounds(const RenderGeometryInstance *p_instance, float r_min[3], float r_max[3]) const { return false; }
+
 	virtual void render_scene(const Ref<RenderSceneBuffers> &p_render_buffers, const CameraData *p_camera_data, const CameraData *p_prev_camera_data, const PagedArray<RenderGeometryInstance *> &p_instances, const PagedArray<RID> &p_lights, const PagedArray<RID> &p_reflection_probes, const PagedArray<RID> &p_voxel_gi_instances, const PagedArray<RID> &p_decals, const PagedArray<RID> &p_lightmaps, const PagedArray<RID> &p_fog_volumes, RID p_environment, RID p_camera_attributes, RID p_compositor, RID p_shadow_atlas, RID p_occluder_debug_tex, RID p_reflection_atlas, RID p_reflection_probe, int p_reflection_probe_pass, float p_screen_mesh_lod_threshold, const RenderShadowData *p_render_shadows, int p_render_shadow_count, const RenderSDFGIData *p_render_sdfgi_regions, int p_render_sdfgi_region_count, float p_window_output_max_value, const RenderSDFGIUpdateData *p_sdfgi_update_data = nullptr, RenderingServerTypes::RenderInfo *r_render_info = nullptr) = 0;
 
 	virtual void render_material(const Transform3D &p_cam_transform, const Projection &p_cam_projection, bool p_cam_orthogonal, const PagedArray<RenderGeometryInstance *> &p_instances, RID p_framebuffer, const Rect2i &p_region) = 0;

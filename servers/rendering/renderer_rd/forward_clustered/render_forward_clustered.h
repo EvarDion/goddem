@@ -2090,6 +2090,12 @@ private:
 		SelfList<GeometryInstanceForwardClustered> gdr_pending_transform_element; ///< Queued for cached-layout transform rollover checks.
 		SelfList<GeometryInstanceForwardClustered> gdr_bounds_dirty_element; ///< Queued for cached-layout spatial dirty-bounds upload.
 		uint64_t gdr_render_list_cache_epoch = 0; ///< Epoch of the cached render-list layout containing this instance.
+		// GPU-computed world-space skinned AABB mirrored back to the CPU (one
+		// frame behind) for shadow/secondary caster culling while GPU animation
+		// owns the skeleton. Valid only while gdr_shadow_world_valid is set.
+		float gdr_shadow_world_min[3] = { 0.0f, 0.0f, 0.0f }; ///< Mirrored world AABB minimum.
+		float gdr_shadow_world_max[3] = { 0.0f, 0.0f, 0.0f }; ///< Mirrored world AABB maximum.
+		bool gdr_shadow_world_valid = false; ///< True when the mirrored bounds are present.
 
 		/**
 		 * Constructs an instance with its intrusive list elements bound.
@@ -2369,6 +2375,9 @@ private:
 	RID gdr_instance_attachment_buffer; ///< Per-instance GPU BoneAttachment prop mapping (GdrAttachmentInfo).
 	RID gdr_aabb_surface_profile_buffer; ///< Surface AABB profile table for GPU animation bounds.
 	RID gdr_aabb_bone_entry_buffer; ///< Bone AABB entry table for GPU animation bounds.
+	RID gdr_anim_aabb_shadow_buffer; ///< GPU->CPU world skinned-AABB mirror for shadow caster culling.
+	uint32_t gdr_anim_aabb_shadow_capacity = 0; ///< Instance capacity of the shadow AABB mirror.
+	LocalVector<float> gdr_shadow_bounds_cpu; ///< CPU staging for the read-back shadow AABBs (6 floats/instance).
 	RID gdr_element_desc_buffers[RENDER_LIST_MAX];
 	RID gdr_dirty_instance_buffer;
 	RID gdr_dirty_surface_buffer;
@@ -2417,6 +2426,7 @@ private:
 	bool gdr_gpu_lod_build = false; ///< True while building a cached stream whose commands select LOD on the GPU.
 	bool gdr_lod_stream_unsafe = false; ///< Debug/validation guard: cached GPU-LOD stream contained a LOD-bearing fallback item.
 	bool gdr_gpu_culling_scene_active = false; ///< True when the opaque layout is stable enough to bypass CPU culling.
+	bool gdr_shadow_pass_present = false; ///< True when the current frame has at least one shadow pass (CPU shadow culling active).
 	uint64_t gdr_layout_generation = 1; ///< Bumped when per-surface layout/descriptor-affecting fields change.
 	uint64_t gdr_layout_generation_cached[RENDER_LIST_MAX] = {}; ///< Layout generation used for each cached GPU-LOD layout.
 	uint64_t gdr_layout_state_generation_cached[RENDER_LIST_MAX] = {}; ///< Draw-state generation used for each cached layout.
@@ -2868,6 +2878,7 @@ private:
 	RID gdr_anim_aabb_uniform_entries;
 	RID gdr_anim_aabb_uniform_attachment;
 	RID gdr_anim_aabb_uniform_global;
+	RID gdr_anim_aabb_uniform_shadow; ///< Cached shadow-bounds binding for the AABB uniform set.
 
 	/** Cached GPU AABB profile offsets for one mesh RID. */
 	struct GdrMeshAabbProfileCache {
@@ -2956,6 +2967,29 @@ private:
 	 * culling are active on the opaque list.
 	 */
 	void _gdr_dispatch_anim_aabb();
+	/**
+	 * Mirrors the GPU skinned world AABBs back to the CPU for shadow caster culling.
+	 *
+	 * Purpose: When GPU animation owns the skeletons and a shadow pass is present,
+	 * the CPU cannot derive the animated instance AABB. This reads the AABB pass's
+	 * world-bounds output buffer back (one frame behind) and stores each GDR
+	 * instance's world AABB so `_scene_cull` can cull shadow casters with GPU
+	 * bounds instead of stale CPU bounds.
+	 * Parameters: p_count - number of dispatched instances (the buffer prefix read
+	 * back).
+	 * Returns: Nothing.
+	 * Side effects: Fills each owner's gdr_shadow_world_min/max and validity flag;
+	 * clears validity for slots the pass marked with the sentinel.
+	 * Thread safety: Render-thread only.
+	 * Performance: One synchronous buffer read of p_count*6 floats per AABB-pass
+	 * frame while shadow bounds are needed (stalls the GPU queue; only enabled
+	 * when shadows require it).
+	 * Limitations: Requires gdr_anim_aabb_shadow_buffer and a matching capacity;
+	 * bounds lag the producing frame by one.
+	 */
+	void _gdr_readback_shadow_bounds(uint32_t p_count);
+	/** True when the shadow-bounds mirror should run (GPU animation + shadows). */
+	bool _gdr_should_read_shadow_bounds() const;
 	LocalVector<GdrRenderListCacheEntry> gdr_render_list_cache[RENDER_LIST_MAX];
 	uint32_t gdr_render_list_cache_next[RENDER_LIST_MAX] = {}; ///< Round-robin replacement slot per render list.
 	LocalVector<GdrCullUniformEntry> gdr_cull_uniform_sets;
@@ -3511,6 +3545,7 @@ protected:
 
 	virtual void _render_scene(RenderDataRD *p_render_data, const Color &p_default_bg_color) override;
 	virtual bool is_gdr_gpu_culling_active() const override;
+	virtual bool gdr_get_animated_instance_bounds(const RenderGeometryInstance *p_instance, float r_min[3], float r_max[3]) const override;
 	virtual void _render_buffers_debug_draw(const RenderDataRD *p_render_data) override;
 
 	virtual void _render_material(const Transform3D &p_cam_transform, const Projection &p_cam_projection, bool p_cam_orthogonal, const PagedArray<RenderGeometryInstance *> &p_instances, RID p_framebuffer, const Rect2i &p_region, float p_exposure_normalization) override;
