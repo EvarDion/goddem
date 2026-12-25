@@ -1983,17 +1983,27 @@ Measured (paired A/B, 10K, shadows on, `--anim=1`):
   -> ~37-41 FPS/24-27 ms); freeze = +226%.
 - Moving camera (`--flyby=1`), interval 4 = **+85%** (10.7 -> 19.8 FPS).
 - **Interval 2 is pathological (-46%, ~500 ms CPU stalls)** while 3/4/8 are all
-  fast and fast over 3 interleaved runs. **Root-caused:** with GPU animation
-  disabled (`--gdr_stage=gpu_animation=disabled`, removing the R1-B synchronous
-  shadow-bounds readback `_gdr_readback_shadow_bounds` -> `buffer_get_data`),
-  interval 2 is +10.9% (normal). So the stall is the R1-B sync readback
-  interacting with a non-uniform refresh cadence, not the interval. Use >= 3 or
-  4; follow-up is `buffer_get_data_async` (`rendering_device.h:298`).
+  fast over 3 interleaved runs. **Not the sync readback:** making the R1-B
+  readback async still leaves interval 2 at ~-56%; disabling GPU animation instead
+  makes it +10.9% (normal). So it is an interaction between GPU animation and the
+  per-frame directional-shadow *toggling* at N=2 (3/4/8 fine). Use >= 3 or 4.
+- **R1-B shadow-bounds readback made async** (`buffer_get_data_async`, at most one
+  in flight; nested `Object` helper `GdrShadowBoundsReadback` owns the Callable;
+  applied from the RD frame-end fence-wait callback; sync fallback retained).
+  Default path (interval 1, otherwise unchanged): static 10K shadows-on
+  **~11.2-12.9 -> 15.5-17.3 FPS (~+30%)**, flyby **10.69 -> 16.43 FPS (~+54%)**.
+  Default static-100 hash still `009F7CDB...`; interval 4 static still
+  pixel-identical to interval 1. Does **not** fix interval 2.
+- **Toggling side-effect:** any interval > 1 (sync or async build) occasionally
+  logs `Found open draw list at the end of the frame` twice per run at a
+  startup/shutdown boundary; the non-toggling freeze switch never does, interval 1
+  never does, interval 4 async was clean. Impact appears benign (no visual/perf
+  effect) but unresolved. Interval stays opt-in (default 1); recommend interval 4.
 - Correctness: default (interval 1) static 100 shadows-on = `009F7CDB...`
   (unchanged hash); interval 4 on the same static scene is pixel-identical
   (`different=0`) — skipping does not clear the shadow.
 
-Remaining for R4: root-cause the interval-2 anomaly; consider promoting a
-default interval (e.g. 4) once the anomaly is understood and the owner accepts
-the shadow lag; the change-generation dirty gate is not viable for phase-spread
-crowds but would still help truly-static scenes.
+Remaining for R4: understand the interval-2 toggling pathology and the occasional
+open-draw-list on toggling; only then consider promoting a default interval. The
+change-generation dirty gate is not viable for phase-spread crowds but would still
+help truly-static scenes.

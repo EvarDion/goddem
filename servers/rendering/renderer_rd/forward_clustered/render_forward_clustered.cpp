@@ -32,6 +32,7 @@
 
 #include "core/config/project_settings.h"
 #include "core/goddem/gdr/gdr.h"
+#include "core/object/callable_mp.h"
 #include "core/profiling/profiling.h"
 #include "main/runtime_profiler.h"
 #include "servers/rendering/renderer_rd/environment/fog.h"
@@ -3520,7 +3521,6 @@ void RenderForwardClustered::_gdr_ensure_prep_buffers(uint32_t p_instances, uint
 		gdr_instance_attachment_buffer = RD::get_singleton()->storage_buffer_create(new_instance_cap * sizeof(GdrAttachmentInfo));
 		// 6 floats per instance: world AABB min (xyz) then max (xyz).
 		gdr_anim_aabb_shadow_buffer = RD::get_singleton()->storage_buffer_create(new_instance_cap * 6u * sizeof(float));
-		gdr_shadow_bounds_cpu.resize(new_instance_cap * 6u);
 		gdr_instance_meta_capacity = new_instance_cap;
 		gdr_instance_aabb_capacity = new_instance_cap;
 		gdr_anim_aabb_shadow_capacity = new_instance_cap;
@@ -4348,6 +4348,45 @@ bool RenderForwardClustered::_gdr_should_read_shadow_bounds() const {
  * 1e30 sentinel for slots it did not cover, which clears validity here.
  */
 void RenderForwardClustered::_gdr_readback_shadow_bounds(uint32_t p_count) {
+	if (!gdr_anim_aabb_shadow_buffer.is_valid() || p_count == 0u || gdr_shadow_bounds_readback == nullptr) {
+		return;
+	}
+	const uint32_t capped = MIN(p_count, gdr_anim_aabb_shadow_capacity);
+	if (capped == 0u) {
+		return;
+	}
+	if (gdr_shadow_bounds_read_pending) {
+		// At most one deferred read in flight. The mirror already lags the
+		// producing pass, so skipping a frame just adds a little more latency and
+		// avoids piling up requests or stalling the queue.
+		return;
+	}
+	gdr_shadow_bounds_read_pending = true;
+	const uint32_t float_count = capped * 6u;
+	Callable callback = callable_mp(gdr_shadow_bounds_readback, &GdrShadowBoundsReadback::_apply).bind(capped);
+	Error err = RD::get_singleton()->buffer_get_data_async(gdr_anim_aabb_shadow_buffer, callback, 0u, float_count * (uint32_t)sizeof(float));
+	if (err != OK) {
+		// Fallback to a synchronous read so shadow caster culling still receives
+		// bounds on drivers/platforms without async download support.
+		gdr_shadow_bounds_read_pending = false;
+		Vector<uint8_t> data = RD::get_singleton()->buffer_get_data(gdr_anim_aabb_shadow_buffer, 0u, float_count * (uint32_t)sizeof(float));
+		_gdr_apply_shadow_bounds(data, capped);
+	}
+}
+
+void RenderForwardClustered::GdrShadowBoundsReadback::set_owner(RenderForwardClustered *p_owner) {
+	owner = p_owner;
+}
+
+void RenderForwardClustered::GdrShadowBoundsReadback::_apply(const PackedByteArray &p_data, uint32_t p_count) {
+	if (owner == nullptr) {
+		return;
+	}
+	owner->_gdr_apply_shadow_bounds(p_data, p_count);
+}
+
+void RenderForwardClustered::_gdr_apply_shadow_bounds(const PackedByteArray &p_data, uint32_t p_count) {
+	gdr_shadow_bounds_read_pending = false;
 	if (!gdr_anim_aabb_shadow_buffer.is_valid() || p_count == 0u) {
 		return;
 	}
@@ -4356,14 +4395,10 @@ void RenderForwardClustered::_gdr_readback_shadow_bounds(uint32_t p_count) {
 		return;
 	}
 	const uint32_t float_count = capped * 6u;
-	if ((uint32_t)gdr_shadow_bounds_cpu.size() < float_count) {
-		gdr_shadow_bounds_cpu.resize(float_count);
-	}
-	Vector<uint8_t> data = RD::get_singleton()->buffer_get_data(gdr_anim_aabb_shadow_buffer, 0u, float_count * (uint32_t)sizeof(float));
-	if ((uint32_t)data.size() < float_count * (uint32_t)sizeof(float)) {
+	if ((uint32_t)p_data.size() < float_count * (uint32_t)sizeof(float)) {
 		return;
 	}
-	const float *src = reinterpret_cast<const float *>(data.ptr());
+	const float *src = reinterpret_cast<const float *>(p_data.ptr());
 	for (uint32_t id = 0u; id < capped; id++) {
 		if (id >= gdr_instance_alive.size() || !gdr_instance_alive[id]) {
 			continue;
@@ -10693,6 +10728,9 @@ void RenderForwardClustered::_update_shader_quality_settings() {
 RenderForwardClustered::RenderForwardClustered() {
 	singleton = this;
 
+	gdr_shadow_bounds_readback = memnew(GdrShadowBoundsReadback);
+	gdr_shadow_bounds_readback->set_owner(this);
+
 	/* SCENE SHADER */
 
 	{
@@ -10882,6 +10920,13 @@ RenderForwardClustered::RenderForwardClustered() {
 }
 
 RenderForwardClustered::~RenderForwardClustered() {
+	if (gdr_shadow_bounds_readback != nullptr) {
+		// Any in-flight async read-back Callable targets this object; deleting it
+		// makes the deferred callback a safe no-op (ObjectDB lookup fails).
+		memdelete(gdr_shadow_bounds_readback);
+		gdr_shadow_bounds_readback = nullptr;
+	}
+
 	if (ss_effects != nullptr) {
 		memdelete(ss_effects);
 		ss_effects = nullptr;

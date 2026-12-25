@@ -5170,6 +5170,10 @@ interval N vs 1 (`W:\Work\Godot\.tmp\r4-10k-int*`):
 | 8 | 41.2 | 24.3 | **+268%** |
 | freeze (`dir_shadow=0`) | 38.6-41.5 | 24.1-25.9 | +226% |
 
+(Table measured on the synchronous-readback build; after the async readback the
+baseline is ~15.5-17.3 FPS, so the same absolute interval numbers give ~+160% at
+interval 4 — see the async section below.)
+
 Moving camera (`--flyby=1`), interval 4 vs 1: **10.69 -> 19.78 FPS (+85%)**,
 93.5 -> 50.5 ms. So the stagger helps even under camera motion (with a visible
 shadow lag of up to N-1 frames).
@@ -5182,7 +5186,8 @@ Correctness:
   pixel-identical to interval 1 (`different=0 max_delta=0`), so skipping does not
   clear the directional shadow.
 
-**Interval 2 anomaly (root-caused to the R1-B readback):** interval 2 is
+**Interval 2 anomaly (tied to GPU animation + shadow toggling, not the readback):**
+interval 2 is
 reproducibly ~46% *slower* than baseline (3 separate runs, interleaved with
 interval-1 arms in the same session), while 3/4/8 are all much faster. The
 interval logs show sporadic ~500 ms CPU stalls (`time_process_p95_ms` 524-534 ms)
@@ -5194,5 +5199,42 @@ R1-B synchronous readback interacting with a non-uniform shadow-refresh cadence,
 not the interval itself. Recommendation: do not use 2; use >= 3, or `4` to match
 the animation bucket count. The clean follow-up is to convert
 `_gdr_readback_shadow_bounds` to `buffer_get_data_async` (available at
-`rendering_device.h:298`), which should remove the stall for all intervals and
-also help the baseline. Default stays 1 (feature off); nothing pushed.
+`rendering_device.h:298`); this was implemented (next section) and helps the
+baseline but does **not** fix interval 2. Default stays 1 (feature off); nothing
+pushed.
+
+### R1-B shadow-bounds readback made asynchronous (2026-12-25)
+
+`_gdr_readback_shadow_bounds` now issues `RenderingDevice::buffer_get_data_async`
+instead of the synchronous `buffer_get_data` stall, keeping at most one read in
+flight (a small nested `Object` helper `GdrShadowBoundsReadback` owns the Callable,
+since `RenderForwardClustered` is not an `Object`; the payload is applied from the
+RD frame-end fence-wait callback via `_gdr_apply_shadow_bounds`). A synchronous
+fallback remains for platforms without async download support.
+
+Effect on the **default** path (interval 1, no behaviour change otherwise):
+
+- Static 10K, shadows on: **~11.2-12.9 -> 15.5-17.3 FPS (78-89 -> 58-65 ms)**,
+  about **+30%**.
+- Moving camera (flyby), 10K, shadows on: **10.69 -> 16.43 FPS** (~+54%).
+
+Correctness: default static 100 shadows-on is still exactly
+`009F7CDB90BD2FEC8F805AA3368048BBD25AC260C3EA2012B571C3906131A66A`; static 100 at
+interval 4 is still pixel-identical to interval 1 (`different=0`).
+
+**It does not fix the interval-2 anomaly:** with the async readback, interval 2 is
+still ~-56% with the same ~500 ms stalls. Disabling GPU animation fixes interval 2
+(above) but async readback does not, so the interval-2 pathology is an interaction
+between GPU animation and the per-frame directional-shadow *toggling* at N=2
+specifically (3/4/8 are fine), not the synchronous stall itself.
+
+**Toggling side-effect:** toggling the directional shadow pass across frames (any
+interval > 1, including the earlier sync build) occasionally logs
+`Found open draw list at the end of the frame` twice per run
+(`RenderingDevice::_end_frame`) at a startup/shutdown boundary; the freeze switch
+(`dir_shadow=0`, non-toggling) never does, and it does not occur with interval 1.
+Impact appears benign (no visual or perf effect observed, interval 4 async run was
+clean), but it is unresolved. Because of the interval-2 pathology and this
+toggling error, the interval stays **opt-in** (default 1) and the recommendation
+is interval 4; the feature should not be promoted to default until both are
+understood. Default GDR mode stays `Disabled`; nothing pushed.

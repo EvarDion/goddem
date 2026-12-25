@@ -2386,7 +2386,34 @@ private:
 	RID gdr_aabb_bone_entry_buffer; ///< Bone AABB entry table for GPU animation bounds.
 	RID gdr_anim_aabb_shadow_buffer; ///< GPU->CPU world skinned-AABB mirror for shadow caster culling.
 	uint32_t gdr_anim_aabb_shadow_capacity = 0; ///< Instance capacity of the shadow AABB mirror.
-	LocalVector<float> gdr_shadow_bounds_cpu; ///< CPU staging for the read-back shadow AABBs (6 floats/instance).
+
+	/**
+	 * Async read-back sink for the GPU skinned-AABB shadow-bounds mirror.
+	 *
+	 * Purpose: `buffer_get_data_async` requires an Object-bound Callable, but
+	 * RenderForwardClustered does not derive from Object. This tiny helper owns
+	 * that Callable; when the deferred GPU->CPU copy of the shadow-bounds buffer
+	 * completes it forwards the bytes back to the owning renderer for application.
+	 * Parameters: N/A (member type).
+	 * Returns: N/A.
+	 * Side effects: Calls RenderForwardClustered::_gdr_apply_shadow_bounds.
+	 * Thread safety: The callback runs on the render thread during the RD
+	 * frame-end fence wait (RenderingDevice::_stall_for_frame), sequentially with
+	 * render-list fill, so no locking is required.
+	 * Performance: One small object; the per-callback path is allocation-free.
+	 * Limitations: Internal, not registered with ClassDB; created/freed with the
+	 * owning renderer.
+	 */
+	class GdrShadowBoundsReadback : public Object {
+		RenderForwardClustered *owner = nullptr;
+
+	public:
+		void set_owner(RenderForwardClustered *p_owner);
+		void _apply(const PackedByteArray &p_data, uint32_t p_count);
+	};
+
+	GdrShadowBoundsReadback *gdr_shadow_bounds_readback = nullptr; ///< Async read-back callback object.
+	bool gdr_shadow_bounds_read_pending = false; ///< True while an async read-back is in flight.
 	RID gdr_element_desc_buffers[RENDER_LIST_MAX];
 	RID gdr_dirty_instance_buffer;
 	RID gdr_dirty_surface_buffer;
@@ -2990,13 +3017,33 @@ private:
 	 * Side effects: Fills each owner's gdr_shadow_world_min/max and validity flag;
 	 * clears validity for slots the pass marked with the sentinel.
 	 * Thread safety: Render-thread only.
-	 * Performance: One synchronous buffer read of p_count*6 floats per AABB-pass
-	 * frame while shadow bounds are needed (stalls the GPU queue; only enabled
-	 * when shadows require it).
+	 * Performance: Issues one asynchronous, deferred buffer read of p_count*6
+	 * floats per AABB-pass frame while shadow bounds are needed; at most one
+	 * request is in flight, so no per-frame GPU stall.
 	 * Limitations: Requires gdr_anim_aabb_shadow_buffer and a matching capacity;
-	 * bounds lag the producing frame by one.
+	 * bounds lag the producing frame by one or more frames.
 	 */
 	void _gdr_readback_shadow_bounds(uint32_t p_count);
+
+	/**
+	 * Applies an asynchronously read-back shadow-bounds payload to owners.
+	 *
+	 * Purpose: Decodes the 6-float-per-instance world AABB payload produced by the
+	 * AABB pass and stores it on each live owner so `_scene_cull` culls shadow
+	 * casters with GPU bounds instead of stale CPU bounds.
+	 * Parameters: p_data - raw bytes of p_count*6 floats; p_count - number of
+	 * instances the payload covers (already capped to the buffer capacity).
+	 * Returns: Nothing.
+	 * Side effects: Writes each owner's gdr_shadow_world_min/max and validity;
+	 * clears validity for slots the pass marked with the 1e30 sentinel; clears the
+	 * read-pending flag.
+	 * Thread safety: Render-thread only; called from the async read-back callback
+	 * during the RD frame-end fence wait, sequentially with list fill.
+	 * Performance: Linear over p_count; allocation-free.
+	 * Limitations: Requires a payload of at least p_count*6*sizeof(float) bytes;
+	 * shorter payloads are ignored.
+	 */
+	void _gdr_apply_shadow_bounds(const PackedByteArray &p_data, uint32_t p_count);
 	/** True when the shadow-bounds mirror should run (GPU animation + shadows). */
 	bool _gdr_should_read_shadow_bounds() const;
 	LocalVector<GdrRenderListCacheEntry> gdr_render_list_cache[RENDER_LIST_MAX];
