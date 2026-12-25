@@ -5077,3 +5077,20 @@ simulation does not (it uses `instance_set_transforms_bulk`), so the engine-side
 win is larger than the headline delta. Parity re-checked: no-shadow static 100
 `different=0` (`50EFED21...`) and fixed-pose shadows-on 100 `different=0`
 (`17560698...`), so the GPU attachment prop transforms remain exact.
+
+**Follow-up (`36f271d0e46553`): cache per-instance AABB profile mapping.**
+`--move=1` also dirties all ~102,500 geometry instances (one per mesh part), and
+`_gdr_collect_dirty_instances` re-derived each instance's GPU AABB mapping
+(atlas offset + mesh profile range) every frame — two mesh/skeleton lookups per
+part. Caching that mapping per instance, keyed on the mesh profile generation,
+skeleton atlas layout generation, attachment state, mesh/skeleton RIDs, custom-AABB
+flag and extra margin, removed the repeated lookups: the collect phase dropped
+from ~32 to ~20 ms (`GDR_PREP_TIME` instrumentation, since removed). Cumulative
+moving 10K paired A/B vs pinned b48 (`W:\Work\Godot\.tmp\r2-ab-move2`):
+**4.27 -> 5.07 FPS (+18.74%), 234.2 -> 197.4 ms (-15.72%)**, draws identical;
+`gpu_lod_reuse_ok` 85 -> 101. No-shadow static 100 `different=0`
+(`50EFED21...`) and fixed-pose shadows-on 100 `different=0` (`17560698...`)
+unchanged. Remaining moving cost is the 360-byte/instance GDR metadata staging +
+upload itself (the record carries a 128-byte attachment block that is unused for
+non-attachment instances) and the generic `rendering_update_instance_bvh` /
+`rendering_dirty_loop`.
