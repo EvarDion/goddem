@@ -5046,3 +5046,34 @@ exact GPU bounds and the fixed-pose parity exact, no caster is dropped. New
 default-off harness arms added: `--sun-elevation` / `--sun-azimuth` (default
 `-50`/`-30`) for low-sun long-shadow passes. Release tag/pin unchanged; nothing
 pushed.
+
+### R2: keep the render-list layout cache across attachment skeleton-world refresh (2026-12-25)
+
+Diagnosis (temporary instrumentation, since removed): for `--move=1` 10K the
+persistent opaque render-list layout cache was invalidated **every frame** with
+`gen_input` (`cache.input_generation != gdr_list_input_generation`). The bump came
+from `GeometryInstanceForwardClustered::set_gdr_attachment`, which bumped
+`gdr_list_input_generation` whenever the skeleton **world transform** changed.
+`Skeleton3D` refreshes GPU BoneAttachment prop mappings on every skeleton
+world-transform change, i.e. every frame for a moving root, so moving scenes with
+attachment-bearing rigs (human-priest `strand`/`ring-handle`/`censer-body`) ran a
+full CPU render-list fill every frame.
+
+Fix (`0719b08c75ebea`): the skeleton-world value is GPU-derived metadata, not a
+render-list layout input, so `set_gdr_attachment` now bumps
+`gdr_list_input_generation` only on genuine registration changes
+(enable/skeleton/bone/mesh-local) and re-uploads metadata (`_gdr_mark_instance_dirty`)
+for a world-transform-only change.
+
+Results (native Forward+/Vulkan RTX 3060, 1280x720, Walk, `anim=1`, `models=4`,
+`gdr=enabled`, `--move=1`, 10K, 20 s flyby, `W:\Work\Godot\.tmp\r2-ab-move`):
+paired A/B vs pinned b48 **4.27 -> 4.82 FPS (+12.88%), 234.0 -> 207.5 ms
+(-11.34%)**, draws 100,003 identical; `gpu_lod_reuse_ok` 85 -> 96.
+`rendering_fill_render_list` **31.2 -> 8.3 ms**; remaining moving cost is
+`rendering_fill_instance_data` 36.9 ms (10K-instance metadata staging), generic
+`rendering_update_instance_bvh` 16.3 ms and `rendering_dirty_loop` 42.5 ms incl.
+The `--move` harness also spends ~41 ms/frame in GDScript Node3D writes, which the
+simulation does not (it uses `instance_set_transforms_bulk`), so the engine-side
+win is larger than the headline delta. Parity re-checked: no-shadow static 100
+`different=0` (`50EFED21...`) and fixed-pose shadows-on 100 `different=0`
+(`17560698...`), so the GPU attachment prop transforms remain exact.

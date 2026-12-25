@@ -1825,32 +1825,35 @@ findings".
   existing arms are unchanged) to reproduce a low-sun long-shadow pass; validate
   the mirror path at a small negative elevation (e.g. `-8`) before promoting it.
 
-### R2 investigation lead (2026-12-25, moving-root render prep)
+### R2 moving-root render prep (2026-12-25)
 
-Diagnosed with temporary instrumentation (since reverted; no behaviour change).
-For `--move=1` 10K, the persistent opaque render-list layout cache is **not
-reused**: `_gdr_validate_cached_render_list_fill` reports `cache_invalid`, and
-`_gdr_try_cache_render_list_fill` reports the guard failing on
-`gdr_render_list_gpu_lod_active[RENDER_LIST_OPAQUE] == false`. In other words the
-moving scene drops out of the GPU-LOD path and falls back to the full CPU fill +
-CPU culling per frame (`rendering_fill_render_list` 2.7 -> 33.5 ms), plus the
-generic per-moved-instance AABB/BVH work (`rendering_update_instance_bvh`
-0 -> 17.8 ms, `rendering_dirty_loop` 0.4 -> 42.0 ms) and GDR instance-metadata
-staging (`rendering_fill_instance_data` 0.6 -> 39 ms).
+**Partially fixed (`0719b08c75ebea`):** `set_gdr_attachment` bumped
+`gdr_list_input_generation` on every skeleton **world-transform** refresh, which
+`Skeleton3D` does per frame for a moving root — so any moving scene with
+attachment-bearing rigs ran a full CPU render-list fill every frame. The fix
+bumps the layout input generation only on genuine registration changes
+(enable/skeleton/bone/mesh-local) and re-uploads metadata for a
+world-transform-only change. Result on `--move=1` 10K: **4.27 -> 4.82 FPS
+(+12.88%), 234 -> 207.5 ms**, `rendering_fill_render_list` **31.2 -> 8.3 ms**,
+draws identical; no-shadow static and fixed-pose shadows-on parity still
+`different=0`.
 
-The GPU-LOD flag is cleared either by `_gdr_try_cache_render_list_fill`'s
-`!build_signature` branch (`render_forward_clustered.cpp:3973`) or, more likely
-here, the indirect-stream safety net at `:3049`: `_gdr_build_indirect_render_list`
-sets `gdr_lod_stream_unsafe` when a LOD-bearing element is ineligible for the
-indirect item path (`_gdr_queue_element_draw`, `:2561-2587`), which then disables
-GPU LOD and `gdr_gpu_culling_scene_active` for the frame. The moving case prints
-`GDR: GPU LOD active list=0 elements=102501` on some frames, so the flag toggles.
-Next step: instrument `gdr_lod_stream_unsafe` (which element and why it was
-ineligible) and make the GPU-LOD stream robust to moving instances instead of
-disabling the whole list. Note the harness `--move` writes per-node `Node3D`
-transforms in GDScript; the simulation uses `instance_set_transforms_bulk`, so the
-harness may overstate the engine cost — a bulk-transform `--move` variant is a
-useful follow-up for fidelity.
+**Remaining moving cost:** `rendering_fill_instance_data` ~36.9 ms (10K-instance
+360-byte GDR metadata staging + upload), `rendering_update_instance_bvh` ~16.3 ms
+and `rendering_dirty_loop` ~42.5 ms incl (generic per-moved-instance AABB/BVH).
+Also note the harness `--move` writes per-node `Node3D` transforms in GDScript
+(~41 ms/frame here); the simulation uses `instance_set_transforms_bulk`, so a bulk
+`--move` variant would measure the engine cost more faithfully.
+
+Diagnosis detail: temporary instrumentation (since reverted; no behaviour change)
+showed the steady-state reuse failure was `gen_input` —
+`cache.input_generation != gdr_list_input_generation` bumped every frame. Tagging
+each bump site by line identified `GeometryInstanceForwardClustered::set_gdr_attachment`:
+`Skeleton3D` refreshes GPU BoneAttachment prop mappings on every skeleton
+world-transform change (per frame for a moving root), and that refresh bumped the
+render-list layout input generation even though only GPU-derived metadata changed.
+The earlier hypothesis that the GPU-LOD flag was being disabled was wrong — the
+moving scene kept GPU LOD active (`gpu_lod_reuse_ok` ~85).
 
 ### R1-B implementation (landed, 2026-12-25, `feature/gdr` `59ef522350f0bf`)
 
