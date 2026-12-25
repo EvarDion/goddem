@@ -10211,6 +10211,18 @@ void RenderForwardClustered::GeometryInstanceForwardClustered::set_gdr_attachmen
 			gdr_attachment_mesh_local == p_mesh_local) {
 		return;
 	}
+	// A skeleton world-transform refresh (moving root / skeleton) changes only the
+	// GPU-derived prop transform metadata, not render-list membership, ordering or
+	// flags. Treating it as a layout input invalidated the persistent render-list
+	// layout cache every frame for moving attachment-bearing instances (for
+	// example the human-priest strand/ring/censer props), forcing a full CPU
+	// render-list fill. Only genuine registration changes
+	// (enable/skeleton/bone/mesh-local) invalidate the layout; skeleton-world
+	// changes re-upload metadata only.
+	const bool layout_changed = gdr_attachment_enabled != p_enabled ||
+			gdr_attachment_skeleton != p_skeleton ||
+			gdr_attachment_bone != p_bone ||
+			gdr_attachment_mesh_local != p_mesh_local;
 	gdr_attachment_skeleton = p_enabled ? p_skeleton : RID();
 	gdr_attachment_bone = p_enabled ? p_bone : -1;
 	gdr_attachment_skeleton_world = p_enabled ? p_skeleton_world : Transform3D();
@@ -10223,7 +10235,9 @@ void RenderForwardClustered::GeometryInstanceForwardClustered::set_gdr_attachmen
 	}
 	RenderForwardClustered *renderer = RenderForwardClustered::get_singleton();
 	if (renderer != nullptr) {
-		renderer->gdr_list_input_generation++;
+		if (layout_changed) {
+			renderer->gdr_list_input_generation++;
+		}
 		renderer->_gdr_mark_instance_dirty(this);
 	}
 }
