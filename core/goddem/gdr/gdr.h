@@ -74,6 +74,7 @@ struct GdrHotState {
 	std::atomic<uint32_t> enabled_stage_mask{ 0 }; ///< Effective enabled stage bitmask.
 	std::atomic<bool> gpu_animation_ready{ false }; ///< Renderer GPU-animation readiness.
 	std::atomic<int> animation_lod_profile{ 0 }; ///< Active built-in LOD profile (0 = balanced, 1 = aggressive).
+	std::atomic<bool> directional_shadow_update{ true }; ///< Rebuild directional shadow maps each frame.
 };
 
 /** Process-wide hot GDR state. */
@@ -458,6 +459,27 @@ _FORCE_INLINE_ uint32_t get_enabled_stage_mask() {
 }
 
 /**
+ * Returns whether the renderer should rebuild directional shadow maps this frame.
+ *
+ * Purpose: Provides a diagnostic/measurement switch that freezes directional
+ * (sun/moon) shadow-map updates so the per-frame cost of the directional shadow
+ * pass can be isolated in an A/B comparison. Independent of the GDR master mode
+ * because the directional shadow pass runs on every renderer configuration.
+ * Parameters: None.
+ * Returns: true (default) to update directional shadows normally; false to skip
+ * the directional shadow setup, secondary render-list fill and shadow draws,
+ * reusing the previously rendered shadow-map content.
+ * Side effects: None.
+ * Thread safety: Safe from any thread (single relaxed atomic load).
+ * Performance: One relaxed atomic load; inline, safe at a frame boundary.
+ * Limitations: When false the directional shadow silently shows the last
+ * rendered state; intended for measurement, not shipping configuration.
+ */
+_FORCE_INLINE_ bool directional_shadow_update_enabled() {
+	return gdr_hot_state.directional_shadow_update.load(std::memory_order_relaxed);
+}
+
+/**
  * Returns whether GDR debug validation is enabled.
  *
  * Purpose: Controls optional extra validation in GPU-driven paths without
@@ -470,6 +492,21 @@ _FORCE_INLINE_ uint32_t get_enabled_stage_mask() {
  * Limitations: Validation checks are implemented by each stage backend.
  */
 bool is_debug_validation_enabled();
+
+/**
+ * Sets whether the renderer updates directional shadow maps each frame.
+ *
+ * Purpose: Runtime toggle for the directional-shadow measurement switch so a
+ * harness can price the per-frame directional shadow pass without restarting.
+ * Parameters: p_enabled - true (default) updates directional shadows; false
+ * freezes them and reuses the last rendered shadow-map content.
+ * Returns: Nothing.
+ * Side effects: Stores the flag read once per frame by the renderer.
+ * Thread safety: Atomic store; readers see the change on the next frame.
+ * Performance: O(1).
+ * Limitations: When false the directional shadow becomes stale; measurement only.
+ */
+void set_directional_shadow_update_enabled(bool p_enabled);
 
 /**
  * Returns whether the GPU animation stage may take over skeletons this frame.

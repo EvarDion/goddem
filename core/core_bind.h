@@ -702,6 +702,31 @@ public:
 	bool is_gdr_debug_validation_enabled() const;
 
 	/**
+	 * Sets whether directional shadow maps update each frame.
+	 * Purpose: GDScript-facing toggle for the directional-shadow measurement
+	 * switch so a harness can price the per-frame directional shadow pass.
+	 * Parameters: p_enabled - true (default) updates; false freezes the shadow.
+	 * Returns: Nothing.
+	 * Side effects: Updates the global directional-shadow update flag.
+	 * Thread safety: Atomic store; the renderer sees the change next frame.
+	 * Performance: O(1).
+	 * Limitations: Freezing leaves the directional shadow stale; measurement only.
+	 */
+	void set_gdr_directional_shadow_update(bool p_enabled);
+
+	/**
+	 * Returns whether directional shadow maps update each frame.
+	 * Purpose: GDScript-facing getter for the directional-shadow switch.
+	 * Parameters: None.
+	 * Returns: true when directional shadows rebuild each frame; false when frozen.
+	 * Side effects: None.
+	 * Thread safety: Any thread (atomic relaxed load).
+	 * Performance: O(1).
+	 * Limitations: None.
+	 */
+	bool is_gdr_directional_shadow_update_enabled() const;
+
+	/**
 	 * Sets the built-in animation LOD frequency profile from a string.
 	 * Purpose: GDScript-facing runtime/CLI-equivalent switch for balanced vs
 	 * aggressive POC profiles without editing project settings.

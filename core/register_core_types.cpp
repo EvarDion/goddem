@@ -402,6 +402,7 @@ void register_core_settings() {
 	GLOBAL_DEF("goddem/gdr/animation_lod_controller_min_pose_hz", 3.0);
 	GLOBAL_DEF("goddem/gdr/animation_lod_diagnostics", false);
 	GLOBAL_DEF("goddem/gdr/debug_validation", true);
+	GLOBAL_DEF("goddem/gdr/directional_shadow_update", true);
 }
 
 void register_early_core_singletons() {

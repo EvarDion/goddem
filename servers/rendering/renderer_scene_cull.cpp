@@ -3734,6 +3734,14 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 	cull.frustum = Frustum(planes);
 
 	Vector<RID> directional_lights;
+	// Directional (sun/moon) shadow update switch. When disabled the per-frame
+	// directional shadow setup (cascade fit + caster cull) is skipped, which in
+	// turn leaves cull.shadow_count at 0 so the directional cascades are not
+	// merged into render_shadow_data and the shadow pass is not drawn. The
+	// previously rendered directional shadow map is reused, so the last state
+	// stays on screen; this is a measurement/diagnostic switch, not a shipping
+	// configuration. Read once per frame at this boundary.
+	const bool gdr_update_directional_shadow = GDR::directional_shadow_update_enabled();
 	// directional lights
 	{
 		cull.shadow_count = 0;
@@ -3764,8 +3772,10 @@ void RendererSceneCull::_render_scene(const RendererSceneRender::CameraData *p_c
 
 		RSG::light_storage->set_directional_shadow_count(lights_with_shadow.size());
 
-		for (int i = 0; i < lights_with_shadow.size(); i++) {
-			_light_instance_setup_directional_shadow(i, lights_with_shadow[i], p_camera_data->main_transform, p_camera_data->main_projection, p_camera_data->is_orthogonal, p_camera_data->vaspect);
+		if (gdr_update_directional_shadow) {
+			for (int i = 0; i < lights_with_shadow.size(); i++) {
+				_light_instance_setup_directional_shadow(i, lights_with_shadow[i], p_camera_data->main_transform, p_camera_data->main_projection, p_camera_data->is_orthogonal, p_camera_data->vaspect);
+			}
 		}
 	}
 

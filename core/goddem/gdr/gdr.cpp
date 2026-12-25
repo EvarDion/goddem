@@ -244,6 +244,12 @@ void initialize() {
 		runtime_debug_validation.store(bool(GLOBAL_GET("goddem/gdr/debug_validation")), std::memory_order_relaxed);
 	}
 
+	bool directional_shadow_update = true;
+	if (ProjectSettings::get_singleton() && ProjectSettings::get_singleton()->has_setting("goddem/gdr/directional_shadow_update")) {
+		directional_shadow_update = bool(GLOBAL_GET("goddem/gdr/directional_shadow_update"));
+	}
+	gdr_hot_state.directional_shadow_update.store(directional_shadow_update, std::memory_order_relaxed);
+
 	int lod_profile = ANIMATION_LOD_BALANCED;
 	if (ProjectSettings::get_singleton() && ProjectSettings::get_singleton()->has_setting("goddem/gdr/animation_lod_profile")) {
 		lod_profile = GLOBAL_GET("goddem/gdr/animation_lod_profile");
@@ -529,6 +535,23 @@ bool is_debug_validation_enabled() {
  */
 void set_debug_validation_enabled(bool p_enabled) {
 	runtime_debug_validation.store(p_enabled, std::memory_order_relaxed);
+}
+
+/**
+ * Sets whether the renderer updates directional shadow maps each frame.
+ * Purpose: Runtime toggle for the directional-shadow measurement/diagnostic
+ * switch so a benchmark harness can A/B the per-frame directional shadow cost
+ * without restarting the engine.
+ * Parameters: p_enabled - true (default) updates directional shadows; false
+ * freezes them, reusing the last rendered shadow-map content.
+ * Returns: Nothing.
+ * Side effects: Stores the flag read once per frame by the renderer.
+ * Thread safety: Atomic store; readers see the change on the next frame.
+ * Performance: O(1).
+ * Limitations: When false the directional shadow becomes stale; measurement only.
+ */
+void set_directional_shadow_update_enabled(bool p_enabled) {
+	gdr_hot_state.directional_shadow_update.store(p_enabled, std::memory_order_relaxed);
 }
 
 /**

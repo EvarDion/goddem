@@ -5105,3 +5105,40 @@ reduction is negligible against a ~200 ms frame and the extra record/dispatch
 added complexity without benefit, so it was reverted (KISS). The attachment
 `skeleton_world` must stay per-frame for attachment-enabled props, which limits
 the achievable saving.
+
+## Directional shadow pass cost and update switch (2026-12-25)
+
+**Finding: directional (sun) shadows are rebuilt every frame unconditionally**,
+regardless of whether the camera, the sun or any caster changed
+(`renderer_scene_cull.cpp:3767-3769` setup + `:3861-3872` cascade merge, no
+dirty check; only positional lights honour `is_shadow_dirty`). The per-frame cost
+is large even with a fully static camera and sun: at 10K all-shadow-casting,
+shadows on, camera and sun static, `--anim=1` bucketed avatars, the directional
+shadow pass alone is **~56 ms/frame**.
+
+A measurement switch was added to isolate it:
+`goddem/gdr/directional_shadow_update` (bool, default `true`) — when false the
+per-frame directional shadow setup (cascade fit + caster cull), the secondary
+render-list fill and the shadow draws are skipped, reusing the last rendered
+shadow map. Independent of the GDR master mode. Exposed to script as
+`Engine.set_gdr_directional_shadow_update()` /
+`is_gdr_directional_shadow_update_enabled()` and benchmark arm `--dir_shadow=0|1`.
+This is a diagnostic (the shadow freezes); default `true` preserves the existing
+behaviour exactly.
+
+Paired A/B on the same binary (`W:\Work\Godot\.tmp\r4-ab...`, static camera,
+`--flyby=0`, `--move=0`, shadows on):
+
+- 10K, 2 pairs: update-every-frame **12.46 / 12.06 FPS (80.23 / 82.92 ms)**;
+  frozen **41.45 / 38.57 FPS (24.13 / 25.93 ms)** — **+226.24% avg FPS
+  (-69.4% avg frame time)**; draws 100,005 -> 100,003.
+- 200-avatar sanity: 298.86 -> 737.75 FPS (+146.85%); draws 5,359 -> 2,003
+  (3,356 shadow draws removed).
+
+The win shows the directional shadow pass is almost entirely redundant when the
+camera and sun are static: the sun pass runs every frame but the only thing that
+changes is avatar pose, which is already bucketed. The correct fix (opt-in, next)
+is a change-generation dirty gate so the sun shadow is rebuilt only when the
+camera/sun/caster transform or a skeleton pose actually changed — i.e. in sync
+with the animation cadence — instead of every frame. Default GDR mode stays
+`Disabled`; `directional_shadow_update` defaults `true`; nothing pushed.
