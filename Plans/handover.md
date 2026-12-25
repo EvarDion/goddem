@@ -1890,3 +1890,70 @@ synchronous `buffer_get_data` (documented stall-only); if the stall is material 
   dirty/descriptor/BVH work, not the layout generation.
 - Default GDR mode stays `Disabled`; both arms default off; release tag/pin
   `goddem-gdr-2026-12-25` untouched; nothing pushed; test processes closed; GPU free.
+
+### Shadow cadence investigation (plan mode, 2026-12-25)
+
+Read-only trace answering the owner's question: does a moving sun / bucketed
+animation force redundant shadow redraws, can it be switched off, and is per-LOD
+shadow precision available? Findings (no code changed yet):
+
+- **Animation pose (bucketed, unchanged).** `core/goddem/gdr/animation_scheduler.cpp`
+  assigns each skeleton a permanent 16-phase bucket and skips its mixer callback
+  on non-bucket frames (`animation_scheduler_should_skip`).
+- **M4 skinning (bucketed only after R1-B).** Skinning is driven by dirty mesh
+  instances from the *color* pass (`MeshStorage::update_mesh_instances`). Measured
+  `m4_skinning_tasks_last` at 10K shadows-on: old pinned b48 `bucket_count=1`,
+  **82,500 tasks/frame** (the old `render_shadow_count==0` gate disabled GPU
+  animation, so every rig skinned at full rate); new b49 (R1-B) `bucket_count=4`,
+  **22,185 tasks/frame** (~1/4). The original waste is fixed.
+- **Directional (sun) shadow *map pass* is NOT bucketed; rebuilt every frame.**
+  `RendererSceneCull::_render_scene` calls `_light_instance_setup_directional_shadow()`
+  for every shadow-casting directional light unconditionally
+  (`renderer_scene_cull.cpp:3767-3769`) and merges all cascade casters into
+  `render_shadow_data` every frame (`:3861-3872`) with **no dirty check**. Only
+  positional lights honour `is_shadow_dirty()` / `shadow_atlas_update_light`
+  (`:3988-4024`). Both the light transform (sun direction) and the camera feed the
+  cascade matrices (`:2404`, `:2467`), so a moving sun *or* a moving/orbiting
+  camera forces a shadow-map redraw every frame regardless of whether any caster's
+  pose changed. Shadows do **not** force extra skinning (skinning keys off color
+  visibility), so the waste is the redundant shadow pass (secondary fill + depth
+  draws), not per-entity animation.
+- **Owner-proposed mitigations, all feasible, kept behind settings:**
+  1. *Freeze/measurement switch:* skip `_light_instance_setup_directional_shadow`
+     + secondary fill + shadow draws, reusing last frame's shadow content. Crude
+     A/B for pricing the pass; visually staleness while off.
+  2. *Change-generation dirty gate (correct):* mirror the positional dirty concept
+     for directional — bump a generation on sun transform change, camera
+     transform change, any shadow-caster transform change, any GPU skeleton pose
+     actually evaluated, caster add/remove; skip when unchanged. Helps the
+     static-camera RTS/city-builder view.
+  3. *Update interval / staggered sun:* recompute directional shadows at most every
+     N frames (engine) or step the host `DayNightCycle` sun coarsely (host/C#).
+     Bounds cost under motion, trades shadow accuracy.
+- **Caveat:** with a *moving* camera (benchmark flyby, orbiting RTS camera) the
+  cascades change every frame, so a pure dirty gate only helps static-camera
+  scenes; the interval/stagger option helps more generally.
+- **Per-LOD shadow precision — geometry LOD already exists; per-LOD shadow-map
+  precision does not.** The shadow pass uses the camera `screen_mesh_lod_threshold`
+  (`render_forward_clustered.cpp:8047-8050`, `:8078`) and picks
+  `element_info.lod_index` per caster (`:6154-6156`); `ImporterMesh::create_shadow_mesh()`
+  copies the same LODs (`scene/resources/3d/importer_mesh.cpp:955+`) but bails on
+  skinned meshes, so skinned avatars use the main mesh LOD (crowd stats confirm
+  `mesh_lod_vis_0=2500` / `mesh_lod_vis_1=7500` — far avatars already cast LOD1).
+  Shadow *texel resolution*/softness is per-light, not per-mesh-LOD; no Godot
+  "LOD1 → lower shadow resolution" feature exists. Building per-LOD shadow
+  precision is a real feature (split casting across a near high-res + far low-res
+  directional light, or a per-object shadow-resolution scheme), not a toggle;
+  with 2-LOD low-poly meshes the existing geometry LOD + cascade distance already
+  deliver most of the benefit.
+- **Quality risk (opposite concern):** the scheduler classifies skeletons
+  off-screen using the *color-pass* visibility only
+  (`skeleton_animation_lod_touch` runs only on the opaque color fill), so an entity
+  off-camera whose shadow is on-screen can be throttled → stale shadow pose. Worth
+  a line item if we touch shadow/animation sync.
+- **Next (implementation, GPU granted):** add default-off arms/settings to price
+  and then fix the directional shadow pass: (Phase 1) freeze switch + paired 10K
+  shadows-on A/B with static camera and stepped sun; (Phase 2) change-generation
+  dirty gate; (Phase 3) optional update-interval. Validate with shadows-on
+  static/fixed-pose/moving parity plus paired A/B. Keep default `Disabled`; arms
+  default off; do not alter benchmark workload.

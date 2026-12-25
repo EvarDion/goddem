@@ -5094,3 +5094,14 @@ unchanged. Remaining moving cost is the 360-byte/instance GDR metadata staging +
 upload itself (the record carries a 128-byte attachment block that is unused for
 non-attachment instances) and the generic `rendering_update_instance_bvh` /
 `rendering_dirty_loop`.
+
+**Not landed (measured and reverted): split the dirty-instance upload.** Moving
+the AABB/attachment mapping out of the 360-byte `GdrDirtyInstance` into a
+separate rarely-uploaded record (per-frame upload 360 -> 200 bytes; attachment
+re-added per frame only for attachment-enabled props, whose skeleton world
+transform changes with a moving root) measured **+17.14%** vs the aabb-cache
+**+18.74%** — neutral to slightly worse, within run noise. The ~15 MB/frame upload
+reduction is negligible against a ~200 ms frame and the extra record/dispatch
+added complexity without benefit, so it was reverted (KISS). The attachment
+`skeleton_world` must stay per-frame for attachment-enabled props, which limits
+the achievable saving.
