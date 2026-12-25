@@ -5182,11 +5182,17 @@ Correctness:
   pixel-identical to interval 1 (`different=0 max_delta=0`), so skipping does not
   clear the directional shadow.
 
-**Interval 2 anomaly (open):** interval 2 is reproducibly ~46% *slower* than
-baseline (3 separate runs, interleaved with interval-1 arms in the same session),
-while 3/4/8 are all much faster. The interval logs show sporadic ~500 ms CPU
-stalls (`time_process_p95_ms` 524-534 ms) on the interval-2 arms only. It looks
-like a per-frame shadow-pass presence toggle resonance (`gdr_shadow_pass_present`
-alternates every frame at N=2), but it is not yet root-caused. Recommendation:
-do not use 2; use >= 3, or `4` to match the animation bucket count. Default
-stays 1 (feature off); nothing pushed.
+**Interval 2 anomaly (root-caused to the R1-B readback):** interval 2 is
+reproducibly ~46% *slower* than baseline (3 separate runs, interleaved with
+interval-1 arms in the same session), while 3/4/8 are all much faster. The
+interval logs show sporadic ~500 ms CPU stalls (`time_process_p95_ms` 524-534 ms)
+on the interval-2 arms only. A controlled diagnostic isolates the cause: with GPU
+animation disabled (`--gdr_stage=gpu_animation=disabled`, which removes the R1-B
+synchronous shadow-bounds readback `_gdr_readback_shadow_bounds` ->
+`buffer_get_data`), interval 2 is **+10.9%** (normal). So the pathology is the
+R1-B synchronous readback interacting with a non-uniform shadow-refresh cadence,
+not the interval itself. Recommendation: do not use 2; use >= 3, or `4` to match
+the animation bucket count. The clean follow-up is to convert
+`_gdr_readback_shadow_bounds` to `buffer_get_data_async` (available at
+`rendering_device.h:298`), which should remove the stall for all intervals and
+also help the baseline. Default stays 1 (feature off); nothing pushed.

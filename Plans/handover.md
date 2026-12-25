@@ -1983,8 +1983,12 @@ Measured (paired A/B, 10K, shadows on, `--anim=1`):
   -> ~37-41 FPS/24-27 ms); freeze = +226%.
 - Moving camera (`--flyby=1`), interval 4 = **+85%** (10.7 -> 19.8 FPS).
 - **Interval 2 is pathological (-46%, ~500 ms CPU stalls)** while 3/4/8 are all
-  fast; reproducible over 3 interleaved runs, not yet root-caused (suspected
-  per-frame `gdr_shadow_pass_present` toggle resonance). Avoid 2; use >= 3 or 4.
+  fast and fast over 3 interleaved runs. **Root-caused:** with GPU animation
+  disabled (`--gdr_stage=gpu_animation=disabled`, removing the R1-B synchronous
+  shadow-bounds readback `_gdr_readback_shadow_bounds` -> `buffer_get_data`),
+  interval 2 is +10.9% (normal). So the stall is the R1-B sync readback
+  interacting with a non-uniform refresh cadence, not the interval. Use >= 3 or
+  4; follow-up is `buffer_get_data_async` (`rendering_device.h:298`).
 - Correctness: default (interval 1) static 100 shadows-on = `009F7CDB...`
   (unchanged hash); interval 4 on the same static scene is pixel-identical
   (`different=0`) — skipping does not clear the shadow.
