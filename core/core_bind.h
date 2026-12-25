@@ -730,7 +730,9 @@ public:
 	 * Sets the directional shadow refresh interval in frames.
 	 * Purpose: GDScript-facing stagger for the directional shadow refresh so a
 	 * harness/owner can bound its per-frame cost.
-	 * Parameters: p_interval - frames between refreshes; < 1 clamps to 1.
+	 * Parameters: p_interval - frames between refreshes; < 1 clamps to 1. The
+	 * value 2 is a known defect and is rejected (forced to 1 with a warning,
+	 * never a hard error) so callers cannot trap the application.
 	 * Returns: Nothing.
 	 * Side effects: Updates the global directional-shadow interval.
 	 * Thread safety: Atomic store; the renderer sees the change next frame.

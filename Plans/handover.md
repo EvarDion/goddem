@@ -1977,6 +1977,15 @@ added; default behaviour is unchanged:
 - Both exposed as `Engine.set_gdr_directional_shadow_update[_interval]()` +
   getters, and harness arms `--dir_shadow=0|1`, `--dir_shadow_interval=N`.
 
+> **IMPORTANT — interval `2` is prohibited.** Interval 2 is a known defect
+> (per-frame shadow-pass toggling with GPU animation -> ~500 ms stalls, ~-46..-56%
+> FPS, and an intermittent `Found open draw list at the end of the frame` RD
+> invariant violation). The value 2 is intercepted in both `GDR::initialize()` and
+> `GDR::set_directional_shadow_update_interval()` via
+> `sanitize_directional_shadow_interval()` and forced to `1` (default behaviour,
+> zero change) with one `WARN_PRINT_ONCE` — deliberately not a hard error. The
+> guard stays until interval 2 is fixed; 1/3/4/8 are safe, 5-7 unverified.
+
 Measured (paired A/B, 10K, shadows on, `--anim=1`):
 
 - Static camera: interval 3/4/8 = **+225% / +204% / +268%** (base ~12 FPS/80 ms

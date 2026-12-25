@@ -119,6 +119,36 @@ std::atomic<bool> runtime_gpu_anim_ready_prev{ false };
 std::atomic<bool> runtime_gpu_anim_ready_prev_valid{ false };
 
 /**
+ * Sanitises a requested directional-shadow update interval.
+ *
+ * Purpose: Blocks the one known-defect value. Interval 2 makes the directional
+ * shadow pass present on exactly every other frame, which (with GPU animation
+ * active) produces ~500 ms CPU stalls, a large frame-rate collapse, and an
+ * intermittent `Found open draw list at the end of the frame` RenderingDevice
+ * invariant violation. The feature is meant to *bound* shadow cost, never to
+ * make it worse, so a requested 2 is treated as 1 (update every frame, the
+ * default/disabled behaviour) so the trapping value can never take effect.
+ * Parameters: p_interval - caller/project requested interval; values < 1 clamp
+ * to 1 as before.
+ * Returns: 1 when p_interval == 2; otherwise MAX(1, p_interval).
+ * Side effects: Emits a single WARN_PRINT_ONCE when 2 is requested. Deliberately
+ * NOT an error, so a misconfiguration cannot propagate a hard failure into the
+ * application.
+ * Thread safety: Warning is thread-safe; callers store the result atomically.
+ * Performance: O(1).
+ * Limitations: Only value 2 is rejected; 5-7 are unverified but showed no such
+ * stall, and 1/3/4/8 are measured safe.
+ */
+int sanitize_directional_shadow_interval(int p_interval) {
+	const int interval = MAX(1, p_interval);
+	if (interval == 2) {
+		WARN_PRINT_ONCE("goddem/gdr directional shadow update interval 2 is a known defect (per-frame shadow-pass toggling causes ~500 ms stalls): using 1 (update every frame) instead of 2.");
+		return 1;
+	}
+	return interval;
+}
+
+/**
  * Recomputes the cached effective-stage bitmask from the current master mode,
  * per-stage overrides and backend capabilities.
  *
@@ -254,7 +284,7 @@ void initialize() {
 	if (ProjectSettings::get_singleton() && ProjectSettings::get_singleton()->has_setting("goddem/gdr/directional_shadow_update_interval")) {
 		directional_shadow_interval = GLOBAL_GET("goddem/gdr/directional_shadow_update_interval");
 	}
-	gdr_hot_state.directional_shadow_interval.store(MAX(1, directional_shadow_interval), std::memory_order_relaxed);
+	gdr_hot_state.directional_shadow_interval.store(sanitize_directional_shadow_interval(directional_shadow_interval), std::memory_order_relaxed);
 
 	int lod_profile = ANIMATION_LOD_BALANCED;
 	if (ProjectSettings::get_singleton() && ProjectSettings::get_singleton()->has_setting("goddem/gdr/animation_lod_profile")) {
@@ -573,7 +603,7 @@ void set_directional_shadow_update_enabled(bool p_enabled) {
  * Limitations: A larger interval increases shadow lag; opt-in only.
  */
 void set_directional_shadow_update_interval(int p_interval) {
-	gdr_hot_state.directional_shadow_interval.store(MAX(1, p_interval), std::memory_order_relaxed);
+	gdr_hot_state.directional_shadow_interval.store(sanitize_directional_shadow_interval(p_interval), std::memory_order_relaxed);
 }
 
 /**

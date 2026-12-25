@@ -5158,6 +5158,22 @@ setup/secondary fill/draws on frames where `Engine.get_frames_drawn() % N != 0`,
 reusing the last shadow map (same path as the freeze switch). Runtime setter +
 Engine bindings; harness arm `--dir_shadow_interval=N`.
 
+> **IMPORTANT — interval `2` is prohibited and must never be used.** Interval 2
+> is a known defect: it makes the directional shadow pass present on exactly every
+> other frame, which (with GPU animation active) causes ~500 ms CPU stalls, a
+> large frame-rate collapse (~-46 to -56%), and an intermittent
+> `Found open draw list at the end of the frame` RenderingDevice invariant
+> violation that can break further drawing. To keep callers from trapping their
+> application, the value `2` is intercepted in **both** the project-setting load
+> (`GDR::initialize()`) and the runtime setter
+> (`Engine.set_gdr_directional_shadow_update_interval()` /
+> `GDR::set_directional_shadow_update_interval()`) and forced to `1` (update every
+> frame = the default/disabled behaviour, zero change) with a single
+> `WARN_PRINT_ONCE`. It is deliberately **not** a hard error, so a misconfiguration
+> cannot propagate a failure into the application. This guard stays until the
+> interval-2 defect is fully root-caused and fixed; values 1/3/4/8 are measured
+> safe and 5-7 are unverified but never showed the stall.
+
 Paired A/B, 10K, shadows on, `--anim=1`, static camera (`--flyby=0`,`--move=0`),
 interval N vs 1 (`W:\Work\Godot\.tmp\r4-10k-int*`):
 

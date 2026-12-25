@@ -490,11 +490,12 @@ _FORCE_INLINE_ bool directional_shadow_update_enabled() {
  * shadow map cannot be skipped entirely; the interval trades a small shadow
  * lag for a proportional cost reduction.
  * Parameters: None.
- * Returns: Refresh interval N >= 1 (1 = update every frame; the default).
+ * Returns: Refresh interval N >= 1 (1 = update every frame; the default). The
+ * value 2 is never returned: it is a known defect rejected by the setter/loader.
  * Side effects: None.
  * Thread safety: Safe from any thread (single relaxed atomic load); inline.
  * Performance: One relaxed atomic load; read once per frame.
- * Limitations: Values < 1 are treated as 1 by the setter.
+ * Limitations: Values < 1 are treated as 1; 2 is rejected with a warning.
  */
 _FORCE_INLINE_ int directional_shadow_update_interval() {
 	return gdr_hot_state.directional_shadow_interval.load(std::memory_order_relaxed);
@@ -535,7 +536,9 @@ void set_directional_shadow_update_enabled(bool p_enabled);
  * Purpose: Runtime toggle so a harness/owner can stagger the directional shadow
  * refresh (e.g. every 2-4 frames) to bound its per-frame cost without restarting.
  * Parameters: p_interval - frames between refreshes; values < 1 are clamped to 1
- * (1 = update every frame, the default/unchanged behaviour).
+ * (1 = update every frame, the default/unchanged behaviour). The value 2 is a
+ * known defect and is rejected: it is forced to 1 with a warning (never a hard
+ * error) so a misconfiguration cannot trap the application.
  * Returns: Nothing.
  * Side effects: Stores the interval read once per frame by the renderer.
  * Thread safety: Atomic store; readers see the change on the next frame.
