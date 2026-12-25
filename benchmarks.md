@@ -5305,3 +5305,65 @@ forces the interval to 1, shows no `open draw list` error, and matches the
 interval-1 baseline (one pair 10.65 vs 10.73 FPS; another pair was skewed by
 external desktop load with the warning still present). See commit
 `840dfb8a31e722` and `Plans/handover.md`.
+
+## SAT prototype + GDR shadow-pass cache fixes (2026-12-26, SATShadows experimental)
+
+Branch `SATShadows` (experimental, uncommitted) adds the C# SAT baker
+(`2dogMT/twodog.sat`), a harness SAT prototype (`animation-bench-webgpu --sat`
+with 4-LOD atlases, lazy loading, shader-clock animation and an HUD darkness
+slider), and three behaviour-preserving GDR fixes: secondary shadow fills no
+longer overwrite the opaque surface-descriptor / instance-flags caches
+(previously any shadow caster invalidated the persistent render-list cache every
+frame), and `_scene_cull` early-skips non-casting instances in the directional
+shadow loop. Default static-100 hash still `009F7CDB...1A66A`.
+
+RTX 3060, 1280x720, GDR enabled, animation LOD buckets=4, GPU free:
+
+| Arm | 1K avg FPS / ms | 1K tex peak | 10K avg FPS / ms |
+|---|---:|---:|---:|
+| Conventional shadows | 176.6 / 5.66 | 54 MB | 33.9 / 29.5 |
+| SAT, single LOD1 atlas | 236.0 / 4.24 | 198 MB | - |
+| SAT, 4-LOD lazy atlases | 238.4 / 4.20 | 63 MB | 34.3 / 29.2 |
+| No shadows | 246.2 / 4.06 | 22 MB | 35.4 / 28.3 |
+
+- 10K static conventional shadows (before vs after the cache fixes): 5.2 ->
+  33.9 FPS; 1K conventional 47 -> 176.6 FPS. The apparent "shadow pass cost" at
+  10K was mostly the persistent GDR render-list cache being invalidated by the
+  shadow fill, not the shadow draws.
+- With GDR fixed, 10K is dominated by the base frame (~27-29 ms); SAT matches
+  conventional (34.3 vs 33.9 FPS) and its value is appearance plus the 1K
+  result (~92% of shadow cost recovered, +34% over conventional).
+- 4-LOD lazy atlases match single-atlas speed at 3x lower texture memory
+  (63 MB vs 198 MB at 1K) and give crisp 256px close-up shadows.
+- VRAM note: an external ComfyUI process (7.3 GB) caused shared-memory spill
+  during early runs; killed, then 11+ GB free. Harness preload of all LOD
+  atlases (860 MB) was replaced by lazy per-used-LOD loading.
+- Details: `Plans/SATShadowsOptimizationPlan.MD` section 9.
+
+## SAT camera/sun controls + moving-light check (2026-12-26)
+
+Harness `animation-bench-webgpu` gained interactive camera controls
+(LMB/RMB orbit, MMB/Shift+RMB pan, wheel zoom, WASD/QE move, Shift fast,
+F/Home reset) and sun controls (Left/Right azimuth, Up/Down pitch, L auto
+orbit, R reset) plus scripted `--sun_orbit_deg_s`, `--sun_tilt_deg_s`,
+`--cam_orbit_deg_s`, `--input_selftest=1`. Default static-100 `anim=0` hash
+remains `009F7CDB...1A66A`.
+
+- Runtime SAT follows a moving sun: classification row/rect/radius and lazy
+  LOD atlases are rebuilt when the sun row or camera LOD changes; a 45 deg/s
+  orbit run's final frame matches a static run at the same sun angle to
+  <=1/255 (mean 0.012).
+- Low-sun SAT shadows were invisible under `blend_mix` (fixed dark overlay is
+  brighter than the grazing-sun ground in linear space); changed harness shader
+  to `blend_mul` with `ALBEDO=vec3(1-a)`, `ALPHA=1`, giving visible long
+  shadows at pitch -8 through -50 matching conventional shadow direction.
+- Conventional directional shadows follow a rotating sun at 10K with little
+  cost (moving 32.77 FPS vs static 33.99 FPS, single runs, GDR).
+- Moving-sun SAT perf: 1K 249.7 FPS / 4.00 ms (vs static 345.2 / 2.90); 10K
+  collapses to ~4.5 FPS because re-creating ArrayMesh surfaces triggers a
+  renderer/GDR-side cost (skipping the geometry pass restores 39 FPS with the
+  same scans/rebuilds). Harness rebuild CPU: 1.3 ms @100, 10.5 ms @1K, 102 ms
+  @10K. Use 100-1024 avatars for interactive sun/camera checks.
+- LOD0 atlas memory: far-view lazy LODs are 9 MB (10K LOD3) / 63 MB (1K
+  LOD1+LOD2), but each LOD0 atlas is ~144 MB R8 (12288^2); a 4-model fly-by
+  close-up loaded 756 MB. Compress/cut LOD0 before engine-side SAT.

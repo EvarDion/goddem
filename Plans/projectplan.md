@@ -2,6 +2,15 @@
 
 ## Current priority
 
+**2026-12-26 SATShadows experimental workstream (owner-verified):** active on
+branch `SATShadows`; SAT shadow prototype (C# baker + harness), GDR shadow-pass
+cache fixes, interactive camera/sun controls and phase-sync fix are complete
+and committed. See `Plans/SATShadowsOptimizationPlan.MD` §9 and
+`docs/sat-shadows-technical-report.md`. Next: engine-side GPU-driven SAT
+(instance buffer + procedural quads, GPU LOD/culling/indirect, compressed/async
+atlases, low-res mask + composite). Release baseline remains `feature/gdr` tag
+`goddem-gdr-2026-12-26`.
+
 **2026-12-22 GPI / SIMD workstream:** active on branch `feature/gpi` (see `handover.md` top section). Tracy 10K instrumentation complete; optimization targets P0-P5 (attribution gaps, direct skeleton atlas write, dirty-instance update, authoritative SoA skeleton + GPI FK/skin, signal/AnimationMixer, render-list/instance packing) are detailed in `ForwardPlusOptimizationPlan.MD` ("ACTIVE: 10K optimization targets from Tracy capture"). Keep SIMD implementations unless they measurably regress; equal/better is a keeper and lower CPU time counts.
 
 **State: 2026-12-18 late — new pin `2026-12-18_17ae584490` (web b40 + native b42) built from M6b; fresh named CPU profile + web/native demo profiles captured; working tree clean.**

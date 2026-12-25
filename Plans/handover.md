@@ -1,6 +1,21 @@
-# Goddem Handover (2026-12-23)
+# Goddem Handover (2026-12-26)
 
-> **Current state (2026-12-25, push-ready):** branch `feature/gdr` is clean;
+> **Current state (2026-12-26, SATShadows experimental — owner-verified):**
+> Active branch `SATShadows` (experimental, not a release baseline) is clean
+> and committed. It carries the owner-verified SAT shadow prototype and the
+> GDR shadow-pass/cache fixes: C# SAT baker in `2dogMT/twodog.sat` (+ tests),
+> harness SAT/controls in `W:\Work\Godot\animation-bench-webgpu` (not a git
+> repo), engine fixes in `forward_clustered.{cpp,h}`,
+> `renderer_geometry_instance.h`, `renderer_scene_cull.cpp`, plus plan,
+> handover, benchmarks and `docs/sat-shadows-technical-report.md`. Baseline
+> remains `feature/gdr` tag `goddem-gdr-2026-12-26` (commit
+> `b4b894bbacbf3cce6e8fe292b1ed14bf26cbadfe`, pin
+> `W:\Work\Godot\pinned\goddem-gdr\2026-12-26\`); do not tag/pin/push
+> `SATShadows` without owner instruction. Next workstream: engine-side
+> GPU-driven SAT shadows and optimizations (see the report). All test
+> processes are closed and the GPU is free.
+>
+> **Previous push-ready state (2026-12-25):** branch `feature/gdr` is clean;
 > latest code tip is `a42da91632b740` (`rendering: bulk prefix compare for
 > cached render-list validation`); results documentation is at
 > `5532a7fe16da0c` plus this push-readiness handover note; all post-pin work is
@@ -13,11 +28,11 @@
 
 **Repo:** `W:\Work\Godot\goddem` (formerly `godot-mt-webgpu`)  
 **Remote:** `origin` = `https://github.com/EvarDion/goddem.git`  
-**Branch:** `feature/gdr` (active GDR work; created from canonical `feature/gpi`)  
+**Branch:** `SATShadows` (experimental SAT shadow work; baseline branch `feature/gdr`; created from canonical `feature/gpi`)  
 **Canonical CPU baseline:** `feature/gpi` commit `91c34b52088483` — `skeleton: batch and parallelize deferred FK updates` (docs tip `759a1466b4fac2`)  
 **Plans:** all plans now live in `W:\Work\Godot\goddem\Plans\`.
 
-Read this first, then `Plans/GoddemPlusGpuPipeline.md` and `benchmarks.md`.
+Read this first, then `docs/sat-shadows-technical-report.md` (SATShadows), `Plans/GoddemPlusGpuPipeline.md` and `benchmarks.md`.
 
 ## Project identity
 
@@ -2056,3 +2071,88 @@ release tag `goddem-gdr-2026-12-25` remains immutable.
 workspace for eliminating the ugly/expensive shadow appearance and cost, e.g. the
 3.66 FPS close-up phase above). `feature/gdr` remains at the same commit as the
 release baseline.
+
+### `SATShadows` - EXPERIMENTAL branch (2026-12-26)
+
+`SATShadows` is an **experimental** branch. It is not a release baseline, has no
+pin and must not be tagged; `feature/gdr` at `goddem-gdr-2026-12-26` stays the
+immutable release baseline. The design, critical review and confirmed decisions
+live in `Plans/SATShadowsOptimizationPlan.MD` (unified character LOD derived
+from the existing mesh-LOD signal, plus Shadow Animation Texture shadows; native
+Forward+ only first). All new behaviour is opt-in and default off.
+
+### SATShadows prototype + GDR shadow-pass cache fixes (2026-12-26, committed)
+
+- **C# SAT baker** in `W:\Work\Godot\2dogMT\twodog.sat` (+ tests
+  `twodog.sat.tests`, 12 pass / 1 env-gated): GLB -> CPU skinned poses ->
+  ground-projected silhouettes -> R8 atlas (16 frames x 16 orientations x 9
+  elevation bands, 3x supersampled; per-row tight rects; block-packed to fit
+  16384px). `BakeLodSet` produces tiles 256/128/64/32 for LOD0..3.
+- **Harness SAT prototype** (`animation-bench-webgpu`): `--sat=1` family with
+  baked ArrayMesh quads (plain mesh, not MultiMesh), shader-clock animation,
+  lazy per-LOD atlas loading, HUD darkness slider (`--hud=1`), `--sat_lods=1`
+  multi-LOD atlases, `--sat_opacity`.
+- **Engine fixes on this branch** (all behaviour-preserving; default static 100
+  `anim=0` hash still `009F7CDB...1A66A`):
+  - Shadow (`RENDER_LIST_SECONDARY`) fills no longer overwrite surface
+    `gdr_desc_*` or `inst->flags_cache` opaque caches; previous opaque layout
+    signature and `gdr_opaque_flags_cache` kept separate. Previously any shadow
+    caster invalidated the persistent render-list cache every frame
+    (10K static shadows-on 5.2 -> 33.9 FPS; 1K conventional 47 -> 176 FPS).
+  - `_scene_cull` early-skips directional shadow cull for non-casting instances.
+  - Known follow-up: MultiMesh/non-mesh instances still disable the persistent
+    opaque render-list cache (prototype sidesteps with ArrayMesh; fix the cache
+    to tolerate transparent-only/multimesh instances).
+- **Results** (RTX 3060, 1280x720, GDR, buckets=4): 1K conv 176.6 FPS / 5.66 ms
+  vs SAT 4-LOD 238.4 FPS / 4.20 ms vs no-shadow 246.2 / 4.06 ms (atlas 63 MB vs
+  198 MB single). 10K: no-shadow 35.4 / 28.3 ms, conv 33.9 / 29.5 ms, SAT 34.3 /
+  29.2 ms (base frame dominates; SAT keeps parity and gives the preferred soft
+  look). External ComfyUI process held 7.3 GB VRAM during early runs; GPU free
+  after kill. Details in `Plans/SATShadowsOptimizationPlan.MD` section 9.
+- **Camera/sun controls + moving-light checks (2026-12-26):** harness now has
+  interactive orbit/pan/zoom/WASD/QE controls and sun rotation keys plus
+  scripted `--sun_orbit_deg_s`, `--sun_tilt_deg_s`, `--cam_orbit_deg_s`,
+  `--input_selftest=1` (default runs unchanged, hash `009F7CDB...1A66A`). SAT
+  rebuilds quads on sun-row / camera-LOD changes and follows a rotating sun
+  (runtime final frame equals static same-angle to 1/255). Low-sun invisibility
+  was a harness shader issue: `blend_mix` dark overlay vanished at grazing sun
+  (ground linear radiance below overlay colour); switched to `blend_mul` with
+  `ALBEDO=1-a` so long shadows stay visible and match conventional.
+  Harness rebuild costs ~10.5 ms at 1K and ~102 ms at 10K, and mesh-surface
+  re-creation at 10K drops moving-sun runs to ~4.5 FPS, so use 100-1024 avatars
+  for interactive sun/camera demos; engine SAT must stay GPU-driven. LOD0 atlas
+  memory correction: each LOD0 atlas is ~144 MB R8 (12288^2); fly-by close-up
+  with all 4 models reached 756 MB loaded (LOD0+LOD1+LOD2), not 63 MB.
+
+### SATShadows final verification, phase-sync fix, key controls and report (2026-12-26)
+
+- **Owner verification:** owner reviewed the 1K interactive demo with
+  `--gdr_anim_scheduler=disabled --gdr_anim_lod_buckets=1` after the sync and
+  key-control fixes and confirmed shadows and camera controls look good.
+- **Phase-sync bug fixed:** the "inverted shadow" was not the bake and not
+  light-side dependent. Close-up SAT vs conventional checks matched at
+  `anim=0` phases 0, 0.25 and 0.5 for `--sun-azimuth=-30` and `150`. The
+  separate wall-clock `_sat_clock` started with a constant offset from the
+  mesh AnimationPlayer and jittered vs engine delta. `_sat_update()` now reads
+  the reference AnimationPlayer (`current_animation_position /
+  current_animation_length`) every frame and sets
+  `sat_phase_offset = ref_phase - ref_phase0`; per-avatar initial phases stay
+  in UV2.x. With GPU animation buckets enabled, mesh poses still quantize
+  separately from the AnimationPlayer timeline (future GPU SAT should share
+  GPU pose time/buckets).
+- **Interactive controls (final):** Q/E orbit/rotate camera around focus,
+  R/F raise/lower camera elevation, W/A/S/D horizontal move, Shift fast,
+  Home reset camera; Left/Right sun azimuth, Up/Down sun pitch, L sun
+  auto-orbit, G reset sun; LMB/RMB orbit, MMB or Shift+RMB pan, wheel zoom.
+  `--input_selftest=1` passes `camera_reset_ok=true sun_reset_ok=true`.
+- **Zoom stutter diagnosis:** 1K interactive log shows lazy atlas loads
+  `atlas_mb` 9 -> 45 -> 189 -> 621/765 MB (LOD2/LOD1/LOD0; LOD0 = ~144 MB
+  per model) plus ~10.7 ms full 1K quad rebuilds on each LOD crossing (first
+  LOD2 load 81.98 ms). GPU-driven quads remove the rebuild/GDR churn;
+  compressed atlases and async prewarm are still needed for the upload hitch.
+- **Technical report:** `W:\Work\Godot\goddem\docs\sat-shadows-technical-report.md`
+  covers the C# bake pipeline, atlas format/LODs, runtime prototype, engine
+  GDR fixes, performance numbers, correctness validation, bugs/fixes,
+  limitations and the GPU-driven SAT design proposal.
+- Baseline unchanged (`feature/gdr`, tag `goddem-gdr-2026-12-26`, pin
+  `2026-12-26`). No push. Clean session can start on the GPU-driven SAT stage.
