@@ -278,3 +278,80 @@ W:\Work\Godot\goddem\bin\godot.windows.editor.x86_64.mono.console.exe ^
 - `tests/sat/harness_baseline/` and `tests/sat/harness_msdf_experiment/`
   preserve before/after harness source because the harness directory itself is
   not a git repository.
+
+## 9. Follow-up: resolution scaling, LOD necessity and direct-vector GPU test (2026-12-26)
+
+### 9.1 Resolution scaling (true vector downsample, repacked atlases)
+
+`SatDistanceFieldOptions.ResolutionScale` scales the extracted vector
+contours and repacks the atlas (shelf layout) at lower cell dimensions. Walk
+(4 characters, both LODs) results, SDF stored as BC4 DDS:
+
+| SDF resolution | DDS total | vs BC4 128/64 | Close-up vs SDF128 (mean / p99 of 255) | 100-avatar vs pure SDF128 (mean / p99) |
+|---|---:|---:|---|---|
+| 128/64 (reference) | 16.63 MiB | 1.0x | 0 | 0 |
+| 96/48 (`s075`) | 9.33 MiB | 0.56x | 0.67 / 21 | — |
+| 64/32 (`s050`) | 4.16 MiB | 0.25x | 1.21 / 30 | — |
+| single 96 all levels | 7.31 MiB | 0.44x | 0.67 / 21 | 0.064 / 2 |
+| single 64 all levels | 3.26 MiB | 0.20x | 1.21 / 30 | 0.097 / 3 |
+| single 48 all levels | 2.02 MiB | 0.12x | 2.30 / 31 | 0.256 / 10 |
+| single 32 all levels | 0.90 MiB | 0.054x | 3.19 / 31 | 0.297 / 11 |
+
+Close-up = 24 avatars, cam_scale 0.35, sun -8 deg, pure atlas. Full SDF
+128/64 itself differs from BC4 128/64 by mean 2.02/p99 15 in that view.
+Interpretation: SDF edge reconstruction is very forgiving of resolution;
+single 64 px (3.26 MiB vs 16.63 MiB = 5.1x less texture memory) is visually
+close to the full 128/64 pair, single 48 px remains acceptable at 8.2x less
+memory, and degradation only becomes clear at single 32 px (18.5x less). A
+single-resolution SDF avoids LOD texture switching altogether; LOD is largely
+unnecessary for SDF at these scales. A single vector source would also serve
+all resolutions if generated on demand.
+
+### 9.2 Direct-vector GPU evaluation prototype
+
+Exporter now also writes `_vector.json`, `_vector.cells.bin` (RGBAF cell map:
+segment offset/count, cell w/h) and `_vector.segments.bin` (RGBAF segment
+endpoints, 1024-wide). Harness `--sat_rep=vector` uses
+`sat/sat_shadow_vector.gdshader`, which loops over the cell's segment list in
+the fragment shader (even-odd winding + closest segment distance, 2 px screen
+AA). No SDF atlas or engine text pipeline is involved.
+
+- Vector data textures: cells 0.28 MiB + segments 12.59 MiB RGBAF for Walk
+  LOD0+LOD1 (8.09 MiB LOD0 + 4.50 MiB LOD1); compact offline `_vector.bin`
+  remains 3.22 MiB (1.87 MiB gzipped). Half-float segment data would halve GPU
+  texture bytes to ~6.3 MiB.
+- Quality vs BC4 at 100 avatars: mean 0.156/p99 7; vs SDF128 mean 0.112/p99 4.
+  Close-up vs BC4 mean 1.945/p99 14; vs SDF128 mean 0.393/p99 15.
+- Performance (native RTX 3060, same benchmark settings):
+  - 100 avatars: vector 1086 FPS / 0.91 ms median vs SDF 1053 FPS / 0.93 ms.
+  - 1000 avatars: vector 344.3 FPS / 2.96 ms vs SDF 353.6 / 2.89 ms (~-2.6%).
+  - 10000 avatars: vector 35.27 FPS / 20.73 ms vs SDF 34.41 / 20.95 ms
+    (base-frame bound; within noise).
+  - Close-up 24 avatars (large on-screen shadows): vector 464.5 FPS / 2.13 ms
+    median vs SDF 1615 FPS / 0.61 ms -> **~3.5x slower** (extra ~1.5 ms GPU
+    time for 24 avatars' shadow pixels). The per-fragment O(edges) loop is the
+    penalty; large shadows concentrate it.
+
+### 9.3 Pipeline clarification
+
+We are **not** using Godot's built-in font/TextServer rendering pipeline at
+runtime. The generation step uses Godot's bundled `msdfgen` library on CPU;
+the runtime uses a custom spatial shader that reuses Godot's MSDF coverage
+math (`msdf_median`, `fwidth`/`px_size`). The GPU only samples the baked
+single-channel SDF texture; vectors are never uploaded in the SDF path. Direct
+vector mode does upload contour segments but still runs in our custom shader,
+not Godot's SDF text pipeline.
+
+### 9.4 Updated recommendation
+
+- Default SDF texture: use **single-resolution SDF (64 px or 96 px)** rather
+  than per-LOD atlases; 64 px gives ~5x smaller texture memory than BC4
+  128/64 with close visual parity; 48 px if more memory reduction is needed.
+- LODs: not meaningful for the compact vector source; still a small optional
+  quality knob for texture SDF (near LOD0 boost) but not required by default.
+- Direct vector fragment evaluation is viable only for small/distant shadows;
+  close-up penalty is significant. For direct vectors in production, use a
+  GPU compute/SDF-atlas generation cache (amortized once per atlas) or a
+  hierarchical acceleration structure, not a raw per-fragment all-segment loop.
+- MSDF remains an option but SDF is the recommended default (equivalent
+  quality in our tests, far lower memory).

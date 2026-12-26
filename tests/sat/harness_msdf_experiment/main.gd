@@ -2610,8 +2610,14 @@ func _sat_load_entry(base: String, stem: String, clip: String, lod: int, suffix:
 	var meta_path := base.path_join("%s_%s%s.json" % [stem, clip, suffix])
 	var png_path := base.path_join("%s_%s%s.png" % [stem, clip, suffix])
 	var dds_path := base.path_join("%s_%s%s.dds" % [stem, clip, suffix])
-	if not FileAccess.file_exists(meta_path) or (not FileAccess.file_exists(png_path) and not FileAccess.file_exists(dds_path)):
-		return {}
+	var vec_cells_path := meta_path.trim_suffix(".json") + ".cells.bin"
+	var vec_segs_path := meta_path.trim_suffix(".json") + ".segments.bin"
+	if _sat_rep == "vector":
+		if not FileAccess.file_exists(meta_path) or not FileAccess.file_exists(vec_cells_path) or not FileAccess.file_exists(vec_segs_path):
+			return {}
+	else:
+		if not FileAccess.file_exists(meta_path) or (not FileAccess.file_exists(png_path) and not FileAccess.file_exists(dds_path)):
+			return {}
 	var parsed = JSON.parse_string(FileAccess.get_file_as_string(meta_path))
 	if parsed == null or not (parsed is Dictionary):
 		return {}
@@ -2622,6 +2628,8 @@ func _sat_load_entry(base: String, stem: String, clip: String, lod: int, suffix:
 		"meta": parsed,
 		"png_path": png_path,
 		"dds_path": dds_path,
+		"vector_cells_path": vec_cells_path,
+		"vector_segments_path": vec_segs_path,
 		"stream_key": "%s|%s|%d|%s" % [clip, stem, lod, _sat_rep],
 		"texture": null,
 		"image": null,
@@ -2690,12 +2698,53 @@ func _sat_upload_entry_atlas(p_entry_id: int, p_prewarmed: bool) -> bool:
 	return true
 
 
+func _sat_upload_vector_entry_texture(p_entry_id: int) -> bool:
+	# Uploads direct-vector cell metadata and segment data as RGBAF textures.
+	# Prototype only: the shader evaluates all segments per fragment.
+	var entry: Dictionary = _sat_defs[p_entry_id]
+	if entry.get("texture") != null:
+		return true
+	var meta: Dictionary = entry["meta"]
+	var cells_bytes := FileAccess.get_file_as_bytes(String(entry["vector_cells_path"]))
+	var segs_bytes := FileAccess.get_file_as_bytes(String(entry["vector_segments_path"]))
+	if cells_bytes.is_empty() or segs_bytes.is_empty():
+		_sat_disable("SAT vector assets missing for %s" % String(entry["name"]))
+		return false
+	var upload_t0 := Time.get_ticks_usec()
+	var cell_img := Image.create_from_data(int(meta["cells_count"]), 1, false, Image.FORMAT_RGBAF, cells_bytes)
+	var seg_img := Image.create_from_data(int(meta["segments_w"]), int(meta["segments_h"]), false, Image.FORMAT_RGBAF, segs_bytes)
+	if cell_img == null or seg_img == null:
+		_sat_disable("SAT vector image creation failed for %s" % String(entry["name"]))
+		return false
+	var cell_tex := ImageTexture.create_from_image(cell_img)
+	var seg_tex := ImageTexture.create_from_image(seg_img)
+	if cell_tex == null or seg_tex == null:
+		_sat_disable("SAT vector texture creation failed for %s" % String(entry["name"]))
+		return false
+	entry["texture"] = cell_tex
+	entry["vector_cell_texture"] = cell_tex
+	entry["vector_segment_texture"] = seg_tex
+	entry["vector_segments_w"] = int(meta["segments_w"])
+	entry["image"] = null
+	var data_bytes := cells_bytes.size() + segs_bytes.size()
+	_sat_loaded_atlas_bytes += data_bytes
+	_sat_uploaded_count += 1
+	var upload_ms := float(Time.get_ticks_usec() - upload_t0) / 1000.0
+	print("ANIM_BENCH_SAT_ATLAS_LOAD name=%s format=vector prewarmed=0 streamed=0 atlas=%dx%d mb=%.2f upload_ms=%.2f atlas_mb=%.1f" % [
+		String(entry["name"]), int(meta["segments_w"]), int(meta["segments_h"]),
+		float(data_bytes) / (1024.0 * 1024.0), upload_ms, float(_sat_loaded_atlas_bytes) / (1024.0 * 1024.0),
+	])
+	return true
+
+
 func _sat_acquire_entry_texture(p_entry_id: int) -> bool:
 	# Makes sure an entry has a GPU atlas texture. Uses a ready/pending prewarm
 	# result when available; otherwise loads synchronously (small BC4 payload).
 	var entry: Dictionary = _sat_defs[p_entry_id]
 	if entry.get("texture") != null:
 		return true
+	if _sat_rep == "vector":
+		return _sat_upload_vector_entry_texture(p_entry_id)
 	if entry.get("image") != null:
 		return _sat_upload_entry_atlas(p_entry_id, bool(entry.get("prewarmed", false)))
 	var stream_key := String(entry.get("stream_key", ""))
@@ -2744,6 +2793,8 @@ func _sat_preload_clip_async(p_clip: String) -> void:
 	# decode, cache holds decoded images until the clip switch consumes them,
 	# and only then are GPU textures created/uploaded.
 	if not _sat:
+		return
+	if _sat_rep == "vector":
 		return
 	var base := ProjectSettings.globalize_path(_sat_dir)
 	var stems: Array[String] = []
@@ -2884,19 +2935,29 @@ func _sat_ensure_entry_ready(p_entry_id: int) -> bool:
 		var meta: Dictionary = entry["meta"]
 		var new_mat := ShaderMaterial.new()
 		new_mat.shader = _sat_shader
-		new_mat.set_shader_parameter("atlas", tex)
-		new_mat.set_shader_parameter("atlas_size", Vector2(float(meta["atlas_w"]), float(meta["atlas_h"])))
-		new_mat.set_shader_parameter("opacity", _sat_opacity)
-		new_mat.set_shader_parameter("lod_tint", _sat_entry_tint(int(entry["lod"])))
-		new_mat.set_shader_parameter("sat_frames", float(meta["frames"]))
 		var initial_offset := _sat_current_phase_offset if _animate and _sat_ref_player != null else 0.0
-		new_mat.set_shader_parameter("sat_phase_offset", initial_offset)
-		new_mat.set_shader_parameter("rect_map", _sat_make_rect_map(meta))
-		if _sat_rep != "bc4":
-			new_mat.set_shader_parameter("rep_mode", _sat_rep_mode())
-			new_mat.set_shader_parameter("pixel_range", float(meta.get("pixel_range", 8.0)))
+		if _sat_rep == "vector":
+			new_mat.set_shader_parameter("cell_map", entry["vector_cell_texture"])
+			new_mat.set_shader_parameter("segment_map", entry["vector_segment_texture"])
+			new_mat.set_shader_parameter("segments_w", int(entry["vector_segments_w"]))
+			new_mat.set_shader_parameter("opacity", _sat_opacity)
+			new_mat.set_shader_parameter("lod_tint", _sat_entry_tint(int(entry["lod"])))
+			new_mat.set_shader_parameter("sat_frames", float(meta["frames"]))
+			new_mat.set_shader_parameter("sat_phase_offset", initial_offset)
 			new_mat.set_shader_parameter("softness_px", _sat_softness_px)
-			new_mat.set_shader_parameter("soft_mode", _sat_soft_mode)
+		else:
+			new_mat.set_shader_parameter("atlas", tex)
+			new_mat.set_shader_parameter("atlas_size", Vector2(float(meta["atlas_w"]), float(meta["atlas_h"])))
+			new_mat.set_shader_parameter("opacity", _sat_opacity)
+			new_mat.set_shader_parameter("lod_tint", _sat_entry_tint(int(entry["lod"])))
+			new_mat.set_shader_parameter("sat_frames", float(meta["frames"]))
+			new_mat.set_shader_parameter("sat_phase_offset", initial_offset)
+			new_mat.set_shader_parameter("rect_map", _sat_make_rect_map(meta))
+			if _sat_rep != "bc4":
+				new_mat.set_shader_parameter("rep_mode", _sat_rep_mode())
+				new_mat.set_shader_parameter("pixel_range", float(meta.get("pixel_range", 8.0)))
+				new_mat.set_shader_parameter("softness_px", _sat_softness_px)
+				new_mat.set_shader_parameter("soft_mode", _sat_soft_mode)
 		entry["mat"] = new_mat
 		mat = new_mat
 		_sat_materials.append(new_mat)
@@ -3289,6 +3350,9 @@ func _sat_queue_prewarm_tasks() -> void:
 	_sat_prewarm_done_logged = false
 	_sat_prewarm_tasks.clear()
 	_sat_pending_uploads.clear()
+	if _sat_rep == "vector":
+		_sat_prewarm_done_logged = true
+		return
 	_sat_prewarm_mutex.lock()
 	_sat_prewarm_images.clear()
 	_sat_prewarm_mutex.unlock()
@@ -3536,7 +3600,12 @@ func _sat_setup() -> void:
 	if _sat_model_slots < 1:
 		_sat = false
 		return
-	_sat_shader = load("res://sat/sat_shadow.gdshader" if _sat_rep == "bc4" else "res://sat/sat_shadow_distance.gdshader") as Shader
+	var shader_path := "res://sat/sat_shadow.gdshader"
+	if _sat_rep == "vector":
+		shader_path = "res://sat/sat_shadow_vector.gdshader"
+	elif _sat_rep != "bc4":
+		shader_path = "res://sat/sat_shadow_distance.gdshader"
+	_sat_shader = load(shader_path) as Shader
 	if _sat_shader == null:
 		push_warning("SAT shader missing; disabling SAT")
 		_sat = false
