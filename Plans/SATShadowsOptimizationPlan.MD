@@ -327,12 +327,13 @@ directional shadow pass existed:
    (`renderer_scene_cull.cpp`).
 - Default-path static 100 `anim=0` screenshot hash unchanged
   (`009F7CDB...1A66A`).
-- **Open engine follow-up:** any `MultiMesh`/non-mesh instance in view is
-  rejected by `_gdr_build_cached_render_list_instance`, which invalidates the
-  persistent opaque render-list cache for the whole scene (measured +16 ms
-  CPU at 10K). The prototype avoids this with a plain `ArrayMesh`; the cache
-  should be taught to tolerate transparent-only/multimesh instances (relevant
-  for any RTS with multimesh vegetation/props).
+- **Follow-up resolved 2026-12-26 (report §9.11, plan §9.12):** the persistent
+  opaque render-list cache previously rejected any `MultiMesh`/non-mesh
+  instance in view, invalidating the whole scene cache (measured +16 ms CPU at
+  10K). It now tolerates plain mesh, ordinary 3D `MultiMesh`, particle and
+  transparent-only alpha-LOD instances with per-frame count/transform-set
+  validation and alpha LOD refresh; exact CPU fallback remains for indirect/2D
+  MultiMesh, fade, lightmaps, VoxelGI, ortho and over-cap LOD cases.
 
 ### 9.3 Measured results (RTX 3060, 1280x720, GDR enabled, buckets=4, GPU free)
 
@@ -385,6 +386,7 @@ Interpretation:
    engine-side equivalent of the harness darkness slider.
 3. Teach the persistent opaque render-list cache to tolerate MultiMesh /
    transparent-only instances (or route SAT through the GDR GPU-driven path).
+   **Done 2026-12-26 (report §9.11, plan §9.12).**
 4. Decide LOD0 tile (256 vs 320) from close-up screenshots; consider per-LOD
    frame/orientation thinning for LOD2/3 if atlas memory matters more.
 5. Cross-character profile sharing (offline IoU) and profile override tooling.
@@ -418,7 +420,8 @@ Harness additions (`animation-bench-webgpu/main.gd`):
   for >4096) and rebuilds at most every 150 ms (>1024) / 500 ms (>4096).
 - Runtime mesh updates reuse the existing ArrayMesh RID via
   `clear_surfaces()` + `add_surface_from_arrays()`; assigning a new
-  `MeshInstance3D.mesh` during `_process` crashed this editor build.
+  `MeshInstance3D.mesh` during `_process` crashed this editor build (root cause
+  fixed engine-side 2026-12-26 in §9.12; in-place updates remain faster).
 
 Findings:
 1. **Low-sun invisibility fixed (shader blend mode).** The original
@@ -804,7 +807,8 @@ separate follow-up branch):**
   handover "SATShadows 10K optimization + multi-animation" section,
   benchmarks.
 - Remaining: owner interactive 10K zoom confirmation; static-object Phase B
-  remains next.
+  remains next. Engine follow-ups (dependency re-entrancy crash, MultiMesh/
+  particle cache tolerance, GDR shutdown buffer leak) fixed 2026-12-26 in §9.12.
 
 ### 9.11 Multi-animation atlas baking, runtime clip switching, VRAM and streaming (2026-12-26, committed)
 
@@ -837,7 +841,47 @@ separate follow-up branch):**
   incompatible with single-mip packed BC4 atlases; use async whole-atlas
   decode/preload + bounded upload + eviction/refcount (tested), engine atlas
   manager later.
-- **Harness crash note:** runtime hiding/removing/recreating SAT
-  MeshInstance3D nodes crashed the editor build; clip switching reuses nodes
-  and surfaces in place. Engine-side fix/diagnosis remains open if runtime
-  clip switching is promoted.
+- **Harness node-reuse note:** runtime hiding/removing/recreating SAT
+  MeshInstance3D nodes previously crashed the editor build; clip switching
+  reuses nodes and surfaces in place. The engine crash (`Dependency::
+  deleted_notify` re-entrancy) was fixed 2026-12-26 (§9.12); in-place reuse
+  remains the faster, lower-churn path.
+
+### 9.12 Engine follow-up fixes: dependency deletion, MultiMesh cache and shutdown leak (2026-12-26, committed)
+
+- **Dependency deletion re-entrancy (`servers/rendering/storage/utilities.cpp`):**
+  `Dependency::deleted_notify()` iterated `instances` (`AHashMap`) while a
+  `deleted_callback` (e.g. `Instance::dependency_deleted` clearing the base)
+  destroyed another `DependencyTracker`, whose destructor erased itself from
+  the same map mid-iteration -> abort/use-after-free. This crashed on runtime
+  `MeshInstance3D.mesh` replacement (immediately freeing the old dynamically
+  created mesh), removing/recreating SAT nodes, and shutdown (-1073740791).
+  Fix: detach one tracker (erase from `instances` + remove back-link) before
+  invoking its callback, looping until empty; re-entrant erasures are skipped.
+  Verified by new `tests/gdr/resource_churn_repro.gd` (GDR off/on, exit 0) and
+  harness runs exiting 0. In-place SAT node/surface reuse remains the fast path.
+- **Persistent opaque render-list cache tolerance
+  (`render_forward_clustered.{cpp,h}`):** accepts plain mesh, ordinary 3D
+  MultiMesh and particle instances (rejects indirect/2D MultiMesh, plus
+  existing fade/lightmap/VoxelGI/ortho/over-cap LOD exclusions); dynamic
+  classification mirrors particles and multimesh motion-vector flags; cached
+  entries store/validate `instance_count` and `transforms_uniform_set`;
+  cached-frame alpha refresh also updates `sort.lod_index` for transparent-only
+  alpha surfaces using the full-fill LOD formula. Verified exact screenshot
+  SHA-256 parity between GDR off / cache-disabled / cache-enabled on
+  `tests/gdr/nonindexed_stream_repro.gd` with `--nonindexed=1 --water=1
+  --merge=1 --multimesh=300 --mm_mutate=1 --shadows=1` and regrow 300->700, plus
+  a GPUParticles3D + meshes test; temporary diagnostics confirmed cache
+  build/reuse with MultiMesh and particles present (particle scene 4 builds /
+  106 reuses in 112 frames), then removed. Default static-100 hash unchanged
+  `009F7CDB...1A66A`.
+- **GDR shutdown StorageBuffer leak (`render_forward_clustered.cpp`):**
+  `gdr_anim_aabb_shadow_buffer` was missing from the destructor free list (only
+  freed on resize); added, removing the one leaked-RID warning at exit.
+- **Validation:** C++ SAT tests 5 cases / 120 assertions pass (test build
+  rebuilt); harness `--anim_change_test=1` 16 avatars checks=8 failures=0 ok=1
+  exit 0; default static-100 hash unchanged; churn repro GDR off/on exit 0; no
+  leaked RID warnings. Evidence: `W:\Work\Godot\.tmp\sat-fix\`.
+- **Not started / remaining:** owner interactive 10K zoom + animation/clip
+  verification; static/inanimate-object SAT Phase B (report §9.8, plan
+  §9.10.3); engine-native SAT runtime/atlas manager.

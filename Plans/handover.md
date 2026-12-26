@@ -1,25 +1,30 @@
 # Goddem Handover (2026-12-26)
 
-> **Current state (2026-12-26, SATShadows 10K optimization + multi-animation
-> atlas pass committed):**
-> Active branch `SATShadows` (experimental, not a release baseline) has the
-> owner-verified SAT prototype + optimization pass plus the latest committed
-> pass: engine `Engine.resolve_sat_shadow_lod_batch`; fixed-slot incremental
-> SAT quads + incremental camera/config tier rebuild path; split timing/trace
+> **Current state (2026-12-26, SATShadows engine follow-up fixes committed):**
+> Active branch `SATShadows` (experimental, not a release baseline) carries the
+> owner-verified SAT prototype + optimization passes plus the latest engine
+> follow-up fix pass: `Dependency::deleted_notify()` re-entrancy fix (runtime
+> mesh replacement/removal/recreation and shutdown crashes gone; harness runs
+> exit 0); GDR persistent opaque render-list cache tolerates MultiMesh,
+> particles and transparent-only alpha-LOD instances with count/transform-set
+> validation and alpha LOD refresh; GDR shutdown StorageBuffer leak fixed;
+> `tests/gdr/resource_churn_repro.gd` regression added. Earlier committed work:
+> engine `Engine.resolve_sat_shadow_lod_batch`; fixed-slot incremental SAT
+> quads + incremental camera/config tier rebuild path; split timing/trace
 > instrumentation; prebuilt entry surfaces/cached geometry lists; legacy
-> `--sat_hybrid=1` alias fix; multi-animation atlases (Walk/Idle/Run x 4
-> avatars x 2 LODs, one atlas per character/clip/LOD, 53.97 MB total);
-> runtime clip switch (`--clip_change_test`, `--anim_change_test`) with
-> WorkerThreadPool stream preload cache and in-place node/surface reuse; VRAM
-> tables and TextureStreaming evaluation in report §9.9-9.10 and plan §9.11.
+> `--sat_hybrid=1` alias fix; multi-animation atlases (Walk/Idle/Run x 4 avatars
+> x 2 LODs, one atlas per character/clip/LOD, 53.97 MB total); runtime clip
+> switch (`--clip_change_test`, `--anim_change_test`) with WorkerThreadPool
+> stream preload cache and in-place node/surface reuse; VRAM tables and
+> TextureStreaming evaluation in report §9.9-9.11 and plan §9.11-9.12.
 > Owner-verified earlier: packed BC4 DDS atlases (67.4 MB vs 765 MB), async
 > prewarm, dirty-entry rebuilds, hybrid native/atlas tiers, engine-owned
 > shadow LOD config (`core/goddem/sat`, `Engine.*_sat_shadow_*`, settings
 > `goddem/sat_shadows/*`, opacity default 0.9, palette Black/Red/Green/Blue),
 > lightweight cast-shadow toggle, static-100 parity hash
 > `009F7CDB...1A66A`, 1K/10K interactive runs, F1 debug tint, live sliders,
-> rotation yaw/spin verification. Latest 10K zoom/multi-animation changes are
-> harness-captured but still need owner interactive verification. `2dogMT`
+> rotation yaw/spin verification. Latest engine/10K/multi-animation changes are
+> test-verified but still beneficial for owner interactive confirmation. `2dogMT`
 > packed BC4 baker/`SAT_BAKE_CLIPS` test committed. Harness
 > `main.gd`/`sat/out_hybrid` remain saved in place (not a git repo). Next:
 > owner interactive verify 10K zoom + animation/clip switching, then
@@ -2115,9 +2120,10 @@ Forward+ only first). All new behaviour is opt-in and default off.
     caster invalidated the persistent render-list cache every frame
     (10K static shadows-on 5.2 -> 33.9 FPS; 1K conventional 47 -> 176 FPS).
   - `_scene_cull` early-skips directional shadow cull for non-casting instances.
-  - Known follow-up: MultiMesh/non-mesh instances still disable the persistent
-    opaque render-list cache (prototype sidesteps with ArrayMesh; fix the cache
-    to tolerate transparent-only/multimesh instances).
+  - Follow-up resolved 2026-12-26: MultiMesh/non-mesh instances are now
+    tolerated by the persistent render-list cache (report §9.11, plan §9.12);
+    exact fallback remains for indirect/2D MultiMesh and unsupported
+    fade/lightmap/VoxelGI/LOD configurations.
 - **Results** (RTX 3060, 1280x720, GDR, buckets=4): 1K conv 176.6 FPS / 5.66 ms
   vs SAT 4-LOD 238.4 FPS / 4.20 ms vs no-shadow 246.2 / 4.06 ms (atlas 63 MB vs
   198 MB single). 10K: no-shadow 35.4 / 28.3 ms, conv 33.9 / 29.5 ms, SAT 34.3 /
@@ -2429,9 +2435,9 @@ movement shaders out of scope):**
   `--clip_change_test=<clip>` + `--clip_change_time=<s>`; async clip preload
   (`_sat_preload_clip_async`, WorkerThreadPool decode cache keyed
   clip|stem|lod; `ANIM_BENCH_SAT_STREAM_REQUEST/READY`, `streamed=1` in atlas
-  load logs); clip switch reuses SAT nodes/surfaces in place (hiding/removing/
-  recreating SAT MeshInstance3Ds at runtime crashed the editor build; avoid
-  node churn), clears old slots, drops old textures/materials, applies new
+  load logs); clip switch reuses SAT nodes/surfaces in place (the runtime
+  hiding/removing/recreating crash was fixed engine-side 2026-12-26, see new
+  section below; in-place reuse remains the faster path), clears old slots, drops old textures/materials, applies new
   clip metadata/rows/rects/phase, rebuilds active quads, queues prewarm for
   remaining LODs. Preloaded decoded images for the newly active clip are
   consumed by active entries (`streamed=4`) and remaining LOD entries in the
@@ -2482,13 +2488,9 @@ movement shaders out of scope):**
   streaming/eviction (tested mechanism) and add engine atlas manager/refcount
   budget later.
 
-**Outstanding work / next (2026-12-26):**
+**Outstanding work / next (2026-12-26, updated after engine follow-up fixes):**
 - Owner interactive verify 10K zoom (dip should be largely gone for typical
   9-250-avatar crossings) and `--anim_change_test=1` / `--clip=Idle|Run`.
-- Engine crash when hiding/removing/recreating SAT MeshInstance3D nodes at
-  runtime (editor build); currently worked around by in-place node/surface
-  reuse on clip switch. Diagnose/fix before promoting clip switching or
-  dynamic atlas/node streaming into engine runtime.
 - Static/inanimate-object SAT Phase B (report §9.8, plan §9.10.3) has not
   started; it is the next major feature after owner confirmation.
 - Multi-clip support is global in the harness (all avatars share a clip) with
@@ -2499,7 +2501,57 @@ movement shaders out of scope):**
   single-mip packed BC4 atlases; a future engine atlas cache/manager should
   add per-character/clip/LOD refcounting, VRAM budget and visible-character
   prefetch/evict policy using the tested async whole-atlas approach.
+- Remaining exact-fallback cases in the GDR persistent render-list cache:
+  indirect/2D MultiMesh, fade, lightmaps, VoxelGI, orthographic cameras and
+  LOD caps above `GDR_RENDER_LIST_MAX_LOD_LEVELS` (plain mesh/3D MultiMesh/
+  particles/transparent-only alpha LOD are now cached).
 - Harness files are not in git (saved in place); `sat/out_hybrid` contains the
   24 baked atlases plus non-suffixed LOD1 alias copies and PNG/JSON references.
 - All test processes closed; GPU free. No tag/pin/push of `SATShadows`;
   baseline `feature/gdr` tag `goddem-gdr-2026-12-26` unchanged.
+
+### SATShadows engine follow-up fixes (2026-12-26, committed)
+
+**Engine (`goddem`, branch `SATShadows`):**
+- `servers/rendering/storage/utilities.cpp`: `Dependency::deleted_notify()`
+  re-entrancy fix. Iterating `instances` (`AHashMap`) while a `deleted_callback`
+  destroyed another `DependencyTracker` erased from the map mid-iteration and
+  aborted (0xC0000409). Now detaches each tracker and removes its back-link
+  before invoking the callback, looping until empty. Fixes runtime
+  `MeshInstance3D.mesh` replacement, hide/remove/recreate mesh nodes, and the
+  shutdown crash (-1073740791); all harness runs now exit 0.
+- `servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.{cpp,h}`:
+  persistent opaque render-list cache accepts plain mesh, ordinary 3D
+  MultiMesh and particle instances (rejects indirect/2D MultiMesh, plus
+  existing fade/lightmap/VoxelGI/ortho/over-cap LOD exclusions). Mirrors
+  particles/multimesh-motion dynamic flag, stores/validates `instance_count`
+  and `transforms_uniform_set` for ephemeral entries, and refreshes alpha
+  `sort.lod_index` on cached frames (transparent-only LOD surfaces). Also frees
+  `gdr_anim_aabb_shadow_buffer` in the destructor, fixing the one leaked
+  StorageBuffer RID warning at GDR shutdown.
+- `tests/gdr/resource_churn_repro.gd` added (GDR off/on runtime mesh/node churn
+  regression).
+
+**Verified (native Forward+ RTX 3060 1280x720; evidence
+`W:\Work\Godot\.tmp\sat-fix\`):**
+- `resource_churn_repro.gd --gdr=0` and `--gdr=1`: `CHURN_DONE`, exit 0, no
+  leaked RID warning (before fix: fastfail abort).
+- `nonindexed_stream_repro.gd` (`--nonindexed=1 --water=1 --merge=1
+  --multimesh=300 --mm_mutate=1 --shadows=1 --frames=180`): GDR off /
+  cache-disabled / cache-enabled screenshots SHA-256 identical
+  `C75685ACBF9952E4...`; regrow 300->700 also identical across all arms
+  `1D4C503E6AAD2FC0...`.
+- Synthetic GPUParticles3D + meshes: cache-enabled vs cache-disabled GDR
+  screenshots identical `EDBE40FA5182A1F2...`; temporary diagnostic confirmed
+  cache build/reuse with particles (4 builds / 106 reuses in 112 frames) and
+  with MultiMesh present; diagnostics removed.
+- Default static-100 `anim=0` SHA-256 unchanged
+  `009F7CDB90BD2FEC8F805AA3368048BBD25AC260C3EA2012B571C3906131A66A`.
+- Harness `--anim_change_test=1` (16 avatars, `out_hybrid`): `checks=8
+  failures=0 ok=1`, exit 0; preloads Idle 12.97 ms / Run 14.73 ms / Walk
+  10.32 ms; clip switches 17.88/13.97/12.72 ms (streamed=4, streamed_prewarm=4).
+- C++ SAT tests rebuilt and passing: 5 cases / 120 assertions.
+- No leaked RID warnings at shutdown with GDR enabled.
+
+**Docs:** report §5.4, §8, §9.10-9.11 and file map; plan §9.2, §9.4, §9.10.4,
+§9.11-9.12; this handover; `benchmarks.md`; `Plans/projectplan.md`.

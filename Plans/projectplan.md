@@ -558,3 +558,15 @@ steps for the next agent. Read it together with this plan before resuming.
   atlases) and harness node-reuse crash note in report 9.9/9.10, plan 9.11.
   Next: owner interactive verify 10K zoom + animation/clip switching, then
   static inanimate-object SAT Phase B.
+- 2026-12-26: SATShadows engine follow-up fixes (committed):
+  `Dependency::deleted_notify` re-entrancy fix in
+  `servers/rendering/storage/utilities.cpp` (runtime mesh replace/remove/
+  recreate and shutdown crash fixed; harness exits 0); GDR persistent
+  render-list cache now tolerates plain mesh/3D MultiMesh/particles and
+  transparent-only alpha LODs (validates instance_count/transforms_uniform_set,
+  refreshes alpha LODs); GDR shutdown `gdr_anim_aabb_shadow_buffer` leak fixed;
+  `tests/gdr/resource_churn_repro.gd` added. Verified churn GDR off/on exit 0,
+  MultiMesh mutate/regrow + particle cache parity exact SHA-256, default
+  static-100 hash unchanged `009F7CDB...1A66A`, `anim_change_test` ok=1,
+  C++ SAT tests 5/120 pass, no leaked RID warnings. Remaining: owner
+  interactive verification + static SAT Phase B.

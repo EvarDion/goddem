@@ -5507,3 +5507,38 @@ pending owner interactive verification (`2dogMT` working tree has modified
   Owner interactive verification of 10K zoom dip and animation/clip switching
   still pending. Evidence: `W:\Work\Godot\.tmp\sat-rotate\`, report 9.9/9.10,
   plan 9.11, handover new section.
+
+### SATShadows engine follow-up fixes (2026-12-26, committed)
+
+- **Dependency deletion crash fixed (`servers/rendering/storage/utilities.cpp`):**
+  `Dependency::deleted_notify()` iterated its `AHashMap` trackers while a
+  `deleted_callback` could destroy another tracker and erase it from the same
+  map (e.g. freeing a dynamically created mesh clears the instance base and
+  destroys the forward-clustered geometry dependency tracker). Now detaches
+  each tracker and removes its back-link before calling the callback. Fixes
+  runtime `MeshInstance3D.mesh` replacement, hide/remove/recreate SAT mesh
+  nodes, and the shutdown crash (-1073740791); harness runs now exit 0.
+- **GDR persistent render-list cache MultiMesh/particle tolerance
+  (`render_forward_clustered.{cpp,h}`):** cache accepts plain mesh, ordinary
+  3D MultiMesh and particle instances (still exact fallback for indirect/2D
+  MultiMesh, fade, lightmap, VoxelGI, ortho, over-cap LOD). Validates
+  `instance_count`/`transforms_uniform_set` for ephemeral entries, mirrors
+  particle/multimesh-motion dynamic flags, and refreshes alpha `sort.lod_index`
+  on cached frames for transparent-only LOD surfaces. Also frees
+  `gdr_anim_aabb_shadow_buffer` in the destructor (GDR shutdown StorageBuffer
+  leak warning removed).
+- **Verified (`W:\Work\Godot\.tmp\sat-fix\`):** new
+  `tests/gdr/resource_churn_repro.gd` GDR off/on exits 0 with `CHURN_DONE`, no
+  leaked RID; `nonindexed_stream_repro.gd` with non-indexed terrain + water +
+  merged rig + 300 MultiMesh + `mm_mutate` + shadows gives SHA-256-identical
+  screenshots across GDR off / cache-disabled / cache-enabled
+  (`C75685ACBF9952E4...`), regrow 300->700 likewise identical
+  (`1D4C503E6AAD2FC0...`); synthetic GPUParticles3D + meshes cache-enabled vs
+  cache-disabled identical (`EDBE40FA5182A1F2...`), temporary diagnostics
+  confirmed cache build/reuse with particles (4 builds / 106 reuses in 112
+  frames) and MultiMesh, then removed; default static-100 hash unchanged
+  `009F7CDB...1A66A`; `--anim_change_test=1` 16 avatars `checks=8 failures=0
+  ok=1` exit 0; C++ SAT tests 5 cases / 120 assertions pass.
+- **Status:** engine follow-ups fixed and committed on `SATShadows`; remaining
+  work is owner interactive verification (10K zoom, animation/clip switching)
+  and static inanimate-object SAT Phase B (report 9.8, plan 9.10.3).
