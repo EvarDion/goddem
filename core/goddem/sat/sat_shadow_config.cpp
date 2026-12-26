@@ -19,8 +19,12 @@ namespace {
 /** Default distance boundaries (metres) for the four-level built-in config. */
 constexpr float DEFAULT_LOD_DISTANCES[] = { 6.0f, 18.0f, 45.0f };
 
-/** Default atlas mapping for the four-level built-in config. */
-constexpr int32_t DEFAULT_LOD_ATLAS_MAP[] = { SHADOW_LOD_ATLAS_NATIVE, SHADOW_LOD_ATLAS_NATIVE, 0, 1 };
+/**
+ * Default atlas mapping for the four-level built-in config: LOD0/LOD1 use
+ * native engine shadows (real shadows that cast between characters/objects);
+ * LOD2+ use the single official SDF SAT atlas (index 0).
+ */
+constexpr int32_t DEFAULT_LOD_ATLAS_MAP[] = { SHADOW_LOD_ATLAS_NATIVE, SHADOW_LOD_ATLAS_NATIVE, 0, 0 };
 
 /**
  * Default debug palette indexed by shadow LOD level: black (natural shadow),

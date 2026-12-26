@@ -95,19 +95,19 @@ TEST_CASE("[SAT] Shadow LOD defaults expose intuitive mapping and tint palette")
 	restore_defaults();
 	REQUIRE(SAT::get_lod_count() == 4);
 	CHECK(SAT::get_lod_distances() == make_distances({ 6.0f, 18.0f, 45.0f }));
-	CHECK(SAT::get_lod_atlas_map() == make_map({ -1, -1, 0, 1 }));
+	CHECK(SAT::get_lod_atlas_map() == make_map({ -1, -1, 0, 0 }));
 	CHECK(SAT::get_lod_atlas_index(0) == -1);
 	CHECK(SAT::get_lod_atlas_index(1) == -1);
 	CHECK(SAT::get_lod_atlas_index(2) == 0);
-	CHECK(SAT::get_lod_atlas_index(3) == 1);
+	CHECK(SAT::get_lod_atlas_index(3) == 0);
 	// Debug palette: Black=0, Red=1, Green=2, Blue=3, Yellow=4, Magenta=5, Cyan=6, Orange=7.
 	CHECK(not SAT::is_tint_enabled());
-	CHECK(SAT::get_opacity() == 0.9f);
+	CHECK(SAT::get_opacity() == 0.8f);
 	CHECK_FALSE(SAT::set_opacity(1.5f));
 	CHECK_FALSE(SAT::set_opacity(-0.1f));
 	CHECK(SAT::set_opacity(0.75f));
 	CHECK(SAT::get_opacity() == 0.75f);
-	CHECK(SAT::set_opacity(0.9f));
+	CHECK(SAT::set_opacity(0.8f));
 	CHECK(SAT::get_lod_shadow_color(2) == Color(0.0f, 0.0f, 0.0f, 1.0f));
 	CHECK(SAT::get_lod_tint(0).is_equal_approx(Color(0.0f, 0.0f, 0.0f)));
 	CHECK(SAT::get_lod_tint(1).is_equal_approx(Color(1.0f, 0.0f, 0.0f)));

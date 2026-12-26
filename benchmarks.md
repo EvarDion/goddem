@@ -5542,3 +5542,30 @@ pending owner interactive verification (`2dogMT` working tree has modified
 - **Status:** engine follow-ups fixed and committed on `SATShadows`; remaining
   work is owner interactive verification (10K zoom, animation/clip switching)
   and static inanimate-object SAT Phase B (report 9.8, plan 9.10.3).
+
+## Official SAT SDF shadow implementation (2026-12-26)
+
+- **Status:** `SATShadows` is now the **official SAT shadow implementation**
+  (no longer experimental); BC4 baseline preserved on `SATShadows-stable` /
+  `sat-shadows-bc4-stable-2026-12-26` and the 2dogMT equivalent.
+- **Adopted defaults:** single **96 px SDF** atlas (BC4, `pixel_range=8`),
+  **blur 2.3** (reference-128 texels, live slider 0..4), **opacity 0.8**,
+  engine map **`[-1,-1,0,0]`** with boundaries `6,18,45 m`: **LOD0/LOD1 native
+  real shadows**, **LOD2+ single SAT SDF atlas**. F1 per-tier debug tint works
+  on the shared atlas; animation bucketing stays enabled.
+- **Evaluated alternatives:** single64 rejected as too soft/blob-like at close
+  range (3.26 MiB Walk textures vs 7.31 MiB for 96; close-up diff vs full
+  SDF128 mean 1.21 vs 0.67/255). MSDF/MTSDF full RGBA8 = 8x texture memory and
+  -23% FPS at 10K. Direct per-fragment vector evaluation matches quality but
+  is ~3.5x slower in close-up shadow-heavy views (464 vs 1615 FPS at 24
+  avatars); compact vectors remain a storage-only/optional path.
+- **10K single96 performance:** static ~35 FPS avg / ~21 ms median; moving sun
+  (orbit/tilt) ~22-23 FPS avg with median ~21 ms; loss is periodic spikes from
+  ~53 ms GDScript light scans every 250 ms and ~77 ms full 10K slot rewrites on
+  orientation/elevation row changes. HUD cost negligible. Batch light-row
+  classification/changed-only rewrite is the next perf follow-up.
+- **Docs:** official SDF record `docs/sat-shadows-msdf-experiment.md`;
+  historical report `docs/sat-shadows-technical-report.md`; harness snapshots
+  under `tests/sat/harness_baseline/` and `tests/sat/harness_msdf_experiment/`.
+- **Commits:** `goddem` code/docs on `SATShadows`; `2dogMT` SDF/vector toolkit on
+  `sat-msdf-experiment` (baseline stable branches/tags preserved).

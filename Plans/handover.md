@@ -1,39 +1,40 @@
 # Goddem Handover (2026-12-26)
 
-> **Current state (2026-12-26, SATShadows engine follow-up fixes committed):**
-> Active branch `SATShadows` (experimental, not a release baseline) carries the
-> owner-verified SAT prototype + optimization passes plus the latest engine
-> follow-up fix pass: `Dependency::deleted_notify()` re-entrancy fix (runtime
-> mesh replacement/removal/recreation and shutdown crashes gone; harness runs
-> exit 0); GDR persistent opaque render-list cache tolerates MultiMesh,
-> particles and transparent-only alpha-LOD instances with count/transform-set
-> validation and alpha LOD refresh; GDR shutdown StorageBuffer leak fixed;
-> `tests/gdr/resource_churn_repro.gd` regression added. Earlier committed work:
-> engine `Engine.resolve_sat_shadow_lod_batch`; fixed-slot incremental SAT
-> quads + incremental camera/config tier rebuild path; split timing/trace
-> instrumentation; prebuilt entry surfaces/cached geometry lists; legacy
-> `--sat_hybrid=1` alias fix; multi-animation atlases (Walk/Idle/Run x 4 avatars
-> x 2 LODs, one atlas per character/clip/LOD, 53.97 MB total); runtime clip
-> switch (`--clip_change_test`, `--anim_change_test`) with WorkerThreadPool
-> stream preload cache and in-place node/surface reuse; VRAM tables and
-> TextureStreaming evaluation in report §9.9-9.11 and plan §9.11-9.12.
-> Owner-verified earlier: packed BC4 DDS atlases (67.4 MB vs 765 MB), async
-> prewarm, dirty-entry rebuilds, hybrid native/atlas tiers, engine-owned
-> shadow LOD config (`core/goddem/sat`, `Engine.*_sat_shadow_*`, settings
-> `goddem/sat_shadows/*`, opacity default 0.9, palette Black/Red/Green/Blue),
-> lightweight cast-shadow toggle, static-100 parity hash
-> `009F7CDB...1A66A`, 1K/10K interactive runs, F1 debug tint, live sliders,
-> rotation yaw/spin verification. Latest engine/10K/multi-animation changes are
-> test-verified but still beneficial for owner interactive confirmation. `2dogMT`
-> packed BC4 baker/`SAT_BAKE_CLIPS` test committed. Harness
-> `main.gd`/`sat/out_hybrid` remain saved in place (not a git repo). Next:
-> owner interactive verify 10K zoom + animation/clip switching, then
-> static/inanimate-object SAT feasibility (report §9.8, plan §9.10.3).
-> Baseline remains `feature/gdr` tag `goddem-gdr-2026-12-26`
-> (commit `b4b894bbacbf3cce6e8fe292b1ed14bf26cbadfe`, pin
-> `W:\Work\Godot\pinned\goddem-gdr\2026-12-26\`); do not tag/pin/push
-> `SATShadows` without owner instruction. All test processes are closed and the
-> GPU is free.
+> **Current state (2026-12-26, official SAT shadow implementation):**
+> Active branch `SATShadows` is now the **official SAT shadow implementation**
+> (owner-confirmed; no longer experimental). Final adopted runtime:
+> **single 96 px SDF atlas** (BC4, `pixel_range=8`), **shadow blur 2.3**
+> (reference-128 texels; HUD slider 0..4), **opacity 0.8**, engine shadow LOD
+> map **`[-1,-1,0,0]`** with boundaries `6,18,45 m`: **LOD0/LOD1 real native
+> engine shadows** (<18 m, cast between characters/objects), **LOD2/LOD3 single
+> SAT SDF atlas** (>=18 m). F1 per-tier debug tint works on the shared atlas
+> (tier packed in UV2.y + 8x1 tint palette); animation bucketing stays enabled
+> (`gdr_anim_lod_buckets=4`, phase_buckets, balanced). MSDF/MTSDF and direct
+> per-fragment vector prototypes remain optional/reference only; direct
+> vector is ~3.5x slower in close-up shadow-heavy views.
+>
+> Latest engine fixes retained: `Dependency::deleted_notify()` re-entrancy fix;
+> GDR persistent render-list cache tolerance for MultiMesh/particles/
+> transparent-only alpha LODs; GDR shutdown `gdr_anim_aabb_shadow_buffer` leak
+> fix; `tests/gdr/resource_churn_repro.gd`. Latest SDF/blur/F1 harness and
+> `2dogMT` vector-exporter work committed; harness snapshots in
+> `tests/sat/harness_baseline/` and `tests/sat/harness_msdf_experiment/`.
+> Documentation: `docs/sat-shadows-msdf-experiment.md` (official SDF record)
+> and `docs/sat-shadows-technical-report.md` (historical BC4/SAT report).
+>
+> 10K moving-light finding (open perf follow-up): static single96 ~35 FPS
+> (median ~21 ms); moving sun drops average to ~22-23 FPS while median stays
+> ~21 ms due to ~53 ms GDScript light scans every 250 ms and ~77 ms full 10K
+> slot rewrites when all avatars cross a light row. HUD cost negligible.
+> Next: batch light-row classification / changed-avatar-only rewrites; static
+> inanimate-object SAT Phase B remains future work.
+>
+> Stable BC4 revert points preserved: `SATShadows-stable` /
+> `sat-shadows-bc4-stable-2026-12-26` (goddem) and `SATShadows-stable` /
+> `sat-shadows-bc4-tools-stable-2026-12-26` (2dogMT). Release baseline remains
+> `feature/gdr` tag `goddem-gdr-2026-12-26`
+> (`b4b894bbacbf3cce6e8fe292b1ed14bf26cbadfe`, pin
+> `W:\Work\Godot\pinned\goddem-gdr\2026-12-26\`); do not overwrite baseline.
 >
 > **Previous push-ready state (2026-12-25):** branch `feature/gdr` is clean;
 > latest code tip is `a42da91632b740` (`rendering: bulk prefix compare for
@@ -48,7 +49,7 @@
 
 **Repo:** `W:\Work\Godot\goddem` (formerly `godot-mt-webgpu`)  
 **Remote:** `origin` = `https://github.com/EvarDion/goddem.git`  
-**Branch:** `SATShadows` (experimental SAT shadow work; baseline branch `feature/gdr`; created from canonical `feature/gpi`)  
+**Branch:** `SATShadows` (official SAT shadow implementation; baseline branch `feature/gdr`; created from canonical `feature/gpi`)  
 **Canonical CPU baseline:** `feature/gpi` commit `91c34b52088483` — `skeleton: batch and parallelize deferred FK updates` (docs tip `759a1466b4fac2`)  
 **Plans:** all plans now live in `W:\Work\Godot\goddem\Plans\`.
 
@@ -2092,14 +2093,15 @@ workspace for eliminating the ugly/expensive shadow appearance and cost, e.g. th
 3.66 FPS close-up phase above). `feature/gdr` remains at the same commit as the
 release baseline.
 
-### `SATShadows` - EXPERIMENTAL branch (2026-12-26)
+### `SATShadows` - official SAT shadow implementation (2026-12-26)
 
-`SATShadows` is an **experimental** branch. It is not a release baseline, has no
-pin and must not be tagged; `feature/gdr` at `goddem-gdr-2026-12-26` stays the
-immutable release baseline. The design, critical review and confirmed decisions
-live in `Plans/SATShadowsOptimizationPlan.MD` (unified character LOD derived
-from the existing mesh-LOD signal, plus Shadow Animation Texture shadows; native
-Forward+ only first). All new behaviour is opt-in and default off.
+`SATShadows` is now the **official SAT shadow implementation**. The BC4
+baseline is preserved on the stable branch/tags (`SATShadows-stable`,
+`sat-shadows-bc4-stable-2026-12-26`, and 2dogMT equivalents); the historical
+release baseline `feature/gdr` at `goddem-gdr-2026-12-26` remains untouched.
+Final official defaults: single 96 px SDF atlas, blur 2.3, opacity 0.8, map
+`[-1,-1,0,0]` (LOD0/LOD1 native real shadows <18 m; LOD2+ SAT >=18 m). The
+sections below record the prototype history that led to this implementation.
 
 ### SATShadows prototype + GDR shadow-pass cache fixes (2026-12-26, committed)
 
@@ -2228,15 +2230,16 @@ Forward+ only first). All new behaviour is opt-in and default off.
     `get/set_sat_shadow_lod_distances`, `get/set_sat_shadow_lod_atlas_map`,
     `get/set_sat_shadow_lod_tints`, `get_sat_shadow_lod_tint`,
     `get_sat_shadow_lod_shadow_color`, `set/is_sat_shadow_lod_tint_enabled`,
-    `get/set_sat_shadow_opacity` (default 0.9),
+    `get/set_sat_shadow_opacity` (official default 0.8; historical 0.9),
     `get/set_sat_shadow_lod_hysteresis`, `resolve_sat_shadow_lod`,
     `get_sat_shadow_lod_atlas_index`.
   - `core/register_core_types.cpp` + `main/main.cpp`: project settings
     `goddem/sat_shadows/{lod_distances,lod_atlas_map,lod_tints,lod_tint_enabled,opacity,lod_hysteresis}`
     and engine CLI `--goddem-sat-lod-*` plus `--goddem-sat-opacity=`.
-    Defaults: boundaries `[6,18,45]` m, map `[-1,-1,0,1]` (native near two
-    levels, atlas0 18-45 m, atlas1 >45 m), hysteresis 0.15, tint off, opacity
-    0.9. Default
+    Defaults (official): boundaries `[6,18,45]` m, map `[-1,-1,0,0]` (LOD0/LOD1
+    native real shadows <18 m, single SAT SDF atlas0 LOD2+ >=18 m), hysteresis
+    0.15, tint off, opacity 0.8 (historical 2-atlas pass used `[-1,-1,0,1]` and
+    opacity 0.9). Default
     debug palette: Black=0, Red=1, Green=2, Blue=3 (black LOD0 natural,
     red `#ff0000`, green `#00ff00`, blue `#0000ff`, yellow `#ffff00`,
     magenta `#ff00ff`, cyan `#00ffff`, orange `#ff8000`).

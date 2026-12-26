@@ -570,3 +570,12 @@ steps for the next agent. Read it together with this plan before resuming.
   static-100 hash unchanged `009F7CDB...1A66A`, `anim_change_test` ok=1,
   C++ SAT tests 5/120 pass, no leaked RID warnings. Remaining: owner
   interactive verification + static SAT Phase B.
+
+- 2026-12-26: SAT SDF shadow implementation adopted as **official**:
+  single 96 px SDF atlas (BC4, pixel_range 8), blur 2.3, opacity 0.8, engine
+  map `[-1,-1,0,0]` (LOD0/LOD1 native real shadows <18 m; LOD2+ SAT >=18 m).
+  64 px evaluated/rejected; MSDF/MTSDF kept optional; direct vector not
+  adopted (close-up ~3.5x slower). 10K moving-light FPS drop diagnosed as
+  periodic GDScript light scan (~53 ms/250 ms) and full row-change rewrites
+  (~77 ms); static ~35 FPS / moving ~22-23 FPS, median unchanged ~21 ms.
+  Docs updated; BC4 stable refs preserved.

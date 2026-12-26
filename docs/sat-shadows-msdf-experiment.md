@@ -1,7 +1,30 @@
-# SAT SDF/MSDF Vector Shadow Experiment (2026-12-26)
+# SAT SDF Shadow Implementation (official) — SDF/MSDF experiment record (2026-12-26)
 
-Experimental branch work on `SATShadows`. The existing BC4 SAT path is unchanged
-and remains the default/reference. Stable revert points created before this work:
+**Status: official SAT shadow implementation on `SATShadows`.** This document
+began as the SDF/MSDF vector shadow experiment and is the authoritative design,
+calibration and results record for the adopted SDF path. The earlier BC4 raster
+atlas and the MSDF/direct-vector prototypes remain available as
+reference/fallback/optional paths, but the official runtime uses the SDF
+implementation described here.
+
+**Official adopted defaults (owner-confirmed 2026-12-26):**
+- Representation: **SDF**, single-channel, BC4 DDS (`pixel_range = 8`).
+- Resolution: **single 96 px SDF atlas for all SAT shadow levels** (single64
+  was evaluated but rejected as slightly too soft/blob-like at close range).
+- Shadow blur / softness: **2.3** (reference-128 texels; live HUD slider
+  0..4).
+- Opacity: **0.8** engine default.
+- Engine shadow LOD map: **`[-1,-1,0,0]`** with boundaries `6,18,45 m`:
+  **LOD0/LOD1 use real native engine shadows** (<18 m, casting between
+  characters/objects); **LOD2/LOD3 use the single SAT SDF atlas** (>=18 m).
+- Animation bucketing remains enabled in demos (`gdr_anim_lod_buckets=4`,
+  phase_buckets scheduler, balanced profile).
+- F1 debug tint works per shadow tier even with the single shared atlas
+  (tier packed into UV2.y; shaders sample an 8x1 tier tint palette).
+- MSDF is kept as an optional comparison path only; direct vector fragment
+  evaluation is not adopted (close-up penalty ~3.5x, see §9.2).
+
+Stable revert points created before the SDF experiment (BC4 baseline):
 
 - `goddem`: branch `SATShadows-stable`, tag `sat-shadows-bc4-stable-2026-12-26`
   (`5daabe74d087c6`; includes `tests/sat/harness_baseline/` snapshot of the
@@ -87,7 +110,7 @@ Verified in `W:\Work\Godot\goddem` source (not assumed from upstream):
 ### Harness / shader (non-git harness; snapshot saved in
 `tests/sat/harness_msdf_experiment/`)
 
-- `sat/sat_shadow_distance.gdshader`: experimental only; existing
+- `sat/sat_shadow_distance.gdshader`: official SDF shader; existing
   `sat_shadow.gdshader` unchanged. Reuses Godot's `msdf_median` and
   `fwidth`-based `px_size` reconstruction. Modes:
   `1=SDF(R)`, `2=MSDF(RGB median)`, `3=MTSDF alpha(R)`, `4=MTSDF RGB median`.
@@ -376,3 +399,24 @@ not Godot's SDF text pipeline.
   texture vs 3.26 MiB for single64; close-up vs full SDF128 mean difference is
   0.67/255 for 96 vs 1.21/255 for 64, and silhouette outline legibility in
   close-ups is better at 96. Blur slider is live in the 10K single96 demo.
+
+## 11. Official adoption decisions (2026-12-26)
+
+- **Adopted:** single **96 px SDF** (BC4, `pixel_range=8`), **blur 2.3**,
+  **opacity 0.8**, engine map **`[-1,-1,0,0]`** (`6,18,45 m` boundaries):
+  LOD0/LOD1 native real shadows; LOD2/LOD3 single SAT SDF atlas. This matches
+  owner visual confirmation (natural look; blur 2.3 at 80% opacity) and keeps
+  real shadow casting between nearby characters.
+- **Not adopted as default:** single 64 px SDF (too low at close range),
+  MSDF/MTSDF full-resolution (8x texture memory and ~23% FPS loss at 10K),
+  direct per-fragment vector evaluation (close-up ~3.5x slower).
+- **10K moving-light frame-rate findings:** static single96 10K runs average
+  ~35 FPS (median ~21 ms); moving sun (orbit/tilt) drops average to ~22-23 FPS
+  while median stays ~21 ms. The drop is periodic spikes: a ~53 ms GDScript
+  light scan every 250 ms and a ~77 ms full 10K slot rewrite whenever all
+  avatars cross an orientation/elevation row boundary together. HUD cost is
+  negligible. Next optimisation for moving light: batch light-row
+  classification in the engine and only rewrite avatars whose row changed.
+- **Status:** the SAT SDF implementation is no longer experimental; the former
+  BC4 implementation and stable branches/tags remain preserved for reference
+  and fallback.

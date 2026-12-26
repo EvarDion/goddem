@@ -1,17 +1,17 @@
 # Goddem — SATShadows (Unified Character LOD + Shadow Animation Texture) Plan
 
-**Branch:** `SATShadows` — **EXPERIMENTAL** (not a release baseline; do not tag
-or pin).  
+**Branch:** `SATShadows` — **OFFICIAL SAT shadow implementation** (owner-confirmed 2026-12-26).  
 **Baseline:** commit `b4b894bbacbf3cce6e8fe292b1ed14bf26cbadfe` (tag
 `goddem-gdr-2026-12-26`, pin `W:\Work\Godot\pinned\goddem-gdr\2026-12-26\`).  
-**Status:** Prototype complete and owner-verified (2026-12-26): C# baker +
-harness SAT prototype + engine GDR shadow-pass/cache fixes + interactive
-camera/sun controls are implemented, verified and committed on `SATShadows`.
-Native **Forward+ only** for the prototype (WebGPU/Mobile deferred). The
-2026-12-26 zoom-stutter optimization pass (packed BC4 DDS atlases, async
-prewarm, dirty-entry rebuilds; 9.8) is implemented and awaiting owner
-verification. Engine-side GPU-driven SAT is the next workstream; full method
-and performance report in `docs/sat-shadows-technical-report.md`.
+**Status:** **Official SAT shadow implementation** (no longer experimental):
+single **96 px SDF** atlas (BC4, `pixel_range=8`), **blur 2.3** (reference-128
+texels), **opacity 0.8**, engine shadow LOD map **`[-1,-1,0,0]`** with
+boundaries `[6,18,45]` m: **LOD0/LOD1 native real engine shadows** (<18 m),
+**LOD2/LOD3 single SAT SDF atlas** (>=18 m). F1 per-tier debug tint works on
+the shared atlas; animation bucketing stays enabled. Earlier BC4 raster,
+MSDF/MTSDF and direct-vector prototypes remain reference/optional paths.
+Authoritative design/results: `docs/sat-shadows-msdf-experiment.md` and
+`docs/sat-shadows-technical-report.md`.
 
 **Date:** 2026-12-26
 
@@ -254,11 +254,12 @@ diagnostic counters, compiled and sanity-checked before the next.
 
 ---
 
-## 8. Experimental status
+## 8. Official status
 
-`SATShadows` is an **experimental branch**. It is not a release baseline, has no
-pin, and must not be tagged. All new behaviour is opt-in and default off; the
-release baseline remains `feature/gdr` at `goddem-gdr-2026-12-26`.
+The SAT SDF implementation on `SATShadows` is **official** (owner-confirmed
+2026-12-26, no longer experimental). The release baseline remains the separate
+`feature/gdr` tag `goddem-gdr-2026-12-26`; the earlier BC4 implementation is
+preserved on the stable branches/tags as reference/fallback.
 
 ---
 
@@ -510,8 +511,8 @@ Findings:
   fixes, all measurements, bugs/fixes, limitations and GPU-driven design
   proposal) is at `W:\Work\Godot\goddem\docs\sat-shadows-technical-report.md`.
 - Baseline remains `feature/gdr` tag `goddem-gdr-2026-12-26` (commit
-  `b4b894bbacbf3cce6e8fe292b1ed14bf26cbadfe`); `SATShadows` is experimental
-  and must not be tagged/pinned.
+  `b4b894bbacbf3cce6e8fe292b1ed14bf26cbadfe`); `SATShadows` is now the official
+  SAT shadow implementation (stable baseline tag unchanged).
 - Next clean session: engine-side GPU-driven SAT stage (instance buffer +
   procedural quads + shader-side light classification/rect LUT, GPU LOD/
   culling/indirect integration, compressed/async atlases, low-res mask pass +
@@ -571,9 +572,12 @@ implemented as **engine features** not harness-only tweaks.
   - Project settings `goddem/sat_shadows/lod_distances`,
     `lod_atlas_map`, `lod_tints`, `lod_tint_enabled`, `opacity` (default
     0.9), `lod_hysteresis`.
-    Defaults: boundaries `[6,18,45]` m, map `[-1,-1,0,1]` (native through
-    18 m, atlas LOD0 18-45 m, atlas LOD1 >45 m), hysteresis 0.15, tint off;
-    default tint palette Black=0/Red=1/Green=2/Blue=3 (LOD0 black natural,
+    Defaults (official): boundaries `[6,18,45]` m, map `[-1,-1,0,0]` (LOD0/LOD1
+    native real shadows <18 m, single SAT SDF atlas0 at LOD2/LOD3 >=18 m),
+    hysteresis 0.15, tint off; opacity 0.8; blur 2.3. Historical 2-atlas pass
+    used `[-1,-1,0,1]` and opacity 0.9.
+
+    Default tint palette Black=0/Red=1/Green=2/Blue=3 (LOD0 black natural,
     LOD1 `#ff0000`, LOD2 `#00ff00`, LOD3 `#0000ff`, then yellow `#ffff00`,
     magenta `#ff00ff`, cyan `#00ffff`, orange `#ff8000`).
   - API: `Engine.set/get_sat_shadow_lod_config`, `get_sat_shadow_lod_count`,

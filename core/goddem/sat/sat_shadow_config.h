@@ -25,8 +25,8 @@ constexpr int32_t SHADOW_LOD_ATLAS_NATIVE = -1;
 /** Default distance-boundary hysteresis ratio applied around every boundary. */
 constexpr float DEFAULT_LOD_HYSTERESIS = 0.15f;
 
-/** Default SAT shadow opacity (darkness of the atlas shadow overlay), 0..1. */
-constexpr float DEFAULT_SHADOW_OPACITY = 0.9f;
+/** Default SAT shadow opacity (0.8 matches the natural official SAT look). */
+constexpr float DEFAULT_SHADOW_OPACITY = 0.8f;
 
 /**
  * Shadow LOD configuration snapshot.
@@ -60,7 +60,7 @@ struct ShadowLodConfig {
  * levels.
  * Parameters: None.
  * Returns: Default configuration snapshot (4 levels, boundaries 6/18/45 m,
- * map [-1, -1, 0, 1], default tint palette, hysteresis 0.15, tint disabled).
+ * map [-1, -1, 0, 0], default tint palette, hysteresis 0.15, tint disabled).
  * Side effects: None.
  * Thread safety: Pure function.
  * Performance: Allocates small packed arrays; startup/diagnostic use only.

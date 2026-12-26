@@ -1,20 +1,25 @@
 # SAT Shadows (Shadow Animation Texture) — Technical Report
 
 **Project:** Goddem (Godot 4.8 WebGPU multithreading fork)
-**Branch:** `SATShadows` (experimental; release baseline remains
-`feature/gdr` tag `goddem-gdr-2026-12-26`, commit
+**Branch:** `SATShadows` — **official SAT shadow implementation** (release
+baseline remains `feature/gdr` tag `goddem-gdr-2026-12-26`, commit
 `b4b894bbacbf3cce6e8fe292b1ed14bf26cbadfe`)
 **Date:** 2026-12-26
-**Status:** Prototype complete and owner-verified on the native Forward+ harness
-(1K interactive visual check); packed BC4 atlas + async prewarm + incremental
-rebuild + multi-animation passes implemented 2026-12-26 (sections 9.5-9.10);
-engine follow-up fixes (dependency deletion re-entrancy crash, GDR render-list
-cache MultiMesh/particle tolerance, GDR shutdown buffer leak) committed
-2026-12-26 (section 9.11).
-Engine SAT stage is not yet implemented; the SAT
-shadow rendering currently lives in the `animation-bench-webgpu` harness. The
-engine side on this branch contains behaviour-preserving GDR shadow-pass/cache
-fixes found while integrating the prototype.
+**Status:** **Official SAT shadow implementation.** The final runtime uses a
+**single 96 px SDF atlas** (BC4, `pixel_range=8`), **shadow blur 2.3**
+(reference-128 texels), **opacity 0.8**, and the engine shadow LOD map
+**`[-1,-1,0,0]`** (boundaries `6,18,45 m`): **LOD0/LOD1 use real native engine
+shadows**, while **LOD2/LOD3 use the single SAT atlas** (one resolution, no
+per-LOD atlas switching). F1 debug tint shows per-shadow-tier colours even on
+the shared atlas. The BC4 raster atlas, earlier 2-LOD passes and MSDF/direct-
+vector prototypes are retained as reference/fallback/optional paths.
+See `docs/sat-shadows-msdf-experiment.md` for the Godot MSDF source findings,
+SDF/MSDF/MTSDF comparison, resolution/blur calibration and benchmarks.
+
+Historical note: sections 1–9.10 below document the earlier BC4 prototype and
+optimization passes (including the earlier 2-atlas `[-1,-1,0,1]` layout and
+opacity 0.9 used during those passes). The engine side also carries the
+behaviour-preserving GDR shadow-pass/cache fixes found while integrating SAT.
 
 ---
 
@@ -771,7 +776,7 @@ than a harness hard-code.
   `lod_distances` (PackedFloat32Array, upper boundaries in metres, size =
   level_count-1), `lod_atlas_map` (PackedInt32Array, per-level `-1` native or
   atlas index), `lod_tints` (PackedColorArray, per-level debug display tint),
-  `lod_tint_enabled` (bool), `opacity` (float 0..1, default **0.9**),
+  `lod_tint_enabled` (bool), `opacity` (float 0..1, default **0.8** in the official implementation),
   `lod_hysteresis` (float 0..0.5).
 - **Defaults:** 4 levels, boundaries `6, 18, 45` m, map `[-1, -1, 0, 1]`
   (native shadows for the two nearest levels, atlas LOD 0 for 18-45 m and
@@ -786,7 +791,7 @@ than a harness hard-code.
   `get/set_sat_shadow_lod_tints()`, `get_sat_shadow_lod_tint(lod)`,
   `get_sat_shadow_lod_shadow_color(lod)` (black while tinting disabled),
   `set/is_sat_shadow_lod_tint_enabled()`, `get/set_sat_shadow_opacity()`
-  (default 0.9), `get/set_sat_shadow_lod_hysteresis()`, `resolve_sat_shadow_lod(distance,
+  (default 0.8 in the official implementation), `get/set_sat_shadow_lod_hysteresis()`, `resolve_sat_shadow_lod(distance,
   previous_lod)` (distance classification + boundary hysteresis),
   `get_sat_shadow_lod_atlas_index(lod)`. Invalid configs return `false` and
   leave the previous config unchanged (level count 1..8, strictly increasing
@@ -1304,7 +1309,7 @@ runtime/atlas manager.
 
 ### Repository files
 
-- Engine (`W:\Work\Godot\goddem`, branch `SATShadows`, experimental):
+- Engine (`W:\Work\Godot\goddem`, branch `SATShadows`, official SAT shadow implementation):
   - `servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.cpp`
   - `servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.h`
   - `servers/rendering/renderer_geometry_instance.h`
@@ -1395,7 +1400,7 @@ godot.windows.editor.x86_64.mono.console.exe --path W:\Work\Godot\animation-benc
 - Atlas access: `block = floor(row / rows_per_block)`,
   `ry = row - block*rows_per_block`,
   `uv = ((block*frames + frame + local_u, ry + local_v) / (frames*blocks, rows_per_block))`.
-- Runtime opacity default 0.9 (engine `opacity` setting; `--sat_opacity` / HUD slider 0..1 override).
+- Runtime opacity default 0.8 (engine `opacity` setting; `--sat_opacity` / HUD slider 0..1 override).
 - Shadow LOD config lives in the engine (`goddem/sat_shadows/*`, defaults:
   boundaries `6, 18, 45` m, map `[-1, -1, 0, 1]`, hysteresis 0.15, tint off).
   Harness `--sat_lod_distances` is now `level_count-1` boundaries; legacy
