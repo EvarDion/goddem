@@ -641,6 +641,7 @@ public:
 		// the shadow flag, lights and lightmap_captures for every skinned mesh.
 		RenderGeometryInstance *geometry_instance = nullptr;
 		bool can_cast_shadows;
+		bool materials_cast_shadows;
 		bool material_is_animated;
 		uint32_t projector_count = 0;
 		uint32_t softshadow_count = 0;
@@ -654,6 +655,7 @@ public:
 
 		InstanceGeometryData() {
 			can_cast_shadows = true;
+			materials_cast_shadows = true;
 			material_is_animated = true;
 		}
 	};

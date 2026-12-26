@@ -1414,6 +1414,7 @@ void RendererSceneCull::instance_geometry_set_cast_shadows_setting(RID p_instanc
 	Instance *instance = instance_owner.get_or_null(p_instance);
 	ERR_FAIL_NULL(instance);
 
+	const RSE::ShadowCastingSetting prev_casting_setting = instance->cast_shadows;
 	instance->cast_shadows = p_shadow_casting_setting;
 
 	if (instance->scenario && instance->array_index >= 0) {
@@ -1432,14 +1433,36 @@ void RendererSceneCull::instance_geometry_set_cast_shadows_setting(RID p_instanc
 		}
 	}
 
-	if ((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK && instance->base_data) {
-		InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(instance->base_data);
-		ERR_FAIL_NULL(geom->geometry_instance);
-
-		geom->geometry_instance->set_cast_double_sided_shadows(instance->cast_shadows == RSE::SHADOW_CASTING_SETTING_DOUBLE_SIDED);
+	if (!((1 << instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) || !instance->base_data) {
+		return;
 	}
+	InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(instance->base_data);
+	ERR_FAIL_NULL(geom->geometry_instance);
 
-	_instance_queue_update(instance, false, true);
+	// Switching to/from DOUBLE_SIDED changes the shadow pipeline specialization,
+	// so that path still needs the full dependency/surface update. Plain
+	// OFF/ON/SHADOWS_ONLY changes only affect shadow casting selection; update
+	// the cull predicate and light shadow dirty flags directly so a hot SAT
+	// shadow-tier swap does not rebuild surfaces or advance the global GDR
+	// render-state generation (which invalidates persistent render lists).
+	const bool prev_double_sided = prev_casting_setting == RSE::SHADOW_CASTING_SETTING_DOUBLE_SIDED;
+	const bool new_double_sided = instance->cast_shadows == RSE::SHADOW_CASTING_SETTING_DOUBLE_SIDED;
+	if (prev_double_sided != new_double_sided) {
+		geom->geometry_instance->set_cast_double_sided_shadows(new_double_sided);
+		_instance_queue_update(instance, false, true);
+		return;
+	}
+	if (prev_casting_setting == instance->cast_shadows) {
+		return;
+	}
+	const bool new_can_cast_shadows = geom->materials_cast_shadows && instance->cast_shadows != RSE::SHADOW_CASTING_SETTING_OFF;
+	if (new_can_cast_shadows != geom->can_cast_shadows) {
+		geom->can_cast_shadows = new_can_cast_shadows;
+		for (const Instance *E : geom->lights) {
+			InstanceLightData *light = static_cast<InstanceLightData *>(E->base_data);
+			light->make_shadow_dirty();
+		}
+	}
 }
 
 void RendererSceneCull::instance_geometry_set_material_override(RID p_instance, RID p_material) {
@@ -5051,18 +5074,14 @@ void RendererSceneCull::_update_dirty_instance(Instance *p_instance, int p_preco
 		if ((1 << p_instance->base_type) & RSE::INSTANCE_GEOMETRY_MASK) {
 			InstanceGeometryData *geom = static_cast<InstanceGeometryData *>(p_instance->base_data);
 
-			bool can_cast_shadows = true;
+			bool materials_cast_shadows = true;
 			bool is_animated = false;
 
 			p_instance->instance_uniforms.materials_start();
 
-			if (p_instance->cast_shadows == RSE::SHADOW_CASTING_SETTING_OFF) {
-				can_cast_shadows = false;
-			}
-
 			if (p_instance->material_override.is_valid()) {
 				if (!RSG::material_storage->material_casts_shadows(p_instance->material_override)) {
-					can_cast_shadows = false;
+					materials_cast_shadows = false;
 				}
 				is_animated = RSG::material_storage->material_is_animated(p_instance->material_override);
 				p_instance->instance_uniforms.materials_append(p_instance->material_override);
@@ -5094,7 +5113,7 @@ void RendererSceneCull::_update_dirty_instance(Instance *p_instance, int p_preco
 						}
 
 						if (!cast_shadows) {
-							can_cast_shadows = false;
+							materials_cast_shadows = false;
 						}
 					}
 
@@ -5125,7 +5144,7 @@ void RendererSceneCull::_update_dirty_instance(Instance *p_instance, int p_preco
 						}
 
 						if (!cast_shadows) {
-							can_cast_shadows = false;
+							materials_cast_shadows = false;
 						}
 
 						RSG::utilities->base_update_dependency(mesh, &p_instance->dependency_tracker);
@@ -5164,17 +5183,19 @@ void RendererSceneCull::_update_dirty_instance(Instance *p_instance, int p_preco
 					}
 
 					if (!cast_shadows) {
-						can_cast_shadows = false;
+						materials_cast_shadows = false;
 					}
 				}
 			}
 
 			if (p_instance->material_overlay.is_valid()) {
-				can_cast_shadows = can_cast_shadows && RSG::material_storage->material_casts_shadows(p_instance->material_overlay);
+				materials_cast_shadows = materials_cast_shadows && RSG::material_storage->material_casts_shadows(p_instance->material_overlay);
 				is_animated = is_animated || RSG::material_storage->material_is_animated(p_instance->material_overlay);
 				p_instance->instance_uniforms.materials_append(p_instance->material_overlay);
 			}
 
+			geom->materials_cast_shadows = materials_cast_shadows;
+			const bool can_cast_shadows = materials_cast_shadows && p_instance->cast_shadows != RSE::SHADOW_CASTING_SETTING_OFF;
 			if (can_cast_shadows != geom->can_cast_shadows) {
 				//ability to cast shadows change, let lights now
 				for (const Instance *E : geom->lights) {

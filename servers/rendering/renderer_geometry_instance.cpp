@@ -134,6 +134,9 @@ void RenderGeometryInstanceBase::set_instance_shader_uniforms_offset(int32_t p_o
 }
 
 void RenderGeometryInstanceBase::set_cast_double_sided_shadows(bool p_enable) {
+	if (data->cast_double_sided_shadows == p_enable) {
+		return;
+	}
 	data->cast_double_sided_shadows = p_enable;
 
 	_mark_dirty();
