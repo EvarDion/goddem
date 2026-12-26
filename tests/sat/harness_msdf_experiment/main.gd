@@ -253,6 +253,9 @@ var _clip_change_time := 0.5
 var _clip_change_done := false
 var _sat_clock := 0.0
 var _sat_slider: HSlider
+var _sat_softness_slider: HSlider
+var _sat_softness_label: Label
+var _sat_tint_palette: ImageTexture
 # Packed/BC4 atlas prewarm + incremental rebuild state.
 var _sat_prewarm := true
 var _sat_use_dds := true
@@ -2497,10 +2500,13 @@ func _sat_entry_tint(p_atlas_lod: int) -> Color:
 func _sat_refresh_entry_tints() -> void:
 	# Pushes the current engine LOD tint colours into every existing SAT
 	# material (no geometry rebuild needed; runs on debug-tint toggle).
+	_sat_tint_palette = _sat_make_tint_palette()
 	for entry in _sat_defs:
 		var mat = (entry as Dictionary).get("mat")
 		if mat != null:
 			(mat as ShaderMaterial).set_shader_parameter("lod_tint", _sat_entry_tint(int((entry as Dictionary)["lod"])))
+			if _sat_rep != "bc4":
+				(mat as ShaderMaterial).set_shader_parameter("tier_tints", _sat_tint_palette)
 
 
 func _sat_set_tint_enabled(p_enabled: bool) -> void:
@@ -2554,6 +2560,33 @@ func _sat_rect_for(meta: Dictionary, row: int, has_rects: bool) -> Vector4:
 		return Vector4(0.0, 0.0, 1.0, 1.0)
 	var a = rects[row]
 	return Vector4(float(a[0]), float(a[1]), float(a[2]), float(a[3]))
+
+
+func _sat_make_tint_palette() -> ImageTexture:
+	# 8x1 palette of per-shadow-tier debug tint colours for experimental
+	# single-atlas shaders (tier is packed into UV2.y). Disabled tint colours
+	# are black, matching the engine's get_sat_shadow_lod_shadow_color().
+	var img := Image.create(8, 1, false, Image.FORMAT_RGBA8)
+	for t in 8:
+		var c := Color(0.0, 0.0, 0.0, 1.0)
+		if Engine.has_method("get_sat_shadow_lod_shadow_color"):
+			c = Engine.call("get_sat_shadow_lod_shadow_color", t)
+		img.set_pixel(t, 0, Color(c.r, c.g, c.b, 1.0))
+	return ImageTexture.create_from_image(img)
+
+
+func _sat_update_softness_label() -> void:
+	if _sat_softness_label != null:
+		_sat_softness_label.text = "Shadow blur: %.2f (texels @128)" % _sat_softness_px
+
+
+func _sat_softness_changed(p_value: float) -> void:
+	_sat_softness_px = maxf(0.0, p_value)
+	_sat_update_softness_label()
+	if _sat_rep != "bc4":
+		for mat in _sat_materials:
+			var scale := float(mat.get_meta("sat_soft_scale", 1.0))
+			mat.set_shader_parameter("softness_texels", _sat_softness_px * scale)
 
 
 func _sat_opacity_changed(p_value: float) -> void:
@@ -2936,15 +2969,18 @@ func _sat_ensure_entry_ready(p_entry_id: int) -> bool:
 		var new_mat := ShaderMaterial.new()
 		new_mat.shader = _sat_shader
 		var initial_offset := _sat_current_phase_offset if _animate and _sat_ref_player != null else 0.0
+		var soft_scale := float(meta.get("tile", 128)) / 128.0
+		new_mat.set_meta("sat_soft_scale", soft_scale)
 		if _sat_rep == "vector":
 			new_mat.set_shader_parameter("cell_map", entry["vector_cell_texture"])
 			new_mat.set_shader_parameter("segment_map", entry["vector_segment_texture"])
 			new_mat.set_shader_parameter("segments_w", int(entry["vector_segments_w"]))
 			new_mat.set_shader_parameter("opacity", _sat_opacity)
 			new_mat.set_shader_parameter("lod_tint", _sat_entry_tint(int(entry["lod"])))
+			new_mat.set_shader_parameter("tier_tints", _sat_tint_palette)
 			new_mat.set_shader_parameter("sat_frames", float(meta["frames"]))
 			new_mat.set_shader_parameter("sat_phase_offset", initial_offset)
-			new_mat.set_shader_parameter("softness_px", _sat_softness_px)
+			new_mat.set_shader_parameter("softness_texels", _sat_softness_px * soft_scale)
 		else:
 			new_mat.set_shader_parameter("atlas", tex)
 			new_mat.set_shader_parameter("atlas_size", Vector2(float(meta["atlas_w"]), float(meta["atlas_h"])))
@@ -2956,8 +2992,9 @@ func _sat_ensure_entry_ready(p_entry_id: int) -> bool:
 			if _sat_rep != "bc4":
 				new_mat.set_shader_parameter("rep_mode", _sat_rep_mode())
 				new_mat.set_shader_parameter("pixel_range", float(meta.get("pixel_range", 8.0)))
-				new_mat.set_shader_parameter("softness_px", _sat_softness_px)
+				new_mat.set_shader_parameter("softness_texels", _sat_softness_px * soft_scale)
 				new_mat.set_shader_parameter("soft_mode", _sat_soft_mode)
+				new_mat.set_shader_parameter("tier_tints", _sat_tint_palette)
 		entry["mat"] = new_mat
 		mat = new_mat
 		_sat_materials.append(new_mat)
@@ -3229,6 +3266,24 @@ func _sat_build_hud() -> void:
 	slider_label.add_theme_font_size_override("font_size", 14)
 	slider_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	layer.add_child(slider_label)
+	var soft_slider := HSlider.new()
+	soft_slider.min_value = 0.0
+	soft_slider.max_value = 4.0
+	soft_slider.step = 0.05
+	soft_slider.value = minf(maxf(_sat_softness_px, 0.0), 4.0)
+	soft_slider.focus_mode = Control.FOCUS_NONE
+	soft_slider.position = Vector2(320.0, base_y)
+	soft_slider.size = Vector2(260.0, 24.0)
+	soft_slider.value_changed.connect(_sat_softness_changed)
+	layer.add_child(soft_slider)
+	_sat_softness_slider = soft_slider
+	var soft_label := Label.new()
+	soft_label.position = Vector2(320.0, soft_slider.position.y - 22.0)
+	soft_label.add_theme_font_size_override("font_size", 14)
+	soft_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	layer.add_child(soft_label)
+	_sat_softness_label = soft_label
+	_sat_update_softness_label()
 	var tint_check := CheckBox.new()
 	tint_check.text = "Tint shadow LODs (debug, F1)"
 	tint_check.button_pressed = _sat_tint_enabled
@@ -3614,6 +3669,7 @@ func _sat_setup() -> void:
 	if not _sat_apply_engine_config():
 		_sat = false
 		return
+	_sat_tint_palette = _sat_make_tint_palette()
 	var stems: Array[String] = []
 	for slot in _sat_model_slots:
 		stems.append(String(MODEL_PATHS[slot]).get_file().get_basename())
@@ -3841,6 +3897,8 @@ func _sat_apply_entry_slot_changes(p_entry: Dictionary, p_writes: Array, p_clear
 		vf[vi3 + 2] = p3.z
 		var phase := _sat_avatar_phase[idx]
 		var rowf := float(_sat_avatar_row[idx])
+		if _sat_rep != "bc4":
+			rowf += float(maxi(_sat_avatar_tier[idx], 0)) * 256.0
 		var ai0 := (vbase_v + 0) * afs_i
 		af[ai0 + uvoff_i] = 0.0
 		af[ai0 + uvoff_i + 1] = 0.0

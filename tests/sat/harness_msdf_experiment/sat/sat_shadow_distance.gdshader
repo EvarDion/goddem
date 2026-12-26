@@ -1,13 +1,14 @@
 shader_type spatial;
 // Experimental SAT ground-shadow reconstruction from distance fields.
-// Reuses Godot's MSDF coverage math (median + fwidth-based pixel width):
-//   d(normalized) = distance_px / pixel_range + 0.5
+// Reuses Godot's MSDF coverage math (median + fwidth-based pixel width).
 // Modes: 1 = SDF (BC4/R8), 2 = MSDF (RGBA8 RGB median),
 //        3 = MTSDF alpha (BC4/R8 true SDF), 4 = MTSDF full (RGB median).
+// UV2.y packs row + tier*256 so single-atlas debug tier tints still work.
 render_mode unshaded, depth_draw_never, cull_disabled, blend_mix;
 
 uniform sampler2D atlas : filter_linear, repeat_disable;
 uniform sampler2D rect_map : filter_nearest, repeat_disable;
+uniform sampler2D tier_tints : filter_nearest, repeat_disable;
 uniform vec2 atlas_size = vec2(4096.0, 4096.0);
 uniform float sat_frames = 16.0;
 uniform float sat_phase_offset = 0.0;
@@ -15,7 +16,7 @@ uniform float opacity = 0.9;
 uniform vec3 lod_tint = vec3(0.0);
 uniform int rep_mode = 1;
 uniform float pixel_range = 8.0;
-uniform float softness_px = 0.0;
+uniform float softness_texels = 0.0;
 uniform int soft_mode = 0;
 
 float msdf_median(float r, float g, float b) {
@@ -25,7 +26,13 @@ float msdf_median(float r, float g, float b) {
 void fragment() {
 	float phase = fract(UV2.x + sat_phase_offset);
 	float frame = min(floor(phase * sat_frames), sat_frames - 1.0);
-	int row = int(floor(UV2.y + 0.5));
+	float row_raw = UV2.y;
+	int tier = int(floor(row_raw / 256.0 + 0.0001));
+	int row = int(floor(row_raw - float(tier) * 256.0 + 0.5));
+	vec3 tint = texelFetch(tier_tints, ivec2(clamp(tier, 0, 7), 0), 0).rgb;
+	if (dot(tint, tint) < 1e-6) {
+		tint = lod_tint;
+	}
 	vec4 cell_rect = texelFetch(rect_map, ivec2(row, 0), 0);
 	vec2 cell = cell_rect.zw;
 	vec2 local_px = clamp(UV * cell, vec2(0.5), max(cell - vec2(0.5), vec2(0.5)));
@@ -37,25 +44,28 @@ void fragment() {
 	} else {
 		field = sample.r;
 	}
-	// Same scale as Godot's canvas/StandardMaterial3D MSDF shader:
-	// px_size = max(0.5 * dot(px_range / tex_size, 1 / fwidth(uv)), 1).
 	vec2 uv_per_px = max(fwidth(uv), vec2(1e-7));
+	vec2 screen_per_texel_vec = vec2(1.0) / atlas_size / uv_per_px;
+	float screen_per_texel = max(dot(screen_per_texel_vec, vec2(1.0)), 1e-6);
 	float screen_per_range = dot(vec2(pixel_range) / atlas_size, vec2(1.0) / uv_per_px);
 	float coverage;
-	if (softness_px <= 0.001) {
+	if (softness_texels <= 0.001) {
 		float px_size = max(0.5 * screen_per_range, 1.0);
 		coverage = clamp((field - 0.5) * px_size + 0.5, 0.0, 1.0);
 	} else {
-		float sd_screen = (field - 0.5) * screen_per_range;
+		float sd_texels = (field - 0.5) * pixel_range;
+		float half_width = max(softness_texels, 0.5 / screen_per_texel);
+		// Never exceed the stored field range or the clamped background
+		// (field 0) would produce a visible rectangular halo.
+		half_width = clamp(half_width, 0.0001, pixel_range * 0.5);
+		float x = clamp(sd_texels / half_width, -1.0, 1.0);
 		if (soft_mode == 2) {
-			float sigma = max(softness_px, 0.5);
-			float outside = max(-sd_screen, 0.0);
-			float g = exp(-0.5 * (outside * outside) / (sigma * sigma));
-			coverage = mix(g, 1.0, step(0.0, sd_screen));
+			float t = x * 0.5 + 0.5;
+			coverage = t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
 		} else {
-			coverage = 1.0 - smoothstep(-1.0, max(softness_px, 1.0), -sd_screen);
+			coverage = clamp(0.5 + x * (1.5 - 0.5 * x * x), 0.0, 1.0);
 		}
 	}
-	ALBEDO = lod_tint;
+	ALBEDO = tint;
 	ALPHA = clamp(coverage * opacity, 0.0, 1.0);
 }

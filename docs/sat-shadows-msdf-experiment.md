@@ -355,3 +355,24 @@ not Godot's SDF text pipeline.
   hierarchical acceleration structure, not a raw per-fragment all-segment loop.
 - MSDF remains an option but SDF is the recommended default (equivalent
   quality in our tests, far lower memory).
+
+## 10. Follow-up: distance-based shadow blur slider, per-tier tint, 96 px choice
+
+- **Blur slider:** `sat_shadow_distance.gdshader` (and vector shader) now use
+  texel-space signed-distance softness: half-width = softness_texels,
+  smooth cubic transition inside/outside the edge, clamped to `pixel_range/2`
+  so the clamped SDF background never produces rectangular halos. The slider
+  value is in reference-128 px texels and is scaled by each atlas's
+  `tile/128` for consistent world-space width (single 64 -> 0.5x, 96 -> 0.75x).
+  HUD adds a live "Shadow blur" slider (0..4, 0.05 step) beside opacity; CLI
+  `--sat_softness` sets the initial value. No extra pass; only per-fragment
+  arithmetic already in the SDF shader.
+- **F1 LOD tint with a single atlas:** UV2.y now packs `row + tier*256`, and
+  experimental shaders sample an 8x1 tint palette built from the engine's
+  per-tier shadow colours. This lets F1 show per-tier coloured silhouette
+  shadows even when every tier maps to atlas0 / one SDF resolution. Verified
+  with `--sat_lod_tint_enabled=1` (red/green tier silhouettes, not quad boxes).
+- **96 vs 64:** single 96 px SDF is the safer default: 7.31 MiB Walk all-levels
+  texture vs 3.26 MiB for single64; close-up vs full SDF128 mean difference is
+  0.67/255 for 96 vs 1.21/255 for 64, and silhouette outline legibility in
+  close-ups is better at 96. Blur slider is live in the 10K single96 demo.
