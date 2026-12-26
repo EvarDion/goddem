@@ -1098,10 +1098,12 @@ clips:
 **Baking:** `twodog.sat` `BakeLodSet` already takes `Clip`; the env-gated real
 asset test now accepts `SAT_BAKE_CLIPS=Walk,Idle,Run` (plus `SAT_BAKE_TILE_SIZES`).
 Baked all 4 avatars x 3 clips x 2 LODs (128/64 px) into
-`animation-bench-webgpu/sat/out_hybrid` (24 atlases; non-suffixed LOD1 aliases
-also written for single-atlas compatibility). Clip durations are consistent
-across all four models: Walk 1.3333 s, Idle 2.5000 s, Run 0.9333 s. Full baker
-test suite: 17 passed, 1 env-gated skipped.
+`animation-bench-webgpu/sat/out_hybrid`: 24 DDS atlases (53.97 MB BC4 payload
+for `--sat_lods=1`), plus 12 non-suffixed LOD1 alias DDS/PNG/JSON copies and
+lossless PNG references/JSON metadata for fallback/tooling on disk; the
+aliases/PNGs are not loaded in the normal 2-LOD DDS path. Clip durations are
+consistent across all four models: Walk 1.3333 s, Idle 2.5000 s, Run 0.9333 s.
+Full baker test suite: 17 passed, 1 env-gated skipped.
 
 **Harness runtime support added:**
 - `--clip=Walk|Idle|Run` startup now works for all three baked clips.
@@ -1123,10 +1125,15 @@ test suite: 17 passed, 1 env-gated skipped.
 - Streaming preload pipeline: `_sat_preload_clip_async(clip)` uses
   `WorkerThreadPool` tasks to read/decode referenced atlases for a clip into a
   keyed cache (`clip|stem|lod`) without disturbing the current clip;
-  `_sat_acquire_entry_texture()` consumes cached decoded images on switch
-  (`ANIM_BENCH_SAT_ATLAS_LOAD ... streamed=1`). Logs
-  `ANIM_BENCH_SAT_STREAM_REQUEST`, `ANIM_BENCH_SAT_STREAM_READY` and
-  `ANIM_BENCH_SAT_CLIP_SWITCH ... streamed=N elapsed_ms=...`.
+  `_sat_acquire_entry_texture()` consumes cached decoded images for active
+  entries on switch (`ANIM_BENCH_SAT_ATLAS_LOAD ... streamed=1`), and
+  `_sat_queue_prewarm_tasks()` consumes remaining cached LOD images for the
+  active clip into per-frame pending uploads (`streamed_prewarm=N`) instead of
+  decoding them again. Any unused decoded images for the newly active clip are
+  dropped (`ANIM_BENCH_SAT_STREAM_DROP`), while prefetched images for other
+  clips stay cached until their switch. Logs `ANIM_BENCH_SAT_STREAM_REQUEST`,
+  `ANIM_BENCH_SAT_STREAM_READY`, `ANIM_BENCH_SAT_CLIP_SWITCH ... streamed=N
+  streamed_prewarm=N elapsed_ms=...`.
 
 **Verification (native Forward+ RTX 3060 1280x720, GPU free; evidence in
 `W:\Work\Godot\.tmp\sat-rotate\`):**
@@ -1140,12 +1147,15 @@ test suite: 17 passed, 1 env-gated skipped.
   anim_phase=0.25` captures `clip_Walk.png`, `clip_Idle.png`, `clip_Run.png`
   (contact sheet `clip_sheet.png`); Idle stands with compact shadow, Walk
   stride, Run forward-lean silhouette; all 16 avatars at 128 px LOD0.
-- Streaming preload (16-avatar run): Idle 8 atlases / 17.81 MB decode-ready in
-  11.57 ms; Run 19.53 MB in 12.26 ms; Walk 16.63 MB in 9.87 ms (WorkerThreadPool
-  reads/decodes DDS while Walk plays); clip switches consumed 4 streamed
-  active LOD0 textures each (`streamed=4`) in 12.0-16.1 ms total (including
-  rebuild; active atlas_mb 13.94 Idle / 15.34 Run / 13.04 Walk); 100-avatar
-  hybrid switches took 24.4-25.0 ms.
+- Streaming preload (latest 16-avatar run): Idle 8 atlases / 17.81 MB
+  decode-ready in 10.96 ms; Run 19.53 MB in 11.13 ms; Walk 16.63 MB in
+  9.97 ms (WorkerThreadPool reads/decodes DDS while Walk plays). Clip switches
+  consumed 4 streamed active LOD0 textures (`streamed=4`) plus 4 remaining
+  preloaded LOD1 images queued for upload (`streamed_prewarm=4`, uploaded one
+  per frame) in 12.19-15.87 ms total including rebuild; active atlas_mb at
+  switch 13.94 Idle / 15.34 Run / 13.04 Walk (full both-LOD resident after
+  pending uploads 17.81 / 19.53 / 16.63 MB). 100-avatar hybrid switches took
+  24.4-25.0 ms (earlier build before cache-consumption cleanup).
 - Default static-100 SHA-256 unchanged `009F7CDB...1A66A`; SAT yaw-step
   screenshot hash unchanged after multi-clip/prewarm refactor.
 

@@ -2266,7 +2266,14 @@ Forward+ only first). All new behaviour is opt-in and default off.
   `goddem-gdr-2026-12-26` (do not tag/pin/push `SATShadows`). Native runs
   uncapped need `--disable-vsync --max-fps 0`; all test processes closed.
 
-### Next session: 10K optimization + static/inanimate-object SAT (recommended next steps)
+### Next session history: 10K optimization + static/inanimate-object SAT (original plan; A now done)
+
+**Status update (2026-12-26 later pass):** the 10K optimization (A), avatar
+rotation verification, animation timing/clip switching and multi-animation
+atlases are implemented and committed; see the bottom sections "SATShadows
+10K optimization + multi-animation atlases" and "Outstanding work". The text
+below is retained as the original plan/history. Static/inanimate-object SAT
+(B) has not been started.
 
 **Current state after this commit (2026-12-26):**
 
@@ -2294,7 +2301,7 @@ Forward+ only first). All new behaviour is opt-in and default off.
   blue LOD3 uses `_lod1` (64 px, original atlas LOD2), green LOD2 uses `_lod0`
   (128 px, original LOD1).
 
-**A. Optimize the 10K zoom-in dip (do first; keep this branch focused):**
+**A. Optimize the 10K zoom-in dip (done 2026-12-26; historical plan):**
 
 Evidence from `W:\Work\Godot\.tmp\sat-proto\packed\interactive_10k.log`:
 10K rebuilds cost **65-85 ms** and fire every ~500 ms while zooming; a rebuild
@@ -2426,7 +2433,11 @@ movement shaders out of scope):**
   recreating SAT MeshInstance3Ds at runtime crashed the editor build; avoid
   node churn), clears old slots, drops old textures/materials, applies new
   clip metadata/rows/rects/phase, rebuilds active quads, queues prewarm for
-  remaining LODs.
+  remaining LODs. Preloaded decoded images for the newly active clip are
+  consumed by active entries (`streamed=4`) and remaining LOD entries in the
+  prewarm queue (`streamed_prewarm=4`); any unused decoded images for that
+  clip are dropped (`ANIM_BENCH_SAT_STREAM_DROP`) so cache/CPU memory stays
+  bounded while prefetched images for other clips remain cached.
 - Rotation support already committed: `--avatar_yaw`, `--avatar_yaw_step`,
   `--avatar_spin_deg_s`, transform refresh/pending retry; `--move=1` SAT now
   works.
@@ -2452,12 +2463,13 @@ movement shaders out of scope):**
   2.76 p99 18.06 max 23.85, 0 >33 ms; rebuilds 0.09-1.72 ms, scan 0.38-0.54
   ms (earlier record 268.65 FPS under same nominal command; current desktop
   load differs, rebuild cost is isolated metric).
-- **Animation/clip GPU test:** 16-avatar `anim_change_test=1`: checks=8
-  failures=0 ok=1; same at 100 avatars default hybrid: ok=1. Preloads:
-  Idle 8 atlases/17.81 MB/11.57 ms, Run 19.53 MB/12.26 ms, Walk 16.63 MB/9.87
-  ms; switches 12.0-16.1 ms (16 avatars, streamed=4), 24.4-25.0 ms (100
-  avatars). Static Walk/Idle/Run captures (`clip_sheet.png`) show distinct
-  clip-appropriate shadows.
+- **Animation/clip GPU test (latest cache-consumption build):** 16-avatar
+  `anim_change_test=1`: checks=8 failures=0 ok=1; same at 100 avatars default
+  hybrid: ok=1. Preloads: Idle 8 atlases/17.81 MB/10.96 ms, Run 19.53 MB/
+  11.13 ms, Walk 16.63 MB/9.97 ms; switches 12.19-15.87 ms (16 avatars,
+  streamed=4 streamed_prewarm=4), 24.4-25.0 ms (100 avatars, earlier build;
+  consumption change is harness-cache only). Static Walk/Idle/Run captures
+  (`clip_sheet.png`) show distinct clip-appropriate shadows.
 - **Parity:** default static-100 SHA-256 unchanged
   `009F7CDB90BD2FEC8F805AA3368048BBD25AC260C3EA2012B571C3906131A66A`; SAT
   yaw-step/yaw-90 hashes unchanged; legacy hybrid alias verified; `--sat=0
@@ -2470,11 +2482,24 @@ movement shaders out of scope):**
   streaming/eviction (tested mechanism) and add engine atlas manager/refcount
   budget later.
 
-**Remaining / next:**
+**Outstanding work / next (2026-12-26):**
 - Owner interactive verify 10K zoom (dip should be largely gone for typical
   9-250-avatar crossings) and `--anim_change_test=1` / `--clip=Idle|Run`.
-- Engine `TextureStreaming` integration is not needed for atlas streaming;
-  potential engine runtime clip-aware atlas cache/manager is future work.
-- Static/inanimate-object SAT Phase B (report §9.8, plan §9.10.3) remains the
-  next major feature after owner confirmation.
-- All test processes closed; GPU free. No tag/pin/push of `SATShadows`.
+- Engine crash when hiding/removing/recreating SAT MeshInstance3D nodes at
+  runtime (editor build); currently worked around by in-place node/surface
+  reuse on clip switch. Diagnose/fix before promoting clip switching or
+  dynamic atlas/node streaming into engine runtime.
+- Static/inanimate-object SAT Phase B (report §9.8, plan §9.10.3) has not
+  started; it is the next major feature after owner confirmation.
+- Multi-clip support is global in the harness (all avatars share a clip) with
+  no crossfade/mixed per-avatar clips; add per-instance clip profiles if
+  needed. Only Walk/Idle/Run 2-LOD atlases are baked; Idle/Run 4-LOD not
+  baked (4-LOD cost estimated from Walk).
+- Engine `TextureStreaming` integration is not needed/not suitable for
+  single-mip packed BC4 atlases; a future engine atlas cache/manager should
+  add per-character/clip/LOD refcounting, VRAM budget and visible-character
+  prefetch/evict policy using the tested async whole-atlas approach.
+- Harness files are not in git (saved in place); `sat/out_hybrid` contains the
+  24 baked atlases plus non-suffixed LOD1 alias copies and PNG/JSON references.
+- All test processes closed; GPU free. No tag/pin/push of `SATShadows`;
+  baseline `feature/gdr` tag `goddem-gdr-2026-12-26` unchanged.
