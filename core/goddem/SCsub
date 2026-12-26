@@ -10,6 +10,7 @@ env.add_source_files(env.core_sources, [
     "gpi/backends/scalar.cpp",
     "gdr/gdr.cpp",
     "gdr/animation_scheduler.cpp",
+    "sat/sat_shadow_config.cpp",
 ])
 
 if env["gpi_enable_simd"]:

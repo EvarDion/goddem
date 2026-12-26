@@ -38,6 +38,7 @@
 #include "core/goddem/gpi/gpi.h"
 #include "core/goddem/gdr/gdr.h"
 #include "core/goddem/gdr/animation_scheduler.h"
+#include "core/goddem/sat/sat_shadow_config.h"
 #include "core/extension/extension_api_dump.h"
 #include "core/extension/gdextension_interface_dump.gen.h"
 #include "core/extension/gdextension_interface_header_generator.h"
@@ -1306,6 +1307,107 @@ static void _apply_gdr_cmdline_overrides() {
 	}
 }
 
+/**
+ * Applies engine-level SAT shadow LOD command-line overrides.
+ *
+ * Purpose: Lets any project (not only the benchmark harness) configure shadow
+ * LOD distances, level->atlas mapping, debug tint palette, hysteresis and tint
+ * enable state without editing project.godot. Flags are applied together as
+ * one atomic config after project settings load so changing the level count
+ * via --goddem-sat-lod-map does not conflict with intermediate states.
+ * Parameters: None (reads OS command line).
+ * Returns: Nothing.
+ * Side effects: Updates engine SAT shadow configuration; invalid values are
+ * reported and the previous config is kept.
+ * Thread safety: Startup-only, main thread.
+ * Performance: One pass over command line arguments.
+ * Limitations: All overrides must be mutually consistent (distance count must
+ * equal map count - 1).
+ */
+static void _apply_sat_cmdline_overrides() {
+	const List<String> args = OS::get_singleton()->get_cmdline_args();
+	const SAT::ShadowLodConfig current = SAT::get_config();
+	PackedFloat32Array distances = current.lod_distances;
+	PackedInt32Array atlas_map = current.lod_atlas_map;
+	PackedColorArray tints = current.lod_tints;
+	float hysteresis = current.hysteresis;
+	bool tint_enabled = current.tint_enabled;
+	float opacity = current.opacity;
+	bool opacity_touched = false;
+	bool config_touched = false;
+
+	for (const String &arg : args) {
+		if (arg.begins_with("--goddem-sat-lod-distances=")) {
+			PackedFloat32Array parsed;
+			if (SAT::parse_lod_distances(arg.get_slice("=", 1), parsed)) {
+				distances = parsed;
+				config_touched = true;
+			} else {
+				WARN_PRINT(vformat("Invalid --goddem-sat-lod-distances value '%s' (expected comma-separated positive metres).", arg.get_slice("=", 1)));
+			}
+		} else if (arg.begins_with("--goddem-sat-lod-map=")) {
+			PackedInt32Array parsed;
+			if (SAT::parse_lod_atlas_map(arg.get_slice("=", 1), parsed)) {
+				atlas_map = parsed;
+				config_touched = true;
+			} else {
+				WARN_PRINT(vformat("Invalid --goddem-sat-lod-map value '%s' (expected comma-separated native or atlas indices).", arg.get_slice("=", 1)));
+			}
+		} else if (arg.begins_with("--goddem-sat-lod-tints=")) {
+			PackedColorArray parsed;
+			if (SAT::parse_lod_tints(arg.get_slice("=", 1), parsed)) {
+				tints = parsed;
+				config_touched = true;
+			} else {
+				WARN_PRINT(vformat("Invalid --goddem-sat-lod-tints value '%s' (expected comma-separated hex colours).", arg.get_slice("=", 1)));
+			}
+		} else if (arg.begins_with("--goddem-sat-lod-hysteresis=")) {
+			const String value = arg.get_slice("=", 1);
+			if (value.is_valid_float()) {
+				const float parsed = value.to_float();
+				if (parsed >= 0.0f && parsed <= 0.5f) {
+					hysteresis = parsed;
+					config_touched = true;
+				} else {
+					WARN_PRINT(vformat("Invalid --goddem-sat-lod-hysteresis value '%s' (expected 0..0.5).", value));
+				}
+			} else {
+				WARN_PRINT(vformat("Invalid --goddem-sat-lod-hysteresis value '%s' (expected 0..0.5).", value));
+			}
+		} else if (arg.begins_with("--goddem-sat-lod-tint-enabled=")) {
+			const String value = arg.get_slice("=", 1).to_lower();
+			if (value == "1" || value == "true" || value == "on") {
+				tint_enabled = true;
+			} else if (value == "0" || value == "false" || value == "off") {
+				tint_enabled = false;
+			} else {
+				WARN_PRINT(vformat("Invalid --goddem-sat-lod-tint-enabled value '%s' (expected 0 or 1).", value));
+			}
+		} else if (arg.begins_with("--goddem-sat-opacity=")) {
+			const String value = arg.get_slice("=", 1);
+			if (value.is_valid_float()) {
+				const float parsed = value.to_float();
+				if (parsed >= 0.0f && parsed <= 1.0f) {
+					opacity = parsed;
+					opacity_touched = true;
+				} else {
+					WARN_PRINT(vformat("Invalid --goddem-sat-opacity value '%s' (expected 0..1).", value));
+				}
+			} else {
+				WARN_PRINT(vformat("Invalid --goddem-sat-opacity value '%s' (expected 0..1).", value));
+			}
+		}
+	}
+
+	if (config_touched && !SAT::set_config(distances, atlas_map, tints, hysteresis)) {
+		WARN_PRINT(vformat("Rejected SAT shadow LOD command-line config: lod_atlas_map has %d levels and lod_distances has %d boundaries (expected %d strictly increasing positive distances). Keeping project settings.", atlas_map.size(), distances.size(), atlas_map.size() - 1));
+	}
+	SAT::set_tint_enabled(tint_enabled);
+	if (opacity_touched) {
+		SAT::set_opacity(opacity);
+	}
+}
+
 Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_phase) {
 	GodotProfileZone("setup");
 	Thread::make_main_thread();
@@ -2483,6 +2585,8 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 		GPI::set_simd_enabled(GLOBAL_GET("goddem/gpi/simd"));
 		// Project Goddem: GDR stage switches (default Disabled / pure CPU path).
 		GDR::initialize();
+		// Project Goddem: SAT shadow LOD distances/mapping/tints from project settings.
+		SAT::initialize();
 #ifdef TOOLS_ENABLED
 		found_project = true;
 #endif
@@ -2636,6 +2740,7 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 	// Project Goddem: apply GDR CLI overrides after set_cmdline() publishes
 	// main_args; previously the lookup ran before args existed and never matched.
 	_apply_gdr_cmdline_overrides();
+	_apply_sat_cmdline_overrides();
 
 	Engine::get_singleton()->set_physics_ticks_per_second(GLOBAL_DEF_BASIC(PropertyInfo(Variant::INT, "physics/common/physics_ticks_per_second", PROPERTY_HINT_RANGE, "1,1000,1"), 60));
 	Engine::get_singleton()->set_max_physics_steps_per_frame(GLOBAL_DEF_BASIC(PropertyInfo(Variant::INT, "physics/common/max_physics_steps_per_frame", PROPERTY_HINT_RANGE, "1,100,1"), 8));

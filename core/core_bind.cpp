@@ -37,6 +37,7 @@
 #include "core/goddem/gpi/gpi.h"
 #include "core/goddem/gdr/gdr.h"
 #include "core/goddem/gdr/animation_scheduler.h"
+#include "core/goddem/sat/sat_shadow_config.h"
 #include "core/debugger/engine_debugger.h"
 #include "core/debugger/script_debugger.h"
 #include "core/io/file_access.h"
@@ -2356,6 +2357,285 @@ void Engine::reset_gdr_animation_lod_controller() {
 	GDR::reset_animation_lod_controller();
 }
 
+/**
+ * See core_bind.h: atomically replaces the SAT shadow LOD config.
+ * Purpose: Applies distance bands, level->atlas map, debug tints and
+ * hysteresis in one validated step (only way to change the level count).
+ * Parameters: p_distances - level_count-1 increasing metres; p_atlas_map -
+ * level_count entries (-1 native, >=0 atlas LOD); p_tints - optional display
+ * shadows colours (padded with defaults); p_hysteresis - ratio in [0, 0.5].
+ * Returns: true on success; false on invalid sizes or values.
+ * Side effects: Updates engine shadow LOD configuration.
+ * Thread safety: Thread-safe; call at frame boundary.
+ * Performance: O(level_count).
+ * Limitations: Atlas indices are validated by the consumer against its assets.
+ */
+bool Engine::set_sat_shadow_lod_config(const PackedFloat32Array &p_distances, const PackedInt32Array &p_atlas_map, const PackedColorArray &p_tints, double p_hysteresis) {
+	return SAT::set_config(p_distances, p_atlas_map, p_tints, float(p_hysteresis));
+}
+
+/**
+ * See core_bind.h: returns a snapshot dictionary of shadow LOD config.
+ * Purpose: Diagnostics, HUD and log output without multiple cross-calls.
+ * Parameters: None.
+ * Returns: Dictionary of count/distances/map/tints/hysteresis/tint_enabled.
+ * Side effects: Allocates a Dictionary.
+ * Thread safety: Thread-safe snapshot.
+ * Performance: Not a hot path.
+ * Limitations: Point-in-time snapshot.
+ */
+Dictionary Engine::get_sat_shadow_lod_config() const {
+	const SAT::ShadowLodConfig config = SAT::get_config();
+	Dictionary result;
+	result["lod_count"] = config.lod_atlas_map.size();
+	result["lod_distances"] = config.lod_distances;
+	result["lod_atlas_map"] = config.lod_atlas_map;
+	result["lod_tints"] = config.lod_tints;
+	result["hysteresis"] = config.hysteresis;
+	result["tint_enabled"] = config.tint_enabled;
+	result["opacity"] = config.opacity;
+	return result;
+}
+
+/**
+ * See core_bind.h: returns the shadow LOD level count.
+ * Purpose: Level count accessor for scripts/HUD.
+ * Parameters: None.
+ * Returns: 1..SAT::MAX_SHADOW_LOD_LEVELS.
+ * Side effects: None.
+ * Thread safety: Thread-safe.
+ * Performance: O(1).
+ * Limitations: None.
+ */
+int Engine::get_sat_shadow_lod_count() const {
+	return SAT::get_lod_count();
+}
+
+/**
+ * See core_bind.h: returns the boundary distances array.
+ * Purpose: HUD sliders/diagnostics accessor.
+ * Parameters: None.
+ * Returns: Copy of level_count-1 boundaries.
+ * Side effects: None.
+ * Thread safety: Thread-safe.
+ * Performance: Small copy.
+ * Limitations: None.
+ */
+PackedFloat32Array Engine::get_sat_shadow_lod_distances() const {
+	return SAT::get_lod_distances();
+}
+
+/**
+ * See core_bind.h: replaces boundary distances for current levels.
+ * Purpose: Live boundary tuning.
+ * Parameters: p_distances - level_count-1 increasing positive floats.
+ * Returns: true on success; false unchanged on invalid input.
+ * Side effects: Updates engine config.
+ * Thread safety: Thread-safe; call at frame boundary.
+ * Performance: O(level_count).
+ * Limitations: Cannot change level count.
+ */
+bool Engine::set_sat_shadow_lod_distances(const PackedFloat32Array &p_distances) {
+	return SAT::set_lod_distances(p_distances);
+}
+
+/**
+ * See core_bind.h: returns per-level atlas mapping.
+ * Purpose: Exposes native (-1) vs atlas index mapping.
+ * Parameters: None.
+ * Returns: Copy of level_count entries.
+ * Side effects: None.
+ * Thread safety: Thread-safe.
+ * Performance: Small copy.
+ * Limitations: None.
+ */
+PackedInt32Array Engine::get_sat_shadow_lod_atlas_map() const {
+	return SAT::get_lod_atlas_map();
+}
+
+/**
+ * See core_bind.h: replaces per-level atlas mapping.
+ * Purpose: Runtime remap between native and atlas levels.
+ * Parameters: p_atlas_map - level_count entries >= -1.
+ * Returns: true on success; false unchanged on invalid input.
+ * Side effects: Updates engine config.
+ * Thread safety: Thread-safe; call at frame boundary.
+ * Performance: O(level_count).
+ * Limitations: Same level count only.
+ */
+bool Engine::set_sat_shadow_lod_atlas_map(const PackedInt32Array &p_atlas_map) {
+	return SAT::set_lod_atlas_map(p_atlas_map);
+}
+
+/**
+ * See core_bind.h: returns per-level debug tint palette.
+ * Purpose: Exposes configured debug shadow colours.
+ * Parameters: None.
+ * Returns: Copy of level_count colours.
+ * Side effects: None.
+ * Thread safety: Thread-safe.
+ * Performance: Small copy.
+ * Limitations: Applies only when tint_enabled is true.
+ */
+PackedColorArray Engine::get_sat_shadow_lod_tints() const {
+	return SAT::get_lod_tints();
+}
+
+/**
+ * See core_bind.h: replaces per-level debug tint palette.
+ * Purpose: Customizes debug shadow colours at runtime.
+ * Parameters: p_tints - display colours (normalized to level count).
+ * Returns: true.
+ * Side effects: Updates engine config.
+ * Thread safety: Thread-safe; call at frame boundary.
+ * Performance: O(level_count).
+ * Limitations: Does not enable tinting.
+ */
+bool Engine::set_sat_shadow_lod_tints(const PackedColorArray &p_tints) {
+	return SAT::set_lod_tints(p_tints);
+}
+
+/**
+ * See core_bind.h: returns one level's configured tint.
+ * Purpose: Per-level palette accessor.
+ * Parameters: p_lod - shadow LOD level index.
+ * Returns: Configured/default tint colour.
+ * Side effects: None.
+ * Thread safety: Thread-safe.
+ * Performance: O(1).
+ * Limitations: Ignores tint_enabled.
+ */
+Color Engine::get_sat_shadow_lod_tint(int p_lod) const {
+	return SAT::get_lod_tint(p_lod);
+}
+
+/**
+ * See core_bind.h: returns effective tint gated by tint_enabled.
+ * Purpose: Renderer accessor for debug tinting.
+ * Parameters: p_lod - shadow LOD level index.
+ * Returns: Black when disabled/invalid, else configured tint.
+ * Side effects: None.
+ * Thread safety: Thread-safe.
+ * Performance: O(1).
+ * Limitations: Native levels ignore SAT tinting.
+ */
+Color Engine::get_sat_shadow_lod_shadow_color(int p_lod) const {
+	return SAT::get_lod_shadow_color(p_lod);
+}
+
+/**
+ * See core_bind.h: toggles debug shadow tinting.
+ * Purpose: Runtime debug visualization switch.
+ * Parameters: p_enabled - true applies configured tints.
+ * Returns: Nothing.
+ * Side effects: Updates tint_enabled.
+ * Thread safety: Thread-safe; consumers refresh materials after.
+ * Performance: O(1).
+ * Limitations: None.
+ */
+void Engine::set_sat_shadow_lod_tint_enabled(bool p_enabled) {
+	SAT::set_tint_enabled(p_enabled);
+}
+
+/**
+ * See core_bind.h: queries debug shadow tinting state.
+ * Purpose: HUD/debug state query.
+ * Parameters: None.
+ * Returns: true when tints are active.
+ * Side effects: None.
+ * Thread safety: Thread-safe.
+ * Performance: O(1).
+ * Limitations: None.
+ */
+bool Engine::is_sat_shadow_lod_tint_enabled() const {
+	return SAT::is_tint_enabled();
+}
+
+/**
+ * See core_bind.h: sets default SAT shadow opacity.
+ * Purpose: Engine-owned default darkness for SAT overlays.
+ * Parameters: p_opacity - opacity in [0, 1].
+ * Returns: true on success; false unchanged when out of range.
+ * Side effects: Updates engine opacity state.
+ * Thread safety: Thread-safe; call at frame boundary.
+ * Performance: O(1).
+ * Limitations: Native-shadow levels unaffected.
+ */
+bool Engine::set_sat_shadow_opacity(double p_opacity) {
+	return SAT::set_opacity(float(p_opacity));
+}
+
+/**
+ * See core_bind.h: returns active SAT shadow opacity.
+ * Purpose: Renderer/HUD accessor for the default opacity (0.9).
+ * Parameters: None.
+ * Returns: Opacity in [0, 1].
+ * Side effects: None.
+ * Thread safety: Thread-safe.
+ * Performance: O(1).
+ * Limitations: None.
+ */
+double Engine::get_sat_shadow_opacity() const {
+	return SAT::get_opacity();
+}
+
+/**
+ * See core_bind.h: sets boundary hysteresis ratio.
+ * Purpose: Live anti-popping tuning.
+ * Parameters: p_hysteresis - ratio in [0, 0.5].
+ * Returns: true on success; false unchanged when out of range.
+ * Side effects: Updates engine config.
+ * Thread safety: Thread-safe; call at frame boundary.
+ * Performance: O(1).
+ * Limitations: Values above 0.3 require long travel to switch.
+ */
+bool Engine::set_sat_shadow_lod_hysteresis(double p_hysteresis) {
+	return SAT::set_hysteresis(float(p_hysteresis));
+}
+
+/**
+ * See core_bind.h: returns active hysteresis ratio.
+ * Purpose: Diagnostics accessor.
+ * Parameters: None.
+ * Returns: Ratio in [0, 0.5].
+ * Side effects: None.
+ * Thread safety: Thread-safe.
+ * Performance: O(1).
+ * Limitations: None.
+ */
+double Engine::get_sat_shadow_lod_hysteresis() const {
+	return SAT::get_hysteresis();
+}
+
+/**
+ * See core_bind.h: resolves distance to shadow LOD level.
+ * Purpose: Shared classification with hysteresis.
+ * Parameters: p_distance - camera distance metres; p_previous_lod - previous
+ * level or negative to ignore hysteresis.
+ * Returns: Level index 0..level_count-1.
+ * Side effects: None.
+ * Thread safety: Thread-safe.
+ * Performance: O(level_count).
+ * Limitations: Caller chooses distance metric.
+ */
+int Engine::resolve_sat_shadow_lod(double p_distance, int p_previous_lod) const {
+	return SAT::resolve_lod(float(p_distance), p_previous_lod);
+}
+
+/**
+ * See core_bind.h: returns level's atlas mapping value.
+ * Purpose: Level -> native/atlas resolution.
+ * Parameters: p_lod - shadow LOD level index.
+ * Returns: -1 native or out-of-range; else atlas LOD index.
+ * Side effects: None.
+ * Thread safety: Thread-safe.
+ * Performance: O(1).
+ * Limitations: Validate index with get_sat_shadow_lod_count().
+ */
+int Engine::get_sat_shadow_lod_atlas_index(int p_lod) const {
+	return SAT::get_lod_atlas_index(p_lod);
+}
+
 double Engine::get_frames_per_second() const {
 	return ::Engine::get_singleton()->get_frames_per_second();
 }
@@ -2570,6 +2850,26 @@ void Engine::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_gdr_animation_lod_stats"), &Engine::get_gdr_animation_lod_stats);
 	ClassDB::bind_method(D_METHOD("reset_gdr_animation_lod_stats"), &Engine::reset_gdr_animation_lod_stats);
 	ClassDB::bind_method(D_METHOD("reset_gdr_animation_lod_controller"), &Engine::reset_gdr_animation_lod_controller);
+
+	ClassDB::bind_method(D_METHOD("set_sat_shadow_lod_config", "distances", "atlas_map", "tints", "hysteresis"), &Engine::set_sat_shadow_lod_config);
+	ClassDB::bind_method(D_METHOD("get_sat_shadow_lod_config"), &Engine::get_sat_shadow_lod_config);
+	ClassDB::bind_method(D_METHOD("get_sat_shadow_lod_count"), &Engine::get_sat_shadow_lod_count);
+	ClassDB::bind_method(D_METHOD("get_sat_shadow_lod_distances"), &Engine::get_sat_shadow_lod_distances);
+	ClassDB::bind_method(D_METHOD("set_sat_shadow_lod_distances", "distances"), &Engine::set_sat_shadow_lod_distances);
+	ClassDB::bind_method(D_METHOD("get_sat_shadow_lod_atlas_map"), &Engine::get_sat_shadow_lod_atlas_map);
+	ClassDB::bind_method(D_METHOD("set_sat_shadow_lod_atlas_map", "atlas_map"), &Engine::set_sat_shadow_lod_atlas_map);
+	ClassDB::bind_method(D_METHOD("get_sat_shadow_lod_tints"), &Engine::get_sat_shadow_lod_tints);
+	ClassDB::bind_method(D_METHOD("set_sat_shadow_lod_tints", "tints"), &Engine::set_sat_shadow_lod_tints);
+	ClassDB::bind_method(D_METHOD("get_sat_shadow_lod_tint", "lod"), &Engine::get_sat_shadow_lod_tint);
+	ClassDB::bind_method(D_METHOD("get_sat_shadow_lod_shadow_color", "lod"), &Engine::get_sat_shadow_lod_shadow_color);
+	ClassDB::bind_method(D_METHOD("set_sat_shadow_lod_tint_enabled", "enabled"), &Engine::set_sat_shadow_lod_tint_enabled);
+	ClassDB::bind_method(D_METHOD("is_sat_shadow_lod_tint_enabled"), &Engine::is_sat_shadow_lod_tint_enabled);
+	ClassDB::bind_method(D_METHOD("set_sat_shadow_opacity", "opacity"), &Engine::set_sat_shadow_opacity);
+	ClassDB::bind_method(D_METHOD("get_sat_shadow_opacity"), &Engine::get_sat_shadow_opacity);
+	ClassDB::bind_method(D_METHOD("set_sat_shadow_lod_hysteresis", "hysteresis"), &Engine::set_sat_shadow_lod_hysteresis);
+	ClassDB::bind_method(D_METHOD("get_sat_shadow_lod_hysteresis"), &Engine::get_sat_shadow_lod_hysteresis);
+	ClassDB::bind_method(D_METHOD("resolve_sat_shadow_lod", "distance", "previous_lod"), &Engine::resolve_sat_shadow_lod, DEFVAL(-1));
+	ClassDB::bind_method(D_METHOD("get_sat_shadow_lod_atlas_index", "lod"), &Engine::get_sat_shadow_lod_atlas_index);
 
 	ClassDB::bind_method(D_METHOD("set_time_scale", "time_scale"), &Engine::set_time_scale);
 	ClassDB::bind_method(D_METHOD("get_time_scale"), &Engine::get_time_scale);

@@ -960,6 +960,245 @@ public:
 	 */
 	void reset_gdr_animation_lod_controller();
 
+	/**
+	 * Atomically replaces the SAT shadow LOD configuration.
+	 * Purpose: Engine-owned configuration for shadow LOD distance bands,
+	 * per-level native/atlas mapping and debug tint palette.
+	 * Parameters: p_distances - level_count-1 strictly increasing upper
+	 * boundaries in metres; p_atlas_map - level_count entries (-1 native, >= 0
+	 * atlas LOD index); p_tints - optional display tints (padded with defaults);
+	 * p_hysteresis - boundary hysteresis ratio in [0, 0.5].
+	 * Returns: true on success; false (config unchanged, ERR_PRINT via caller
+	 * diagnostics) on invalid sizes or values.
+	 * Side effects: Updates engine shadow LOD config and tint-disabled state is
+	 * preserved.
+	 * Thread safety: Thread-safe; call at a frame boundary.
+	 * Performance: O(level_count).
+	 * Limitations: Does not verify atlas indices exist in any atlas asset.
+	 */
+	bool set_sat_shadow_lod_config(const PackedFloat32Array &p_distances, const PackedInt32Array &p_atlas_map, const PackedColorArray &p_tints, double p_hysteresis);
+
+	/**
+	 * Returns the complete SAT shadow LOD configuration snapshot.
+	 * Purpose: Diagnostics/HUD/logging accessor.
+	 * Parameters: None.
+	 * Returns: Dictionary with lod_count, lod_distances, lod_atlas_map,
+	 * lod_tints, hysteresis and tint_enabled.
+	 * Side effects: Allocates a Dictionary and copies packed arrays.
+	 * Thread safety: Thread-safe (atomic snapshot copy).
+	 * Performance: Not a hot path.
+	 * Limitations: Snapshot is immediately stale if another thread edits config.
+	 */
+	Dictionary get_sat_shadow_lod_config() const;
+
+	/**
+	 * Returns the configured SAT shadow LOD level count.
+	 * Purpose: Lets scripts size per-level data and validate indices.
+	 * Parameters: None.
+	 * Returns: Number of shadow LOD levels (1..8).
+	 * Side effects: None.
+	 * Thread safety: Thread-safe.
+	 * Performance: O(1).
+	 * Limitations: None.
+	 */
+	int get_sat_shadow_lod_count() const;
+
+	/**
+	 * Returns the SAT shadow LOD boundary distances in metres.
+	 * Purpose: Exposes distance bands for HUD sliders and diagnostics.
+	 * Parameters: None.
+	 * Returns: PackedFloat32Array with level_count-1 strictly increasing bounds.
+	 * Side effects: None.
+	 * Thread safety: Thread-safe.
+	 * Performance: Small array copy.
+	 * Limitations: None.
+	 */
+	PackedFloat32Array get_sat_shadow_lod_distances() const;
+
+	/**
+	 * Replaces SAT shadow LOD boundary distances for the current level count.
+	 * Purpose: Live boundary tuning without changing level count.
+	 * Parameters: p_distances - exactly level_count-1 increasing positive floats.
+	 * Returns: true on success; false (unchanged) on size/value errors.
+	 * Side effects: Updates engine config.
+	 * Thread safety: Thread-safe; call at a frame boundary.
+	 * Performance: O(level_count).
+	 * Limitations: Cannot add/remove levels; use set_sat_shadow_lod_config.
+	 */
+	bool set_sat_shadow_lod_distances(const PackedFloat32Array &p_distances);
+
+	/**
+	 * Returns the per-level SAT shadow atlas mapping.
+	 * Purpose: Exposes which LOD levels use native shadows vs atlas entries.
+	 * Parameters: None.
+	 * Returns: PackedInt32Array with -1 (native) or atlas LOD index per level.
+	 * Side effects: None.
+	 * Thread safety: Thread-safe.
+	 * Performance: Small array copy.
+	 * Limitations: None.
+	 */
+	PackedInt32Array get_sat_shadow_lod_atlas_map() const;
+
+	/**
+	 * Replaces the SAT shadow LOD atlas mapping for the current level count.
+	 * Purpose: Runtime remapping of existing levels between native and atlas.
+	 * Parameters: p_atlas_map - exactly level_count entries >= -1.
+	 * Returns: true on success; false (unchanged) on size/value errors.
+	 * Side effects: Updates engine config.
+	 * Thread safety: Thread-safe; call at a frame boundary.
+	 * Performance: O(level_count).
+	 * Limitations: Cannot change level count.
+	 */
+	bool set_sat_shadow_lod_atlas_map(const PackedInt32Array &p_atlas_map);
+
+	/**
+	 * Returns the per-level debug tint palette.
+	 * Purpose: Exposes configured shadow LOD debug colours.
+	 * Parameters: None.
+	 * Returns: PackedColorArray with one display shadow colour per level.
+	 * Side effects: None.
+	 * Thread safety: Thread-safe.
+	 * Performance: Small array copy.
+	 * Limitations: Tints only apply when tint_enabled is true.
+	 */
+	PackedColorArray get_sat_shadow_lod_tints() const;
+
+	/**
+	 * Replaces the SAT shadow LOD debug tint palette.
+	 * Purpose: Lets tools customize per-level debug colours at runtime.
+	 * Parameters: p_tints - display colours; normalized to the current level
+	 * count using built-in defaults for missing entries.
+	 * Returns: true (always accepted).
+	 * Side effects: Updates engine config.
+	 * Thread safety: Thread-safe; call at a frame boundary.
+	 * Performance: O(level_count).
+	 * Limitations: Does not enable tinting.
+	 */
+	bool set_sat_shadow_lod_tints(const PackedColorArray &p_tints);
+
+	/**
+	 * Returns one SAT shadow LOD level's configured debug tint.
+	 * Purpose: Convenience per-level accessor.
+	 * Parameters: p_lod - shadow LOD level index.
+	 * Returns: Configured or default palette colour (independent of tint_enabled).
+	 * Side effects: None.
+	 * Thread safety: Thread-safe.
+	 * Performance: O(1).
+	 * Limitations: Out-of-range indices return the default palette colour.
+	 */
+	Color get_sat_shadow_lod_tint(int p_lod) const;
+
+	/**
+	 * Returns the effective display tint renderers should apply for a level.
+	 * Purpose: Centralizes the tint_enabled gate.
+	 * Parameters: p_lod - shadow LOD level index.
+	 * Returns: Black when tinting is disabled or index is invalid; otherwise
+	 * the level's configured tint.
+	 * Side effects: None.
+	 * Thread safety: Thread-safe.
+	 * Performance: O(1).
+	 * Limitations: Native-shadow levels ignore SAT tinting.
+	 */
+	Color get_sat_shadow_lod_shadow_color(int p_lod) const;
+
+	/**
+	 * Enables or disables per-level debug shadow tinting.
+	 * Purpose: Runtime/HUD debug toggle.
+	 * Parameters: p_enabled - true to apply configured tints.
+	 * Returns: Nothing.
+	 * Side effects: Updates tint_enabled.
+	 * Thread safety: Thread-safe; consumers refresh materials at frame boundary.
+	 * Performance: O(1).
+	 * Limitations: Renderers must re-read colors after toggling.
+	 */
+	void set_sat_shadow_lod_tint_enabled(bool p_enabled);
+
+	/**
+	 * Returns whether per-level debug shadow tinting is enabled.
+	 * Purpose: Queries current debug tint state.
+	 * Parameters: None.
+	 * Returns: true when configured tints are applied.
+	 * Side effects: None.
+	 * Thread safety: Thread-safe.
+	 * Performance: O(1).
+	 * Limitations: None.
+	 */
+	bool is_sat_shadow_lod_tint_enabled() const;
+
+	/**
+	 * Sets the default SAT shadow opacity.
+	 * Purpose: Engine-owned default darkness for SAT shadow overlays (0..1).
+	 * Parameters: p_opacity - opacity in [0, 1]; 0 invisible, 1 full silhouette.
+	 * Returns: true on success; false (unchanged) when outside [0, 1].
+	 * Side effects: Updates engine opacity state; renderers refresh materials.
+	 * Thread safety: Thread-safe; call at a frame boundary.
+	 * Performance: O(1).
+	 * Limitations: Native-shadow LOD levels are unaffected.
+	 */
+	bool set_sat_shadow_opacity(double p_opacity);
+
+	/**
+	 * Returns the active SAT shadow opacity.
+	 * Purpose: Exposes engine default/current opacity to renderers and HUDs.
+	 * Parameters: None.
+	 * Returns: Opacity in [0, 1] (default 0.9).
+	 * Side effects: None.
+	 * Thread safety: Thread-safe.
+	 * Performance: O(1).
+	 * Limitations: None.
+	 */
+	double get_sat_shadow_opacity() const;
+
+	/**
+	 * Sets the SAT shadow LOD boundary hysteresis ratio.
+	 * Purpose: Controls boundary anti-popping ratio.
+	 * Parameters: p_hysteresis - ratio in [0, 0.5].
+	 * Returns: true on success; false (unchanged) when out of range.
+	 * Side effects: Updates engine config.
+	 * Thread safety: Thread-safe; call at a frame boundary.
+	 * Performance: O(1).
+	 * Limitations: Zero disables hysteresis.
+	 */
+	bool set_sat_shadow_lod_hysteresis(double p_hysteresis);
+
+	/**
+	 * Returns the SAT shadow LOD boundary hysteresis ratio.
+	 * Purpose: Diagnostics/HUD accessor.
+	 * Parameters: None.
+	 * Returns: Active ratio in [0, 0.5].
+	 * Side effects: None.
+	 * Thread safety: Thread-safe.
+	 * Performance: O(1).
+	 * Limitations: None.
+	 */
+	double get_sat_shadow_lod_hysteresis() const;
+
+	/**
+	 * Resolves the shadow LOD level for a camera distance.
+	 * Purpose: Engine-authoritative distance-to-level classification with
+	 * boundary hysteresis.
+	 * Parameters: p_distance - camera distance in metres; p_previous_lod -
+	 * previous level for hysteresis, or negative to ignore hysteresis.
+	 * Returns: Shadow LOD level index in 0..level_count-1.
+	 * Side effects: None.
+	 * Thread safety: Thread-safe (snapshot under mutex).
+	 * Performance: O(level_count); call on LOD rescans, not per-object loops.
+	 * Limitations: Caller supplies the object distance metric.
+	 */
+	int resolve_sat_shadow_lod(double p_distance, int p_previous_lod = -1) const;
+
+	/**
+	 * Returns the atlas index mapped to a shadow LOD level.
+	 * Purpose: Resolves level -> native (-1) or atlas LOD index.
+	 * Parameters: p_lod - shadow LOD level index.
+	 * Returns: -1 for native or out-of-range; otherwise atlas LOD index.
+	 * Side effects: None.
+	 * Thread safety: Thread-safe.
+	 * Performance: O(1).
+	 * Limitations: Check get_sat_shadow_lod_count() to distinguish invalid.
+	 */
+	int get_sat_shadow_lod_atlas_index(int p_lod) const;
+
 	double get_frames_per_second() const;
 	uint64_t get_physics_frames() const;
 	uint64_t get_process_frames() const;

@@ -38,6 +38,7 @@
 #include "core/crypto/crypto_resource_format.h"
 #include "core/crypto/hashing_context.h"
 #include "core/debugger/engine_profiler.h"
+#include "core/goddem/sat/sat_shadow_config.h"
 #include "core/extension/gdextension.h"
 #include "core/extension/gdextension_manager.h"
 #include "core/extension/gdextension_resource_format.h"
@@ -404,6 +405,19 @@ void register_core_settings() {
 	GLOBAL_DEF("goddem/gdr/debug_validation", true);
 	GLOBAL_DEF("goddem/gdr/directional_shadow_update", true);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "goddem/gdr/directional_shadow_update_interval", PROPERTY_HINT_RANGE, "1,8,1"), 1);
+
+	// Project Goddem: SAT shadow LOD configuration. Shadow LOD levels are
+	// ordered camera-distance bands; each maps either to native engine shadows
+	// (-1) or to a baked SAT atlas LOD index (>= 0). lod_distances holds the
+	// level_count-1 upper boundaries in metres; lod_tints holds debug display
+	// colours per level (used when lod_tint_enabled is true).
+	const SAT::ShadowLodConfig sat_defaults = SAT::make_default_config();
+	GLOBAL_DEF(PropertyInfo(Variant::PACKED_FLOAT32_ARRAY, "goddem/sat_shadows/lod_distances"), sat_defaults.lod_distances);
+	GLOBAL_DEF(PropertyInfo(Variant::PACKED_INT32_ARRAY, "goddem/sat_shadows/lod_atlas_map"), sat_defaults.lod_atlas_map);
+	GLOBAL_DEF(PropertyInfo(Variant::PACKED_COLOR_ARRAY, "goddem/sat_shadows/lod_tints"), sat_defaults.lod_tints);
+	GLOBAL_DEF("goddem/sat_shadows/lod_tint_enabled", sat_defaults.tint_enabled);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "goddem/sat_shadows/opacity", PROPERTY_HINT_RANGE, "0,1,0.01"), sat_defaults.opacity);
+	GLOBAL_DEF(PropertyInfo(Variant::FLOAT, "goddem/sat_shadows/lod_hysteresis", PROPERTY_HINT_RANGE, "0,0.5,0.01"), sat_defaults.hysteresis);
 }
 
 void register_early_core_singletons() {
