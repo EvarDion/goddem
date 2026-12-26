@@ -6,7 +6,9 @@
 `b4b894bbacbf3cce6e8fe292b1ed14bf26cbadfe`)
 **Date:** 2026-12-26
 **Status:** Prototype complete and owner-verified on the native Forward+ harness
-(1K interactive visual check). Engine SAT stage is not yet implemented; the SAT
+(1K interactive visual check); packed BC4 atlas + async prewarm + incremental
+rebuild pass implemented 2026-12-26 (section 9.5, awaiting owner verification).
+Engine SAT stage is not yet implemented; the SAT
 shadow rendering currently lives in the `animation-bench-webgpu` harness. The
 engine side on this branch contains behaviour-preserving GDR shadow-pass/cache
 fixes found while integrating the prototype.
@@ -666,6 +668,299 @@ double-darkens overlaps and pays overdraw.
    prototype numbers; 10K moving stays near static base; visual parity across
    orientations/elevations down to 5 deg; VRAM budget met.
 
+### 9.5 Implemented optimization pass: packed BC4 atlas, async prewarm, incremental rebuilds (2026-12-26)
+
+Implemented after the owner's zoom-stutter report; baker + harness only (no
+engine changes). Uncommitted pending owner interactive verification.
+
+**Atlas layout (`packed_v1`, C# baker):** each row (band x orientation) is
+cropped to its tight silhouette rect (union over frames) and the 16 frame
+cells are emitted as a horizontal strip; strips are shelf-packed into the
+smallest 4-pixel-padded atlas that fits `MaxAtlasDimension`. Metadata adds
+`layout: "packed_v1"` and `atlas_rects` (`[x, y, w, h]` pixel cell of frame 0;
+frame f at `x + f * w`) while `rects` keeps the band-normalized tight rect used
+for world quad geometry. Atlas sizes:
+
+| Model | LOD0 | LOD1 | LOD2 | LOD3 | All 4 LODs (BC4) | Old R8 all 4 LODs |
+|---|---|---|---|---|---|---|
+| dwarf-knight | 13.09 MB (15392x1784) | 3.41 MB | 0.94 MB | 0.28 MB | 17.7 MB | 191.3 MB |
+| dwarf-berserker | 11.65 MB (12912x1892) | 3.05 MB | 0.85 MB | 0.26 MB | 15.8 MB | 191.3 MB |
+| elf-hunter | 10.95 MB (7776x2952) | 2.92 MB | 0.81 MB | 0.25 MB | 14.9 MB | 191.3 MB |
+| human-priest | 13.99 MB (8176x3588) | 3.66 MB | 1.00 MB | 0.30 MB | 19.0 MB | 191.3 MB |
+
+All 16 atlases: **67.4 MB** BC4 vs **765 MB** old R8 (11.3x smaller). Packed
+LOD0 covers 23.0-29.3 M pixels (5.3-6.2x fewer than the 151 M-pixel loose
+12288x12288 tile grid); BC4 halves that again (8 B per 4x4 block).
+
+**BC4 DDS (`Bc4Encoder`, `DdsEncoder`):** single-level ATI1 FourCC DDS (one
+mip, 128-byte header + BC4 blocks). The baker writes `<stem>.dds` next to
+`<stem>.png`/`.json`; the harness prefers DDS via
+`Image.load_dds_from_buffer` (FORMAT_RGTC_R) and falls back to packed PNG
+(`--sat_dds=0`). DDS vs PNG 100-avatar static screenshots differ by at most
+3/255 per channel (mean 0.006-0.014); DDS initial rebuild for all-LOD0 100
+avatars is 43.7 ms vs 159.9 ms for PNG (old R8 PNG initial was 350 ms).
+
+**Shader:** RGBAF rect map (pixel `[x, y, w, h]` per row), frame cell offset
+`x + frame * w`, and a half-texel clamp inside each cell so bilinear filtering
+never bleeds across adjacent packed frames.
+
+**Harness runtime:**
+- Async prewarm (`--sat_prewarm=0` to disable): one `WorkerThreadPool` task per
+  unused atlas reads/decodes the image; the main thread uploads at most one
+  texture per frame. 1K startup uploaded all 16 atlases in 661.81 ms after
+  ready (per-atlas upload 0.04-10.87 ms, mostly <4 ms).
+- Rebuilds reuse cached per-avatar classification (row/radius/rect) for
+  camera-only LOD changes and rebuild only the entries whose membership or
+  light classification changed (`dirty_entries`), instead of rebuilding all 16
+  surfaces every trigger. Camera-LOD changes deferred by the scan/rebuild
+  throttle are retried until applied (a zoom that stops between scans settles).
+- 1K unbucketed flyby (`--flyby=1 --sample_seconds=20`): all atlas loads happened
+  in prewarm; LOD crossings rebuilt in **3.05-6.33 ms** (2-11 dirty entries) vs
+  **10.5-11.5 ms** before, with **zero 81/778/241 ms lazy-load hitches**.
+  Initial 1K rebuild 14.96 ms (was 33.10 ms). With `--sat_prewarm=0` the same
+  flyby lazily loaded DDS atlases at 0.08-5.41 ms each; rebuilds 3.55-9.61 ms
+  (old lazy LOD0 loads: 777.66 ms + 241.55 ms).
+- 1K moving sun (`--sun_orbit_deg_s=45`, 5 s): rebuilds 5.97-6.40 ms
+  (`dirty_entries=4` at far LOD3 view); shadows follow the sun.
+- Single-atlas mode (`--sat_lods=0`) and PNG fallback verified; default static
+  100 `anim=0` hash unchanged `009F7CDB90BD2FEC8F805AA3368048BBD25AC260C3EA2012B571C3906131A66A`.
+- Remaining: main-thread texture upload can still peak ~10.9 ms for one LOD0
+  atlas frame (prewarmed near startup, not on the zoom path); the engine
+  GPU-driven SAT stage (9.1-9.4) is still the next workstream.
+
+### 9.6 Hybrid tiers, engine-owned shadow LOD config and debug tints (2026-12-26)
+
+Added after owner feedback that with SAT opacity 0.9-0.95 the atlas shadows
+match native shadows closely, but the single native->atlas boundary at ~6 m
+produces a visible pop and the scheme should be engine-configurable rather
+than a harness hard-code.
+
+**Engine shadow LOD configuration (branch `SATShadows`, committed in final pass):**
+- New core module `core/goddem/sat/sat_shadow_config.{h,cpp}` plus
+  `Engine` bindings and project settings. A shadow LOD level is an ordered
+  camera-distance band (level 0 nearest, last level unbounded) and is
+  independent of engine mesh LOD levels. Each level maps either to native
+  engine directional shadows (`-1`) or to a baked SAT atlas LOD index
+  (`>= 0`).
+- Project settings under `goddem/sat_shadows/`:
+  `lod_distances` (PackedFloat32Array, upper boundaries in metres, size =
+  level_count-1), `lod_atlas_map` (PackedInt32Array, per-level `-1` native or
+  atlas index), `lod_tints` (PackedColorArray, per-level debug display tint),
+  `lod_tint_enabled` (bool), `opacity` (float 0..1, default **0.9**),
+  `lod_hysteresis` (float 0..0.5).
+- **Defaults:** 4 levels, boundaries `6, 18, 45` m, map `[-1, -1, 0, 1]`
+  (native shadows for the two nearest levels, atlas LOD 0 for 18-45 m and
+  atlas LOD 1 beyond 45 m), hysteresis `0.15`, debug tint disabled. Default
+  debug palette Black=0, Red=1, Green=2, Blue=3 (levels 0..7): black
+  `#000000` (LOD0 natural), red `#ff0000`, green `#00ff00`, blue `#0000ff`,
+  yellow `#ffff00`, magenta `#ff00ff`, cyan `#00ffff`, orange `#ff8000`.
+- **Engine API (`Engine.*`):** `set_sat_shadow_lod_config(distances, map,
+  tints, hysteresis)` (atomic, only way to change level count),
+  `get_sat_shadow_lod_config()`, `get_sat_shadow_lod_count()`,
+  `get/set_sat_shadow_lod_distances()`, `get/set_sat_shadow_lod_atlas_map()`,
+  `get/set_sat_shadow_lod_tints()`, `get_sat_shadow_lod_tint(lod)`,
+  `get_sat_shadow_lod_shadow_color(lod)` (black while tinting disabled),
+  `set/is_sat_shadow_lod_tint_enabled()`, `get/set_sat_shadow_opacity()`
+  (default 0.9), `get/set_sat_shadow_lod_hysteresis()`, `resolve_sat_shadow_lod(distance,
+  previous_lod)` (distance classification + boundary hysteresis),
+  `get_sat_shadow_lod_atlas_index(lod)`. Invalid configs return `false` and
+  leave the previous config unchanged (level count 1..8, strictly increasing
+  positive boundaries, mapping values `>= -1`, hysteresis 0..0.5).
+- **Engine CLI overrides (before `--`):**
+  `--goddem-sat-lod-distances=6,18,45`,
+  `--goddem-sat-lod-map=native,native,0,1` (`native` or `-1` = engine
+  shadows), `--goddem-sat-lod-tints=000000,ff0000,00ff00,0000ff,...`,
+  `--goddem-sat-lod-hysteresis=0.15`,
+  `--goddem-sat-lod-tint-enabled=0|1`, `--goddem-sat-opacity=0.9`.
+- **Lightweight native<->atlas switching (engine):**
+  `instance_geometry_set_cast_shadows_setting` now handles plain OFF/ON
+  changes by updating cull flags (`FLAG_CAST_SHADOWS`), the geometry
+  instance's `can_cast_shadows` (using the split `materials_cast_shadows`
+  state) and light shadow dirty flags, without dependency/surface rebuild or
+  `gdr_render_state_generation++`. `DOUBLE_SIDED` transitions keep the full
+  update path; `set_cast_double_sided_shadows` no-ops when unchanged.
+- **Verification:** headless API test passed (defaults, mapping, hysteresis
+  boundaries, invalid rejection, individual setters, tint normalization);
+  project-settings load tested in a scratch project; engine CLI override
+  test passed; C++ unit test added at
+  `tests/core/goddem/test_sat_shadow_config.cpp`.
+
+**Harness integration:** classification now calls
+`Engine.resolve_sat_shadow_lod()`; materials read tint via
+`Engine.get_sat_shadow_lod_shadow_color(tier)`. The packed shader switched
+from `blend_mul` to `blend_mix` and writes `ALBEDO = lod_tint; ALPHA = a`:
+black tint (tinting disabled) blends the destination toward black exactly
+like the former multiplicative darkening (measured max difference 1/255 per
+channel on a static 1024 far-view screenshot), while a non-black tint paints
+an obvious coloured shadow overlay instead of only dimming channels. Harness
+options: `--sat_shadow_map=native,native,0,1`,
+`--sat_lod_distances=...` (level_count-1 boundaries),
+`--sat_lod_tints=hex,...`, `--sat_lod_tint_enabled=1` (alias
+`--sat_debug_tint=1`), `--sat_hysteresis=0.15`; `--sat_hybrid=1` remains a
+legacy alias for `native,0,1,...` over the atlas set. HUD adds a "Tint shadow
+LODs (debug, F1)" checkbox, key `F1`, and one live slider per boundary; HUD
+line shows mapping/bounds/hysteresis/tint state. Logs add
+`ANIM_BENCH_SAT_CONFIG`, `map=`, `bounds=`, `tier_counts=[L0:...]` in
+`ANIM_BENCH_SAT_REBUILD`, and `ANIM_BENCH_SAT_TINT` on toggle; atlas prewarm
+skips atlas LODs not referenced by the map. Runtime key `F1` toggle verified
+via synthetic key input (`enabled=1/0/1`, 4 materials refreshed; `blend_mix`
+screenshots show vivid blue LOD3 shadows in the default far view and vivid
+green LOD2 / blue LOD3 / untinted native bands in the mixed 100-avatar
+closeup (LOD0/LOD1 native shadows remain untinted; default palette is
+Black=0, Red=1, Green=2, Blue=3).
+
+**Results (native Forward+, RTX 3060, 1280x720, uncapped, 1K, `out_hybrid`
+[128, 64] = 16.6 MB):**
+
+| Config (20 s flyby spiral) | Avg FPS | Frame ms | p99 | Max | >33 ms | >50 ms |
+|---|---:|---:|---:|---:|---:|---:|
+| Old hybrid (native <6 m, atlas 6-18 m / >18 m) | 275.9 | 3.62 | 8.6 | 29.0 | 0 | 0 |
+| Engine default map (native <18 m, atlas 0 18-45 m, atlas 1 >45 m) | 268.7 | 3.72 | 9.6 | 29.8 | 0 | 0 |
+
+- Engine default hybrid spiral phases: top settle 3.84 ms avg, spiral down
+  3.93, closeup hold 3.45 (max 7.78), spiral up 3.66; closeup held up to 238
+  native-caster avatars (was 20 with the 6 m boundary) with no hitch spike;
+  141 rebuilds / 1500 shadow toggles over the spiral.
+- Default static-100 `anim=0` hash unchanged
+  `009F7CDB90BD2FEC8F805AA3368048BBD25AC260C3EA2012B571C3906131A66A`.
+- Legacy `--sat_hybrid=1` alias verified (`map=-1,0,1 bounds=6,18`).
+- **10K interaction:** owner verified the 10K hybrid demo ("performance is
+  pretty solid at 10K") with engine defaults, opacity 0.9, F1 palette and live
+  sliders; zoom-in briefly drops to ~7 FPS then recovers within a few frames
+  (diagnosed next section). Blue LOD3 confirmed using the 2nd atlas `_lod1`
+  (64 px, original LOD2); green LOD2 uses `_lod0` (128 px, original LOD1).
+- Remaining: 10K zoom rebuild optimization and static/inanimate-object SAT
+  support are specified in 9.7 and 9.8; multiple levels sharing one atlas
+  index share that entry's tint (first/near level wins); native-shadow levels
+  are not tinted; engine-side GPU-driven SAT stage (9.1-9.4) remains future
+  work.
+
+---
+
+### 9.7 10K zoom diagnosis and recommended final optimization pass (2026-12-26)
+
+Owner report on the 10K hybrid demo: base performance is solid, but zooming
+in drops to ~7 FPS for a few frames before recovering.
+
+**Evidence from `interactive_10k.log` (10,000 avatars, engine default map,
+`out_hybrid` 128/64 = 16.6 MB):**
+
+- SAT rebuilds cost **65-85 ms** (`rebuild_ms` 65.69-84.62) and fire about every
+  **500 ms** while the camera moves (10K `rebuild_interval_usec`) until zoom
+  settles. Base 10K frame + ~70 ms stall = the transient ~7 FPS.
+- The cost is a **fixed per-rebuild cost**, not proportional to changed
+  avatars: rebuilds with **zero shadow toggles** still took `rebuild_ms=65.95`
+  (`rebuilds=168`, `toggles` unchanged 22474), and every rebuild marks all
+  **8 atlas entries dirty** even when only tens-to-a-few-hundred avatars crossed
+  a boundary (`toggles` deltas 9-250).
+- During zoom typical tier counts: native ~200-264, atlas0 (green) ~1000-1650,
+  atlas1 (blue) ~8100-9300. Atlases were already prewarmed (16.6 MB); native
+  shadow redraw is at most secondary to the same frame, not the 66 ms cost.
+- **Cause:** each scan/rebuild performs ~10,000 GDScript
+  `Engine.call("resolve_sat_shadow_lod", ...)`; each rebuild repeats ~10k
+  resolves, ~10k `Engine.call("get_sat_shadow_lod_atlas_index", ...)`, walks all
+  10k avatars, and for each dirty entry zeroes the full preallocated
+  vertex/attribute buffers (`vf.fill(0)`/`af.fill(0)`), recomputes all active
+  quads (~10k total across 8 entries) and uploads the complete entry buffers.
+
+**Recommended final optimization pass (priority order):**
+
+1. **Fixed-slot incremental SAT quad updates (target rebuild < 5 ms):**
+   give every avatar a permanent quad slot in its model-slot entries (local
+   index `i / model_slot_count`; entry capacity already equals avatars per
+   slot), removing compaction (`_sat_avatar_instance`). On tier/entry change
+   update only changed avatars: write the quad into the new entry and a
+   degenerate quad into the old entry, uploading only those 4-vertex regions
+   via `surface_update_vertex_region` / `surface_update_attribute_region`
+   (batch contiguous changed slots where practical). Keep full active refresh
+   only for sun-direction changes. Expected to turn the 66 ms fixed cost into a
+   few ms for zoom.
+2. **Batch classification + cached tier→atlas map:** add
+   `Engine.resolve_sat_shadow_lod_batch(PackedFloat32Array distances,
+   PackedInt32Array previous_lods) -> PackedInt32Array` (same hysteresis
+   semantics) so a 10K scan/rebuild is one call; cache `tier -> atlas index`
+   locally on config refresh instead of per-avatar engine calls.
+3. **Split timing instrumentation + 10K zoom trace:** log `scan_ms`,
+   `resolve_ms`, `surface_ms`, `toggle_ms`, `rebuild_ms` in
+   `ANIM_BENCH_SAT_REBUILD`/trace; add scripted 10K zoom/flyby trace; A/B pure
+   atlas map vs hybrid to measure any remaining native-shadow redraw cost.
+4. **Native-shadow toggle cleanup / optional budget:** cache each avatar's
+   `GeometryInstance3D` list once and toggle those directly (skip recursive
+   `get_children()` and unchanged states). Only if the measured trace still
+   shows a shadow-redraw spike, add an optional native-caster budget (nearest
+   N) or adjust native distances; do not change default map semantics without
+   owner approval.
+5. **Final cleanup + lock-down verification:** remove dead harness code/stale
+   comments; keep legacy CLI aliases, F1 toggle, opacity 0.9 setting and
+   Black/Red/Green/Blue palette; re-run C++ SAT tests, headless API/settings/CLI
+   checks, static-100 parity hash, 1K spiral, 10K zoom/flyby trace and
+   interactive 10K; commit engine/docs and `2dogMT` baker/tests cleanly; keep
+   baseline tag unchanged; do not tag/pin/push `SATShadows`.
+
+---
+
+### 9.8 Static / inanimate-object SAT suitability and roadmap (2026-12-26)
+
+Owner scope: reuse the same shadow LOD technique for static inanimate objects
+(trees, rocks, grass, bushes, etc.) — baked SAT atlas shadows at mid/far
+distances, switching to **real engine shadows when the camera is close enough**.
+Shaders that move/animate trees or plants (wind) are **out of scope**; target
+rigid static meshes (instance yaw/scale variation allowed).
+
+**Suitability:**
+
+| Category | Suitability | Notes |
+|---|---|---|
+| Grass tufts, ferns, small bushes | High (mid/far LOD) | Huge instance counts, tiny 32-64 px tiles, significant shadow-caster savings; near range native/blob/none. |
+| Repeated rocks/boulders | High-Medium | Rigid compact silhouettes, low memory; native near / atlas far. |
+| Repeated trees (birch/oak/maple/pines/dead tree/stump) | Medium-High (mid/far) | 1 frame collapses the animation dimension (16x fewer tiles than characters), so 16-32 orientations x 9 bands fits comfortably; long low-sun shadows need sufficient tile resolution; flat/low-slope ground receiver required. |
+| Unique hero trees/buildings/landmarks | Low | Keep native shadows. |
+| Destructibles/shape-changing props | Low-Conditional | Baked state variants or native fallback. |
+| Wind-animated foliage | Out of scope | Static silhouette only. |
+
+**Design:**
+
+- **Baker static mode (`2dogMT/twodog.sat`):** `BakeStatic` / static LOD-set
+  path using rest/static node transforms, **frames = 1** (no animation
+  sampling); metadata `frames: 1`, `static: true`, clip-independent naming
+  (e.g. `<model>_Static_lod<N>`); same `packed_v1`/BC4 DDS + PNG + JSON output.
+- **Atlas budget:** `1 frame x orientations x bands` cells per LOD (vs 16
+  frames for characters); start 16 orientations x 9 bands, tiles ~256/128/64
+  for trees, ~128/64/32 rocks, ~64/32/16 grass; tune resolution for low-sun
+  long-shadow sharpness and orientation popping.
+- **Runtime/engine config:** reuse `Engine.resolve_sat_shadow_lod`, per-level
+  native/atlas map, tints (F1), opacity/hysteresis; static objects use the same
+  quad + `sat_shadow.gdshader` path with `phase = 0` and no animation sync. Add
+  **per-category shadow LOD profiles** (e.g. character 6/18/45, tree 12/35/80,
+  grass 3/12/30) or per-instance profile selection so categories can use
+  different native-vs-atlas distances in one scene.
+- **Constraints:** flat/low-slope ground only unless shadows become conforming
+  decals/projectors; SAT does not shadow vertical faces or other objects; large
+  tree-shadow quads add fill-rate/overdraw cost; unique/destructible objects
+  stay native; fixed orientation/elevation quantization can pop on large tree
+  shadows (increase orientation count/tile res if visible).
+
+**Prototype plan (after 10K character optimization commit, or separate
+follow-up branch):**
+
+1. Use existing mtdemo static assets in
+   `2dogMT/demos/mtdemo/Assets/Models/`: `birch-tree`, `oak-tree`,
+   `maple-tree`, `pine-tree-tall`, `pine-tree-young`, `dead-tree`,
+   `tree-stump`, `boulder-large`, `rock-medium`, `rock-small`, `rock-spire`,
+   `bush-round`, `berry-bush`, `fern-plant`, `grass-tuft`, `cattail-reed`.
+2. Bake static 2-3 LOD atlases per representative asset; measure atlas MB,
+   pack efficiency, bake time, visual quality at 5-50 deg sun elevation and
+   varied instance yaw/scale.
+3. Scatter test field (e.g. 1K-5K trees, 10K-50K grass tufts) on flat ground;
+   map native near (trees <12-20 m, grass <2-5 m) and atlas far via shadow LOD
+   profiles; compare native vs SAT for FPS/frame time, overdraw and
+   shadow-caster draw savings.
+4. Test receiver limits (slopes/uneven terrain, shadows near rocks/characters,
+   close-up hero trees) and document where native fallback is required.
+5. If results are good, promote static-object support into engine runtime
+   (engine-managed static instance list / MultiMesh quads; GDR/GPU-driven stage
+   later) rather than leaving it harness-only.
+
 ---
 
 ## 10. File map and commands
@@ -676,17 +971,28 @@ double-darkens overlaps and pays overdraw.
   - `servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.cpp`
   - `servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.h`
   - `servers/rendering/renderer_geometry_instance.h`
-  - `servers/rendering/renderer_scene_cull.cpp`
+  - `servers/rendering/renderer_geometry_instance.cpp` (lightweight shadow toggle)
+  - `servers/rendering/renderer_scene_cull.cpp` / `.h` (lightweight shadow toggle)
+  - `core/goddem/sat/sat_shadow_config.{h,cpp}` (shadow LOD config 9.6)
+  - `core/core_bind.{h,cpp}`, `core/register_core_types.cpp`, `main/main.cpp`
+  - `tests/core/goddem/test_sat_shadow_config.cpp`
   - `Plans/SATShadowsOptimizationPlan.MD` (design decisions + §9 results)
   - `Plans/handover.md`, `benchmarks.md`
   - This report: `docs/sat-shadows-technical-report.md`
 - Baker (`W:\Work\Godot\2dogMT`):
-  - `twodog.sat/` (SatBaker.cs, SatModels.cs, PngEncoder.cs,
-    SilhouetteRasterizer.cs, Gltf/*.cs)
+  - `twodog.sat/` (SatBaker.cs, SatModels.cs, Bc4Encoder.cs, DdsEncoder.cs,
+    PngEncoder.cs, SilhouetteRasterizer.cs, Gltf/*.cs)
   - `twodog.sat.tests/` (SatBakerTests.cs)
   - `2dog.slnx`
 - Harness (`W:\Work\Godot\animation-bench-webgpu`, not a git repo):
-  - `main.gd`, `sat/sat_shadow.gdshader`, `sat/out/*.png|json`
+  - `main.gd`, `sat/sat_shadow.gdshader`, `sat/out/*.png|*.dds|*.json`
+  - SAT options: `--sat=1`, `--sat_lods=1`, `--sat_dir`, `--sat_opacity`,
+    `--sat_use_rects`, `--sat_lod_tiles`, `--sat_shadow_map` (or
+    `--sat_lod_atlas_map`), `--sat_lod_distances`, `--sat_lod_tints`,
+    `--sat_lod_tint_enabled`/`--sat_debug_tint`, `--sat_hysteresis`,
+    `--sat_hybrid` (legacy alias), `--sat_cpu_update`, `--sat_limit`,
+    `--sat_draw`, `--sat_freeze`, `--sat_plain`, `--sat_prewarm=0`,
+    `--sat_dds=0` (passes 9.5/9.6)
 
 ### Build / test commands
 
@@ -728,8 +1034,12 @@ Static default parity check: run `--clip=Walk --anim=0 --shadows=1 --lights=0
 - Atlas access: `block = floor(row / rows_per_block)`,
   `ry = row - block*rows_per_block`,
   `uv = ((block*frames + frame + local_u, ry + local_v) / (frames*blocks, rows_per_block))`.
-- Runtime opacity default 0.62 (`--sat_opacity`, HUD slider 0..1).
-- LOD distances default `6, 18, 45` m (camera->avatar distance).
+- Runtime opacity default 0.9 (engine `opacity` setting; `--sat_opacity` / HUD slider 0..1 override).
+- Shadow LOD config lives in the engine (`goddem/sat_shadows/*`, defaults:
+  boundaries `6, 18, 45` m, map `[-1, -1, 0, 1]`, hysteresis 0.15, tint off).
+  Harness `--sat_lod_distances` is now `level_count-1` boundaries; legacy
+  pure-atlas `--sat_lod_distances` matching the atlas count still falls back to
+  `0..N-1`; `--sat_hybrid=1` maps `[-1, 0, 1, ...]`.
 - Default sun in harness: pitch -50, yaw -30 (light dir down-forward).
 - Phase: `fract(UV2.x + sat_phase_offset)`; `UV2.x` = initial normalized phase;
   `sat_phase_offset = fposmod(ref_anim_phase - ref_phase0, 1.0)`.

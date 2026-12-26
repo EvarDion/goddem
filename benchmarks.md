@@ -5367,3 +5367,93 @@ remains `009F7CDB...1A66A`.
 - LOD0 atlas memory: far-view lazy LODs are 9 MB (10K LOD3) / 63 MB (1K
   LOD1+LOD2), but each LOD0 atlas is ~144 MB R8 (12288^2); a 4-model fly-by
   close-up loaded 756 MB. Compress/cut LOD0 before engine-side SAT.
+
+## SAT packed BC4 atlas + async prewarm + incremental rebuild (2026-12-26)
+
+Baker (`2dogMT/twodog.sat`) + harness only; no engine changes. Uncommitted
+pending owner interactive verification (`2dogMT` working tree has modified
+`SatBaker.cs`/`SatModels.cs`/`SatBakerTests.cs` + new `Bc4Encoder.cs`,
+`DdsEncoder.cs`; harness `main.gd`, `sat/sat_shadow.gdshader` and regenerated
+`sat/out/*` saved in place).
+
+- **Packed atlas (`packed_v1`) + BC4 DDS:** each row's tight frame strip is
+  shelf-packed (4-pixel padded, <= MaxAtlasDimension); metadata `layout`,
+  `atlas_w/h`, pixel `atlas_rects` (plus band-normalized `rects`). Baker writes
+  `.dds` (single-mip ATI1 / RGTC1 BC4, 8 B per 4x4 block) beside PNG/JSON.
+  All 16 atlases (4 models x 4 LODs) total **67.4 MB vs 765 MB** old R8:
+  LOD0 10.95-13.99 MB (vs 144 MB), LOD1 2.92-3.66 MB, LOD2 0.81-1.00 MB,
+  LOD3 0.25-0.30 MB. Packed LOD0 covers 23.0-29.3 M px vs 151 M loose grid.
+  Baker tests: 17 pass, 1 env-gated skipped (`dotnet test
+  twodog.sat.tests\twodog.sat.tests.csproj -c Debug`).
+- **Harness:** prefers `Image.load_dds_from_buffer` (FORMAT_RGTC_R), PNG
+  fallback `--sat_dds=0`; RGBAF rect map + half-texel clamp shader; async
+  `WorkerThreadPool` atlas prewarm (`--sat_prewarm=0` for lazy) uploading one
+  decoded atlas per frame on the main thread; cached classification and
+  dirty-entry-only ArrayMesh rebuilds; pending camera-LOD retry across
+  throttled scans.
+- **Zoom/flyby 1K (unbucketed, 20 s flyby, 24 Hz VSync display):** initial
+  rebuild 14.96 ms (was 33.10 ms); all 16 atlases prewarmed (67.4 MB, 661.81 ms
+  after ready; per-atlas upload 0.04-10.87 ms, mostly <4 ms); LOD crossing
+  rebuilds **3.05-6.33 ms** (dirty entries 2-11) vs **10.5-11.5 ms** before;
+  no 81/778/241 ms lazy-load hitches. Lazy `--sat_prewarm=0` 1K flyby: atlases
+  load 0.08-5.41 ms each, rebuilds 3.55-9.61 ms (was 777.66 + 241.55 ms on
+  LOD0). 1K sun orbit 45 deg/s: rebuilds 5.97-6.40 ms, shadows follow sun.
+- **Correctness:** default static 100 `anim=0` hash unchanged
+  `009F7CDB90BD2FEC8F805AA3368048BBD25AC260C3EA2012B571C3906131A66A`; packed
+  DDS vs PNG 100 static max channel delta 3/255, mean 0.006-0.014; all-LOD0 100
+  initial DDS 43.7 ms vs PNG 159.9 ms (old R8 PNG initial 350 ms);
+  `--sat_lods=0` single atlas verified. Native runs are 24 Hz VSync-limited so
+  they validate correctness/rebuild cost, not uncapped FPS.
+- **Remaining:** one main-thread prewarm upload peaked 10.87 ms for a 13 MB
+  LOD0 atlas (startup window, not zoom path); engine-side GPU-driven SAT
+  stage still next.
+
+### SATShadows hybrid shadow tiers + engine-owned shadow LOD config + debug tints (2026-12-26, committed)
+
+- **Engine (`goddem` branch `SATShadows`):** new
+  `core/goddem/sat/sat_shadow_config.{h,cpp}`, `Engine` bindings, project
+  settings `goddem/sat_shadows/{lod_distances,lod_atlas_map,lod_tints,lod_tint_enabled,opacity,lod_hysteresis}`
+  and engine CLI `--goddem-sat-lod-*` flags plus `--goddem-sat-opacity=`. Shadow LOD levels are
+  camera-distance bands; each maps to `-1` native engine directional shadows
+  or an atlas LOD index. Defaults: 4 levels, boundaries `6,18,45` m, map
+  `[-1,-1,0,1]` (native <18 m, atlas0 18-45 m, atlas1 >45 m), hysteresis
+  0.15, debug tint off, opacity default 0.9. Default debug palette Black=0/Red=1/Green=2/Blue=3
+  (`#000000 #ff0000 #00ff00 #0000ff`, then yellow `#ffff00`, magenta
+  `#ff00ff`, cyan `#00ffff`, orange `#ff8000`). `Engine.set_sat_shadow_lod_config(distances, map, tints,
+  hysteresis)` + getters/setters and `resolve_sat_shadow_lod(distance,
+  previous_lod)` provide validated runtime configuration; invalid input is
+  rejected leaving state unchanged. Engine lightweight shadow-cast OFF/ON
+  toggle retained (cull flags, `can_cast_shadows`, light dirty; no GDR
+  generation bump). Unit test `tests/core/goddem/test_sat_shadow_config.cpp`
+  added; headless API, project-settings and engine-CLI tests passed.
+- **Harness:** uses engine classification/tint API; shader `lod_tint` uniform
+  with `blend_mix` (`ALBEDO = lod_tint; ALPHA = a`; tint-off within 1/255 of
+  former `blend_mul`, tint-on paints vivid coloured shadows); new options `--sat_shadow_map`,
+  `--sat_lod_tints`, `--sat_lod_tint_enabled`/`--sat_debug_tint`,
+  `--sat_hysteresis`; `--sat_hybrid=1` legacy alias; HUD debug tint checkbox
+  / F1 key + one live slider per boundary; `ANIM_BENCH_SAT_CONFIG` log and
+  per-tier counts in `ANIM_BENCH_SAT_REBUILD`. Prewarm skips unreferenced
+  atlas LODs.
+- **Performance (native Forward+, RTX 3060, 1280x720, uncapped, 1K 20 s
+  flyby spiral, `out_hybrid` 128/64 = 16.6 MB):** engine default hybrid
+  (native <18 m) **268.65 FPS avg / 3.72 ms, p99 9.58 ms, max 29.83 ms, 0
+  frames >33 ms / >50 ms**; phases top 3.84 ms, down 3.93 ms, closeup 3.45 ms
+  (max 7.78 ms, up to 238 native casters), up 3.66 ms; 141 rebuilds, 1500
+  toggles. Old 6 m hybrid: 275.9 FPS / 3.62 ms (p99 8.6, max 29.0).
+- **Correctness:** default static-100 `anim=0` hash unchanged
+  `009F7CDB90BD2FEC8F805AA3368048BBD25AC260C3EA2012B571C3906131A66A`;
+  legacy `--sat_hybrid=1` resolves `map=-1,0,1 bounds=6,18`; runtime `F1` key
+  tint toggle verified via synthetic key input (`ANIM_BENCH_SAT_TINT
+  enabled=1/0/1`, 4 materials); vivid blue LOD3 far view and green LOD2 /
+  blue LOD3 / untinted native mixed closeup checked in screenshots (default
+  palette Black=0, Red=1, Green=2, Blue=3); HUD
+  sync fixed to block slider signals so displayed/engine bounds stay exact.
+- **10K interactive (owner-verified):** base 10K hybrid solid; zoom-in
+  briefly drops to ~7 FPS then recovers. `interactive_10k.log`: rebuilds cost
+  65-85 ms every ~500 ms while moving; zero-toggle rebuild still 65.95 ms;
+  dirty_entries=8; tiers during zoom native ~200-264, atlas0 ~1000-1650,
+  atlas1 ~8100-9300. Next final pass: fixed-slot incremental quads + batch
+  engine resolve (report 9.7, plan 9.10).
+- **Status:** owner-verified and committed on `SATShadows`; all test processes
+  closed. Next: 10K rebuild optimization + static inanimate-object SAT
+  feasibility (report 9.8, plan 9.10, handover "Next session").

@@ -1,19 +1,23 @@
 # Goddem Handover (2026-12-26)
 
-> **Current state (2026-12-26, SATShadows experimental — owner-verified):**
-> Active branch `SATShadows` (experimental, not a release baseline) is clean
-> and committed. It carries the owner-verified SAT shadow prototype and the
-> GDR shadow-pass/cache fixes: C# SAT baker in `2dogMT/twodog.sat` (+ tests),
-> harness SAT/controls in `W:\Work\Godot\animation-bench-webgpu` (not a git
-> repo), engine fixes in `forward_clustered.{cpp,h}`,
-> `renderer_geometry_instance.h`, `renderer_scene_cull.cpp`, plus plan,
-> handover, benchmarks and `docs/sat-shadows-technical-report.md`. Baseline
-> remains `feature/gdr` tag `goddem-gdr-2026-12-26` (commit
-> `b4b894bbacbf3cce6e8fe292b1ed14bf26cbadfe`, pin
+> **Current state (2026-12-26, SATShadows verified optimization pass committed):**
+> Active branch `SATShadows` (experimental, not a release baseline) has the
+> owner-verified SAT prototype + optimization pass committed: packed BC4 DDS
+> atlases (67.4 MB vs 765 MB for 4 models x 4 LODs), async prewarm,
+> dirty-entry rebuilds (1K crossing 3.05-6.33 ms), hybrid native/atlas shadow
+> tiers, engine-owned shadow LOD config (`core/goddem/sat`,
+> `Engine.*_sat_shadow_*`, project settings `goddem/sat_shadows/*`, opacity
+> default 0.9, palette Black=0/Red=1/Green=2/Blue=3), lightweight cast-shadow
+> toggle and static-100 parity hash unchanged. `2dogMT` packed BC4 baker/tests
+> are committed too; harness `main.gd`/`sat/*`/`sat/out*` remain saved in place
+> (not a git repo). Owner verified 1K/10K interactive runs (F1 debug tint,
+> live boundary sliders, opacity 0.9). Next recommended work: 10K zoom rebuild
+> optimization + static/inanimate-object SAT feasibility (see "Next session"
+> at the bottom). Baseline remains `feature/gdr` tag `goddem-gdr-2026-12-26`
+> (commit `b4b894bbacbf3cce6e8fe292b1ed14bf26cbadfe`, pin
 > `W:\Work\Godot\pinned\goddem-gdr\2026-12-26\`); do not tag/pin/push
-> `SATShadows` without owner instruction. Next workstream: engine-side
-> GPU-driven SAT shadows and optimizations (see the report). All test
-> processes are closed and the GPU is free.
+> `SATShadows` without owner instruction. All test processes are closed and the
+> GPU is free.
 >
 > **Previous push-ready state (2026-12-25):** branch `feature/gdr` is clean;
 > latest code tip is `a42da91632b740` (`rendering: bulk prefix compare for
@@ -2156,3 +2160,199 @@ Forward+ only first). All new behaviour is opt-in and default off.
   limitations and the GPU-driven SAT design proposal.
 - Baseline unchanged (`feature/gdr`, tag `goddem-gdr-2026-12-26`, pin
   `2026-12-26`). No push. Clean session can start on the GPU-driven SAT stage.
+
+### SATShadows packed BC4 atlas, async prewarm and incremental rebuild pass (2026-12-26, committed)
+
+- **Files:** `2dogMT/twodog.sat/{SatBaker.cs,SatModels.cs,Bc4Encoder.cs,DdsEncoder.cs}`
+  and `2dogMT/twodog.sat.tests/SatBakerTests.cs` (modified/untracked; 17 tests
+  pass, 1 env-gated skipped); harness
+  `W:\Work\Godot\animation-bench-webgpu\main.gd`,
+  `sat/sat_shadow.gdshader`, regenerated `sat/out/*` (PNG + DDS + JSON);
+  `goddem` docs `Plans/SATShadowsOptimizationPlan.MD` (new 9.8),
+  `docs/sat-shadows-technical-report.md` (new 9.5), this file and
+  `benchmarks.md`.
+- **Baker:** `packed_v1` tight strip/shelf-packed atlas metadata
+  (`layout`, `atlas_rects` pixel cell rect; `rects` stays band-normalized);
+  BC4/RGTC1 single-mip ATI1 DDS written beside PNG; shelf packer minimizes
+  4-pixel-padded area within `MaxAtlasDimension`. All 16 atlases: 67.4 MB BC4
+  vs 765 MB old R8.
+- **Harness:** prefers DDS via `Image.load_dds_from_buffer` (FORMAT_RGTC_R),
+  falls back to packed PNG with `--sat_dds=0`; RGBAF rect map + half-texel
+  clamp shader; async `WorkerThreadPool` atlas prewarm (`--sat_prewarm=0`
+  disables) uploading at most one decoded atlas per frame on the main thread;
+  cached classification + dirty-entry-only ArrayMesh rebuilds; pending
+  camera-LOD retry fixes throttle-drop. New logs
+  `ANIM_BENCH_SAT_ATLAS_LOAD` and `ANIM_BENCH_SAT_PREWARM`;
+  `ANIM_BENCH_SAT_REBUILD` adds `dirty_entries=`.
+- **Verified (native Forward+, RTX 3060, 1280x720, 24 Hz VSync):** static-100
+  default hash unchanged `009F7CDB...1A66A`; 1K flyby 20 s: all 16 atlases
+  prewarmed (67.4 MB, 661.81 ms after ready), crossing rebuilds 3.05-6.33 ms
+  (dirty 2-11) vs 10.5-11.5 before, initial 1K rebuild 14.96 ms; 1K sun orbit
+  5 s: rebuilds 5.97-6.40 ms; lazy `--sat_prewarm=0` flyby loads 0.08-5.41 ms
+  and rebuilds 3.55-9.61 ms (old LOD0 777.66 + 241.55 ms); DDS vs PNG static
+  100 max channel delta 3/255 (mean 0.006-0.014), all-LOD0 100 initial DDS
+  43.7 ms vs PNG 159.9 ms; `--sat_lods=0` single atlas verified.
+- **Status:** committed with the SATShadows optimization pass; no engine
+  changes in that baker/rebuild pass. Later passes added engine shadow LOD
+  config, hybrid tiers, debug tints and opacity 0.9 (see below). Remaining:
+  worst single prewarm upload ~10.9 ms on the main thread (startup window, not
+  zoom path); 10K zoom optimization and static-object SAT in "Next session".
+
+### SATShadows hybrid shadow tiers + engine shadow LOD config + debug tints (2026-12-26, committed)
+
+- **Engine changes (`goddem`, branch `SATShadows`):**
+  - NEW `core/goddem/sat/sat_shadow_config.{h,cpp}` (see `core/goddem/SCsub`):
+    engine-owned shadow LOD config. Shadow LOD levels = camera-distance bands
+    (independent of engine mesh LODs); each maps to `-1` native engine shadows
+    or an atlas LOD index `>= 0`. Supports distances, level->atlas map,
+    per-level debug tint palette, tint enable flag and boundary hysteresis.
+  - `core/core_bind.{h,cpp}`: `Engine.set_sat_shadow_lod_config`,
+    `get_sat_shadow_lod_config`, `get_sat_shadow_lod_count`,
+    `get/set_sat_shadow_lod_distances`, `get/set_sat_shadow_lod_atlas_map`,
+    `get/set_sat_shadow_lod_tints`, `get_sat_shadow_lod_tint`,
+    `get_sat_shadow_lod_shadow_color`, `set/is_sat_shadow_lod_tint_enabled`,
+    `get/set_sat_shadow_opacity` (default 0.9),
+    `get/set_sat_shadow_lod_hysteresis`, `resolve_sat_shadow_lod`,
+    `get_sat_shadow_lod_atlas_index`.
+  - `core/register_core_types.cpp` + `main/main.cpp`: project settings
+    `goddem/sat_shadows/{lod_distances,lod_atlas_map,lod_tints,lod_tint_enabled,opacity,lod_hysteresis}`
+    and engine CLI `--goddem-sat-lod-*` plus `--goddem-sat-opacity=`.
+    Defaults: boundaries `[6,18,45]` m, map `[-1,-1,0,1]` (native near two
+    levels, atlas0 18-45 m, atlas1 >45 m), hysteresis 0.15, tint off, opacity
+    0.9. Default
+    debug palette: Black=0, Red=1, Green=2, Blue=3 (black LOD0 natural,
+    red `#ff0000`, green `#00ff00`, blue `#0000ff`, yellow `#ffff00`,
+    magenta `#ff00ff`, cyan `#00ffff`, orange `#ff8000`).
+  - `servers/rendering/renderer_scene_cull.{cpp,h}` +
+    `renderer_geometry_instance.cpp`: lightweight `cast_shadow` OFF/ON toggle
+    (cull flags, `can_cast_shadows` via split `materials_cast_shadows`, light
+    shadow dirty; no dependency rebuild / GDR generation bump).
+  - NEW unit test `tests/core/goddem/test_sat_shadow_config.cpp`.
+- **Harness (`animation-bench-webgpu`, not git):** uses engine config for
+  classification/tints; packed shader `lod_tint` uniform via `blend_mix`
+  (`ALBEDO = lod_tint; ALPHA = a`; tint-off matches old `blend_mul` within
+  1/255, tint-on paints vivid coloured shadows); new options
+  `--sat_shadow_map`, `--sat_lod_tints`, `--sat_lod_tint_enabled`/`--sat_debug_tint`,
+  `--sat_hysteresis`; legacy `--sat_hybrid=1` alias preserved; HUD debug tint
+  checkbox/F1 key + live boundary sliders; logs `ANIM_BENCH_SAT_CONFIG`,
+  `map=`, `bounds=`, `tier_counts=[...]`; prewarm skips unreferenced atlases.
+- **Verified:** engine API/CLI/project-settings headless tests PASS; default
+  static-100 hash unchanged `009F7CDB...1A66A`; engine-default hybrid 1K 20 s
+  flyby (`out_hybrid` 128/64, 16.6 MB): 268.65 FPS avg / 3.72 ms, p99 9.58 ms,
+  max 29.83 ms, 0 >33 ms/>50 ms, closeup 238 native casters, 3.45 ms avg;
+  old 6 m hybrid 275.9 FPS / 3.62 ms. Legacy hybrid alias verified. Runtime
+  `F1` key tint toggle verified via synthetic input (`ANIM_BENCH_SAT_TINT`,
+  alternate materials refreshed); tint-off matches old `blend_mul` within
+  1/255; tint-on vivid blue LOD3 far view and green LOD2 / blue LOD3 /
+  untinted native mixed closeup verified (default palette Black=0, Red=1,
+  Green=2, Blue=3). HUD
+  slider sync fixed to block signals (engine bounds stay exact).
+- **Status:** owner-verified in interactive 1K and 10K runs; at 10K base
+  performance is solid but zoom-in briefly drops to ~7 FPS for a few frames
+  before recovering (diagnosed in next section). Engine binary rebuilt
+  (build_number restored to 49). Committed on `SATShadows` together with
+  updated docs and `2dogMT` baker/tests; baseline tag remains
+  `goddem-gdr-2026-12-26` (do not tag/pin/push `SATShadows`). Native runs
+  uncapped need `--disable-vsync --max-fps 0`; all test processes closed.
+
+### Next session: 10K optimization + static/inanimate-object SAT (recommended next steps)
+
+**Current state after this commit (2026-12-26):**
+
+- `goddem` branch `SATShadows` has committed: GDR shadow-pass cache fixes
+  (`533e22e8646724`), engine shadow LOD config module
+  `core/goddem/sat/sat_shadow_config.{h,cpp}` + `Engine` bindings/project
+  settings/CLI (`opacity` default 0.9, palette Black=0/Red=1/Green=2/Blue=3,
+  default map `[-1,-1,0,1]`, bounds `6,18,45` m, hysteresis 0.15), lightweight
+  cast-shadow toggle in `renderer_scene_cull.{cpp,h}` +
+  `renderer_geometry_instance.cpp`, unit test
+  `tests/core/goddem/test_sat_shadow_config.cpp` (4 cases/74 assertions), and
+  docs (report §9.6-9.8, plan §9.9-9.10, handover, projectplan, benchmarks).
+- `2dogMT` `main` has committed packed `packed_v1`/BC4 DDS baker/tests
+  (`twodog.sat/{SatBaker,SatModels,Bc4Encoder,DdsEncoder}.cs`,
+  `twodog.sat.tests/SatBakerTests.cs`). Harness
+  `W:\Work\Godot\animation-bench-webgpu` is not a git repo: current files saved
+  in place (`main.gd`, `sat/sat_shadow.gdshader`, `sat/out_hybrid` 128/64
+  16.6 MB, `sat/out` 4-LOD 67.4 MB, `sat/out2` 53.3 MB). Interactive controls:
+  camera/sun as before, HUD opacity slider default 0.9, F1 toggles LOD debug
+  tint, one live slider per LOD boundary.
+- Verification already done: C++ SAT tests pass; headless API/project-settings/
+  engine-CLI tests pass; static-100 default hash `009F7CDB...1A66A`; 1K 20 s
+  hybrid spiral 268.65 FPS avg / 3.72 ms / p99 9.58 ms / max 29.83 ms (0 >33 ms)
+  with `out_hybrid`; legacy `--sat_hybrid=1` resolves `map=-1,0,1 bounds=6,18`;
+  blue LOD3 uses `_lod1` (64 px, original atlas LOD2), green LOD2 uses `_lod0`
+  (128 px, original LOD1).
+
+**A. Optimize the 10K zoom-in dip (do first; keep this branch focused):**
+
+Evidence from `W:\Work\Godot\.tmp\sat-proto\packed\interactive_10k.log`:
+10K rebuilds cost **65-85 ms** and fire every ~500 ms while zooming; a rebuild
+with **zero toggles** still cost 65.95 ms and all 8 entries were marked dirty;
+tier counts during zoom native ~200-264, atlas0 ~1000-1650, atlas1 ~8100-9300.
+Root cause: ~10k GDScript->Engine resolve/get_atlas_index calls per
+scan/rebuild plus full-buffer zero/recompute/upload of all active quads for all
+dirty entries, even when only tens-to-a-few-hundred avatars changed tier.
+
+Implement in order:
+1. **Fixed-slot incremental SAT quads (biggest win, target rebuild <5 ms):**
+   give each avatar a permanent quad slot in its model-slot entries (local
+   index `i / model_slot_count`; entry capacity already equals avatars per
+   slot). Remove compaction (`_sat_avatar_instance`). On tier/entry change write
+   the quad into the new entry and a degenerate quad into the old entry; upload
+   only those 4-vertex regions via `surface_update_vertex_region` /
+   `surface_update_attribute_region` (batch contiguous slots where practical).
+   Full active-quad refresh only for sun-direction changes.
+2. **Batch resolve + cached atlas map:** add
+   `Engine.resolve_sat_shadow_lod_batch(PackedFloat32Array distances,
+   PackedInt32Array previous_lods) -> PackedInt32Array` with the same
+   hysteresis rules (bind in `core_bind.{h,cpp}`, implement in
+   `sat_shadow_config.{h,cpp}` + unit test). Harness uses one batch call per
+   scan/rebuild and caches `tier -> atlas index` on config refresh instead of
+   calling `get_sat_shadow_lod_atlas_index` per avatar.
+3. **Instrumentation:** add `scan_ms`, `resolve_ms`, `surface_ms`, `toggle_ms`
+   to `ANIM_BENCH_SAT_REBUILD` and flyby trace; script a 10K zoom/flyby trace
+   and A/B pure-atlas map vs hybrid to isolate any remaining shadow-redraw
+   spike. Re-run 10K interactive.
+4. **Only if measured necessary:** cache per-avatar `GeometryInstance3D` lists
+   once for direct shadow toggles (skip recursive `get_children()`); optional
+   native-caster budget (nearest N) if hybrid shadow-redraw still causes a
+   spike.
+5. **Cleanup + final lock-down:** remove dead harness code (`_sat_disable_avatar_shadows`,
+   unused `_sat_quad`, stale comments); keep legacy CLI aliases, F1 tint,
+   opacity 0.9 and palette. Re-run C++ SAT tests (`--test --test-case="*SAT*"`),
+   headless API/project-settings/CLI checks, static-100 hash, 1K spiral, 10K
+   zoom trace, interactive 10K. Update docs/benchmarks with after numbers;
+   commit cleanly (engine/docs + `2dogMT` baker/tests; harness files saved in
+   place); leave baseline tag unchanged; do not tag/pin/push `SATShadows`.
+
+**B. Static/inanimate-object SAT feasibility (after A is committed, or a
+separate follow-up branch; owner scope: static rigid objects only — wind/
+movement shaders out of scope):**
+
+- Goal: same LOD technique for trees, rocks, bushes, grass tufts — baked SAT
+  atlas at mid/far distance, real engine shadows when camera is close.
+- Reuse mtdemo static assets in
+  `W:\Work\Godot\2dogMT\demos\mtdemo\Assets\Models\`: `birch-tree`,
+  `oak-tree`, `maple-tree`, `pine-tree-tall`, `pine-tree-young`, `dead-tree`,
+  `tree-stump`, `boulder-large`, `rock-medium`, `rock-small`, `rock-spire`,
+  `bush-round`, `berry-bush`, `fern-plant`, `grass-tuft`, `cattail-reed`.
+- Baker: add static bake mode in `2dogMT/twodog.sat` (rest/static transforms,
+  **frames=1**, no animation sampling; metadata `static:true`, frames 1,
+  clip-independent naming e.g. `<model>_Static_lod<N>`; same packed_v1/BC4 DDS+
+  PNG+JSON). Atlas: 1 frame x 16-32 orientations x 9 bands per LOD; trees tiles
+  ~256/128/64, rocks ~128/64/32, grass ~64/32/16; measure MB/pack/bake time.
+- Runtime: reuse quad + `sat_shadow.gdshader` with phase 0 (no animation sync);
+  add **per-category shadow LOD profiles** in engine config (e.g. character
+  6/18/45, tree 12/35/80, grass 3/12/30) or per-instance profile so trees/
+  grass/characters can use different native/atlas distances in one scene.
+- Prototype: scatter flat-ground test field (1K-5K trees, 10K-50K grass tufts)
+  with varied yaw/scale; compare native vs SAT FPS, overdraw, shadow-caster
+  cost; test sun elevations 5-50 deg, receiver limits (slopes/other objects,
+  close-up hero trees). Constraints: ground-plane quads need flat/low-slope
+  ground unless conforming decals/projectors; SAT does not shadow vertical
+  faces/other objects; unique/destructible objects stay native; no wind
+  animation.
+- If prototype is good, promote static-object support into engine runtime
+  (engine-managed instance list / MultiMesh quads; GPU-driven SAT stage later)
+  rather than leaving it harness-only. Full details: report §9.8 and plan
+  §9.10.3.

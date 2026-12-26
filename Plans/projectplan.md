@@ -5,11 +5,14 @@
 **2026-12-26 SATShadows experimental workstream (owner-verified):** active on
 branch `SATShadows`; SAT shadow prototype (C# baker + harness), GDR shadow-pass
 cache fixes, interactive camera/sun controls and phase-sync fix are complete
-and committed. See `Plans/SATShadowsOptimizationPlan.MD` §9 and
-`docs/sat-shadows-technical-report.md`. Next: engine-side GPU-driven SAT
-(instance buffer + procedural quads, GPU LOD/culling/indirect, compressed/async
-atlases, low-res mask + composite). Release baseline remains `feature/gdr` tag
-`goddem-gdr-2026-12-26`.
+and committed. The zoom-stutter optimization pass (packed BC4 DDS atlases,
+async prewarm, dirty-entry rebuilds; 67.4 MB vs 765 MB, 1K crossing rebuilds
+3.05-6.33 ms, no LOD0 load hitch) is implemented in the working tree awaiting
+owner verification. See `Plans/SATShadowsOptimizationPlan.MD` §9 and
+`docs/sat-shadows-technical-report.md`. Next: owner verification/commit, then
+engine-side GPU-driven SAT (instance buffer + procedural quads, GPU
+LOD/culling/indirect, low-res mask + composite). Release baseline remains
+`feature/gdr` tag `goddem-gdr-2026-12-26`.
 
 **2026-12-22 GPI / SIMD workstream:** active on branch `feature/gpi` (see `handover.md` top section). Tracy 10K instrumentation complete; optimization targets P0-P5 (attribution gaps, direct skeleton atlas write, dirty-instance update, authoritative SoA skeleton + GPI FK/skin, signal/AnimationMixer, render-list/instance packing) are detailed in `ForwardPlusOptimizationPlan.MD` ("ACTIVE: 10K optimization targets from Tracy capture"). Keep SIMD implementations unless they measurably regress; equal/better is a keeper and lower CPU time counts.
 
@@ -516,3 +519,22 @@ steps for the next agent. Read it together with this plan before resuming.
   not reproduced; old W6/W7 WebGPU numbers remain provisional. Live WebGPU
   1000-avatar benchmark left open on `http://localhost:8100/`; details in
   `benchmarks.md` "WebGPU measurement verification".
+- 2026-12-26: SATShadows hybrid tiers + engine shadow LOD config + debug
+  tints (owner-verified, committed): new
+  `core/goddem/sat/sat_shadow_config.{h,cpp}`, `Engine.set_sat_shadow_lod_config()`
+  / getters, project settings `goddem/sat_shadows/{lod_distances,lod_atlas_map,
+  lod_tints,lod_tint_enabled,opacity,lod_hysteresis}`, opacity default 0.9,
+  engine CLI `--goddem-sat-lod-*` + `--goddem-sat-opacity=`.
+  Defaults: 4 levels, boundaries `6,18,45` m, map `[-1,-1,0,1]` (native <18 m,
+  atlas0 18-45 m, atlas1 >45 m), hysteresis 0.15, tint off; default debug
+  palette Black=0, Red=1, Green=2, Blue=3 (+ yellow/magenta/cyan/orange).
+  Harness consumes engine classification and
+  tint API; HUD debug tint checkbox/F1 key + live boundary sliders. Verified:
+  engine API/CLI/project-settings headless tests, default static-100 hash
+  unchanged, 1K 20 s flyby 268.65 FPS / 3.72 ms / p99 9.58 / max 29.83 ms, zero
+  >33 ms with up to 238 native casters; 10K interactive base solid, zoom-in
+  briefly dips (~70 ms SAT rebuild) - next pass: fixed-slot incremental quads
+  + batch resolve, then static inanimate-object SAT (report 9.7/9.8, plan
+  9.10). Details in
+  `docs/sat-shadows-technical-report.md` 9.6, `Plans/SATShadowsOptimizationPlan.MD`
+  9.9, `Plans/handover.md`, `benchmarks.md`.
