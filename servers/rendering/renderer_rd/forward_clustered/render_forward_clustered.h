@@ -2510,6 +2510,8 @@ private:
 		GeometryInstanceForwardClustered *instance = nullptr; ///< Cached geometry instance pointer.
 		float lod_required_edge[GDR_RENDER_LIST_MAX_LOD_LEVELS] = {}; ///< Level k required edge length (index k-1).
 		uint32_t lod_level_cap = 0; ///< Maximum selectable LOD level across all surfaces.
+		uint32_t instance_count = 0; ///< Cached draw instance count (MultiMesh visible instances; 1 for meshes).
+		RID transforms_uniform_set; ///< Cached transform uniform set (MultiMesh buffer/pool replacement detection).
 		bool has_surfaces = false; ///< True when the instance has at least one surface cache.
 		bool is_dynamic = false; ///< Cached dynamic classification used for flags/motion membership validation.
 		bool mirror = false; ///< Cached negative-determinant mirror state used for descriptor validation.

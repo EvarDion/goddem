@@ -5226,9 +5226,10 @@ bool RenderForwardClustered::_gdr_cached_instance_has_permanent_dynamic_source(c
  * Returns: true when the instance is dynamic under the fill rule.
  * Side effects: None.
  * Thread safety: Render-thread only.
- * Performance: O(1).
+ * Performance: O(1); one multimesh motion-vector query only for multimesh
+ * owners.
  * Limitations: Mirrors the current fill rule; keep in sync if that rule
- * changes (non-mesh/particle/multimesh instances are excluded from the cache).
+ * changes.
  */
 bool RenderForwardClustered::_gdr_cached_instance_is_dynamic(const GeometryInstanceForwardClustered *p_instance, uint64_t p_frame) const {
 	const bool transform_changed = p_instance->transform_status == GeometryInstanceForwardClustered::TransformStatus::MOVED;
@@ -5238,7 +5239,10 @@ bool RenderForwardClustered::_gdr_cached_instance_is_dynamic(const GeometryInsta
 			p_frame >= p_instance->prev_transform_change_frame &&
 			p_frame - p_instance->prev_transform_change_frame < 60u;
 	const bool has_gdr_attachment = p_instance->gdr_attachment_enabled;
-	return transform_changed || has_mesh_instance || has_skeleton || has_gdr_attachment || recently_transformed;
+	const bool uses_particles = p_instance->base_flags & INSTANCE_DATA_FLAG_PARTICLES;
+	const bool is_multimesh_with_motion = !uses_particles && (p_instance->base_flags & INSTANCE_DATA_FLAG_MULTIMESH) &&
+			RendererRD::MeshStorage::get_singleton()->_multimesh_uses_motion_vectors_offsets(p_instance->data->base);
+	return transform_changed || has_mesh_instance || has_skeleton || has_gdr_attachment || recently_transformed || uses_particles || is_multimesh_with_motion;
 }
 
 /**
@@ -5277,9 +5281,12 @@ uint32_t RenderForwardClustered::_gdr_cached_instance_expected_flags(const Geome
  * Purpose: Implements the conservative per-instance eligibility gate for the
  * persistent render-list layout and derives per-level required edge lengths
  * that reproduce `_fill_render_list`'s minimum mesh LOD across all surfaces
- * without walking surfaces on cached frames. Rejects non-mesh bases, fade,
- * lightmaps, VoxelGI and LOD level caps above GDR_RENDER_LIST_MAX_LOD_LEVELS.
- * Transform/AABB changes are allowed and validated per cached frame.
+ * without walking surfaces on cached frames. Accepts plain mesh, ordinary 3D
+ * MultiMesh and particle instances (indirect/2D MultiMesh, fade, lightmaps,
+ * VoxelGI and LOD level caps above GDR_RENDER_LIST_MAX_LOD_LEVELS are
+ * rejected); MultiMesh/particle count and transform-set changes are validated
+ * per cached frame. Transform/AABB changes are allowed and validated per
+ * cached frame.
  * Parameters: p_instance - geometry instance to validate; r_entry - output
  * cache entry rewritten on success.
  * Returns: true when the instance is eligible and r_entry was populated.
@@ -5294,10 +5301,11 @@ bool RenderForwardClustered::_gdr_build_cached_render_list_instance(GeometryInst
 	if (p_instance == nullptr || p_instance->data == nullptr) {
 		return false;
 	}
-	if (p_instance->data->base_type != RSE::INSTANCE_MESH) {
+	const RSE::InstanceType base_type = p_instance->data->base_type;
+	if (base_type != RSE::INSTANCE_MESH && base_type != RSE::INSTANCE_MULTIMESH && base_type != RSE::INSTANCE_PARTICLES) {
 		return false;
 	}
-	if (p_instance->base_flags & (INSTANCE_DATA_FLAG_PARTICLES | INSTANCE_DATA_FLAG_MULTIMESH)) {
+	if (p_instance->base_flags & (INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT | INSTANCE_DATA_FLAG_MULTIMESH_FORMAT_2D)) {
 		return false;
 	}
 	if (p_instance->fade_near || p_instance->fade_far || p_instance->force_alpha != 1.0f || p_instance->parent_fade_alpha != 1.0f) {
@@ -5312,6 +5320,8 @@ bool RenderForwardClustered::_gdr_build_cached_render_list_instance(GeometryInst
 		}
 	}
 	r_entry.instance = p_instance;
+	r_entry.instance_count = p_instance->instance_count;
+	r_entry.transforms_uniform_set = p_instance->transforms_uniform_set;
 	GeometryInstanceSurfaceDataCache *surf = p_instance->surface_caches;
 	if (surf == nullptr) {
 		r_entry.has_surfaces = false;
@@ -5410,6 +5420,8 @@ bool RenderForwardClustered::_gdr_validate_cached_render_list_fill(const RenderD
 		const GeometryInstanceForwardClustered *inst = entry.instance;
 		const bool is_dynamic = _gdr_cached_instance_is_dynamic(inst, frame);
 		if (entry.is_dynamic != is_dynamic || entry.mirror != inst->mirror ||
+				entry.instance_count != inst->instance_count ||
+				entry.transforms_uniform_set != inst->transforms_uniform_set ||
 				inst->gdr_opaque_flags_cache != _gdr_cached_instance_expected_flags(inst, p_using_motion_pass, is_dynamic)) {
 			return false;
 		}
@@ -5418,39 +5430,61 @@ bool RenderForwardClustered::_gdr_validate_cached_render_list_fill(const RenderD
 }
 
 /**
- * Refreshes depths of instances that own alpha-list elements.
+ * Refreshes depths and LOD indices of instances that own alpha-list elements.
  *
- * Purpose: Reproduces the full fill's `inst->depth` value for every owner of
- * a cached alpha element so the caller's reverse-depth/priority alpha sort
- * matches the full fill without computing depths for opaque/motion instances
- * whose sorts are skipped on cached frames.
- * Parameters: p_scene_data - current scene camera data providing origin.
+ * Purpose: Reproduces the full fill's `inst->depth` and per-surface
+ * `sort.lod_index` values for every cached alpha element so the caller's
+ * reverse-depth/priority alpha sort and alpha draws match a full fill without
+ * recomputing opaque/motion instances whose sorts are skipped on cached
+ * frames. This is required for transparent-only MeshInstance3D and MultiMesh
+ * owners whose surfaces carry LODs.
+ * Parameters: p_scene_data - current scene camera data providing origins,
+ * LOD multiplier and screen LOD threshold.
  * Returns: Nothing.
- * Side effects: Writes inst->depth for alpha owner instances.
+ * Side effects: Writes inst->depth for alpha owner instances and
+ * surf->sort.lod_index for every cached alpha surface.
  * Thread safety: Render-thread only.
- * Performance: O(alpha elements); consecutive duplicate owners skipped.
- * Limitations: Requires cache.alpha_traversal_order to be populated.
+ * Performance: O(alpha elements); one depth update per owner and inline LOD
+ * arithmetic only for surfaces carrying LODs.
+ * Limitations: Requires cache.alpha_traversal_order to be populated; visible
+ * primitive counts remain the cached full-fill estimate.
  */
 void RenderForwardClustered::_gdr_refresh_cached_render_list_alpha_depths(const RenderSceneDataRD *p_scene_data) {
 	GodotProfileZone("GDR refresh cached alpha depths");
 	const GdrPersistentRenderListLayout &cache = gdr_persistent_render_list_layout;
+	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 	const Vector3 cam_origin = p_scene_data->cam_transform.origin;
+	const Vector3 lod_camera_position = p_scene_data->main_cam_transform.origin;
+	const float screen_mesh_lod_threshold = p_scene_data->screen_mesh_lod_threshold;
+	const float lod_distance_multiplier = p_scene_data->lod_distance_multiplier;
 	GeometryInstanceForwardClustered *last_owner = nullptr;
 	for (uint32_t i = 0; i < cache.alpha_traversal_order.size(); i++) {
-		const GeometryInstanceSurfaceDataCache *surf = cache.alpha_traversal_order[i];
+		GeometryInstanceSurfaceDataCache *surf = cache.alpha_traversal_order[i];
 		if (surf == nullptr) {
 			continue;
 		}
 		GeometryInstanceForwardClustered *inst = surf->owner;
-		if (inst == nullptr || inst == last_owner) {
+		if (inst == nullptr) {
 			continue;
 		}
-		last_owner = inst;
-		Vector3 center = inst->transform.origin;
-		if (inst->use_aabb_center) {
-			center = inst->transformed_aabb.position + (inst->transformed_aabb.size * 0.5f);
+		if (inst != last_owner) {
+			last_owner = inst;
+			Vector3 center = inst->transform.origin;
+			if (inst->use_aabb_center) {
+				center = inst->transformed_aabb.position + (inst->transformed_aabb.size * 0.5f);
+			}
+			inst->depth = cam_origin.distance_to(center) - inst->sorting_offset;
 		}
-		inst->depth = cam_origin.distance_to(center) - inst->sorting_offset;
+		if (screen_mesh_lod_threshold > 0.0 && mesh_storage->mesh_surface_has_lod(surf->surface)) {
+			const Vector3 aabb_min = inst->transformed_aabb.position;
+			const Vector3 aabb_max = inst->transformed_aabb.position + inst->transformed_aabb.size;
+			const Vector3 surface_distance = Vector3(0.0f, 0.0f, 0.0f).max(aabb_min - lod_camera_position).max(lod_camera_position - aabb_max);
+			const float lod_distance = surface_distance.length();
+			uint32_t indices = 0;
+			surf->sort.lod_index = mesh_storage->mesh_surface_get_lod(surf->surface, inst->lod_model_scale * inst->lod_bias, lod_distance * lod_distance_multiplier, screen_mesh_lod_threshold, indices);
+		} else {
+			surf->sort.lod_index = 0;
+		}
 	}
 }
 
@@ -11057,6 +11091,9 @@ RenderForwardClustered::~RenderForwardClustered() {
 	}
 	if (gdr_instance_attachment_buffer.is_valid()) {
 		RD::get_singleton()->free_rid(gdr_instance_attachment_buffer);
+	}
+	if (gdr_anim_aabb_shadow_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(gdr_anim_aabb_shadow_buffer);
 	}
 	if (gdr_aabb_surface_profile_buffer.is_valid()) {
 		RD::get_singleton()->free_rid(gdr_aabb_surface_profile_buffer);

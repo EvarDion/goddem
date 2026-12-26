@@ -39,15 +39,22 @@ void Dependency::changed_notify(DependencyChangedNotification p_notification) {
 }
 
 void Dependency::deleted_notify(const RID &p_rid) {
-	for (const KeyValue<DependencyTracker *, uint32_t> &E : instances) {
-		if (E.key->deleted_callback) {
-			E.key->deleted_callback(p_rid, E.key);
+	// Deletion callbacks can re-enter the dependency graph and destroy other
+	// trackers referencing this dependency. For example, freeing a Mesh
+	// resource notifies its RendererSceneCull instance, whose callback clears
+	// the instance base and destroys the forward-clustered geometry instance
+	// and its second DependencyTracker. Detach each tracker and remove the
+	// back-link before invoking its callback so a re-entrant clear()/erase()
+	// never mutates the container we are iterating. Loop until empty so any
+	// tracker removed re-entrantly is skipped instead of dereferenced.
+	while (instances.size()) {
+		DependencyTracker *tracker = instances.begin()->key;
+		instances.erase(tracker);
+		tracker->dependencies.erase(this);
+		if (tracker->deleted_callback) {
+			tracker->deleted_callback(p_rid, tracker);
 		}
 	}
-	for (const KeyValue<DependencyTracker *, uint32_t> &E : instances) {
-		E.key->dependencies.erase(this);
-	}
-	instances.clear();
 }
 
 Dependency::~Dependency() {
