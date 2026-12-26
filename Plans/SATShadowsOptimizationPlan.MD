@@ -667,6 +667,18 @@ engine default hybrid map, `out_hybrid` 128/64):
 
 #### 9.10.2 10K optimization checklist (priority order)
 
+0. **Avatar rotation verification (done, 2026-12-26):** added
+   `--avatar_yaw`, `--avatar_yaw_step` and `--avatar_spin_deg_s` harness
+   options; runtime SAT transform refresh updates cached inverse basis, world
+   axes and origin at scan cadence and dirties active atlas quads on transform
+   changes (including row-unchanged rotations), with pending retry across
+   throttled scans; `--move=1` now works under SAT. Verified with static yaw
+   0/90 (row 87 -> 83, ori 7 -> 3), 16-avatar 22.5 deg step screenshot,
+   `anim=0/1` 90 deg/s spin cycling rows 80..95 with 0.20-0.21 ms rebuilds on
+   16 avatars, 100-avatar hybrid spin (0.79-0.83 ms rebuilds, 26 native + 74
+   atlas0) and unchanged default static-100 hash `009F7CDB...1A66A`. Note
+   rotation updates currently run at scan/rebuild cadence and full-buffer
+   rebuild cost; the fixed-slot optimization below also removes that cost.
 1. **Fixed-slot incremental SAT quad updates (target rebuild < 5 ms):**
    - Assign each avatar a permanent quad slot in its model-slot entries:
      local index `i / model_slot_count` (capacity per entry is already
@@ -701,13 +713,15 @@ engine default hybrid map, `out_hybrid` 128/64):
      optional native-caster budget/cap (nearest N) or keep a slightly smaller
      native distance; do not change default map semantics without owner OK.
 5. **Cleanup + lock-down verification:**
-   - Remove dead harness code/state (`_sat_disable_avatar_shadows`, unused
-     `_sat_quad`, stale comments); keep legacy CLI aliases (`--sat_hybrid=1`,
-     legacy pure-atlas distances), F1 toggle, opacity 0.9 engine setting and
-     palette.
+   - Remove dead harness code/state (`_sat_avatar_instance` after fixed-slot
+     indexing, unused `_sat_quad`, stale comments). Keep
+     `_sat_disable_avatar_shadows` (`--disable_avatar_cast_shadow` still uses
+     it), legacy CLI aliases (`--sat_hybrid=1`, legacy pure-atlas distances),
+     F1 toggle, opacity 0.9 engine setting and palette.
    - Re-run: C++ SAT tests; headless API/project-settings/CLI checks; default
-     static-100 parity hash `009F7CDB...1A66A`; 1K spiral; 10K zoom/flyby trace
-     before/after; interactive 10K with F1 tint and opacity 0.9.
+     static-100 parity hash `009F7CDB...1A66A`; avatar rotation static/spin
+     checks (item 0); 1K spiral; 10K zoom/flyby trace before/after; interactive
+     10K with F1 tint and opacity 0.9.
    - Commit engine/docs and `2dogMT` baker/tests in clean commits (harness files
      remain saved in place, not git); keep baseline tag unchanged; do not
      tag/pin/push `SATShadows`.

@@ -535,6 +535,9 @@ steps for the next agent. Read it together with this plan before resuming.
   >33 ms with up to 238 native casters; 10K interactive base solid, zoom-in
   briefly dips (~70 ms SAT rebuild) - next pass: fixed-slot incremental quads
   + batch resolve, then static inanimate-object SAT (report 9.7/9.8, plan
-  9.10). Details in
+  9.10). Avatar rotation verification added 2026-12-26: harness options
+  `--avatar_yaw`, `--avatar_yaw_step`, `--avatar_spin_deg_s`; transform
+  refresh/rebuild path verified with static yaw and spin captures (rows
+  80..95; default static-100 hash unchanged `009F7CDB...1A66A`). Details in
   `docs/sat-shadows-technical-report.md` 9.6, `Plans/SATShadowsOptimizationPlan.MD`
   9.9, `Plans/handover.md`, `benchmarks.md`.

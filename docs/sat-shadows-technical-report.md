@@ -835,6 +835,38 @@ Black=0, Red=1, Green=2, Blue=3).
   are not tinted; engine-side GPU-driven SAT stage (9.1-9.4) remains future
   work.
 
+**Avatar rotation verification (2026-12-26):**
+
+- SAT classification had only been checked against sun motion and camera-LOD
+  changes; cached avatar transforms were captured once at setup, so rotating
+  an avatar root would leave its shadow selection/quad stale and `--move=1`
+  disabled SAT outright.
+- Harness options added: `--avatar_yaw=<deg>` (initial root yaw applied before
+  SAT setup), `--avatar_yaw_step=<deg>` (per-avatar yaw increment so a crowd
+  shows many baked orientations at once) and `--avatar_spin_deg_s=<deg/s>`
+  (rotate every root in place). Runtime transform refresh updates cached
+  inverse basis/world axes/origin at scan cadence and marks every active atlas
+  quad dirty when a transform changes, even when the quantized orientation row
+  stays the same; pending-transform retry survives throttled scans.
+  `--move=1` is no longer rejected with SAT.
+- New `ANIM_BENCH_SAT_ROTATE` log records avatar 0's yaw, local light
+  direction, row/orientation and entry when row/entry changes.
+- Verified (native Forward+, RTX 3060, 1280x720, `--anim=0`, pure-atlas
+  `--sat_shadow_map=0,0,0,0`, `sat/out` 256 px LOD0): initial yaw 0 deg / 90 deg
+  selected row 87 (ori 7/16) / row 83 (ori 3/16) under the same world sun;
+  16-avatar `--avatar_yaw_step=22.5` shot shows every shadow rotated with its
+  avatar; `--avatar_spin_deg_s=90` cycled all 16 orientation rows (80..95) with
+  0.20-0.21 ms rebuilds on 16 avatars (4454 rebuilds over 2 s, 1147.9 FPS avg
+  uncapped), matching `anim=0` and `anim=1` captures; 100-avatar default
+  hybrid spin (26 native + 74 atlas0) kept near and far shadows aligned
+  (rebuild_ms 0.79-0.83, 678 rebuilds over 1 s). Default static-100 parity
+  hash unchanged
+  `009F7CDB90BD2FEC8F805AA3368048BBD25AC260C3EA2012B571C3906131A66A`.
+- Rotation updates follow the existing scan/rebuild cadence (every frame at
+  <=256 avatars, 50 ms scan at 1K, 250/500 ms at 10K) until the 10K fixed-slot
+  optimization; fast spins at large counts lag between rebuilds by design of
+  the current full-buffer rebuild.
+
 ---
 
 ### 9.7 10K zoom diagnosis and recommended final optimization pass (2026-12-26)

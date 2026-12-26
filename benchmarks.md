@@ -5454,6 +5454,18 @@ pending owner interactive verification (`2dogMT` working tree has modified
   dirty_entries=8; tiers during zoom native ~200-264, atlas0 ~1000-1650,
   atlas1 ~8100-9300. Next final pass: fixed-slot incremental quads + batch
   engine resolve (report 9.7, plan 9.10).
+- **Avatar rotation verification (2026-12-26, harness):** added
+  `--avatar_yaw`, `--avatar_yaw_step`, `--avatar_spin_deg_s`; SAT runtime
+  refreshes cached inverse basis/world axes/origin at scan cadence and dirties
+  active atlas quads on transform changes (row-unchanged rotations included);
+  `--move=1` now works under SAT. Verified native Forward+ RTX 3060 1280x720
+  pure-atlas: yaw 0/90 row 87/83 (ori 7/3 of 16), 16-avatar 22.5 deg step shot
+  (all shadows rotated with avatars), 90 deg/s spin cycles all 16 rows 80..95
+  with 0.20-0.21 ms rebuilds on 16 avatars (4454 rebuilds / 2 s, 1147.9 FPS
+  avg), `anim=0/1` captures, 100-avatar hybrid spin 0.79-0.83 ms rebuilds
+  (26 native + 74 atlas0, 678 rebuilds / 1 s); default static-100 hash
+  unchanged `009F7CDB...1A66A`. Evidence:
+  `W:\Work\Godot\.tmp\sat-rotate\`.
 - **Status:** owner-verified and committed on `SATShadows`; all test processes
   closed. Next: 10K rebuild optimization + static inanimate-object SAT
   feasibility (report 9.8, plan 9.10, handover "Next session").

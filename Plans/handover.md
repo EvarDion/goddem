@@ -11,7 +11,11 @@
 > toggle and static-100 parity hash unchanged. `2dogMT` packed BC4 baker/tests
 > are committed too; harness `main.gd`/`sat/*`/`sat/out*` remain saved in place
 > (not a git repo). Owner verified 1K/10K interactive runs (F1 debug tint,
-> live boundary sliders, opacity 0.9). Next recommended work: 10K zoom rebuild
+> live boundary sliders, opacity 0.9). Harness avatar-rotation verification
+> added 2026-12-26 (`--avatar_yaw`, `--avatar_yaw_step`,
+> `--avatar_spin_deg_s`; transform refresh/rebuild path; static yaw/spin
+> screenshots and `ANIM_BENCH_SAT_ROTATE` logs verified; default static-100
+> hash unchanged `009F7CDB...1A66A`). Next recommended work: 10K zoom rebuild
 > optimization + static/inanimate-object SAT feasibility (see "Next session"
 > at the bottom). Baseline remains `feature/gdr` tag `goddem-gdr-2026-12-26`
 > (commit `b4b894bbacbf3cce6e8fe292b1ed14bf26cbadfe`, pin
@@ -2294,6 +2298,26 @@ scan/rebuild plus full-buffer zero/recompute/upload of all active quads for all
 dirty entries, even when only tens-to-a-few-hundred avatars changed tier.
 
 Implement in order:
+0. **Avatar rotation verification (done 2026-12-26):** added harness options
+   `--avatar_yaw=<deg>`, `--avatar_yaw_step=<deg>` and
+   `--avatar_spin_deg_s=<deg/s>`; `_sat_refresh_avatar_transforms()` refreshes
+   cached inverse basis/world axes/origin at scan cadence when `--move=1` or
+   spin is active and marks all active atlas quads dirty on transform changes
+   (even when the baked orientation row is unchanged), with
+   `_sat_pending_transform_scan` retry across throttled scans; `--move=1` is
+   no longer rejected under SAT. New `ANIM_BENCH_SAT_ROTATE` log reports
+   avatar 0 yaw/local light/row/entry. Verified: static yaw 0 -> row 87
+   (ori 7/16), yaw 90 -> row 83 (ori 3/16); 16-avatar 22.5 deg step shot shows
+   all shadows rotated with their avatars; `--avatar_spin_deg_s=90` cycles all
+   16 orientation rows (80..95) with 0.20-0.21 ms rebuilds on 16 avatars
+   (4454 rebuilds over 2 s, 1147.9 FPS avg uncapped), matching `anim=0` and
+   `anim=1` captures; 100-avatar hybrid spin (26 native + 74 atlas0) rebuilt in
+   0.79-0.83 ms (678 rebuilds over 1 s); default static-100 hash unchanged
+   `009F7CDB...1A66A`. Notes: rotation currently updates at scan/rebuild
+   cadence and pays the existing full-buffer rebuild cost; fixed-slot
+   incremental quads below will remove that cost. Evidence under
+   `W:\Work\Godot\.tmp\sat-rotate\` (`yaw0.png`, `yaw90.png`,
+   `yaw_step22_5.png`, `spin90*.png`, logs).
 1. **Fixed-slot incremental SAT quads (biggest win, target rebuild <5 ms):**
    give each avatar a permanent quad slot in its model-slot entries (local
    index `i / model_slot_count`; entry capacity already equals avatars per
@@ -2317,13 +2341,15 @@ Implement in order:
    once for direct shadow toggles (skip recursive `get_children()`); optional
    native-caster budget (nearest N) if hybrid shadow-redraw still causes a
    spike.
-5. **Cleanup + final lock-down:** remove dead harness code (`_sat_disable_avatar_shadows`,
-   unused `_sat_quad`, stale comments); keep legacy CLI aliases, F1 tint,
-   opacity 0.9 and palette. Re-run C++ SAT tests (`--test --test-case="*SAT*"`),
-   headless API/project-settings/CLI checks, static-100 hash, 1K spiral, 10K
-   zoom trace, interactive 10K. Update docs/benchmarks with after numbers;
-   commit cleanly (engine/docs + `2dogMT` baker/tests; harness files saved in
-   place); leave baseline tag unchanged; do not tag/pin/push `SATShadows`.
+5. **Cleanup + final lock-down:** remove dead harness code (`_sat_avatar_instance`
+   after fixed-slot indexing, unused `_sat_quad`, stale comments;
+   `_sat_disable_avatar_shadows` stays for `--disable_avatar_cast_shadow`).
+   Keep legacy CLI aliases, F1 tint, opacity 0.9 and palette. Re-run C++ SAT
+   tests (`--test --test-case="*SAT*"`), headless API/project-settings/CLI
+   checks, static-100 hash, avatar rotation checks, 1K spiral, 10K zoom trace,
+   interactive 10K. Update docs/benchmarks with after numbers; commit cleanly
+   (engine/docs + `2dogMT` baker/tests; harness files saved in place); leave
+   baseline tag unchanged; do not tag/pin/push `SATShadows`.
 
 **B. Static/inanimate-object SAT feasibility (after A is committed, or a
 separate follow-up branch; owner scope: static rigid objects only — wind/
