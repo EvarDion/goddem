@@ -1188,6 +1188,22 @@ public:
 	int resolve_sat_shadow_lod(double p_distance, int p_previous_lod = -1) const;
 
 	/**
+	 * Resolves shadow LOD levels for a batch of camera distances.
+	 * Purpose: Classifies many objects in one engine call with the same
+	 * hysteresis rules as resolve_sat_shadow_lod(), for SAT scan/rebuild loops.
+	 * Parameters: p_distances - camera distances in metres; p_previous_lods -
+	 * previous level per element for hysteresis (missing/negative entries
+	 * ignore hysteresis).
+	 * Returns: PackedInt32Array of level indices aligned with p_distances.
+	 * Side effects: None.
+	 * Thread safety: Thread-safe (single config lock for the batch).
+	 * Performance: O(count * level_count); intended for scan/rebuild cadence.
+	 * Limitations: Previous array shorter than distances disables hysteresis
+	 * for the missing tail.
+	 */
+	PackedInt32Array resolve_sat_shadow_lod_batch(const PackedFloat32Array &p_distances, const PackedInt32Array &p_previous_lods) const;
+
+	/**
 	 * Returns the atlas index mapped to a shadow LOD level.
 	 * Purpose: Resolves level -> native (-1) or atlas LOD index.
 	 * Parameters: p_lod - shadow LOD level index.

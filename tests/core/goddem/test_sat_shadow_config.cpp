@@ -8,6 +8,7 @@
 #include "tests/test_macros.h"
 
 #include <initializer_list>
+#include <limits>
 
 TEST_FORCE_LINK(test_sat_shadow_config)
 
@@ -129,6 +130,41 @@ TEST_CASE("[SAT] resolve_lod selects distance bands and applies boundary hystere
 	CHECK(SAT::resolve_lod(5.5f, 1) == 1);
 	CHECK(SAT::resolve_lod(5.0f, 1) == 0);
 	CHECK(SAT::resolve_lod(-3.0f, -1) == 0);
+	restore_defaults();
+}
+
+TEST_CASE("[SAT] resolve_lod_batch matches scalar resolution and handles partial inputs") {
+	restore_defaults();
+	PackedFloat32Array distances;
+	for (float d : { -2.0f, 0.0f, 5.0f, 5.1f, 6.0f, 6.5f, 6.9f, 6.95f, 18.0f, 23.0f, 45.0f, 100.0f }) {
+		distances.push_back(d);
+	}
+	distances.push_back(std::numeric_limits<float>::quiet_NaN());
+	distances.push_back(std::numeric_limits<float>::infinity());
+	PackedInt32Array previous = make_map({ -1, 0, 0, 1, 1, 0, 2, 1, 2, 2, 3, 99, -5, 0 });
+	PackedInt32Array batch = SAT::resolve_lod_batch(distances, previous);
+	REQUIRE(batch.size() == distances.size());
+	for (int i = 0; i < distances.size(); i++) {
+		CHECK(batch[i] == SAT::resolve_lod(distances[i], previous[i]));
+	}
+
+	// Empty previous array disables hysteresis for every element.
+	PackedInt32Array raw = SAT::resolve_lod_batch(distances, PackedInt32Array());
+	REQUIRE(raw.size() == distances.size());
+	for (int i = 0; i < distances.size(); i++) {
+		CHECK(raw[i] == SAT::resolve_lod(distances[i], -1));
+	}
+
+	// Shorter previous array disables hysteresis only for the missing tail.
+	PackedInt32Array short_previous = make_map({ 0, 1 });
+	PackedInt32Array mixed = SAT::resolve_lod_batch(distances, short_previous);
+	REQUIRE(mixed.size() == distances.size());
+	for (int i = 0; i < distances.size(); i++) {
+		const int expected_previous = i < short_previous.size() ? short_previous[i] : -1;
+		CHECK(mixed[i] == SAT::resolve_lod(distances[i], expected_previous));
+	}
+
+	CHECK(SAT::resolve_lod_batch(PackedFloat32Array(), PackedInt32Array()).is_empty());
 	restore_defaults();
 }
 

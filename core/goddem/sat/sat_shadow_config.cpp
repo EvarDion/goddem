@@ -209,6 +209,61 @@ bool is_valid_hysteresis(float p_hysteresis) {
 }
 
 /**
+ * Classifies a camera distance against one state snapshot.
+ *
+ * Purpose: Shared implementation for single and batch LOD resolution so both
+ * apply identical boundary and hysteresis rules without re-locking per item.
+ * Parameters: p_state - active shadow LOD state (caller holds g_state_mutex);
+ * p_distance - camera distance in metres (negative/non-finite treated as 0);
+ * p_previous_lod - previous level for hysteresis, or negative/invalid to
+ * ignore hysteresis.
+ * Returns: Shadow LOD level index in 0..level_count-1.
+ * Side effects: None.
+ * Thread safety: Caller must hold g_state_mutex.
+ * Performance: O(level_count); bounded by MAX_SHADOW_LOD_LEVELS (8).
+ * Limitations: Distance metric is supplied by the caller.
+ */
+int resolve_lod_from_state(const ShadowLodState &p_state, float p_distance, int p_previous_lod) {
+	if (!std::isfinite(p_distance) || p_distance < 0.0f) {
+		p_distance = 0.0f;
+	}
+	const int level_count = p_state.lod_atlas_map.size();
+	const int boundary_count = p_state.lod_distances.size();
+	if (level_count <= 0) {
+		return 0;
+	}
+	// Raw level: first boundary strictly beyond the distance.
+	int raw = 0;
+	while (raw < boundary_count && p_distance >= p_state.lod_distances[raw]) {
+		raw++;
+	}
+	if (p_previous_lod < 0 || p_previous_lod >= level_count || boundary_count == 0) {
+		return raw;
+	}
+	const float hysteresis = p_state.hysteresis;
+	int level = p_previous_lod;
+	// Move away from the camera only once past boundary*(1+hysteresis).
+	while (level < raw) {
+		const float boundary = p_state.lod_distances[level];
+		if (p_distance > boundary * (1.0f + hysteresis)) {
+			level++;
+		} else {
+			break;
+		}
+	}
+	// Move toward the camera only once inside boundary*(1-hysteresis).
+	while (level > raw) {
+		const float boundary = p_state.lod_distances[level - 1];
+		if (p_distance < boundary * (1.0f - hysteresis)) {
+			level--;
+		} else {
+			break;
+		}
+	}
+	return level;
+}
+
+/**
  * Reads a packed array project setting if present.
  *
  * Purpose: Centralizes the ProjectSettings presence check used by initialize()
@@ -551,45 +606,30 @@ int get_lod_atlas_index(int p_lod) {
  * See sat_shadow_config.h: distance classification with boundary hysteresis.
  */
 int resolve_lod(float p_distance, int p_previous_lod) {
-	if (!std::isfinite(p_distance) || p_distance < 0.0f) {
-		p_distance = 0.0f;
+	MutexLock lock(g_state_mutex);
+	return resolve_lod_from_state(state(), p_distance, p_previous_lod);
+}
+
+/**
+ * See sat_shadow_config.h: batch distance classification.
+ */
+PackedInt32Array resolve_lod_batch(const PackedFloat32Array &p_distances, const PackedInt32Array &p_previous_lods) {
+	const int count = p_distances.size();
+	PackedInt32Array result;
+	result.resize(count);
+	if (count == 0) {
+		return result;
 	}
+	int32_t *dst = result.ptrw();
+	const int previous_count = p_previous_lods.size();
 	MutexLock lock(g_state_mutex);
 	const ShadowLodState &s = state();
-	const int level_count = s.lod_atlas_map.size();
-	const int boundary_count = s.lod_distances.size();
-	if (level_count <= 0) {
-		return 0;
+	for (int i = 0; i < count; i++) {
+		// A missing previous entry requests hysteresis-free classification.
+		const int previous = i < previous_count ? p_previous_lods[i] : -1;
+		dst[i] = resolve_lod_from_state(s, p_distances[i], previous);
 	}
-	// Raw level: first boundary strictly beyond the distance.
-	int raw = 0;
-	while (raw < boundary_count && p_distance >= s.lod_distances[raw]) {
-		raw++;
-	}
-	if (p_previous_lod < 0 || p_previous_lod >= level_count || boundary_count == 0) {
-		return raw;
-	}
-	const float hysteresis = s.hysteresis;
-	int level = p_previous_lod;
-	// Move away from the camera only once past boundary*(1+hysteresis).
-	while (level < raw) {
-		const float boundary = s.lod_distances[level];
-		if (p_distance > boundary * (1.0f + hysteresis)) {
-			level++;
-		} else {
-			break;
-		}
-	}
-	// Move toward the camera only once inside boundary*(1-hysteresis).
-	while (level > raw) {
-		const float boundary = s.lod_distances[level - 1];
-		if (p_distance < boundary * (1.0f - hysteresis)) {
-			level--;
-		} else {
-			break;
-		}
-	}
-	return level;
+	return result;
 }
 
 /**

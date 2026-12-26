@@ -382,6 +382,26 @@ int get_lod_atlas_index(int p_lod);
 int resolve_lod(float p_distance, int p_previous_lod = -1);
 
 /**
+ * Resolves shadow LOD levels for a batch of camera distances.
+ *
+ * Purpose: Classifies many objects (for example a 10K-avatar SAT scan) in one
+ * engine call using the same hysteresis rules as resolve_lod(), avoiding
+ * thousands of GDScript->Engine crossings and repeated config locks.
+ * Parameters: p_distances - camera distances in metres (negative/non-finite
+ * elements are treated as 0). p_previous_lods - previous level per element
+ * for hysteresis; entries with index >= size or negative are treated as -1
+ * (ignore hysteresis). Values outside the level range are also ignored.
+ * Returns: PackedInt32Array of level indices, same size/order as p_distances.
+ * Side effects: None.
+ * Thread safety: Thread-safe (one config lock for the whole batch).
+ * Performance: O(element_count * level_count); intended for scan/rebuild
+ * cadence, not per-frame per-object hot loops.
+ * Limitations: A missing/short previous array disables hysteresis for the
+ * missing tail; callers should keep the arrays aligned when possible.
+ */
+PackedInt32Array resolve_lod_batch(const PackedFloat32Array &p_distances, const PackedInt32Array &p_previous_lods);
+
+/**
  * Parses a comma-separated LOD distance list.
  *
  * Purpose: Parses engine CLI overrides such as "6,18,45" into a distance array.

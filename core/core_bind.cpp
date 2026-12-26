@@ -2623,6 +2623,21 @@ int Engine::resolve_sat_shadow_lod(double p_distance, int p_previous_lod) const 
 }
 
 /**
+ * See core_bind.h: batch distance classification.
+ * Purpose: One-call LOD resolution for SAT scans/rebuilds.
+ * Parameters: p_distances - camera distances metres; p_previous_lods -
+ * previous levels for hysteresis (short/negative arrays ignore hysteresis).
+ * Returns: PackedInt32Array of level indices aligned with p_distances.
+ * Side effects: None.
+ * Thread safety: Thread-safe; one config lock for the batch.
+ * Performance: O(count * level_count).
+ * Limitations: Missing previous entries disable hysteresis for the tail.
+ */
+PackedInt32Array Engine::resolve_sat_shadow_lod_batch(const PackedFloat32Array &p_distances, const PackedInt32Array &p_previous_lods) const {
+	return SAT::resolve_lod_batch(p_distances, p_previous_lods);
+}
+
+/**
  * See core_bind.h: returns level's atlas mapping value.
  * Purpose: Level -> native/atlas resolution.
  * Parameters: p_lod - shadow LOD level index.
@@ -2869,6 +2884,7 @@ void Engine::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_sat_shadow_lod_hysteresis", "hysteresis"), &Engine::set_sat_shadow_lod_hysteresis);
 	ClassDB::bind_method(D_METHOD("get_sat_shadow_lod_hysteresis"), &Engine::get_sat_shadow_lod_hysteresis);
 	ClassDB::bind_method(D_METHOD("resolve_sat_shadow_lod", "distance", "previous_lod"), &Engine::resolve_sat_shadow_lod, DEFVAL(-1));
+	ClassDB::bind_method(D_METHOD("resolve_sat_shadow_lod_batch", "distances", "previous_lods"), &Engine::resolve_sat_shadow_lod_batch);
 	ClassDB::bind_method(D_METHOD("get_sat_shadow_lod_atlas_index", "lod"), &Engine::get_sat_shadow_lod_atlas_index);
 
 	ClassDB::bind_method(D_METHOD("set_time_scale", "time_scale"), &Engine::set_time_scale);
