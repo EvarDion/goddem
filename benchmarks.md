@@ -5469,3 +5469,41 @@ pending owner interactive verification (`2dogMT` working tree has modified
 - **Status:** owner-verified and committed on `SATShadows`; all test processes
   closed. Next: 10K rebuild optimization + static inanimate-object SAT
   feasibility (report 9.8, plan 9.10, handover "Next session").
+
+### SATShadows 10K optimization + multi-animation atlases (2026-12-26, committed)
+
+- **Engine:** `Engine.resolve_sat_shadow_lod_batch(distances, previous_lods)`
+  (shared hysteresis helper, one lock; C++ SAT tests 5 cases / 120 assertions
+  pass). Harness fixed-slot incremental quads, incremental camera/config tier
+  rebuild, prebuilt entry surfaces, cached geometry toggle lists, split timing
+  fields; legacy `--sat_hybrid=1` default-boundary fix (map=-1,0,1 bounds=6,18).
+- **10K 12 s compressed flyby** (RTX 3060 1280x720, GDR enabled, out_hybrid,
+  default map, anim=1): typical rebuilds **0.58-3.90 ms** (41-252 changed
+  slots; scan ~3.6 ms, resolve ~1.2 ms, toggles 0.04-1.57 ms); large tier
+  jumps **9.77-11.52 ms** (1772-1898 slots, full-entry uploads); vs old owner
+  interactive log 65-85 ms rebuilds. Pure-atlas A/B (`0,0,0,1`): 39.55 FPS /
+  25.29 ms avg, rebuilds 0.51-8.22 ms, toggles 0. Hybrid avg 34.9 FPS base
+  workload-bound. 1K 20 s flyby (buckets=4): 202.40 FPS / 4.94 ms, median
+  2.76, p99 18.06, max 23.85, 0 >33 ms; rebuilds 0.09-1.72 ms. Default
+  static-100 hash unchanged `009F7CDB...1A66A`; SAT yaw captures byte-identical.
+- **Multi-animation baking:** 4 avatars x Walk/Idle/Run x 2 LODs (128/64) in
+  `sat/out_hybrid`: 24 atlases; Walk 16.63 MB, Idle 17.81 MB, Run 19.53 MB;
+  total 53.97 MB. Layout = one atlas per (character, clip, LOD). Per character
+  3-animation 2-LOD total 11.79-14.27 MB (avg 13.49 MB); avg 4.50 MB per
+  animation (LOD0 3.53 + LOD1 0.97); 4-LOD Walk reference 67.39 MB for 4 chars
+  (~16.85 MB/char/clip). Baker tests 17 pass / 1 env-gated (supports
+  `SAT_BAKE_CLIPS`).
+- **Runtime animation/clip test (GPU):** `anim_change_test=1` checks=8
+  failures=0 ok=1 at 16 and 100 avatars (pause hold, 2x, +0.3 seek, 1x,
+  Idle/Run/Walk switches; uniform/avatar phase mismatches 0). Static
+  Walk/Idle/Run clips render distinct clip-appropriate shadows. Async clip
+  preload: 8 atlases 16.6-19.5 MB decoded in 9.9-12.3 ms workers; clip switches
+  12.0-16.1 ms (16 avatars, 4 streamed active LOD0 textures) / 24.4-25.0 ms
+  (100 avatars hybrid). Engine `TextureStreaming`/`StreamedTexture2D` is
+  mip-level `.stex` streaming and not suitable for single-mip packed BC4
+  atlases; async whole-atlas streaming + eviction/refcount recommended.
+- **Notes:** runtime hiding/removing/recreating SAT MeshInstance3D nodes
+  crashed the editor build; clip switching reuses nodes/surfaces in place.
+  Owner interactive verification of 10K zoom dip and animation/clip switching
+  still pending. Evidence: `W:\Work\Godot\.tmp\sat-rotate\`, report 9.9/9.10,
+  plan 9.11, handover new section.

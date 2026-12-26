@@ -541,3 +541,20 @@ steps for the next agent. Read it together with this plan before resuming.
   80..95; default static-100 hash unchanged `009F7CDB...1A66A`). Details in
   `docs/sat-shadows-technical-report.md` 9.6, `Plans/SATShadowsOptimizationPlan.MD`
   9.9, `Plans/handover.md`, `benchmarks.md`.
+- 2026-12-26: SATShadows 10K optimization + multi-animation atlases
+  (harness-verified, committed): engine
+  `Engine.resolve_sat_shadow_lod_batch`; fixed-slot incremental SAT quads,
+  incremental camera/config tier rebuilds, prebuilt entry surfaces, cached
+  geometry toggle lists, split timing fields; legacy hybrid boundary fix.
+  10K 12 s compressed flyby typical rebuilds 0.58-3.90 ms / large jumps
+  9.77-11.52 ms (old interactive log 65-85 ms); 1K 20 s 202.4 FPS / 4.94 ms
+  (0 >33 ms); default static-100 hash unchanged. Baked Walk/Idle/Run x 4
+  avatars x 2 LODs (one atlas per character/clip/LOD, 53.97 MB; per character
+  3-animation set 11.79-14.27 MB, avg 4.50 MB/animation). Runtime
+  `--anim_change_test=1`, `--clip_change_test` + async WorkerThreadPool clip
+  preload cache verified (checks=8 failures=0; preload 16.6-19.5 MB in
+  10-12 ms; switches 12-16 ms at 16 avatars / 24-25 ms at 100). VRAM guide,
+  streaming evaluation (TextureStreaming unsuitable for single-mip BC4
+  atlases) and harness node-reuse crash note in report 9.9/9.10, plan 9.11.
+  Next: owner interactive verify 10K zoom + animation/clip switching, then
+  static inanimate-object SAT Phase B.

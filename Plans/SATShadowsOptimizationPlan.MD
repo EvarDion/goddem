@@ -792,3 +792,52 @@ separate follow-up branch):**
 5. If results are good, promote static object support into engine runtime
    (engine-managed static instance list / MultiMesh quads, GDR/GPU-driven stage
    later) rather than leaving it harness-only.
+
+#### 9.10.4 Implementation status (2026-12-26)
+
+- Items 0-5 are implemented and verified: batch engine API
+  `Engine.resolve_sat_shadow_lod_batch` (+ C++ tests, 5 cases/120 assertions),
+  fixed-slot incremental quads, incremental camera/config tier rebuild path,
+  cached atlas map/GeometryInstance3D lists, prebuilt entry surfaces, split
+  timings/trace fields, legacy `--sat_hybrid=1` boundary fix; default
+  static-100 hash and SAT yaw captures unchanged. Details/results: report 9.9,
+  handover "SATShadows 10K optimization + multi-animation" section,
+  benchmarks.
+- Remaining: owner interactive 10K zoom confirmation; static-object Phase B
+  remains next.
+
+### 9.11 Multi-animation atlas baking, runtime clip switching, VRAM and streaming (2026-12-26, committed)
+
+- **Layout decision:** one atlas file per (character, animation clip, atlas
+  LOD) — `<character>_<clip>_lod<N>.{dds,png,json}`; best streaming/eviction
+  granularity, additive per clip/character, linear VRAM cost.
+- **Baking:** all 4 avatars x Walk/Idle/Run x 2 LODs (128/64) baked into
+  `animation-bench-webgpu/sat/out_hybrid` (24 atlases; Walk 16.63 MB, Idle
+  17.81 MB, Run 19.53 MB; 53.97 MB total). Env-gated baker test supports
+  `SAT_BAKE_CLIPS`; full baker suite 17 pass / 1 skipped.
+- **Runtime:** startup `--clip=Idle|Run` works; `--anim_speed`,
+  `--anim_change_test=1` (pause/hold/2x/seek/normal + Idle->Run->Walk clip
+  switches; checks phase sync), `--clip_change_test=<clip>` /
+  `--clip_change_time`; clip switching reuses SAT nodes/surfaces in place,
+  clears old slots, drops old textures/materials, rebuilds rows/rects/phase
+  for new clip; async WorkerThreadPool clip preload cache
+  (`ANIM_BENCH_SAT_STREAM_REQUEST/READY`, `streamed=1`).
+- **Verified:** GPU anim-change test checks=8 failures=0 ok=1 at 16 and 100
+  avatars; static Walk/Idle/Run captures show distinct clip-appropriate
+  shadows; preloads 8 atlases/clip (16.6-19.5 MB) decode in ~10-12 ms workers;
+  switches 12-16 ms (16 avatars) / 24-25 ms (100 avatars) with streamed=4
+  active LOD0 textures; static-100 hash and SAT yaw hash unchanged.
+- **VRAM guide:** per character 3-animation 2-LOD set 11.79-14.27 MB (avg
+  13.49 MB; avg 4.50 MB/animation; LOD0 avg 3.53 MB, LOD1 avg 0.97 MB); active
+  clip per character ~4.5 MB; 100 unique characters ~1.35 GB all clips /
+  ~450 MB active clip; 4-LOD Walk reference 67.39 MB for 4 characters
+  (~16.85 MB/character/clip). Full tables: report 9.10.
+- **Streaming evaluation:** engine `TextureStreaming`/`StreamedTexture2D` is
+  mip-level `.stex` streaming, not per-character/clip atlas streaming and
+  incompatible with single-mip packed BC4 atlases; use async whole-atlas
+  decode/preload + bounded upload + eviction/refcount (tested), engine atlas
+  manager later.
+- **Harness crash note:** runtime hiding/removing/recreating SAT
+  MeshInstance3D nodes crashed the editor build; clip switching reuses nodes
+  and surfaces in place. Engine-side fix/diagnosis remains open if runtime
+  clip switching is promoted.

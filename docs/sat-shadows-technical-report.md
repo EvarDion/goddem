@@ -575,19 +575,26 @@ Known limitations:
   shadows can appear smoother than the mesh (and phases can drift visually
   during buckets). With buckets off they stay phase-locked. Engine SAT should
   derive shadow phase from the same GPU pose time/bucket schedule.
-- Harness `--move=1` (moving avatars) is unsupported with SAT (quads are baked
-  at static world positions; setup disables SAT with a warning).
-- Prototype assumes flat ground and static avatar transforms.
-- LOD0 memory is high (144 MB per model; 576 MB for 4 models) before
-  compression/thinning.
-- 10K moving sun/camera in harness is slow (mesh surface update renderer cost
-  + GDScript rebuild); not a failure of the SAT method but of the harness
-  implementation.
+- One atlas set per (character, animation clip, atlas LOD) must be baked; the
+  current hybrid bake covers Walk/Idle/Run for the four harness avatars. A new
+  clip or unique character needs its own bake (test/bake helper supports
+  `SAT_BAKE_CLIPS`). Runtime clip switching in the harness is global (all
+  avatars share the clip) and does not crossfade between clips.
+- Prototype assumes flat ground for SAT quads. Runtime rotation/translation
+  refreshes cached avatar transforms and rebuilds quads at scan cadence (with
+  full-buffer rebuild cost for light/transform changes); the 10K fixed-slot
+  optimization covers camera-LOD/config tier changes.
+- LOD0 256 px memory is high for a full 4-LOD set (67.39 MB for 4 characters x
+  Walk); the 2-LOD hybrid set is 16.63 MB per clip for 4 characters (53.97 MB
+  for all 3 clips). See 9.10 for VRAM tables and streaming guidance.
 - GDR persistent cache still rejects MultiMesh/non-mesh instances (open engine
   follow-up).
 - SAT overlay is a multiplicative darkening, not yet tinted/attenuated by sun
   colour/energy; ambient is darkened along with direct light (slider controls
   strength).
+- Engine `TextureStreaming`/`StreamedTexture2D` is mip-level streaming for
+  `.stex` textures, not whole-atlas or per-character resource streaming; it is
+  not used for SAT atlases (see 9.10 streaming evaluation).
 
 ---
 
@@ -995,6 +1002,200 @@ follow-up branch):**
 
 ---
 
+### 9.9 10K zoom optimization pass, rotation check and legacy alias fix (2026-12-26)
+
+**Engine change (branch `SATShadows`, committed):**
+- Added `Engine.resolve_sat_shadow_lod_batch(distances: PackedFloat32Array,
+  previous_lods: PackedInt32Array) -> PackedInt32Array` in
+  `core/goddem/sat/sat_shadow_config.{h,cpp}` and `core/core_bind.{h,cpp}`.
+  Both scalar and batch paths share `resolve_lod_from_state()`, so hysteresis
+  semantics are identical; one mutex lock covers the batch. Missing/negative
+  previous entries ignore hysteresis; output aligns with distances.
+- C++ SAT tests expanded to 5 cases / 120 assertions (batch vs scalar across
+  boundaries/hysteresis/NaN/Inf, empty/short previous arrays), all passing.
+
+**Harness changes (`animation-bench-webgpu/main.gd`, not git):**
+- Fixed-slot SAT quads: avatar `i` owns local slot `i / _sat_model_slots` in
+  every entry of its model slot; removed `_sat_avatar_instance` compaction.
+  Entry changes clear the old slot and write the new slot; only changed slots
+  are mirrored and uploaded via `surface_update_vertex_region` /
+  `surface_update_attribute_region` (merged contiguous runs; full-buffer
+  upload fallback when fragmented runs > 16).
+- Incremental camera/config tier path (`_sat_rebuild_tier_changes`): batch
+  resolves all tiers in one engine call, collects only changed avatar indices,
+  updates persistent entry/tier counts and touches only those avatars/entries.
+  Full rebuild remains for light/transform changes and initial setup.
+  `_sat_atlas_map` cache is used instead of per-avatar engine mapping calls.
+- Entry nodes + ArrayMesh surfaces are prebuilt for referenced atlas LODs at
+  setup; `GeometryInstance3D` lists are cached per avatar for shadow toggles.
+- Split timing in `ANIM_BENCH_SAT_REBUILD` and flyby trace: `rebuild_ms`,
+  `scan_ms`, `resolve_ms`, `assign_ms`, `surface_ms`, `toggle_ms`,
+  `changed_slots`, `upload_regions`, `scans`; trace also records
+  `sat_scans`, `sat_*_ms`, `sat_changed_slots`, `sat_upload_regions`.
+- Legacy `--sat_hybrid=1` without explicit distances now trims/extrapolates
+  engine-default boundaries to `levels - 1`, resolving to `map=-1,0,1
+  bounds=6,18` with 2 atlas LODs instead of being rejected by the engine.
+- Cleanup: removed unused `_sat_avatar_instance`, `_sat_quad`, unused player
+  list; kept `_sat_disable_avatar_shadows` because `--disable_avatar_cast_shadow`
+  uses it; updated stale `T` -> `F1` HUD comment.
+
+**Results (native Forward+, RTX 3060, 1280x720, GDR enabled, uncapped, GPU free):**
+- **10K 12 s compressed flyby, `out_hybrid` 2-LOD, default map `-1,-1,0,1`,
+  `anim=1`, `--flyby_timeline=0`** (`flyby_10k_hybrid_full16.log`; camera moves
+  fully top->closeup->top in 12 s, faster than interactive zoom so each rebuild
+  accumulates far more tier changes):
+  - Typical rebuilds: 0.58 ms (41 changed slots / 41 upload regions), 1.38 ms
+    (124 / 90), 3.90 ms (252 / 9, toggles 1.57 ms) — `scan_ms` 3.57-3.59,
+    `resolve_ms` 1.24 (batch), `assign_ms` 0.12-2.27.
+  - Large tier transitions: 11.52 ms (1898 slots / 8 full-entry uploads,
+    surface 8.82, assign 2.67) and 9.77 ms (1772 / 8, surface 7.33). Compared
+    with the owner's pre-optimization interactive log (65-85 ms rebuilds,
+    zero-toggle 65.95 ms, 8 dirty entries), rebuild cost is roughly 4-8x lower
+    even on compressed worst-case transitions and well below 5 ms for the
+    typical 9-250-avatar crossings.
+  - `scan_ms` remains 3.5-3.8 ms per 10K scan (distance loop + batch resolve
+    ~1.25 ms + changed-index collection), at 250 ms scan cadence.
+  - Whole-run flyby average is base-10K bound (34.9 FPS / 28.6 ms avg, median
+    20.4, p99 188 ms, max 236 ms), so the compressed flyby does not isolate the
+    owner's interactive zoom stall; interactive 10K verification is still the
+    acceptance test. The 12 s flyby did confirm no SAT-rebuild-sized gap.
+- **Pure-atlas A/B (`--sat_shadow_map=0,0,0,1`, same 10K 12 s flyby):**
+  39.55 FPS / 25.29 ms avg, median 19.86, p99 160.84, max 260.14; rebuilds
+  0.51-8.22 ms; `toggles=0`. Hybrid vs pure-atlas shows native shadow toggling
+  adds ~1.5-2 ms on medium rebuilds (cached list; toggle_ms 0.04-1.57 ms) and
+  is not the dominant residual; large transitions are dominated by atlas
+  surface rewrite/upload when 1.7-2.1K slots change at once.
+- **1K 20 s flyby, `--gdr_anim_lod_buckets=4 --gdr_anim_scheduler=phase_buckets`**
+  (`flyby_1k_hybrid_b4.log`): 202.40 FPS avg / 4.94 ms, median 2.76, p99 18.06,
+  max 23.85, 0 frames >33 ms / >50 ms; rebuilds 0.09-1.72 ms (initial 26.5 ms),
+  scans 0.38-0.54 ms. (Earlier session recorded 268.65 FPS / 3.72 ms / p99 9.58
+  under same nominal command; current environment includes many desktop
+  processes, so absolute 1K numbers are not directly comparable; rebuild costs
+  are the isolated measurement.)
+- **Correctness/parity:** default static-100 `anim=0` SHA-256 unchanged
+  `009F7CDB90BD2FEC8F805AA3368048BBD25AC260C3EA2012B571C3906131A66A`;
+  pure-atlas yaw-step and yaw-90 screenshots remain byte-identical to the
+  pre-optimization captures (`741F0FEB...`, `554A1DF4...`); spot-check 100-avatar
+  hybrid flyby frame sequence shows correct near/far shadow transitions.
+
+### 9.10 Multi-animation atlases, runtime clip changes, VRAM budget and streaming (2026-12-26)
+
+**Atlas layout decision: one atlas per (character, animation clip, atlas LOD).**
+Each existing file is already `<character>_<clip>_lod<N>.dds` (+ `.png` reference
++ `.json` packed_v1 metadata), e.g. `elf-hunter_Run_lod0.dds`. This is the best
+fit over one combined multi-clip atlas or one atlas per LOD containing all
+clips:
+- Streaming/unloading granularity is per clip and LOD, so only the active
+  animation + needed LODs of visible characters need resident VRAM.
+- A new character or new clip is a small additive set of files; a single
+  atlas can be re-baked without touching others; VRAM cost is linear in
+  animations x LODs.
+- Combining clips into one atlas/LOD would reduce file count but force every
+  clip to be loaded together, lose per-clip eviction, and make async streaming
+  of a new animation coarse-grained; keeping per-clip/per-LOD is the right
+  default.
+
+**Baking:** `twodog.sat` `BakeLodSet` already takes `Clip`; the env-gated real
+asset test now accepts `SAT_BAKE_CLIPS=Walk,Idle,Run` (plus `SAT_BAKE_TILE_SIZES`).
+Baked all 4 avatars x 3 clips x 2 LODs (128/64 px) into
+`animation-bench-webgpu/sat/out_hybrid` (24 atlases; non-suffixed LOD1 aliases
+also written for single-atlas compatibility). Clip durations are consistent
+across all four models: Walk 1.3333 s, Idle 2.5000 s, Run 0.9333 s. Full baker
+test suite: 17 passed, 1 env-gated skipped.
+
+**Harness runtime support added:**
+- `--clip=Walk|Idle|Run` startup now works for all three baked clips.
+- `--anim_speed=<scale>` sets AnimationPlayer speed_scale for all avatars.
+- `--anim_change_test=1` runs a scripted runtime sequence over ~4 s of sample:
+  pause (speed 0) -> verify phase hold -> 2x speed -> normalized +0.3 phase seek
+  on every avatar -> 1x speed -> switch clip Idle -> Run -> Walk, checking SAT
+  phase offset against the reference player and every avatar's phase at each
+  step. Logs `ANIM_BENCH_ANIM_CHANGE_CHECK` and
+  `ANIM_BENCH_ANIM_CHANGE_DONE ... ok=1`.
+- `--clip_change_test=<clip>` + `--clip_change_time=<s>` performs a single
+  global clip switch at the requested sample-relative time.
+- Clip switch reuses the existing SAT `MeshInstance3D` nodes and ArrayMesh
+  surfaces in place: clears old active slots, drops old textures/materials,
+  applies new clip metadata (rows/rects/radius/phase), rebuilds active quads
+  and queues prewarm for remaining LODs. (Hiding/removing/recreating SAT
+  nodes at runtime triggered an engine crash in this editor build, so in-place
+  reuse is intentional and avoids node-tree churn.)
+- Streaming preload pipeline: `_sat_preload_clip_async(clip)` uses
+  `WorkerThreadPool` tasks to read/decode referenced atlases for a clip into a
+  keyed cache (`clip|stem|lod`) without disturbing the current clip;
+  `_sat_acquire_entry_texture()` consumes cached decoded images on switch
+  (`ANIM_BENCH_SAT_ATLAS_LOAD ... streamed=1`). Logs
+  `ANIM_BENCH_SAT_STREAM_REQUEST`, `ANIM_BENCH_SAT_STREAM_READY` and
+  `ANIM_BENCH_SAT_CLIP_SWITCH ... streamed=N elapsed_ms=...`.
+
+**Verification (native Forward+ RTX 3060 1280x720, GPU free; evidence in
+`W:\Work\Godot\.tmp\sat-rotate\`):**
+- Animation timing runtime test (16 avatars, `anim_change_test=1`) all 8 checks
+  `ok=1`, failures=0: pause hold phase 0.8012 stable, 2x advance, +0.3 seek,
+  normal speed, then Idle (`ref_phase=0.2000`), Run (`0.5357`), Walk
+  (`0.3751`) all `uniform_mismatch=0 phase_mismatches=0`; final screenshot
+  `anim_change_final.png`. Same test at 100 avatars with default hybrid map
+  (`-1,-1,0,1`, 74 atlas / 26 native) also `checks=8 failures=0 ok=1`.
+- Clip startup renders distinct clip-correct shadows: static `anim=0
+  anim_phase=0.25` captures `clip_Walk.png`, `clip_Idle.png`, `clip_Run.png`
+  (contact sheet `clip_sheet.png`); Idle stands with compact shadow, Walk
+  stride, Run forward-lean silhouette; all 16 avatars at 128 px LOD0.
+- Streaming preload (16-avatar run): Idle 8 atlases / 17.81 MB decode-ready in
+  11.57 ms; Run 19.53 MB in 12.26 ms; Walk 16.63 MB in 9.87 ms (WorkerThreadPool
+  reads/decodes DDS while Walk plays); clip switches consumed 4 streamed
+  active LOD0 textures each (`streamed=4`) in 12.0-16.1 ms total (including
+  rebuild; active atlas_mb 13.94 Idle / 15.34 Run / 13.04 Walk); 100-avatar
+  hybrid switches took 24.4-25.0 ms.
+- Default static-100 SHA-256 unchanged `009F7CDB...1A66A`; SAT yaw-step
+  screenshot hash unchanged after multi-clip/prewarm refactor.
+
+**VRAM cost guide (BC4/RGTC1 single-mip DDS sizes, MB = MiB, same accounting
+as harness `atlas_mb`; rect_map RGBAF adds ~2.3 KB per atlas and is negligible;
+JSON metadata ~21-23 KB per atlas CPU-side):**
+
+| Character | Walk L0 | Walk L1 | Idle L0 | Idle L1 | Run L0 | Run L1 | 3-clip 2-LOD total |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| elf-hunter | 2.92 | 0.81 | 3.69 | 1.02 | 4.30 | 1.17 | **13.92** |
+| dwarf-knight | 3.41 | 0.94 | 3.78 | 1.05 | 3.78 | 1.03 | **13.99** |
+| dwarf-berserker | 3.05 | 0.85 | 2.79 | 0.78 | 3.40 | 0.93 | **11.79** |
+| human-priest | 3.66 | 1.00 | 3.67 | 1.02 | 3.86 | 1.06 | **14.27** |
+
+Per-character per-animation averages (2 LODs): LOD0 3.53 MB, LOD1 0.97 MB,
+total **4.50 MB/animation**; range 3.57-5.48 MB. All four characters x 3 clips:
+**53.97 MB**. Per clip active sets (4 characters, both LODs): Walk 16.63 MB
+(LOD0 13.04 + LOD1 3.60), Idle 17.81 MB (13.94 + 3.87), Run 19.53 MB
+(15.34 + 4.19). So a new character with A baked animations costs approximately
+`A x 4.5 MB` (current 2-LOD hybrid set; ~13.5 MB for 3 animations), or if only
+one clip is resident at a time ~4.5 MB per character. For scale: 100 unique
+characters with 3 animations resident = ~1.35 GB (active clip only ~450 MB);
+500 characters = ~6.7 GB all clips (~2.25 GB active clip). Streaming/evicting
+by character/clip/LOD is required for hundreds of unique characters; repeated
+instances share one atlas.
+For the full 4-LOD Walk set (256/128/64/32, `sat/out`) the four characters use
+67.39 MB (14.92-18.95 MB per character per clip, avg 16.85 MB); a 3-animation
+4-LOD character is roughly ~45-57 MB (not separately baked for Idle/Run).
+
+**Texture streaming pipeline evaluation:** the engine's `TextureStreaming`
+module / `StreamedTexture2D` is mip-level streaming for `.stex` textures
+(`rendering/textures/streaming/*`: enabled default false, max_ops 200,
+inactivity decay 5000 ms, optional 512 MB budget, min/max LOD). It requires a
+mip chain and streams mips of an already-referenced texture based on screen
+coverage; it does not choose/stream whole resources for a new character or
+clip. SAT atlases are single-mip BC4 DDS whose LODs are independently baked
+with different tiles/rects; taking mips of a packed atlas is not equivalent to
+the baked LOD set (and would blur/bleed packed cell rects). Recommendation:
+stream whole `(character, clip, atlas_lod)` assets asynchronously (the tested
+WorkerThreadPool decode/preload cache + bounded main-thread texture upload,
+with eviction on clip/character switch). That already demonstrates loading a
+new animation/clip set (8 atlases, 16.6-19.5 MB decoded in ~10-12 ms off the
+main thread; active textures uploaded on switch) and new characters follow the
+same per-character file set/VRAM delta above. An engine-native SAT atlas
+manager should add refcounting by character/clip/LOD, a VRAM budget and
+visible-character prefetch/evict policy; `StreamedTexture2D` is not the right
+layer for these discrete atlases.
+
+---
+
 ## 10. File map and commands
 
 ### Repository files
@@ -1054,6 +1255,22 @@ Static default parity check: run `--clip=Walk --anim=0 --shadows=1 --lights=0
 --count=100 --models=4 --hud=0 --sample_seconds=1 --quit=1
 --shot=<path>` and compare SHA-256 with
 `009F7CDB90BD2FEC8F805AA3368048BBD25AC260C3EA2012B571C3906131A66A`.
+
+Multi-clip bake (env-gated baker test):
+
+```
+cd W:\Work\Godot\2dogMT
+$env:SAT_BAKE_OUT = "W:\Work\Godot\animation-bench-webgpu\sat\out_hybrid"
+$env:SAT_BAKE_CLIPS = "Walk,Idle,Run"
+$env:SAT_BAKE_TILE_SIZES = "128,64"
+dotnet test twodog.sat.tests\twodog.sat.tests.csproj -c Debug --filter "FullyQualifiedName~BakeRealAvatars"
+```
+
+Runtime animation/clip test (native, ~4.5 s sample):
+
+```
+godot.windows.editor.x86_64.mono.console.exe --path W:\Work\Godot\animation-bench-webgpu --rendering-method forward_plus --rendering-driver vulkan --resolution 1280x720 --disable-vsync --max-fps 0 -- --clip=Walk --anim=1 --lights=0 --move=0 --count=100 --models=4 --hud=0 --gdr=enabled --sample_seconds=4.5 --shadows=1 --sat=1 --sat_lods=1 --sat_dir=res://sat/out_hybrid --sat_lod_tiles=128,64 --sat_shadow_map=-1,-1,0,1 --anim_change_test=1 --quit=1
+```
 
 ---
 

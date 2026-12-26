@@ -1,23 +1,30 @@
 # Goddem Handover (2026-12-26)
 
-> **Current state (2026-12-26, SATShadows verified optimization pass committed):**
+> **Current state (2026-12-26, SATShadows 10K optimization + multi-animation
+> atlas pass committed):**
 > Active branch `SATShadows` (experimental, not a release baseline) has the
-> owner-verified SAT prototype + optimization pass committed: packed BC4 DDS
-> atlases (67.4 MB vs 765 MB for 4 models x 4 LODs), async prewarm,
-> dirty-entry rebuilds (1K crossing 3.05-6.33 ms), hybrid native/atlas shadow
-> tiers, engine-owned shadow LOD config (`core/goddem/sat`,
-> `Engine.*_sat_shadow_*`, project settings `goddem/sat_shadows/*`, opacity
-> default 0.9, palette Black=0/Red=1/Green=2/Blue=3), lightweight cast-shadow
-> toggle and static-100 parity hash unchanged. `2dogMT` packed BC4 baker/tests
-> are committed too; harness `main.gd`/`sat/*`/`sat/out*` remain saved in place
-> (not a git repo). Owner verified 1K/10K interactive runs (F1 debug tint,
-> live boundary sliders, opacity 0.9). Harness avatar-rotation verification
-> added 2026-12-26 (`--avatar_yaw`, `--avatar_yaw_step`,
-> `--avatar_spin_deg_s`; transform refresh/rebuild path; static yaw/spin
-> screenshots and `ANIM_BENCH_SAT_ROTATE` logs verified; default static-100
-> hash unchanged `009F7CDB...1A66A`). Next recommended work: 10K zoom rebuild
-> optimization + static/inanimate-object SAT feasibility (see "Next session"
-> at the bottom). Baseline remains `feature/gdr` tag `goddem-gdr-2026-12-26`
+> owner-verified SAT prototype + optimization pass plus the latest committed
+> pass: engine `Engine.resolve_sat_shadow_lod_batch`; fixed-slot incremental
+> SAT quads + incremental camera/config tier rebuild path; split timing/trace
+> instrumentation; prebuilt entry surfaces/cached geometry lists; legacy
+> `--sat_hybrid=1` alias fix; multi-animation atlases (Walk/Idle/Run x 4
+> avatars x 2 LODs, one atlas per character/clip/LOD, 53.97 MB total);
+> runtime clip switch (`--clip_change_test`, `--anim_change_test`) with
+> WorkerThreadPool stream preload cache and in-place node/surface reuse; VRAM
+> tables and TextureStreaming evaluation in report §9.9-9.10 and plan §9.11.
+> Owner-verified earlier: packed BC4 DDS atlases (67.4 MB vs 765 MB), async
+> prewarm, dirty-entry rebuilds, hybrid native/atlas tiers, engine-owned
+> shadow LOD config (`core/goddem/sat`, `Engine.*_sat_shadow_*`, settings
+> `goddem/sat_shadows/*`, opacity default 0.9, palette Black/Red/Green/Blue),
+> lightweight cast-shadow toggle, static-100 parity hash
+> `009F7CDB...1A66A`, 1K/10K interactive runs, F1 debug tint, live sliders,
+> rotation yaw/spin verification. Latest 10K zoom/multi-animation changes are
+> harness-captured but still need owner interactive verification. `2dogMT`
+> packed BC4 baker/`SAT_BAKE_CLIPS` test committed. Harness
+> `main.gd`/`sat/out_hybrid` remain saved in place (not a git repo). Next:
+> owner interactive verify 10K zoom + animation/clip switching, then
+> static/inanimate-object SAT feasibility (report §9.8, plan §9.10.3).
+> Baseline remains `feature/gdr` tag `goddem-gdr-2026-12-26`
 > (commit `b4b894bbacbf3cce6e8fe292b1ed14bf26cbadfe`, pin
 > `W:\Work\Godot\pinned\goddem-gdr\2026-12-26\`); do not tag/pin/push
 > `SATShadows` without owner instruction. All test processes are closed and the
@@ -2382,3 +2389,92 @@ movement shaders out of scope):**
   (engine-managed instance list / MultiMesh quads; GPU-driven SAT stage later)
   rather than leaving it harness-only. Full details: report §9.8 and plan
   §9.10.3.
+
+### SATShadows 10K optimization + multi-animation atlases (2026-12-26, committed)
+
+**Engine (`goddem`, branch `SATShadows`):**
+- `core/goddem/sat/sat_shadow_config.{h,cpp}` + `core/core_bind.{h,cpp}`:
+  `Engine.resolve_sat_shadow_lod_batch(PackedFloat32Array distances,
+  PackedInt32Array previous_lods) -> PackedInt32Array`; shared
+  `resolve_lod_from_state()` guarantees batch == scalar hysteresis semantics;
+  one mutex lock per batch. Unit tests expanded to 5 cases / 120 assertions
+  (all pass).
+
+**Harness (`animation-bench-webgpu/main.gd`, not git; saved in place):**
+- Fixed-slot SAT quads: local slot = `i / _sat_model_slots`; removed
+  `_sat_avatar_instance` compaction; entry changes clear old slot/write new
+  slot; `surface_update_vertex_region`/`surface_update_attribute_region`
+  merged-run uploads (full-entry upload fallback when runs > 16).
+- Incremental camera/config tier rebuild (`_sat_rebuild_tier_changes`): one
+  batch resolve per scan, collect changed indices, update only those
+  avatars/entries with persistent `_sat_entry_counts`/`_sat_tier_counts`;
+  full rebuild remains for light/transform changes/initial setup. Cached
+  `_sat_atlas_map` used instead of per-avatar engine mapping calls.
+- Prebuilt entry surfaces, cached per-avatar GeometryInstance3D lists,
+  per-avatar geometry cache; split timings in `ANIM_BENCH_SAT_REBUILD`:
+  `rebuild_ms scan_ms resolve_ms assign_ms surface_ms toggle_ms changed_slots
+  upload_regions dirty_entries` + flyby trace fields; `scans=`.
+- Legacy `--sat_hybrid=1` without explicit distances trims/extrapolates
+  boundaries to levels-1 (`map=-1,0,1 bounds=6,18` verified).
+- Multi-animation: `--clip=Walk|Idle|Run` works; `--anim_speed=<scale>`;
+  `--anim_change_test=1` (pause/hold, 2x, normalized +0.3 seek, 1x, then Idle
+  -> Run -> Walk clip switches with SAT phase-sync checks);
+  `--clip_change_test=<clip>` + `--clip_change_time=<s>`; async clip preload
+  (`_sat_preload_clip_async`, WorkerThreadPool decode cache keyed
+  clip|stem|lod; `ANIM_BENCH_SAT_STREAM_REQUEST/READY`, `streamed=1` in atlas
+  load logs); clip switch reuses SAT nodes/surfaces in place (hiding/removing/
+  recreating SAT MeshInstance3Ds at runtime crashed the editor build; avoid
+  node churn), clears old slots, drops old textures/materials, applies new
+  clip metadata/rows/rects/phase, rebuilds active quads, queues prewarm for
+  remaining LODs.
+- Rotation support already committed: `--avatar_yaw`, `--avatar_yaw_step`,
+  `--avatar_spin_deg_s`, transform refresh/pending retry; `--move=1` SAT now
+  works.
+
+**Baker (`2dogMT` `main`):**
+- `twodog.sat.tests/SatBakerTests.cs`: env-gated real bake accepts
+  `SAT_BAKE_CLIPS` (e.g. `Walk,Idle,Run`) and `SAT_BAKE_TILE_SIZES`.
+  Baked all 4 avatars x 3 clips x 2 LODs (128/64) into
+  `animation-bench-webgpu/sat/out_hybrid` (24 atlases + non-suffix aliases;
+  53.97 MB DDS; Walk 16.63 MB, Idle 17.81 MB, Run 19.53 MB).
+  Full baker suite: 17 passed, 1 skipped.
+
+**Verified (native Forward+ RTX 3060 1280x720, GPU free unless noted; evidence
+`W:\Work\Godot\.tmp\sat-rotate\`):**
+- **10K 12 s compressed flyby** (`out_hybrid`, default map, anim=1, GDR
+  enabled): typical rebuilds 0.58-3.90 ms (41-252 changed slots, scan 3.6 ms,
+  resolve 1.2 ms, toggle 0.04-1.57 ms); large tier jumps 9.77-11.52 ms
+  (1772-1898 slots, full-entry uploads); old owner log was 65-85 ms rebuilds.
+  Whole-run avg 34.9 FPS is base-workload bound; interactive 10K zoom still
+  needs owner confirmation. Pure-atlas A/B (`0,0,0,1`): 39.55 FPS, rebuilds
+  0.51-8.22 ms, toggles=0.
+- **1K 20 s flyby** (buckets=4/phase_buckets): 202.40 FPS / 4.94 ms median
+  2.76 p99 18.06 max 23.85, 0 >33 ms; rebuilds 0.09-1.72 ms, scan 0.38-0.54
+  ms (earlier record 268.65 FPS under same nominal command; current desktop
+  load differs, rebuild cost is isolated metric).
+- **Animation/clip GPU test:** 16-avatar `anim_change_test=1`: checks=8
+  failures=0 ok=1; same at 100 avatars default hybrid: ok=1. Preloads:
+  Idle 8 atlases/17.81 MB/11.57 ms, Run 19.53 MB/12.26 ms, Walk 16.63 MB/9.87
+  ms; switches 12.0-16.1 ms (16 avatars, streamed=4), 24.4-25.0 ms (100
+  avatars). Static Walk/Idle/Run captures (`clip_sheet.png`) show distinct
+  clip-appropriate shadows.
+- **Parity:** default static-100 SHA-256 unchanged
+  `009F7CDB90BD2FEC8F805AA3368048BBD25AC260C3EA2012B571C3906131A66A`; SAT
+  yaw-step/yaw-90 hashes unchanged; legacy hybrid alias verified; `--sat=0
+  --clip_change_test` clean.
+- **VRAM guide (report §9.10):** 2-LOD hybrid per character avg 4.50 MB per
+  animation (LOD0 3.53 + LOD1 0.97); full 3-animation per character
+  11.79-14.27 MB (avg 13.49 MB); four characters all clips 53.97 MB.
+  `StreamedTexture2D`/`TextureStreaming` is mip-level `.stex` streaming and
+  not suitable for single-mip packed BC4 atlas assets; use async whole-atlas
+  streaming/eviction (tested mechanism) and add engine atlas manager/refcount
+  budget later.
+
+**Remaining / next:**
+- Owner interactive verify 10K zoom (dip should be largely gone for typical
+  9-250-avatar crossings) and `--anim_change_test=1` / `--clip=Idle|Run`.
+- Engine `TextureStreaming` integration is not needed for atlas streaming;
+  potential engine runtime clip-aware atlas cache/manager is future work.
+- Static/inanimate-object SAT Phase B (report §9.8, plan §9.10.3) remains the
+  next major feature after owner confirmation.
+- All test processes closed; GPU free. No tag/pin/push of `SATShadows`.
