@@ -1,0 +1,280 @@
+# SAT SDF/MSDF Vector Shadow Experiment (2026-12-26)
+
+Experimental branch work on `SATShadows`. The existing BC4 SAT path is unchanged
+and remains the default/reference. Stable revert points created before this work:
+
+- `goddem`: branch `SATShadows-stable`, tag `sat-shadows-bc4-stable-2026-12-26`
+  (`5daabe74d087c6`; includes `tests/sat/harness_baseline/` snapshot of the
+  non-git harness source before this experiment).
+- `2dogMT`: branch `SATShadows-stable`, tag
+  `sat-shadows-bc4-tools-stable-2026-12-26` (`9ef1cafb`).
+
+## 1. Godot 4.8 MSDF implementation findings
+
+Verified in `W:\Work\Godot\goddem` source (not assumed from upstream):
+
+- **Bundled library:** `thirdparty/msdfgen` version **1.13**
+  (`1874bcf7d9624ccc85b4bc9a85d78116f690f35b`, MIT), patched only to remove
+  save/export helpers (`0001-remove-unused-save-features.patch`). Built as
+  `msdfgen_builtin` by `modules/msdfgen/SCsub`; `builtin_msdfgen=yes` default.
+- **Outline ingestion:** `TextServerAdvanced::rasterize_msdf`
+  (`modules/text_server_adv/text_server_adv.cpp` ~992) decomposes FreeType
+  `FT_Outline` through `FT_Outline_Decompose` into `msdfgen::Shape` edges
+  (linear/quadratic/cubic, 26.6 fixed point divided by 64). It reverses
+  winding from `FT_Outline_Get_Orientation`, validates and normalizes the
+  shape. The 4.8 fix uses 64 units/pixel instead of the legacy 60.
+- **Generation:** `_generateMTSDF_threaded` (~979) computes
+  `MultiAndTrueDistance` per pixel on `WorkerThreadPool`; RGB is MSDF and alpha
+  is true SDF. It calls `edgeColoringSimple(shape, 3.0)`,
+  `MSDFGeneratorConfig(true, ErrorCorrectionConfig())`, and
+  `msdfgen::msdfErrorCorrection`. `DistancePixelConversion` encodes
+  `distance / pixel_range + 0.5` (pixel range is the full symmetric range),
+  then the float values are multiplied by 256 and written to RGBA8.
+- **Font atlas storage:** `find_texture_pos_for_glyph` (~828) uses
+  `ShelfPackTexture` pages, RGBA8 uncompressed (power-of-two up to 2048 for
+  MSDF), padded with `rect_margin`. Font MSDF default `msdf_range=14` and
+  `msdf_source_size=48` in `text_server_adv.h`; `FontFile` exposes
+  `msdf_pixel_range` / `msdf_size`.
+- **Shader reconstruction:** `servers/rendering/renderer_rd/shaders/canvas.glsl`
+  (~565/608) and the spatial `StandardMaterial3D` MSDF block
+  (`scene/resources/material.cpp` ~1472/1616) use:
+  - `msdf_median(r,g,b) = max(min(r,g), min(max(r,g), b))`
+  - `dest_size = 1 / fwidth(uv)`
+  - `px_size = max(0.5 * dot(vec2(pixel_range) / texture_size, dest_size), 1.0)`
+  - `coverage = clamp((d - 0.5) * px_size + 0.5, 0, 1)`
+  - Outline mode uses `d = min(d, sample.a)`.
+- **Implication:** Godot's font path has no single-channel SDF generator, but
+  the bundled `msdfgen` library directly provides `generateSDF`,
+  `generateMSDF` and `generateMTSDF`. This experiment reuses that exact
+  library instead of inventing another distance-field implementation.
+
+## 2. Implemented prototype
+
+### C# toolkit (`2dogMT/twodog.sat`)
+
+- `PngDecoder.cs`: dependency-free 8-bit grayscale PNG reader (filters 0..4).
+- `SatVectorExtractor.cs`: marching-squares extraction at coverage 0.5,
+  closed-loop stitching preserving disconnected components and holes,
+  Ramer-Douglas-Peucker simplification (default 0.25 px), tiny-loop filtering,
+  and self-intersection rejection. Q12.4 coordinate compaction.
+- `SatDistanceFieldExporter.cs`: existing SAT PNG mask + JSON metadata ->
+  per-cell vector contours -> native `sat_msdf` helper -> packed atlases in
+  the original `packed_v1` rects:
+  - `_sdf.dds` / `_sdf.png` / `_sdf.json` (single-channel SDF, BC4 DDS)
+  - `_mtsdf_alpha.dds` / `_mtsdf_alpha.png` / `.json` (MTSDF alpha true SDF,
+    BC4 DDS)
+  - `_msdf.png` / `.json` (RGBA8 MSDF)
+  - `_mtsdf.png` / `.json` (RGBA8 MTSDF)
+  - `_vector.bin` compact contour asset (magic `SATC`, per cell contour count,
+    per contour uint16 point count + uint16 Q12.4 x/y)
+  - `_df_stats.json` metrics.
+- Tests added in `twodog.sat.tests/SatBakerTests.cs`: PNG decoder roundtrip,
+  vector extractor hole/disconnected-component test, env-gated distance-field
+  exporter test (`SAT_DF_PNG/META/TOOL/OUT/RANGE/TOL`). Suite: 21 passed,
+  2 env-gated tests skipped when env unset.
+
+### Native helper (`goddem/tools/sat-msdf`)
+
+- `sat_msdf.cpp`: standalone C++17 tool compiled against the unmodified
+  `thirdparty/msdfgen` sources (no fork). Reads binary `SATV` job (per cell
+  dimensions, pixel range, contours); generates SDF, MSDF and MTSDF per cell
+  on 16 threads; writes binary `SATF` output (1+4+4 bytes/pixel per cell).
+- `build.ps1`: finds VS2022 `vcvars64.bat`, compiles helper to a temp output dir.
+- Rebuilt command:
+  `powershell -NoProfile -File tools\sat-msdf\build.ps1 -OutDir W:\Work\Godot\.tmp\sat-msdf`
+  (needed `sat_msdf.exe` is in `.tmp\sat-msdf\sat_msdf.exe`).
+
+### Harness / shader (non-git harness; snapshot saved in
+`tests/sat/harness_msdf_experiment/`)
+
+- `sat/sat_shadow_distance.gdshader`: experimental only; existing
+  `sat_shadow.gdshader` unchanged. Reuses Godot's `msdf_median` and
+  `fwidth`-based `px_size` reconstruction. Modes:
+  `1=SDF(R)`, `2=MSDF(RGB median)`, `3=MTSDF alpha(R)`, `4=MTSDF RGB median`.
+  Adds optional distance-based softness:
+  - `soft_mode 1`: smoothstep from signed distance
+  - `soft_mode 2`: Gaussian-like outward falloff
+  - `softness_px=0` uses Godot's standard MSDF AA formula.
+  Shadow colour remains `lod_tint` uniform; no colour is stored in the texture.
+- `main.gd` additions: `--sat_rep=bc4|sdf|msdf|mtsdf_alpha|mtsdf`,
+  `--sat_softness=<px>`, `--sat_soft_mode=<0|1|2>`, per-representation suffix
+  loading and `pixel_range` uniform, accurate uncompressed texture byte
+  accounting in `atlas_mb`. Existing quad/slot/phase/LOD/rebuild logic is
+  untouched.
+
+## 3. Generated test assets
+
+Generated from existing `sat/out_hybrid` references for all 4 characters,
+Walk and Idle, LOD0 (128 px) and LOD1 (64 px), pixel_range 8, simplification
+0.25 px. Outputs live in `W:\Work\Godot\animation-bench-webgpu\sat\msdf_exp`
+(~337 MB total; experiment only).
+
+- All 16 atlases (8 Walk + 8 Idle) had **0 rejected self-intersections**.
+- Vector contour statistics (Walk: 2 LODs x 4 chars):
+
+| Metric | Walk | Idle |
+|---|---:|---:|
+| Cells per atlas / total | 2304 / 18432 | 2304 / 18432 |
+| Contours total | 26,483 | 28,340 |
+| Vector points total | 821,145 | 916,840 |
+| Compact `_vector.bin` total | **3.22 MiB** | **3.59 MiB** |
+| Gzip of vector assets | **1.87 MiB** | **1.29 MiB** |
+| SDF BC4 DDS total (same as BC4 ref) | 16.63 MiB | 17.81 MiB |
+| MSDF RGBA8 PNG on disk (raw GPU) | 52.74 MiB (133.05 MiB) | 48.17 MiB (142.48 MiB) |
+| MTSDF RGBA8 PNG on disk (raw GPU) | 60.11 MiB (133.05 MiB) | 54.59 MiB (142.48 MiB) |
+
+Vector asset is **~5.2x smaller than BC4 DDS** (Walk) / **~5.0x** (Idle);
+gzipped ~8.9x / ~13.8x smaller. MSDF/MTSDF full RGBA8 is **8x BC4 GPU memory**
+at the same resolution (4 bytes/texel vs 0.5 bytes/texel).
+
+Generation timing (native helper, 16 threads; includes SDF+MSDF+MTSDF):
+
+| Asset class | Native generation per atlas | C# extraction+pack+encode per atlas |
+|---|---:|---:|
+| LOD0 (128 px) | 2.2–3.0 s | ~5.0–6.5 s |
+| LOD1 (64 px) | 0.49–0.67 s | ~1.6–2.1 s |
+| Walk 8 atlases total native | **12.9 s** | — |
+| Idle 8 atlases total native | **14.9 s** | — |
+
+## 4. Visual quality findings
+
+Screenshots and logs: `W:\Work\Godot\.tmp\sat-msdf\visual\`.
+
+- **100 avatars, static Walk, default hybrid map** vs BC4 reference
+  (`bc4_100.png`):
+  - SDF: mean abs diff **0.0716/255**, p99 1, max 44, 0.89% pixels >2.
+  - MSDF: mean **0.0694**, p99 1, max 42, 0.88% pixels >2.
+  - MTSDF-alpha screenshot byte-identical to SDF; MTSDF-full byte-identical to
+    MSDF (true SDF alpha equals generated SDF; MTSDF RGB median equals MSDF).
+- **Close-up, low sun (24 avatars, cam_scale 0.35, sun -8 deg, pure atlas)**
+  vs BC4 reference (`close_bc4.png`):
+  - SDF mean abs diff 2.02/255, max 97, p99 15; shadow-region mean ~2.96/255.
+  - MSDF mean 2.00/255, max 106, p99 15.
+  - Visually silhouettes, feet contact, limb gaps and long low-sun shadows
+    remain coherent; no blob collapse. SDF and MSDF are effectively equivalent
+    for these soft monochrome shadows; MTSDF full/alpha follow the same result.
+- **Lower-resolution test:** using the 64 px LOD1 SDF at every shadow level vs
+  128 px BC4 reference: mean diff 0.93/255, p99 39, 4.1% pixels >2; BC4 64 px
+  itself vs BC4 128 px is mean 0.93/p99 34/4.7%; SDF 64 px vs BC4 64 px is
+  mean 0.22/p99 8. So SDF is slightly better than BC4 at equal resolution, but
+  lower resolution still visibly changes detail; distance fields do not make
+  quarter-area fully equal to high-resolution raster.
+- **Softness:** smoothstep distance softness (`softness=3 px`) produces clean
+  soft edges with no extra pass; Gaussian mode works but needs per-LOD/elevation
+  tuning to avoid excessive halo/edge spreading. Range 8 px limits softness
+  before field saturation; larger softness needs a larger `pixel_range`
+  (traded against 8-bit precision).
+
+## 5. Runtime benchmarks
+
+RTX 3060, 1280x720, Vulkan Forward+, GDR enabled (`gdr_anim_lod_buckets=4`,
+phase buckets), 4 models, Walk, `anim=1`, uncapped, 2 s sample, GPU free; same
+command for BC4 vs SDF vs MSDF. Full logs:
+`W:\Work\Godot\.tmp\sat-msdf\bench\`.
+
+| Test | Arm | Avg FPS | Median ms | P99 ms | VRAM peak MB | Texture peak MB |
+|---|---|---:|---:|---:|---:|---:|
+| 100 | BC4 | 1053.55 | 0.94 | 1.31 | 143.1 | 74.0 |
+| 100 | SDF | 1053.19 | 0.93 | 1.31 | 142.5 | 74.0 |
+| 100 | MSDF | 1049.62 | 0.94 | 1.31 | 289.0 | 196.4 |
+| 1000 | BC4 | 354.41 | 2.89 | 3.33 | 502.7 | 74.0 |
+| 1000 | SDF | 353.60 | 2.89 | 3.31 | 502.7 | 74.0 |
+| 1000 | MSDF | 353.74 | 2.89 | 3.31 | 649.2 | 196.4 |
+| 10000 | BC4 | 34.92 | 20.81 | 156.44 | 4115.3 | 74.0 |
+| 10000 | SDF | 34.41 | 20.95 | 157.08 | 4115.3 | 74.0 |
+| 10000 | MSDF | 26.97 | 24.84 | 190.60 | 4269.8 | 196.4 |
+| 1000 moving sun 45 deg/s | BC4 | 310.70 | 2.87 | 9.23 | 502.9 | 74.0 |
+| 1000 moving sun 45 deg/s | SDF | 311.96 | 2.86 | 8.65 | 502.9 | 74.0 |
+| 1000 moving sun 45 deg/s | MSDF | 312.42 | 2.86 | 8.91 | 650.7 | 196.4 |
+
+Interpretation:
+
+- **SDF BC4 matches BC4 runtime performance** at 100/1K and is within noise
+  at 10K (~1.5% lower single run); texture memory is identical at equal
+  resolution. It provides no memory win unless resolution is reduced.
+- **MSDF/MTSDF full RGBA8** costs **+122.4 MB** peak textures (8x texture
+  memory, 133 MiB vs 16.6 MiB active Walk set) and drops 10K average from
+  **34.9 to 27.0 FPS** (~-23%) / median 20.8 -> 24.8 ms; 100/1K/1K-moving-sun
+  are unaffected because base frame dominates or texture cache fits.
+- MTSDF-alpha is identical to SDF screenshots and uses the same single-channel
+  shader/memory path; MTSDF-full is identical to MSDF median screenshots and
+  the same RGBA8 memory path at full resolution.
+- Camera zoom/LOD/fixed-slot logic was not otherwise changed by this experiment;
+  the earlier report's BC4 zoom measurements remain the reference. WebGPU was
+  not run in this pass (shader uses the same `fwidth`/median math already used
+  by Godot's WebGPU canvas MSDF path).
+
+## 6. Recommendation and decision gate
+
+Do **not** replace BC4 yet.
+
+1. **Compact vector contours are the clear storage win**: ~5x smaller than BC4
+   DDS (~9–14x gzipped) with zero quality loss (before any runtime generation),
+   but native generation currently takes 0.5–3 s per atlas (all three fields).
+   Viable only as an offline/source representation or with an engine-side async
+   generator/cache (and SDF-only generation optimised/prefetched). It is not a
+   drop-in for 10–15 ms clip preload yet.
+2. **SDF in BC4** is a clean functional replacement for BC4 raster at equal
+   resolution and performance, but has **no VRAM/storage advantage at equal
+   resolution**. It is worth keeping as the path for lower-resolution LODs
+   and as the single-channel basis for distance-based softness.
+3. **MTSDF alpha in BC4** gives true-distance softness control at the same GPU
+   memory as BC4 and looks visually equal to SDF in our tests; good candidate
+   if configurable soft shadows without a blur pass is desired. Full MTSDF/MSDF
+   is not recommended at current resolution: 8x GPU memory and 10K FPS drop.
+4. Before replacing anything: test lower-resolution SDF LOD sets (e.g. 96/48
+   or 64/32) against the BC4 reference at the complete quality matrix, and
+   investigate direct-from-geometry silhouette contour union vs raster
+   marching squares. The raster-vector prototype already gives a controlled
+   baseline and complete toolchain for that next step.
+
+## 7. Reproduce
+
+C# tests:
+
+```
+cd W:\Work\Godot\2dogMT
+dotnet test twodog.sat.tests\twodog.sat.tests.csproj --nologo -v minimal
+```
+
+Build native helper:
+
+```
+powershell -NoProfile -File W:\Work\Godot\goddem\tools\sat-msdf\build.ps1 -OutDir W:\Work\Godot\.tmp\sat-msdf
+```
+
+Generate one atlas (env-gated test):
+
+```
+$env:SAT_DF_PNG="W:\Work\Godot\animation-bench-webgpu\sat\out_hybrid\dwarf-knight_Walk_lod1.png"
+$env:SAT_DF_META="W:\Work\Godot\animation-bench-webgpu\sat\out_hybrid\dwarf-knight_Walk_lod1.json"
+$env:SAT_DF_TOOL="W:\Work\Godot\.tmp\sat-msdf\sat_msdf.exe"
+$env:SAT_DF_OUT="W:\Work\Godot\animation-bench-webgpu\sat\msdf_exp"
+$env:SAT_DF_RANGE="8"
+dotnet test twodog.sat.tests\twodog.sat.tests.csproj --filter "FullyQualifiedName~DistanceFieldExporter_EnvGenerate"
+```
+
+Harness shot (BC4 or SDF):
+
+```
+W:\Work\Godot\goddem\bin\godot.windows.editor.x86_64.mono.console.exe ^
+  --path W:\Work\Godot\animation-bench-webgpu --rendering-method forward_plus --rendering-driver vulkan ^
+  --resolution 1280x720 --disable-vsync --max-fps 0 -- ^
+  --clip=Walk --anim=0 --anim_phase=0.25 --lights=0 --move=0 --count=100 --models=4 --hud=0 ^
+  --gdr=enabled --shadows=1 --sat=1 --sat_lods=1 --sat_lod_tiles=128,64 ^
+  --sat_shadow_map=-1,-1,0,1 --sample_seconds=2 --quit=1 ^
+  --sat_dir=res://sat/msdf_exp --sat_rep=sdf --shot=W:\Work\Godot\.tmp\sat-msdf\visual\sdf_100.png
+```
+
+## 8. Known limitations / next work
+
+- Generated only Walk/Idle 2-LOD sets; not Run, not the 4-LOD `sat/out` set.
+- Direct geometry projected-silhouette union not yet implemented (raster mask
+  contours were used first, per plan).
+- Single `pixel_range=8` tested; softness range/precision sweep and per-LOD
+  softness tuning left for next pass.
+- Benchmarks are single 2 s runs on the current desktop state; no paired
+  multi-run medians. WebGPU path not executed.
+- `tests/sat/harness_baseline/` and `tests/sat/harness_msdf_experiment/`
+  preserve before/after harness source because the harness directory itself is
+  not a git repository.
