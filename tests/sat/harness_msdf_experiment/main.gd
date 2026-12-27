@@ -39,6 +39,13 @@
 ##                         casting only when shadows=1)
 ##   move=0|1             (default 0; advance/rotate every avatar root each
 ##                         frame, reproducing moving-root render-list/AABB churn)
+##   terrain=1|0          (default 0; replace the flat ground plane with a
+##                         procedural heightfield terrain mesh, place every
+##                         avatar on the surface and project SAT shadows onto
+##                         the terrain contours; output is clipped at the mesh
+##                         bounds and the shadow slots are GPU-driven)
+##   terrain_height=<m>   (optional terrain height amplitude override in metres)
+##   terrain_resolution=N (optional heightfield cell count per side; default auto)
 ##   avatar_yaw=<deg>     (default 0; initial yaw applied to every avatar root
 ##                         before SAT setup, for shadow-orientation checks)
 ##   avatar_yaw_step=<deg> (default 0; additional yaw per avatar index so a
@@ -103,6 +110,14 @@ const WARMUP_STABLE_TOLERANCE := 0.35
 const MIN_SAMPLE_FRAMES := 5
 const LIVE_HUD_WINDOW_SECONDS := 0.5
 const GRID_SPACING := 1.8
+const TERRAIN_EXTENT_FACTOR := 1.45
+const TERRAIN_TARGET_CELL_METERS := 1.5
+const TERRAIN_MIN_RESOLUTION := 20
+const TERRAIN_MAX_RESOLUTION := 160
+const TERRAIN_HEIGHT_FRACTION := 0.035
+const TERRAIN_MIN_HEIGHT_METERS := 0.9
+const TERRAIN_MAX_HEIGHT_METERS := 5.0
+const TERRAIN_SAT_GRID_RESOLUTION := 8
 const FLYBY_TIMELINE_INTERVAL := 0.25
 const FLYBY_QUIET_SAMPLE_INTERVAL := 1.0
 # Spiral fly-by: 8 s stationary settle at the top facing the crowd center, then
@@ -133,6 +148,22 @@ var _anim_change_test := false
 var _shadows := false
 var _lights := 0
 var _move := false
+var _terrain_enabled := false
+var _terrain_height_override := -1.0
+var _terrain_resolution_override := 0
+var _terrain_size := 40.0
+var _terrain_resolution := 20
+var _terrain_width := 21
+var _terrain_cell := 2.0
+var _terrain_min_xz := Vector2.ZERO
+var _terrain_wavelength := 16.0
+var _terrain_height_amplitude := 1.0
+var _terrain_heights := PackedFloat32Array()
+var _terrain_min_height := 0.0
+var _terrain_max_height := 0.0
+var _terrain_heightmap: ImageTexture = null
+var _terrain_mesh_node: MeshInstance3D = null
+var _sat_terrain_meshes: Dictionary = {}
 var _sun_elevation := -50.0
 var _sun_azimuth := -30.0
 var _sun_light: DirectionalLight3D
@@ -508,11 +539,10 @@ func _spawn_avatars(p_scenes: Array[PackedScene], p_model_slots: int) -> void:
 			continue
 		var col := i % _grid_cols
 		var row := i / _grid_cols
-		avatar.position = Vector3(
-			(float(col) - float(_grid_cols - 1) * 0.5) * GRID_SPACING,
-			0.0,
-			(float(row) - float(_grid_rows - 1) * 0.5) * GRID_SPACING
-		)
+		var avatar_x := (float(col) - float(_grid_cols - 1) * 0.5) * GRID_SPACING
+		var avatar_z := (float(row) - float(_grid_rows - 1) * 0.5) * GRID_SPACING
+		var avatar_y := _terrain_height_at(avatar_x, avatar_z) if _terrain_enabled else 0.0
+		avatar.position = Vector3(avatar_x, avatar_y, avatar_z)
 		var base_yaw := deg_to_rad(_avatar_yaw_deg + float(i) * _avatar_yaw_step_deg)
 		avatar.rotation.y = base_yaw
 		_trace("add_child_begin i=%d" % i)
@@ -645,6 +675,12 @@ func _parse_animation_options(p_params: Dictionary) -> void:
 		_cam_scale = maxf(0.001, float(str(p_params["cam_scale"])))
 	if p_params.has("move"):
 		_move = str(p_params["move"]) == "1"
+	if p_params.has("terrain"):
+		_terrain_enabled = str(p_params["terrain"]) != "0"
+	if p_params.has("terrain_height"):
+		_terrain_height_override = maxf(0.0, float(str(p_params["terrain_height"])))
+	if p_params.has("terrain_resolution"):
+		_terrain_resolution_override = maxi(0, int(str(p_params["terrain_resolution"])))
 	if p_params.has("avatar_yaw"):
 		_avatar_yaw_deg = float(str(p_params["avatar_yaw"]))
 	if p_params.has("avatar_yaw_step"):
@@ -912,12 +948,15 @@ func _collect_options() -> Dictionary:
 	return params
 
 
-## Builds the world environment, camera, sun, ground and optional ring lights.
+## Builds the world environment, optional terrain or flat ground, camera, sun and ring lights.
 func _build_environment() -> void:
 	_build_world_environment()
+	if _terrain_enabled:
+		_build_terrain()
 	_build_camera()
 	_build_sun()
-	_build_ground()
+	if not _terrain_enabled:
+		_build_ground()
 	_build_lights()
 
 
@@ -973,6 +1012,175 @@ func _build_sun() -> void:
 	_sun_light = sun
 	_sun_home_pitch = _sun_elevation
 	_sun_home_azimuth = _sun_azimuth
+
+
+## Generates the procedural heightfield terrain mesh and the GPU heightmap used by SAT shadows.
+func _build_terrain() -> void:
+	_terrain_size = maxf(24.0, _grid_max_dim * TERRAIN_EXTENT_FACTOR)
+	var wanted_resolution := _terrain_resolution_override if _terrain_resolution_override > 0 else int(round(_terrain_size / TERRAIN_TARGET_CELL_METERS))
+	_terrain_resolution = clampi(wanted_resolution, TERRAIN_MIN_RESOLUTION, TERRAIN_MAX_RESOLUTION)
+	_terrain_width = _terrain_resolution + 1
+	_terrain_cell = _terrain_size / float(_terrain_resolution)
+	_terrain_min_xz = Vector2(-_terrain_size * 0.5, -_terrain_size * 0.5)
+	_terrain_wavelength = clampf(_terrain_size * 0.5, 16.0, 90.0)
+	_terrain_height_amplitude = _terrain_height_override if _terrain_height_override >= 0.0 else clampf(_terrain_size * TERRAIN_HEIGHT_FRACTION, TERRAIN_MIN_HEIGHT_METERS, TERRAIN_MAX_HEIGHT_METERS)
+	var center_offset := _terrain_raw_height(0.0, 0.0)
+	_terrain_heights.resize(_terrain_width * _terrain_width)
+	_terrain_min_height = 0.0
+	_terrain_max_height = 0.0
+	for iz in _terrain_width:
+		var z := _terrain_min_xz.y + float(iz) * _terrain_cell
+		var row := iz * _terrain_width
+		for ix in _terrain_width:
+			var x := _terrain_min_xz.x + float(ix) * _terrain_cell
+			var h := _terrain_raw_height(x, z) - center_offset
+			_terrain_heights[row + ix] = h
+			_terrain_min_height = minf(_terrain_min_height, h)
+			_terrain_max_height = maxf(_terrain_max_height, h)
+	_terrain_heightmap = _terrain_make_heightmap()
+	_terrain_mesh_node = _terrain_build_mesh()
+	add_child(_terrain_mesh_node)
+	add_child(_terrain_build_under_plane())
+	print("ANIM_BENCH_TERRAIN_READY enabled=1 size=%.2f resolution=%d cell=%.3f amplitude=%.2f min_y=%.2f max_y=%.2f mesh_triangles=%d heightmap=%dx%d" % [
+		_terrain_size, _terrain_resolution, _terrain_cell, _terrain_height_amplitude,
+		_terrain_min_height, _terrain_max_height, _terrain_resolution * _terrain_resolution * 2,
+		_terrain_width, _terrain_width,
+	])
+
+
+## Deterministic analytic terrain height before subtracting the centre so world origin stays at y=0.
+func _terrain_raw_height(p_x: float, p_z: float) -> float:
+	var k1 := TAU / _terrain_wavelength
+	var k2 := k1 * 1.9
+	var k3 := k1 * 3.4
+	var h := 0.55 * sin(k1 * p_x + 0.4) * cos(k1 * 0.91 * p_z - 0.7)
+	h += 0.30 * sin(k2 * (0.8 * p_x + 0.6 * p_z) + 1.2)
+	h += 0.15 * cos(k3 * (0.5 * p_x - 0.86 * p_z) + 0.1)
+	return h * _terrain_height_amplitude
+
+
+## Exact triangle-interpolated height at a world XZ point, matching the generated terrain mesh and shader.
+func _terrain_height_at(p_x: float, p_z: float) -> float:
+	if not _terrain_enabled or _terrain_heights.is_empty():
+		return 0.0
+	var gx := clampf((p_x - _terrain_min_xz.x) / _terrain_cell, 0.0, float(_terrain_resolution))
+	var gz := clampf((p_z - _terrain_min_xz.y) / _terrain_cell, 0.0, float(_terrain_resolution))
+	var x0 := int(floor(gx))
+	var z0 := int(floor(gz))
+	var tx := gx - float(x0)
+	var tz := gz - float(z0)
+	var x1 := mini(x0 + 1, _terrain_resolution)
+	var z1 := mini(z0 + 1, _terrain_resolution)
+	var row0 := z0 * _terrain_width
+	var row1 := z1 * _terrain_width
+	var h00 := _terrain_heights[row0 + x0]
+	var h10 := _terrain_heights[row0 + x1]
+	var h01 := _terrain_heights[row1 + x0]
+	var h11 := _terrain_heights[row1 + x1]
+	if tx >= tz:
+		return h00 + tx * (h10 - h00) + tz * (h11 - h10)
+	return h00 + tx * (h11 - h01) + tz * (h01 - h00)
+
+
+## Packs the terrain vertex heights into an RGBAF heightmap texture for the SAT vertex shader.
+func _terrain_make_heightmap() -> ImageTexture:
+	var width := _terrain_width
+	var data := PackedFloat32Array()
+	data.resize(width * width * 4)
+	for i in width * width:
+		data[i * 4] = _terrain_heights[i]
+	var data_bytes := data.to_byte_array()
+	var image := Image.create_from_data(width, width, false, Image.FORMAT_RGBAF, data_bytes)
+	return ImageTexture.create_from_image(image)
+
+
+## Builds the terrain mesh with colour-by-height/slope shading and the exact SAT shadow triangulation.
+func _terrain_build_mesh() -> MeshInstance3D:
+	var width := _terrain_width
+	var resolution := _terrain_resolution
+	var vertex_count := width * width
+	var vertices := PackedVector3Array()
+	vertices.resize(vertex_count)
+	var normals := PackedVector3Array()
+	normals.resize(vertex_count)
+	var colors := PackedColorArray()
+	colors.resize(vertex_count)
+	var height_span := maxf(0.001, _terrain_max_height - _terrain_min_height)
+	for iz in width:
+		var z := _terrain_min_xz.y + float(iz) * _terrain_cell
+		for ix in width:
+			var x := _terrain_min_xz.x + float(ix) * _terrain_cell
+			var idx := iz * width + ix
+			var h := _terrain_heights[idx]
+			vertices[idx] = Vector3(x, h, z)
+			var xm := maxi(ix - 1, 0)
+			var xp := mini(ix + 1, resolution)
+			var zm := maxi(iz - 1, 0)
+			var zp := mini(iz + 1, resolution)
+			var dx := float(xp - xm) * _terrain_cell
+			var dz := float(zp - zm) * _terrain_cell
+			var dhdx := (_terrain_heights[iz * width + xp] - _terrain_heights[iz * width + xm]) / maxf(dx, 0.001)
+			var dhdz := (_terrain_heights[zp * width + ix] - _terrain_heights[zm * width + ix]) / maxf(dz, 0.001)
+			var normal := Vector3(-dhdx, 1.0, -dhdz).normalized()
+			normals[idx] = normal
+			var height_t := clampf((h - _terrain_min_height) / height_span, 0.0, 1.0)
+			var grass := Color(0.16, 0.31, 0.16).lerp(Color(0.36, 0.45, 0.2), height_t)
+			var rock := Color(0.43, 0.4, 0.35)
+			var rock_amount := clampf((1.0 - normal.y) * 3.0, 0.0, 1.0)
+			colors[idx] = grass.lerp(rock, rock_amount)
+	var indices := PackedInt32Array()
+	indices.resize(resolution * resolution * 6)
+	var cursor := 0
+	for iz in resolution:
+		for ix in resolution:
+			var v00 := iz * width + ix
+			var v10 := v00 + 1
+			var v01 := v00 + width
+			var v11 := v01 + 1
+			indices[cursor] = v00
+			indices[cursor + 1] = v01
+			indices[cursor + 2] = v11
+			indices[cursor + 3] = v00
+			indices[cursor + 4] = v11
+			indices[cursor + 5] = v10
+			cursor += 6
+	var arrays: Array = []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = vertices
+	arrays[Mesh.ARRAY_NORMAL] = normals
+	arrays[Mesh.ARRAY_COLOR] = colors
+	arrays[Mesh.ARRAY_INDEX] = indices
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	var material := StandardMaterial3D.new()
+	material.vertex_color_use_as_albedo = true
+	material.roughness = 0.92
+	material.metallic = 0.0
+	material.cull_mode = BaseMaterial3D.CULL_DISABLED
+	material.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
+	var node := MeshInstance3D.new()
+	node.name = "Terrain"
+	node.mesh = mesh
+	node.material_override = material
+	node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	return node
+
+
+## Adds a flat coloured plane under the terrain extending past every edge so shadows that
+## leak beyond the terrain mesh are visible against it.
+func _terrain_build_under_plane() -> MeshInstance3D:
+	var plane := PlaneMesh.new()
+	plane.size = Vector2(_terrain_size * 2.4, _terrain_size * 2.4)
+	var material := StandardMaterial3D.new()
+	material.albedo_color = Color(0.33, 0.2, 0.14)
+	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	var node := MeshInstance3D.new()
+	node.name = "TerrainUnderPlane"
+	node.mesh = plane
+	node.material_override = material
+	node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	node.position = Vector3(0.0, _terrain_min_height - 0.05, 0.0)
+	return node
 
 
 ## Adds the ground plane sized to the avatar grid.
@@ -1035,11 +1243,10 @@ func _update_moving_crowd(p_dt: float) -> void:
 			var base := _avatar_base_positions[i]
 			var phase := float(i) * 0.137
 			var angle := _move_time * angular_speed + phase
-			avatar.position = Vector3(
-				base.x + sin(angle) * amplitude,
-				base.y,
-				base.z + cos(angle * 0.83 + phase) * amplitude
-			)
+			var move_x := base.x + sin(angle) * amplitude
+			var move_z := base.z + cos(angle * 0.83 + phase) * amplitude
+			var move_y := _terrain_height_at(move_x, move_z) if _terrain_enabled else base.y
+			avatar.position = Vector3(move_x, move_y, move_z)
 			avatar.rotation.y = angle * 0.5
 		else:
 			avatar.rotation.y = _avatar_base_yaws[i] + spin_rad
@@ -1867,6 +2074,8 @@ func _update_flyby_camera(p_elapsed: float) -> void:
 	var height := lerpf(top_h, bottom_h, height_s)
 	var radius := lerpf(top_r, bottom_r, height_s)
 	var pos := _flyby_center + Vector3(sin(angle) * radius, height, cos(angle) * radius)
+	if _terrain_enabled:
+		pos.y = maxf(pos.y, _terrain_height_at(pos.x, pos.z) + 1.5)
 	_flyby_camera.look_at_from_position(pos, _flyby_center, Vector3.UP)
 	_flyby_progress = clampf(t / maxf(0.001, _sample_seconds), 0.0, 1.0)
 	_flyby_zoom = height / maxf(0.001, top_h)
@@ -3383,6 +3592,7 @@ func _sat_ensure_entry_ready(p_entry_id: int) -> bool:
 		entry["mat"] = new_mat
 		mat = new_mat
 		_sat_materials.append(new_mat)
+		_sat_apply_terrain_material(new_mat, entry)
 	var node = entry.get("node")
 	if node == null:
 		node = MeshInstance3D.new()
@@ -4059,7 +4269,14 @@ func _sat_setup() -> void:
 		_sat = false
 		return
 	var shader_path := "res://sat/sat_shadow.gdshader"
-	if _sat_rep == "vector":
+	if _terrain_enabled:
+		if _sat_rep == "vector":
+			shader_path = "res://sat/sat_shadow_terrain_vector.gdshader"
+		elif _sat_rep != "bc4":
+			shader_path = "res://sat/sat_shadow_terrain_distance.gdshader"
+		else:
+			shader_path = "res://sat/sat_shadow_terrain.gdshader"
+	elif _sat_rep == "vector":
 		shader_path = "res://sat/sat_shadow_vector.gdshader"
 	elif _sat_rep != "bc4":
 		shader_path = "res://sat/sat_shadow_distance.gdshader"
@@ -4115,7 +4332,13 @@ func _sat_setup() -> void:
 	if _sat_avatar_origin.is_empty():
 		aabb_min = Vector3(-1.0, 0.0, -1.0)
 		aabb_max = Vector3(1.0, 0.0, 1.0)
-	_sat_custom_aabb = AABB(Vector3(aabb_min.x - 32.0, -1.0, aabb_min.z - 32.0), Vector3(aabb_max.x - aabb_min.x + 64.0, 2.0, aabb_max.z - aabb_min.z + 64.0))
+	if _terrain_enabled:
+		var half_extent := _terrain_size * 0.5 + 2.0
+		var terrain_y_min := _terrain_min_height - 2.0
+		var terrain_y_height := (_terrain_max_height - _terrain_min_height) + 4.0
+		_sat_custom_aabb = AABB(Vector3(-half_extent, terrain_y_min, -half_extent), Vector3(half_extent * 2.0, terrain_y_height, half_extent * 2.0))
+	else:
+		_sat_custom_aabb = AABB(Vector3(aabb_min.x - 32.0, -1.0, aabb_min.z - 32.0), Vector3(aabb_max.x - aabb_min.x + 64.0, 2.0, aabb_max.z - aabb_min.z + 64.0))
 	for entry_id in _sat_defs.size():
 		var entry_def: Dictionary = _sat_defs[entry_id]
 		if _sat_atlas_lod_referenced(int(entry_def["lod"])):
@@ -4128,6 +4351,11 @@ func _sat_setup() -> void:
 	print("ANIM_BENCH_SAT_CONFIG count=%d map=%s bounds=%s hysteresis=%.2f tint=%d tints=%s" % [
 		_sat_tier_count, _sat_map_csv(), _sat_bounds_csv(), _sat_hysteresis, 1 if _sat_tint_enabled else 0, str(Engine.call("get_sat_shadow_lod_tints")),
 	])
+	if _terrain_enabled:
+		print("ANIM_BENCH_SAT_TERRAIN enabled=1 grid=%d terrain_cells=%d heightmap=%dx%d extent=%.1f amplitude=%.2f min_y=%.2f max_y=%.2f" % [
+			TERRAIN_SAT_GRID_RESOLUTION, _terrain_resolution, _terrain_width, _terrain_width, _terrain_size,
+			_terrain_height_amplitude, _terrain_min_height, _terrain_max_height,
+		])
 	print("ANIM_BENCH_SAT_READY enabled=1 avatars=%d models=%d lods=%d tiers=%d mixed=%d clip=%s light_dir=(%.3f,%.3f,%.3f) opacity=%.2f rects=%s cpu_update=%s layout=packed_v1 prewarm=%d atlas_mb=%.1f used=[%s]" % [
 		_avatars.size(), _sat_model_slots, _sat_lod_count, _sat_tier_count, 1 if _sat_has_mixed_native_atlas() else 0, _clip, _sat_light_dir.x, _sat_light_dir.y, _sat_light_dir.z, _sat_opacity,
 		str(_sat_use_rects).to_lower(), str(_sat_cpu_update).to_lower(), 1 if _sat_prewarm else 0,
@@ -4135,8 +4363,93 @@ func _sat_setup() -> void:
 	])
 
 
+## Applies the shared terrain heightfield and the entry's per-slot state texture to a SAT material.
+func _sat_apply_terrain_material(p_mat: ShaderMaterial, p_entry: Dictionary) -> void:
+	if not _terrain_enabled:
+		return
+	p_mat.set_shader_parameter("slot_state", p_entry.get("slot_state_texture"))
+	p_mat.set_shader_parameter("heightmap", _terrain_heightmap)
+	p_mat.set_shader_parameter("terrain_size", Vector2(_terrain_size, _terrain_size))
+	p_mat.set_shader_parameter("terrain_min", _terrain_min_xz)
+	p_mat.set_shader_parameter("terrain_cell", _terrain_cell)
+	p_mat.set_shader_parameter("terrain_resolution", float(_terrain_resolution))
+	p_mat.set_shader_parameter("terrain_bias", 0.04)
+
+
+## Preallocates a terrain-mode SAT entry: shared static slot grid mesh plus per-entry slot state texture.
+func _sat_ensure_terrain_entry_surface(p_entry: Dictionary) -> void:
+	var node := p_entry["node"] as MeshInstance3D
+	var cap := int(p_entry["mesh_capacity"])
+	var mesh = _sat_terrain_meshes.get(cap)
+	if mesh == null:
+		mesh = _sat_build_terrain_slot_mesh(cap)
+		_sat_terrain_meshes[cap] = mesh
+	node.mesh = mesh as ArrayMesh
+	var image := Image.create(cap, 2, false, Image.FORMAT_RGBAF)
+	image.fill(Color(0.0, 0.0, 0.0, 0.0))
+	var state_texture := ImageTexture.create_from_image(image)
+	p_entry["slot_state_image"] = image
+	p_entry["slot_state_texture"] = state_texture
+	p_entry["surface_built"] = true
+	p_entry["surface_terrain"] = true
+	var material = p_entry.get("mat")
+	if material != null:
+		_sat_apply_terrain_material(material as ShaderMaterial, p_entry)
+
+
+## Builds the shared static slot-grid mesh for terrain SAT shadows (one grid per fixed avatar slot).
+func _sat_build_terrain_slot_mesh(p_capacity: int) -> ArrayMesh:
+	var resolution := TERRAIN_SAT_GRID_RESOLUTION
+	var side := resolution + 1
+	var vertices_per_slot := side * side
+	var indices_per_slot := resolution * resolution * 6
+	var vertex_count := p_capacity * vertices_per_slot
+	var vertices := PackedVector3Array()
+	vertices.resize(vertex_count)
+	var uvs := PackedVector2Array()
+	uvs.resize(vertex_count)
+	var indices := PackedInt32Array()
+	indices.resize(p_capacity * indices_per_slot)
+	for slot in p_capacity:
+		var vertex_base := slot * vertices_per_slot
+		for iz in side:
+			var v := float(iz) / float(resolution)
+			var row_base := vertex_base + iz * side
+			for ix in side:
+				var u := float(ix) / float(resolution)
+				vertices[row_base + ix] = Vector3(u, v, float(slot))
+				uvs[row_base + ix] = Vector2(u, v)
+		var index_base := slot * indices_per_slot
+		for iz in resolution:
+			var row0 := vertex_base + iz * side
+			var row1 := row0 + side
+			for ix in resolution:
+				var v00 := row0 + ix
+				var v10 := v00 + 1
+				var v01 := row1 + ix
+				var v11 := v01 + 1
+				var ib := index_base + ((iz * resolution + ix) * 6)
+				indices[ib] = v00
+				indices[ib + 1] = v01
+				indices[ib + 2] = v11
+				indices[ib + 3] = v00
+				indices[ib + 4] = v11
+				indices[ib + 5] = v10
+	var arrays: Array = []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = vertices
+	arrays[Mesh.ARRAY_TEX_UV] = uvs
+	arrays[Mesh.ARRAY_INDEX] = indices
+	var mesh := ArrayMesh.new()
+	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	return mesh
+
+
 ## Preallocates one entry's fixed-slot ArrayMesh surface, layout strides and CPU vertex/attribute mirrors.
 func _sat_ensure_entry_surface(p_entry: Dictionary) -> void:
+	if _terrain_enabled:
+		_sat_ensure_terrain_entry_surface(p_entry)
+		return
 	# Preallocates one entry's persistent ArrayMesh surface (4 vertices per
 	# fixed avatar slot, fixed index buffer, zero/degenerate initial data).
 	# Region updates later mutate only changed 4-vertex slot ranges so the
@@ -4245,6 +4558,9 @@ func _sat_apply_entry_slot_changes(p_entry: Dictionary, p_writes: Array, p_clear
 	# are updated in place and only changed slot runs are uploaded.
 	if not bool(p_entry.get("surface_built", false)):
 		_sat_ensure_entry_surface(p_entry)
+	if _terrain_enabled:
+		_sat_apply_terrain_entry_slot_changes(p_entry, p_writes, p_clears)
+		return
 	var vf: PackedFloat32Array = p_entry["surface_vf"]
 	var af: PackedFloat32Array = p_entry["surface_af"]
 	var vfs_i := int(p_entry["surface_vertex_stride_f"])
@@ -4337,6 +4653,56 @@ func _sat_apply_entry_slot_changes(p_entry: Dictionary, p_writes: Array, p_clear
 	changed_slots.sort()
 	_sat_changed_slots += changed_slots.size()
 	_sat_upload_entry_slots(p_entry, changed_slots)
+
+
+## Writes/clears terrain-mode slot state pixels and uploads the changed entry texture once.
+func _sat_apply_terrain_entry_slot_changes(p_entry: Dictionary, p_writes: Array, p_clears: Array) -> void:
+	var capacity := int(p_entry["mesh_capacity"])
+	var image := p_entry["slot_state_image"] as Image
+	if image == null:
+		return
+	for clear_variant in p_clears:
+		var clear_slot := int(clear_variant)
+		if clear_slot < 0 or clear_slot >= capacity:
+			continue
+		image.set_pixel(clear_slot, 0, Color(0.0, 0.0, 0.0, 0.0))
+		image.set_pixel(clear_slot, 1, Color(0.0, 0.0, 0.0, 0.0))
+	var model_slot := int(p_entry["slot"])
+	for write_variant in p_writes:
+		var slot := int(write_variant)
+		if slot < 0 or slot >= capacity:
+			continue
+		var idx := slot * _sat_model_slots + model_slot
+		if idx < 0 or idx >= _avatars.size():
+			continue
+		var ax := _sat_avatar_ax[idx]
+		var az := _sat_avatar_az[idx]
+		var origin := _sat_avatar_origin[idx]
+		var radius := _sat_avatar_radius[idx]
+		var rect: Vector4 = _sat_avatar_rect[idx]
+		var x0 := (rect.x * 2.0 - 1.0) * radius
+		var x1 := ((rect.x + rect.z) * 2.0 - 1.0) * radius
+		var z0 := (rect.y * 2.0 - 1.0) * radius
+		var z1 := ((rect.y + rect.w) * 2.0 - 1.0) * radius
+		var mid_x := (x0 + x1) * 0.5
+		var mid_z := (z0 + z1) * 0.5
+		var center_x := origin.x + ax.x * mid_x + az.x * mid_z
+		var center_z := origin.z + ax.z * mid_x + az.z * mid_z
+		var half_x := (x1 - x0) * 0.5
+		var half_z := (z1 - z0) * 0.5
+		var phase := _sat_avatar_phase[idx]
+		var rowf := float(_sat_avatar_row[idx])
+		if _sat_rep != "bc4":
+			rowf += float(maxi(_sat_avatar_tier[idx], 0)) * 256.0
+		image.set_pixel(slot, 0, Color(center_x, center_z, ax.x * half_x, ax.z * half_x))
+		image.set_pixel(slot, 1, Color(az.x * half_z, az.z * half_z, phase, rowf))
+	if p_writes.is_empty() and p_clears.is_empty():
+		return
+	_sat_changed_slots += p_writes.size() + p_clears.size()
+	var texture = p_entry.get("slot_state_texture")
+	if texture != null:
+		(texture as ImageTexture).update(image)
+		_sat_upload_regions += 1
 
 
 ## Rebuilds SAT classification/entry assignments and incrementally updates only changed fixed avatar slots.

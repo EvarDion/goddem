@@ -1,4 +1,4 @@
-# SAT Shadow Baking Instructions
+﻿# SAT Shadow Baking Instructions
 
 Official SAT SDF shadow toolkit reference for Goddem / 2Dog. Current pinned
 release: `2026-12-26.1`, engine version
@@ -76,6 +76,10 @@ SAT rendering currently lives in the harness, not in an automatic engine stage:
   `W:\Work\Godot\animation-bench-webgpu\main.gd`
 - Official SDF shader:
   `W:\Work\Godot\animation-bench-webgpu\sat\sat_shadow_distance.gdshader`
+- Terrain-conforming SAT shaders (opt-in `--terrain=1`):
+  `W:\Work\Godot\animation-bench-webgpu\sat\sat_shadow_terrain_distance.gdshader`
+  `W:\Work\Godot\animation-bench-webgpu\sat\sat_shadow_terrain.gdshader` (BC4)
+  `W:\Work\Godot\animation-bench-webgpu\sat\sat_shadow_terrain_vector.gdshader`
 - Experimental direct-vector shader:
   `W:\Work\Godot\animation-bench-webgpu\sat\sat_shadow_vector.gdshader`
 - Legacy BC4 shader:
@@ -216,7 +220,12 @@ SAT to the game today, port the reference runtime from that script and
 Required runtime pieces:
 
 - One SAT quad surface per model/LOD entry: 4 vertices and 6 indices per
-  fixed avatar slot, plain `ArrayMesh` (not MultiMesh).
+  fixed avatar slot, plain `ArrayMesh` (not MultiMesh). The harness terrain
+  validation mode instead uses a static 8x8-grid mesh per slot shared by
+  capacity plus a per-entry RGBAF slot-state texture; its vertex shader snaps
+  every vertex to the exact terrain triangle heightfield and its fragment
+  shader discards fragments outside the terrain mesh bounds (see
+  `sat_shadow_terrain*.gdshader`). The flat quad path remains the default.
 - Per-avatar classification:
   - camera distance → shadow tier via `Engine.resolve_sat_shadow_lod_batch`
     (respect hysteresis);
@@ -257,6 +266,12 @@ All GPU runs must go through the GPU lock coordinator:
   --sat_shadow_map=-1,-1,0,0 --sat_softness=2.3 --sat_opacity=0.8
 ```
 
+For terrain-conforming validation add `--terrain=1` (optional
+`--terrain_height=<m>` and `--terrain_resolution=<cells>`); a flat coloured
+unshaded plane extends under and around the terrain mesh so any shadow painted
+past the mesh edge is immediately visible. Defaults (`--terrain=0`) keep the
+original flat-ground benchmark unchanged.
+
 For an interactive window add `--disable-vsync --max-fps 0` is optional; omit
 `--sample_seconds=... --quit=1` when using the console executable for an
 automated run. HUD controls: opacity slider, **Shadow blur** slider (0–4),
@@ -272,6 +287,13 @@ camera/sun keys; **L** toggles sun auto-orbit, **G** resets sun.
   `dotnet test W:\Work\Godot\2dogMT\twodog.sat.tests\twodog.sat.tests.csproj`
 - Expected pinned binary version:
   `4.8.stable.mono.2dog.b51.940a093b9`.
+- Terrain validation (`--terrain=1`): `godot --headless --path
+  W:\Work\Godot\animation-bench-webgpu --check-only --script res://main.gd`
+  passes; native 100-avatar smoke/screenshots confirm shadows conform to the
+  terrain and stop at the mesh edge on the under-plane
+  (`W:\temp\terrain_plane_lowsun.png`,
+  `W:\temp\terrain_plane_close_atlas.png`). 10K paired benchmark results are
+  recorded in `benchmarks.md` ("Terrain-conforming SAT shadows 10K sweep").
 
 ## 7. Known open items
 
@@ -282,6 +304,9 @@ camera/sun keys; **L** toggles sun auto-orbit, **G** resets sun.
   negligible. Next optimization: engine batch light-row classification and
   changed-avatar-only rewrites.
 - Static inanimate-object SAT (trees, rocks, grass, bushes) is not started.
+- Terrain-conforming SAT shadows currently live only in the GDScript validation
+  harness (`--terrain=1`); the engine still has no automatic SAT renderer and
+  the WebGPU path for the terrain shaders has not yet been separately validated.
 - Existing official `single96` assets cover four avatars × Walk only; bake
   Idle/Run and new characters before using them in a game.
 - Direct per-fragment vector rendering is not adopted (close-up ~3.5× slower);

@@ -5628,3 +5628,46 @@ candidate/pinned run each arm):
 Candidate matches/slightly exceeds the pinned baseline on both SAT arms; the
 absolute values sit within the expected run-to-run/periodic-spike variance of
 the documented figures. Artifacts: `W:\Work\Godot\.tmp\sat-check-2026-12-27\`.
+
+## Terrain-conforming SAT shadows 10K sweep (2026-12-27)
+
+The GDScript benchmark (`W:\Work\Godot\animation-bench-webgpu\main.gd`)
+gained an opt-in terrain validation mode (`--terrain=1`, default 0) with a
+procedural varying-height terrain mesh, avatars placed on the terrain surface,
+a flat coloured under-plane extending past all terrain edges to expose shadow
+leakage, and terrain-conforming SAT shadow shaders
+(`sat/sat_shadow_terrain*.gdshader`). Terrain SAT slots use a shared static
+8x8 grid mesh plus per-entry RGBAF slot-state texture; the vertex shader snaps
+each grid vertex to the exact terrain triangle heightmap and the fragment
+shader discards outside the terrain bounds. See
+`docs/sat-shadows-msdf-experiment.md` section 12 for implementation details.
+
+Method: pinned `2026-12-26.1` (`4.8.stable.mono.2dog.b51.940a093b9`), native
+Forward+/Vulkan, RTX 3060, 1280x720, 10,000 avatars, 4 models, Walk, anim=1,
+GDR enabled, animation buckets 4, uncapped, HUD off, 2 s sample, alternating
+flat (`--terrain=0`) vs terrain (`--terrain=1`) pairs. SAT arm used
+`--shadows=1 --sat=1 --sat_rep=sdf --sat_dir=res://sat/single96
+--sat_shadow_map=-1,0,0,0`.
+
+| Arm | Pairs | Flat median FPS / frame | Terrain median FPS / frame | Paired FPS delta (flat -> terrain) |
+|---|---:|---:|---:|---:|
+| 10K SAT single96 static | 5 | 33.96 / 21.29 ms | 34.72 / 21.13 ms | -0.09%, +3.28%, +1.62%, +2.24%, +19.87%* |
+| 10K standard (`shadows=0`, no SAT) | 3 | 36.86 / 19.44 ms | 36.97 / 19.25 ms | +2.50%, -0.68%, +0.30% |
+
+\* Last SAT flat arm was a low outlier (28.89 FPS); excluding it terrain was
++1.6% to +3.3% faster. All runs `counter_ok=true`. SAT draws 100,009 (flat)
+vs 100,008 (terrain), primitives 22.03M -> 23.23M (terrain mesh + 8x8 SAT
+grids), VRAM ~+9 MB at SAT 10K. Old pre-terrain harness vs new `terrain=0`
+(3 pairs) was neutral: old median 34.63 FPS, new-flat median 34.23 FPS.
+Initial SAT surface build was 64-65 ms terrain vs 74-76 ms flat; warmup
+~4.3-4.4 s both. Verdict: no 10K avatar performance regression.
+
+Visual verification (100 avatars): terrain contours and low-sun shadows wrap
+the mesh and stop at the terrain edge; no shadow appears on the coloured
+under-plane. Captures: `W:\temp\terrain_plane_lowsun.png`,
+`W:\temp\terrain_plane_edge_crop.png`,
+`W:\temp\terrain_plane_close_atlas.png`, `W:\temp\terrain_plane_steep.png`,
+`W:\temp\terrain_bc4.png`. Perf artifacts:
+`W:\Work\Godot\.tmp\terrain-vs-flat-sat10k-2026-12-27\`,
+`W:\Work\Godot\.tmp\terrain-vs-flat-std10k-2026-12-27\`,
+`W:\Work\Godot\.tmp\terrain-vs-flat-10k-2026-12-27\`.

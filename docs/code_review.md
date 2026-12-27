@@ -292,8 +292,11 @@ Status legend: `- [x] [compliant]` = verified/cleaned against `goddem/docs/Godem
 - [x] `tests/sat/harness_baseline/main.gd` [compliant — upstream/ported base; fork hunks reviewed]
 - [x] `tests/sat/harness_baseline/sat/sat_shadow.gdshader` [compliant — upstream/ported base; fork hunks reviewed]
 - [x] `tests/sat/harness_msdf_experiment/main.gd` [compliant — upstream/ported base; fork hunks reviewed]
-- [x] `tests/sat/harness_msdf_experiment/sat/sat_shadow_distance.gdshader` [compliant — upstream/ported base; fork hunks reviewed]
-- [x] `tests/sat/harness_msdf_experiment/sat/sat_shadow_vector.gdshader` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `tests/sat/harness_msdf_experiment/sat/sat_shadow_distance.gdshader` [compliant - upstream/ported base; fork hunks reviewed]
+- [x] `tests/sat/harness_msdf_experiment/sat/sat_shadow_vector.gdshader` [compliant - upstream/ported base; fork hunks reviewed]
+- [x] `tests/sat/harness_msdf_experiment/sat/sat_shadow_terrain.gdshader` [compliant - new]
+- [x] `tests/sat/harness_msdf_experiment/sat/sat_shadow_terrain_distance.gdshader` [compliant - new]
+- [x] `tests/sat/harness_msdf_experiment/sat/sat_shadow_terrain_vector.gdshader` [compliant - new]
 - [x] `tests/scene/test_skeleton_3d.cpp` [compliant]
 - [x] `tests/servers/rendering/test_parallel_execution.cpp` [compliant]
 - [x] `tests/servers/rendering/test_parallel_mesh_aabb.cpp` [compliant]
@@ -306,8 +309,11 @@ Status legend: `- [x] [compliant]` = verified/cleaned against `goddem/docs/Godem
 - [x] `tools/webgpu/emsdk-env.ps1` [compliant — upstream/ported base; fork hunks reviewed]
 
 ### External / harness files (not in goddem git tree)
-- [x] `W:/Work/Godot/animation-bench-webgpu/main.gd` [compliant — addressed]
-- [x] `W:/Work/Godot/goddem/tests/sat/harness_msdf_experiment/main.gd` [compliant — addressed]
+- [x] `W:/Work/Godot/animation-bench-webgpu/main.gd` [compliant - addressed; terrain mode added 2026-12-27]
+- [x] `W:/Work/Godot/animation-bench-webgpu/sat/sat_shadow_terrain.gdshader` [compliant - new]
+- [x] `W:/Work/Godot/animation-bench-webgpu/sat/sat_shadow_terrain_distance.gdshader` [compliant - new]
+- [x] `W:/Work/Godot/animation-bench-webgpu/sat/sat_shadow_terrain_vector.gdshader` [compliant - new]
+- [x] `W:/Work/Godot/goddem/tests/sat/harness_msdf_experiment/main.gd` [compliant - addressed]
 - [x] `W:/Work/Godot/goddem/tests/sat/harness_msdf_experiment/sat/sat_shadow_distance.gdshader` [compliant — addressed]
 - [x] `W:/Work/Godot/goddem/tests/sat/harness_msdf_experiment/sat/sat_shadow_vector.gdshader` [compliant — addressed]
 - [x] `W:/Work/Godot/goddem/tests/sat/harness_baseline/main.gd` [compliant — addressed]
@@ -620,7 +626,9 @@ Files: `tests/sat/harness_msdf_experiment/main.gd`,
 
 **Resolution (2026-12-27):** All three harness scripts now start with a `##` script-level documentation block above `extends Node3D` and document every function (`##` counts: baseline 175, MSDF/webgpu 181 each). Decomposed `_ready`, `_parse_options`, `_process`, `_report`, `_build_environment`, `_update_interactive` and `_update_flyby_camera` into small helpers; flattened nesting with guard clauses while preserving option names/defaults, result-line formats and scene setup order (verified option sets unchanged: baseline 78, MSDF 81). `harness_msdf_experiment/main.gd` and `animation-bench-webgpu/main.gd` remain byte-identical. `godot --headless --check-only --script main.gd` passed for baseline and animation-bench-webgpu; headless harness smoke runs completed.
 
-### 3.10 SAT shaders — ADDRESSED
+**Addendum (2026-12-27):** official harness and snapshot gained opt-in terrain validation mode (`--terrain=1`, `--terrain_height`, `--terrain_resolution`), terrain-conforming SAT shaders (`sat_shadow_terrain*.gdshader`) and a flat coloured under-plane for edge-leak checks. Default flat-ground behavior is unchanged; 10K performance check found no regression (see `benchmarks.md`). New files are listed in the TOC above; `main.gd` and snapshot remain byte-identical.
+
+### 3.10 SAT shaders - ADDRESSED
 Files: `harness_msdf_experiment/sat/{sat_shadow.gdshader, sat_shadow_distance.gdshader,
 sat_shadow_vector.gdshader}`, `harness_baseline/sat/sat_shadow.gdshader`.
 

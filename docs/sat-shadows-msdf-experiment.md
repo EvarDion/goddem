@@ -1,4 +1,4 @@
-# SAT SDF Shadow Implementation (official) — SDF/MSDF experiment record (2026-12-26)
+﻿# SAT SDF Shadow Implementation (official) — SDF/MSDF experiment record (2026-12-26)
 
 **Status: official SAT shadow implementation on `SATShadows`.** This document
 began as the SDF/MSDF vector shadow experiment and is the authoritative design,
@@ -420,3 +420,68 @@ not Godot's SDF text pipeline.
 - **Status:** the SAT SDF implementation is no longer experimental; the former
   BC4 implementation and stable branches/tags remain preserved for reference
   and fallback.
+
+## 12. Terrain-conforming SAT shadows in the GDScript harness (2026-12-27)
+
+**Problem:** the harness SAT shadows were flat horizontal quads at avatar
+foot height. On contoured terrain they floated over valleys, disappeared into
+hills, and could paint past the terrain mesh edge where there was no ground
+surface. SurvivorDemo (C#) showed the same issue; the validation fixture was
+moved to the GDScript benchmark so it stays independent of C# projects.
+
+**Opt-in terrain mode (`--terrain=1`, default 0 preserves the existing
+flat-ground benchmark):**
+- Builds a procedural heightfield mesh centred at world origin (height at
+  origin is zeroed so existing camera framing stays valid). Extent is
+  `max(24, grid_max_dim * 1.45)` metres, cell count auto
+  `clamp(round(extent / 1.5), 20, 160)` or `--terrain_resolution=N`, and
+  height amplitude `clamp(extent * 0.035, 0.9, 5.0)` metres or
+  `--terrain_height=<m>`. Three deterministic wave terms produce visible
+  ridges/valleys; terrain is vertex-coloured by height/slope.
+- A flat unshaded coloured under-plane extends `2.4x` the terrain extent just
+  below the terrain minimum so any SAT shadow painted past the mesh edge is
+  visible against it.
+- Every avatar root is placed at the exact triangle-interpolated terrain
+  height; `--move=1` avatars also follow terrain height while moving.
+- Terrain SAT mode uses new shaders
+  (`sat/sat_shadow_terrain.gdshader`,
+  `sat/sat_shadow_terrain_distance.gdshader`,
+  `sat/sat_shadow_terrain_vector.gdshader`) and a GPU-driven slot layout:
+  a shared static 8x8-grid mesh per fixed slot (cached by capacity) plus a
+  per-entry RGBAF slot-state texture (2 x capacity texels: centre/half-X and
+  half-Z/phase/row+tier). `vertex()` expands each slot grid from the state
+  texture and samples an RGBAF terrain heightmap, snapping vertices onto the
+  exact flat-shaded terrain triangle plane (+0.04 m bias). `fragment()`
+  discards fragments outside the terrain mesh bounds. Existing flat-ground
+  shaders/path are untouched.
+- 10K initial SAT surface time is neutral/slightly lower: terrain 64-65 ms vs
+  flat 74-76 ms (`surface_ms`), warmup ~4.3-4.4 s both.
+
+**Visual verification (native Forward+/Vulkan, RTX 3060):** 100-avatar
+low-sun and close-up captures show long shadows wrapping over terrain
+contours and stopping at the mesh edge; no shadow appears on the brown
+under-plane (`W:\temp\terrain_plane_lowsun.png`,
+`W:\temp\terrain_plane_edge_crop.png`,
+`W:\temp\terrain_plane_close_atlas.png`). BC4 terrain shader smoke run also
+passed (`W:\temp\terrain_bc4.png`). `godot --headless --check-only --script
+res://main.gd` passes.
+
+**10K performance regression test** (pinned `2026-12-26.1` b51, native
+Forward+/Vulkan, RTX 3060, 1280x720, 4 models, Walk, anim=1, GDR on, bucket
+phase scheduler 4, uncapped, HUD off, 2 s sample, SAT single96 SDF with
+`--sat_shadow_map=-1,0,0,0`; alternating flat/terrain pairs):
+- SAT 10K (5 pairs): flat median **33.96 FPS / 21.29 ms median frame**;
+  terrain median **34.72 FPS / 21.13 ms**. Paired FPS deltas:
+  -0.09%, +3.28%, +1.62%, +2.24%, +19.87% (last flat arm was an outlier at
+  28.89 FPS); terrain never regressed. Draws 100,009 vs 100,008; primitives
+  22.03M -> 23.23M (terrain mesh + 8x8 SAT grids); VRAM ~+9 MB.
+- Standard 10K benchmark (`shadows=0`, no SAT; 3 pairs): flat median
+  **36.86 FPS / 19.44 ms**, terrain median **36.97 FPS / 19.25 ms** (paired
+  +2.50%, -0.68%, +0.30%) - neutral.
+- Old vs pre-terrain harness (`terrain=0`, 3 pairs in the earlier batch):
+  old median 34.63 FPS, new-flat median 34.23 FPS - within noise.
+- Verdict: **no 10K performance regression** from terrain placement or
+  terrain-conforming SAT shadows. Artifacts:
+  `W:\Work\Godot\.tmp\terrain-vs-flat-sat10k-2026-12-27\`,
+  `W:\Work\Godot\.tmp\terrain-vs-flat-std10k-2026-12-27\`,
+  `W:\Work\Godot\.tmp\terrain-vs-flat-10k-2026-12-27\`.
