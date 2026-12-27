@@ -50,7 +50,7 @@
 > M6 `2a3d9f85`; `goddem` M1 `d30510552861d3`, M2 `2261deb9bb3a82`,
 > M3 `b2167b8b41beac`, M4 `99298a7b529326`, M5 `68d75ea342e92e`,
 > M6 `e8a7591e463f45`, 10K benchmark prototype `78de3597e1d43a`,
-> attribution controls + crossover `2af48185907dd3`.
+> attribution controls + crossover `2af48185907dd3`, Option A plan `ecc3cac2112004`.
 >
 > **Snapshots / artifacts:** `goddem/tests/bonevat/harness_m2/`,
 > `harness_m3/`, `harness_m4/`, `harness_m5/`, `harness_m6/`,
