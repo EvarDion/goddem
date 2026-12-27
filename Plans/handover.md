@@ -1,6 +1,6 @@
 ﻿# Goddem Handover (2026-12-27)
 
-> **Active experimental workstream (2026-12-27): `BoneVATAnimations` - Milestones 1-6 complete + 10K benchmark prototype + attribution/crossover.**
+> **Active experimental workstream (2026-12-27): `BoneVATAnimations` - Milestones 1-6 complete + 10K benchmark prototype + attribution/crossover; Option A engine-native dual-path VAT plan adopted (2026-12-28).**
 > Branches `BoneVATAnimations` in `goddem` and `2dogMT` (from `SATShadows` HEAD
 > `b4bfdabf05b6bd` / `457a6c78`). M1 (`2dogMT/twodog.bonevat` + tests) added
 > separate animation/skeleton assets, RGBA16F DDS baker, compatibility
@@ -44,7 +44,7 @@
 > (delta 432 vs 4107); sysRAM delta 0.21 vs 2.24 GB; draws 40 vs 100,009.
 > C# tests 17 pass/3 env-gated; SAT 21 pass. WebGPU runtime absent from current
 > native pin; engine C++/defaults unchanged. Authoritative spec/status:
-> `Plans/BoneVATAnimationSystem.MD` sections 16-23.
+> `Plans/BoneVATAnimationSystem.MD` sections 16-24.
 >
 > **Commits (BoneVATAnimations):** `2dogMT` M1 `24e59da6`, M4 `3eaf87e3`,
 > M6 `2a3d9f85`; `goddem` M1 `d30510552861d3`, M2 `2261deb9bb3a82`,
@@ -94,6 +94,20 @@
 > `results_crossover.json`, README, live scripts mirror); raw logs/VRAM JSON:
 > `W:\Work\Godot\.tmp\bonevat-attrib\{attrib,crossover}\`; spec section 23.
 >
+> **Option A adopted (2026-12-28): engine-native dual-path VAT animation plan.**
+> Next implementation milestone is Milestone 8 (engine asset loader + global/
+> per-entity switch + dual-path `AnimationMixer`/`AnimationPlayer` VAT resolver
+> + skeleton handoff). Decisions: keep existing `AnimationPlayer`/`Skeleton3D`/
+> skinned `MeshInstance3D` nodes and animator (no replacement objects);
+> external C# baking stays external; engine consumes baked animation + SAT/
+> temporal assets; `Skeleton3D` bones stay on entities with on-demand
+> VAT-to-legacy escalation for IK/aim/kneel/ragdolls/blends; engine-managed
+> instancing/batching preserves materials/props/shadows/culling; GDExtension
+> rejected for full drop-in; SurvivorDemo is downstream acceptance target;
+> pinned `2026-12-27.1` remains untouched until M11. Full architecture,
+> supported/fallback matrix, M8-M11 roadmap and risks: `Plans/BoneVATAnimationSystem.MD`
+> section 24.
+
 > **Current state (2026-12-27): SATShadows workstream COMPLETE - pinned release `2026-12-27.1`.**
 > Branch `SATShadows` is complete (no longer an active experiment). New pinned
 > release: `W:\Work\Godot\pinned\goddem-gdr\2026-12-27.1\` (tag

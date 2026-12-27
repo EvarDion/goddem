@@ -18,7 +18,9 @@ compatibility.
 starting the next milestone.
 
 **Milestones 1-6 complete, post-M6 10K benchmark prototype run, and
-follow-up 10K attribution controls + 100-10K crossover sweep complete.**
+follow-up 10K attribution controls + 100-10K crossover sweep complete.
+Option A (engine-native dual-path VAT animation) adopted as the integration
+plan on 2026-12-28; next implementation milestone is Milestone 8 (section 24).**
 Milestone 1 delivered the Bone VAT asset format, C# baker, skeleton asset /
 compatibility signature, CPU reference validation, real-avatar bakes and
 retargeting CPU tests. Milestone 2 delivered an isolated GDScript/RenderingDevice
@@ -44,7 +46,12 @@ owner authorization to continue beyond milestone gates for an indication, a
 compared with the optimized built-in animation arm with SAT shadows (section
 22). Follow-up attribution controls and a 100-10K crossover sweep were then
 added and measured (section 23). No engine C++ or production animation/render
-defaults were changed. See sections 16-23.
+defaults were changed through section 23. Option A now moves the workstream
+from prototype harnesses into the engine animation/render pipeline: keep
+existing `AnimationPlayer`/`AnimationMixer`, `Skeleton3D` and skinned
+`MeshInstance3D` nodes, add a VAT resolver behind the existing animator and a
+global/per-entity switch, with external baking retained. See section 24 for
+the updated architecture, decisions and M8-M11 roadmap.
 
 ---
 
@@ -72,9 +79,13 @@ The primary objective is to determine whether this architecture can
 substantially reduce CPU animation overhead and support very large animated
 crowds.
 
-This is an experiment, not an immediate replacement for the existing
+This began as an experiment, not an immediate replacement for the existing
 animation system. Preserve existing functionality and establish measurable
-comparisons before considering production integration.
+comparisons before considering production integration. Following the
+post-M6 attribution/crossover results and the downstream C# SurvivorDemo
+review, Option A (section 24) is now adopted: VAT becomes an opt-in,
+engine-native dual-path resolver inside the existing animation/render
+pipeline rather than a replacement scene object or separate animator.
 
 ## 2. Core design
 
@@ -1085,17 +1096,45 @@ Each milestone ends here for owner review before the next starts.
   with SAT single96 shadows, VAT MultiMesh prototype vs optimized built-in arm,
   3 alternating pairs. Not the full matrix below and not isolated VAT-vs-batching.
 - [ ] **Milestone 7 -- Optional shared skinned geometry (Stage 6).** Measure
-  shared skinning vs ordinary GPU skinning; keep only if beneficial. Not started
-  (optional follow-up).
+  shared skinning vs ordinary GPU skinning; keep only if beneficial. Deferred:
+  evaluate under Milestone 9 engine-managed VAT rendering only if it remains
+  useful; superseded in priority by the Option A engine integration milestones
+  below.
 - [x] **Post-M6 attribution controls + crowd-size crossover (2026-12-28).**
   Completed: 10K 7-arm attribution matrix (original/frozen/flat parity/VAT
   frozen/plain MultiMesh floor) and 100-10K original vs VAT crossover, 3
   repetitions each; results in `tests/bonevat/benchmark_attrib/` and section 23.
-- [ ] **Benchmark validation (across Milestones 3-7):** 100/500/1K/2.5K/5K/10K
+- [ ] **Milestone 8 -- Engine VAT runtime foundation (Option A Phase 1).**
+  External baked asset resource/loader + compatibility validation; engine
+  project setting/CLI/API switch and per-entity override; `AnimationMixer` /
+  `AnimationPlayer` dual-path VAT resolver (clip play/seek/pause/speed/loop/
+  one-shot events/clip switch; blends/overrides fall back to legacy initially);
+  engine-side palette compute + skinned rendering for existing
+  `MeshInstance3D`s; `Skeleton3D` bones preserved with pose query/sync and
+  VAT-to-legacy escalation. Details section 24.4.
+- [ ] **Milestone 9 -- Engine-managed VAT batch rendering + hybrid escalation
+  (Option A Phase 2).** Transparent engine-managed VAT instancing/batching of
+  existing skinned meshes/materials/props/attachments with moving roots,
+  terrain, culling/LOD and GDR integration; automatic and explicit per-entity
+  escalation to legacy for IK/aim/kneel/ragdoll/blends/overrides with
+  phase/pose handoff; 10K/crossover re-validation and optional M7 shared
+  geometry evaluation. Details section 24.4.
+- [ ] **Milestone 10 -- SAT/temporal shadow asset + shared timeline integration
+  (Option A Phase 3).** Engine consumes external baked SAT/temporal SDF assets
+  and metadata; one VAT animation/shadow timeline drives phase, clips and
+  fallback transitions; survivor-compatible SAT shadow API and validation.
+  Details section 24.4.
+- [ ] **Milestone 11 -- SurvivorDemo adoption, parity validation and release pin
+  (Option A Phase 4).** Add VAT choice to SurvivorDemo's existing animation
+  switch, bind external baked assets, validate workers/animals/gameplay
+  overrides/ragdolls/moving units/SAT shadows/performance, then build/tag/pin
+  the engine release for downstream testing. Details section 24.4.
+- [ ] **Benchmark validation (across Milestones 3-11):** 100/500/1K/2.5K/5K/10K
   scenes, Scenario A-D, all metrics in section 8.3, compared against
   AnimationPlayer and GDR GPU animation; GPU lock always exclusive. Partial:
   10K Walk + SAT-shadow indication and 100-10K crossover for original vs VAT
-  measured; Scenario A-D and remaining full-matrix arms remain open.
+  measured; Scenario A-D, engine-integrated VAT arms and SurvivorDemo acceptance
+  remain open.
 
 ---
 
@@ -2511,3 +2550,305 @@ and driver allocation reuse; use engine VRAM peak for small-count comparisons.
 
 **Current stopping point:** attribution controls and 100-10K crossover complete;
 no further optimisation/engine integration started pending owner direction.
+
+
+---
+
+# 24. Option A -- Engine-native dual-path VAT animation plan (adopted 2026-12-28)
+
+**Status:** PLAN ADOPTED -- implementation starts with Milestone 8. This
+section supersedes prototype-only assumptions in earlier sections for the
+production integration path; sections 1-23 remain the validated specification
+and measured prototype history. No engine C++ or production defaults have been
+changed yet.
+
+## 24.1 Decisions (locked for Option A)
+
+1. **Engine-native, not a GDExtension addon.** GDExtension cannot transparently
+   replace `AnimationMixer`/`AnimationPlayer` evaluation or engine
+   `MeshInstance3D` skinning/draw submission, requires scene/node changes, and
+   would lose the fork's SAT/GDR engine APIs. Since we own `goddem` and the
+   measured bottleneck is core animation/skinning, VAT belongs in the engine.
+   A GDExtension remains an optional future tooling/baker/preview layer only.
+2. **Keep the existing objects and animator.** Scenes continue to use
+   `AnimationPlayer` / `AnimationMixer`, `Skeleton3D`, skinned
+   `MeshInstance3D`, `BoneAttachment3D`, materials and props. No replacement
+   `VatMesh`/`VatSkeleton`/separate animator object is required. The existing
+   animator gains a second pose-resolution path.
+3. **External baking remains external for now.** `twodog.bonevat` / `twodog.sat`
+   (C#) continues to bake animation textures, skeleton metadata and SAT/temporal
+   SDF assets. The engine consumes, validates, binds and renders those baked
+   assets. An in-engine/editor import/bake hook is deferred.
+4. **Single global switch plus per-entity override.** VAT is opt-in and stock
+   legacy remains the default. Planned switch surface:
+   - project setting / engine singleton/API, e.g.
+     `rendering/animation/backend="default"|"vat"` and
+     `Engine.set_animation_backend("default"|"vat")` / getter;
+   - `AnimationMixer` / `AnimationPlayer` per-instance resolver override
+     (`inherit` / `legacy` / `vat`) for explicit per-entity control;
+   - effective mode is resolved per entity at frame boundaries; unsupported
+     assets/features automatically fall back to legacy with a diagnostic.
+   Exact property/API names may be refined in Milestone 8, but the global switch
+   + per-entity override contract is fixed.
+5. **Bones stay on the entities.** VAT drives rendering without deleting or
+   replacing `Skeleton3D` nodes or bone hierarchy. Entities that need IK, aim,
+   kneel/procedural poses, physics/ragdolls, blending during transitions or
+   CPU bone queries can escalate to the legacy skeleton resolver on demand (and
+   return to VAT later). Default policy: large/far/crowd entities use VAT;
+   active/near/overridden entities use legacy skeleton path. This hybrid
+   escalation is a required feature, not an optional add-on.
+6. **Rendering stays transparent to scene authors.** The engine renderer owns
+   VAT palette reconstruction and engine-managed instancing/batching of the
+   existing meshes/materials while preserving transforms, culling, LODs,
+   materials/surfaces, attachments/props and shadows. VAT entities disable the
+   conflicting GDR GPU-animation resolution stage for that skeleton; reuse GDR
+   instance/culling/LOD/shadow-bounds infrastructure rather than building a
+   parallel renderer. The current benchmark's hardcoded MultiMesh takeover is a
+   prototype reference, not the production scene API.
+7. **First supported animation scope and fallbacks.**
+   - Primary animator: `AnimationPlayer` under `AnimationMixer`; VAT supports
+     clip play/seek/pause/speed/loop, one-shot completion events/signals and
+     clip switches (initially cross-fade during a blend by switching that
+     entity to legacy until the blend completes; add dual-pose VAT blending
+     later if measured worthwhile).
+   - `AnimationTree`, complex blend trees, runtime-modified tracks, procedural
+     bone overrides/IK, physics/ragdoll driving, morph/blend shapes and
+     non-skinned attachment assumptions that require CPU bone poses fall back
+     to legacy skeleton resolution until separately implemented.
+   - Keep `RGBA16F` baseline as correctness reference first; quantised
+     `bvat_quantized_v1` support is an opt-in follow-up after the baseline
+     engine path passes. Default phase buckets 64 (configurable 16/32/64/512
+     as validated in M5); engine bone capacity limited by GPU texture width,
+     not the prototype's 64-bone test clamp.
+   - WebGPU/unsupported backends fall back to legacy; Vulkan desktop Forward+
+     is the first engine validation target.
+8. **SAT shares the VAT timeline.** External SAT/temporal atlas assets are
+   accepted by the engine; VAT animation state/time drives shadow phase, clip
+   selection and mode handoff from one timeline. Existing SurvivorDemo
+   `LivingShadowField` must be able to consume the same phase/state initially;
+   engine-managed living-creature SAT shadow integration follows in M10.
+9. **Downstream acceptance target is C# SurvivorDemo** (`W:\Work\Visual
+   Studio\AlphiSoft\AlphiSoft.Simulation.SurvivorDemo`), but the engine feature
+   remains generic. SurvivorDemo keeps its existing backend switch and default;
+   VAT is added as an opt-in selection that binds external baked assets and
+   requires no per-entity script/node rewrite.
+10. **Pinned release stays untouched until M11.** Do not tag/pin VAT as a
+    drop-in release until engine integration, SurvivorDemo adoption, parity
+    tests and performance checks pass the M11 gate.
+
+## 24.2 Engine architecture
+
+### 24.2.1 Baked asset and binding layer
+
+- Engine-side resource/loader for external `bvat_animation_v1` metadata + DDS
+  texture and `bvat_skeleton_v1` metadata (rest/ref/inverse-bind data), with
+  format validation, clip table, sample rate, looping and texture format checks.
+- Compute/validate the skeleton compatibility signature in engine against the
+  target `Skeleton3D` (bone names, order, parents) and reject mismatches with
+  fallback to legacy. Support multiple compatible skeleton reference poses
+  (M3 grouping) and later `bvat_quantized_v1` metadata/bitstreams.
+- Binding contract: engine accepts a baked animation asset explicitly per
+  rig/model (prototype resource/property/asset library configured once) and/or
+  via a conventional sidecar/manifest lookup; no runtime baking inside the
+  engine. The engine must expose diagnostics for missing/incompatible assets.
+- SAT/temporal assets: metadata + DDS/PNG atlas resources reusable by engine
+  SAT shadow materials; temporal SDF metadata accepted as optional later.
+
+### 24.2.2 Dual-path `AnimationMixer` / `AnimationPlayer` resolver
+
+- `AnimationMixer`/`AnimationPlayer` owns clip state and time as today. A
+  resolver interface selects legacy pose evaluation or VAT timeline evaluation.
+- VAT path:
+  - advances shared/grouped timeline state, selects clip/frame/phase bucket,
+    updates per-entity palette row selection, dispatches batched palette
+    compute (or bound per-entity palette views) once per active group;
+  - emits animation events / `AnimationFinished` for one-shots and updates
+    `CurrentAnimation`, `CurrentAnimationPosition`, `IsPlaying`, speed/pause
+    queries consistently;
+  - avoids per-track sampling and per-entity `Skeleton3D` pose uploads for VAT
+    entities.
+- Legacy path remains byte-for-byte stock behavior; is used for fallback,
+  active/scaled entities, blends/overrides/IK/ragdoll and unsupported cases.
+- Per-entity escalation API and automatic policy:
+  - API to request legacy/VAT per entity and query effective resolver/mode;
+  - automatic triggers: asset missing/incompatible, active/near override,
+    blend in progress, procedural pose override/IK/ragdoll, morph/blend shape,
+    moving/visibility/LOD conditions requiring skeleton pose, and CPU bone
+    query/attachment handoff;
+  - handoff preserves clip, normalized time/phase, speed and blend intent;
+    short cross-fade/pose match where needed; VAT-to-legacy seeds the skeleton
+    from the current VAT pose/time (CPU/GPU palette query on demand) before
+    physics/IK takes over; legacy?VAT captures pose/time and returns at the
+    matching phase bucket. Avoid needing every bone updated every frame while
+    on VAT.
+  - attachments/props: either updated from on-demand bone transforms or moved by
+    engine VAT attachment support; if an entity needs active attachment bone
+    queries it can remain/escalate legacy.
+- `AnimationTree` and advanced blending: documented legacy fallback initially;
+  revisit only after M8-M9 measurements justify it.
+
+### 24.2.3 Engine-managed VAT rendering
+
+- Engine renderer registers VAT-driven skinned `MeshInstance3D` surfaces from
+  VAT-resolved skeletons into internal VAT batches keyed by compatible
+  skeleton/shader/material/mesh-part; renders them with palette-texture
+  vertex skinning in the engine's standard forward/material pipeline
+  (preserving albedo, textures, PBR, normals/tangents, shadows and per-surface
+  materials) rather than prototype flat unshaded tints or hidden props.
+- Scene nodes remain intact; when an entity is VAT, its normal per-node skinned
+  draw is suppressed and the engine batch draw is used; on escalation to
+  legacy, remove it from the VAT batch and restore normal `MeshInstance3D`
+  drawing. Attachments/non-skinned props remain visible and follow the mode.
+- Preserve moving roots, rotation/spin, terrain placement, visibility ranges,
+  LOD/culling and dynamic AABBs; integrate with GDR instance metadata,
+  GPU culling/LOD/indirect draws and shadow bounds; VAT entities opt out of
+  the GDR GPU-animation stage to avoid duplicate work.
+- Palette cache keyed by compatible skeleton reference pose + clip + phase
+  bucket; support multi-model/multi-clip/multi-material groups, engine-managed
+  buffers/uniform sets and ordered cleanup. Shared palettes per pose group
+  (M3) and phase-bucket quantisation (M5) carry over; engine owner owns buffer
+  lifetime and streaming/preload.
+- Fallback to legacy MeshInstance3D path if backend features
+  (RGBA16F/RGBA32F storage/sampling, compute, vertex texelFetch, shader
+  injection) are unavailable.
+
+### 24.2.4 SAT integration
+
+- Use one animation state/timebase for VAT animation and SAT shadow phase;
+  clip switches, blends, pause/speed and per-entity legacy escalation must keep
+  shadow phase/presentation synchronized.
+- Engine accepts external baked SAT single96 SDF atlases and metadata (existing
+  official SAT path) plus optional temporal SDF assets from M6; current
+  SurvivorDemo `LivingShadowField` exposes/consumes shared clip phase and stays
+  visually compatible; later engine-managed living-creature SAT shadow path
+  removes the need for consumer-owned quad management.
+- When an entity escalates legacy/VAT, shadow LOD/native-vs-atlas state and
+  phase hand off consistently; moving roots/camera/terrain updates included.
+
+## 24.3 Supported / unsupported matrix for the first engine pass
+
+| Feature | M8/M9 VAT behavior |
+|---|---|
+| `AnimationPlayer` clip play/looping/seek/pause/speed | Supported (VAT resolver) |
+| Clip switch / one-shot completion signals | Supported; blends fallback legacy during transition |
+| `AnimationTree` / complex blend trees | Legacy fallback initially |
+| Procedural bone overrides (aim, kneel, bob), IK | Per-entity legacy escalation (or global legacy) |
+| Ragdoll/physics bones | Per-entity legacy escalation with pose handoff |
+| Skinned meshes/materials/props/attachments | Preserved through engine rendering; active attachment bone queries may escalate |
+| Moving roots, spin, terrain placement | Supported in M9 engine-managed instances |
+| Morph/blend shapes, non-uniform animated scale, unsupported skeleton signature | Legacy fallback |
+| SAT shadows / temporal SDF assets | Shared timeline M10; discrete sat official path first |
+| Quantised `bvat_quantized_v1` | Optional follow-up after RGBA16F baseline |
+| WebGPU / unsupported GPU features | Legacy fallback |
+
+## 24.4 Updated milestones and review gates (stop after each for owner review)
+
+### Milestone 8 -- Engine VAT runtime foundation (Option A Phase 1)
+
+Deliverables:
+
+1. Engine-side external baked asset loader/resource (`bvat_animation_v1` +
+   `bvat_skeleton_v1`, RGBA16F DDS first), signature validation and binding
+   API/diagnostic, plus optional sidecar/manifest convention.
+2. Global switch (project setting + `Engine.set_animation_backend`/CLI hook) and
+   per-instance resolver override; default remains legacy.
+3. `AnimationMixer`/`AnimationPlayer` dual-path resolver for VAT timeline:
+   play/seek/pause/speed/loop/clip switch, one-shot `AnimationFinished`/event
+   emission, state getters; fallback during unsupported cases (blends/overrides
+   initially legacy).
+4. Engine palette compute + VAT skinned rendering for existing
+   `MeshInstance3D`s for correctness/single-entity and small crowd tests
+   (engine-owned compute/buffers/shader path; no replacement scene nodes); keep
+   `Skeleton3D` bones present.
+5. Per-entity escalation API/handoff skeleton (VAT-to-legacy) with clip/time/phase
+   preservation and on-demand pose query/sync; tests for loop/seek/clip
+   switch/signal/fallback/asset mismatch.
+6. Vulkan Forward+ validation scene: existing `AnimationPlayer` avatar scene
+   toggled by the global switch + per-entity override; A/B correctness vs
+   legacy and CPU/GPU timing report; no production defaults changed.
+
+Review gate: stop after M8 for owner review.
+
+### Milestone 9 -- Engine-managed VAT batch rendering + hybrid escalation (Phase 2)
+
+Deliverables:
+
+1. Transparent engine-managed VAT instancing/batching of VAT-driven
+   `MeshInstance3D` surfaces with full material/normal/shadow parity,
+   attachments/props, moving roots/rotation, terrain placement, visibility/
+   culling/LOD and dynamic bounds.
+2. Integration with GDR instance/render-list/culling/animation-LOD/shadow-bound
+   infrastructure; VAT entities opt out of conflicting GDR GPU animation.
+3. Automatic hybrid escalation policy + explicit per-entity API: IK/aim/kneel/
+   ragdoll/blends/CPU-bone queries/unsupported features switch entity to legacy
+   and back seamlessly; diagnostics/instrumentation.
+4. 10K + 100-10K crossover benchmark through the engine-native switch/scene
+   (not the prototype subclass), VRAM/draw/frame-time comparison; re-check
+   medium-count crossover/policy; optional M7 shared-skinned-geometry
+   evaluation if still relevant.
+5. Multi-model/multi-clip/multi-material loading/lifetime tests and worker
+   stress tests; no production default changes.
+
+Review gate: stop after M9 for owner review.
+
+### Milestone 10 -- SAT/temporal asset + shared timeline integration (Phase 3)
+
+Deliverables:
+
+1. Engine acceptance of external SAT single96 SDF atlas assets/metadata and
+   optional `bvat_temporal_sdf_v1` assets; binding/validation/fallback.
+2. Shared VAT/SAT timeline phase/clip/pause/speed/escalation synchronization;
+   engine API for survivor-style shadow fields to query the same state; validate
+   moving-root/terrain/camera/clip-switch/fallback sync.
+3. Engine-managed living-creature SAT shadow integration path (or documented
+   minimal API for consumer shadow field if engine-managed path is staged
+   later); temporal SDF interpolation/quality/performance comparison against
+   discrete SAT frames.
+4. Visual/sync tests and diagnostics; default remains legacy/discrete SAT until
+   accepted.
+
+Review gate: stop after M10 for owner review.
+
+### Milestone 11 -- SurvivorDemo adoption, parity validation and release pin (Phase 4)
+
+Deliverables:
+
+1. Integrate VAT into SurvivorDemo's existing animation switch (add opt-in
+   `Vat`/`AnimatorMethod` option; default unchanged); pass/bind external baked
+   animation and SAT assets; keep existing meshes/animator/node graph.
+2. Validate worker and animal rigs, locomotion/actions, clip switches, aim/
+   kneel/bow overrides, ragdoll escalation/handoff, attachments/props, moving
+   units, terrain and SAT shadows; C# unit suite + GPU validation.
+3. Measure before/after frame time, CPU/GPU, VRAM, draw counts and correctness;
+   update plan/code_review/handover/benchmarks docs; verify stock defaults
+   unchanged unless separately justified.
+4. Build/tag/pin new engine release (final naming in release task) and hand to
+   downstream test agent; keep existing `2026-12-27.1` pin untouched.
+
+Review gate: stop after M11 for owner review.
+
+## 24.5 Known risks and validation requirements
+
+- Renderer batching in the engine is the largest implementation risk
+  (transparently batching existing `MeshInstance3D`s while preserving
+  materials/shadows/culling/LOD/attachments). De-risk in M8 with engine-owned
+  compute/palette + simple per-node rendering and tests before M9 batching.
+- `AnimationMixer` signal/clip/blend semantics and VAT-to-legacy handoff are the
+  second risk; validate clip state getters, `AnimationFinished`, phase
+  preservation and pose continuity with unit/integration tests.
+- Keep the stock legacy path untouched and default; every VAT failure must fall
+  back to legacy with a clear diagnostic.
+- Keep external baking out of scope through M11; `twodog.bonevat` output formats
+  stay compatible with the engine loader.
+- Do not copy benchmark prototype shortcuts into production: no hardcoded asset
+  paths/tints/four-model assumptions, no hidden props or flat-only materials, no
+  static-only transforms, no benchmark-only SAT overrides.
+- Deferred: in-engine baking/import plugin, GDExtension distribution,
+  comprehensive `AnimationTree` VAT path, morph/blend shapes, WebGPU/mobile
+  path, full quantised/temporal production rollout, full Scenario A-D matrix.
+
+**Immediate M8 starting slice:** define and implement the engine asset resource +
+signature validation, global switch API + per-entity override enum, dual-path
+`AnimationPlayer`/`AnimationMixer` VAT timeline resolver, and a minimal engine
+palette/skinning path validated on an existing `AnimationPlayer` avatar scene
+with legacy fallback intact.
