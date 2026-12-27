@@ -408,6 +408,14 @@ Additional 2dogMT SAT files cleaned in this pass (beyond the original external l
 - [x] `tests/bonevat/harness_m5/bonevat_phase.gd` [compliant - new] - Milestone 5 continuous-phase crowd harness with configurable nearest-bucket quantisation, exact-time control, separated grouping/assignment timing, phase/palette/silhouette quality metrics and assertions.
 - [x] `tests/bonevat/harness_m5/bonevat_phase.tscn`, `README.md`, `result_*.json` [compliant - new] - runnable phase-quantisation scene snapshot, instructions and recorded Vulkan results (16/32/64 buckets at 100/500 characters plus exact control).
 - [x] `tests/bonevat/harness_m5/bonevat_crowd_compute.glsl`, `bonevat_crowd_skin.gdshader` [compliant - unchanged M3 snapshot copies] - byte-identical copies of the Milestone 3 shared-palette compute and skinning shaders.
+- [x] `W:/Work/Godot/2dogMT/twodog.bonevat/BoneVatAnimationTimeline.cs` [compliant - new] - shared animation state/timeline/timebase API and looping/non-looping temporal sample mapping.
+- [x] `W:/Work/Godot/2dogMT/twodog.bonevat/BoneVatTemporalSdfModels.cs` [compliant - new] - temporal SDF options/metadata/atlas/quality report DTOs (`bvat_temporal_sdf_v1`, `temporal_grid_v1`).
+- [x] `W:/Work/Godot/2dogMT/twodog.bonevat/BoneVatTemporalSdfBaker.cs` [compliant - new] - shared-timeline temporal SDF bake, independent yaw/elevation rows, supersampled silhouette rasterization, exact EDT signed-distance encoding, PNG/metadata output.
+- [x] `W:/Work/Godot/2dogMT/twodog.bonevat/BoneVatTemporalSdfValidator.cs` [compliant - new] - linear temporal SDF interpolation vs actual intermediate-pose SDF metrics and nearest-frame baseline.
+- [x] `W:/Work/Godot/2dogMT/twodog.bonevat.tests/BoneVatTests.cs` [compliant - new tests] - shared timeline, synthetic temporal SDF bake/quality, invalid options/indices, real-avatar sample-count quality and env-gated real temporal asset/sweep writer.
+- [x] `tests/bonevat/harness_m6/bonevat_sat_timeline_validate.gd` [compliant - new] - shared-state GDScript SAT timeline proof harness driving VAT skinning and temporal SAT shadow captures/assertions.
+- [x] `tests/bonevat/harness_m6/bonevat_sat_shadow.gdshader` [compliant - new] - temporal SDF shadow shader (linear/nearest/fixed-frame modes, fixed row selection).
+- [x] `tests/bonevat/harness_m6/bonevat_sat_timeline_validate.tscn`, `README.md`, `assets/*`, `result_*.json`, unchanged M2 shader copies [compliant - new] - runnable proof scene, generated temporal/actual assets, quality reports and recorded Vulkan rows.
 
 ---
 
@@ -1133,3 +1141,74 @@ clips (32/64 safer); full frame-time/GPU benchmarks and 1000+ characters need
 the benchmark/MultiMesh path; WebGPU runtime absent from pin; flat material/
 hidden props/no lighting-shadow-culling integration. Stopped for owner review
 before Milestone 6 (SAT timeline integration).
+
+---
+
+## 14. BoneVATAnimations business - Milestone 6 review (2026-12-27)
+
+Milestone 6 adds the shared animation state/timebase API and a temporal SAT
+signed-distance-field prototype with CPU validation and a GPU proof of concept.
+No engine C++/production animation/render/SAT defaults changed; `twodog.sat`
+source was reused via its existing friend-assembly internals without edits.
+
+### Per-file explanations
+
+- `BoneVatAnimationTimeline.cs`: `BoneVatAnimationState` (clip, time, duration,
+  speed, looping, derived phase, blend/procedural state), `BoneVatTimelineSample`
+  and `BoneVatAnimationTimeline` create/advance/seek state and map shared time to
+  temporal sample indices/alpha; looping samples wrap at `i / sampleCount`,
+  non-looping include both endpoints and clamp.
+- `BoneVatTemporalSdfModels.cs`: options, `bvat_temporal_sdf_v1` metadata with
+  `temporal_grid_v1` uniform cells, atlas PNG/metadata write, evaluation/quality
+  report models with explicit JSON names and docs.
+- `BoneVatTemporalSdfBaker.cs`: shared-timeline pose sampling, conservative
+  per-band ground radius, independent yaw/elevation row projection,
+  supersampled silhouette rasterization, exact Euclidean-distance signed field
+  encoding (0.5 +/- 0.5 -> +/- PixelRange/2 texels), deterministic atlas build
+  and validation.
+- `BoneVatTemporalSdfValidator.cs`: maps interior phases through the shared
+  timeline, rasterizes actual intermediate-pose SDFs identically, compares
+  linear SDF interpolation and nearest-lower baseline per row with silhouette
+  IoU/mask diff/false-positive/false-negative and field error metrics.
+- `BoneVatTests.cs`: 5 new tests (timeline semantics, synthetic deterministic
+  bake/SDF encoding, synthetic linear-vs-actual quality, invalid options and
+  indices, real-avatar sample-count quality) plus env-gated `BONEVAT_SAT_OUT`
+  writer for GPU assets and Idle/Walk/Run sample-count sweep.
+- `harness_m6/bonevat_sat_timeline_validate.gd`, `.tscn`, `bonevat_sat_shadow.gdshader`:
+  GDScript shared-state harness driving M2 VAT compute/skinning and temporal
+  SAT shadow captures from one clock/phase; shader supports linear SDF,
+  nearest-lower and fixed actual-frame modes on one fixed yaw/elevation row.
+- `harness_m6/README.md`, `assets/*`, `result_Walk_row{0,4,5}.json`: generated
+  temporal/actual Walk atlases, CPU quality/sweep reports, run instructions and
+  GPU results.
+
+### Verification
+
+- `twodog.bonevat.tests`: **17 passed, 0 failed, 3 env-gated skipped**; env-gated
+  temporal/actual asset and sweep writer passed (`human-priest_Walk_temporal16`
+  and `actual16`, quality JSON, 9-entry Idle/Walk/Run sweep).
+- Shared timeline tests cover looping wrap/non-loop clamp, speed advance,
+  phase->time, sample index/alpha parity and invalid arguments.
+- CPU Walk 16-sample quality (8 rows = 2 bands x 4 yaws, 96 px tiles, 256
+  comparisons): worst linear IoU 0.89375, mean 0.96470, max mask diff 45 px;
+  worst nearest IoU 0.81657, mean 0.94086, gain +0.02384; worst mean field
+  error 0.0373 texels, worst max field error 3.42 texels.
+- CPU sample sweep 8/16/32: Idle worst IoU 0.9718/0.9771/0.9828, Walk
+  0.9038/0.9404/0.9595, Run 0.7986/0.8507/0.9023; linear interpolation
+  improves over nearest most clearly on fast Run.
+- GPU harness (Vulkan Forward+, RTX 3060, 1280x720, 8 samples): row 4 (band1/
+  yaw0) mean interp IoU 0.97269 vs nearest 0.95845 (gain +0.01424); row 5
+  (band1/yaw1) 0.95792 vs 0.92512 (+0.03280); row 0 (band0/yaw0) 0.98101 vs
+  0.98036 (+0.00065); all assertions_ok, palette finite, timeline mapping
+  index0=actual_frame and midpoint alpha=0.5, no engine/RD/script errors.
+
+### Limitations / next gate
+
+Prototype-level only (no engine SAT runtime/per-avatar policy); linear SDF
+interpolation is approximate and fast motion/limb crossings show larger error
+(worst Run 8-sample IoU ~0.80, 32-sample ~0.90); yaw/elevation are separate
+rows with no angular interpolation; generated asset uses 4 yaw x 2 band
+uniform-grid layout rather than production packed 16x9 SAT; GPU proof validates
+one selected row at a time; WebGPU absent; flat material/props hidden. Owner
+requested continuing past the milestone gate to a 10K benchmark indication, so
+the 10K VAT benchmark prototype follows as section 15.

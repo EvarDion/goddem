@@ -17,7 +17,7 @@ compatibility.
 **Review gates:** Stop after every milestone below for owner review before
 starting the next milestone.
 
-**Milestones 1, 2, 3, 4 and 5 complete -- awaiting owner review.**
+**Milestones 1, 2, 3, 4, 5 and 6 complete -- awaiting owner review.**
 Milestone 1 delivered the Bone VAT asset format, C# baker, skeleton asset /
 compatibility signature, CPU reference validation, real-avatar bakes and
 retargeting CPU tests. Milestone 2 delivered an isolated GDScript/RenderingDevice
@@ -33,8 +33,12 @@ measured storage and visual-error results (payload 4.52x / total animation
 asset 2.38x smaller than RGBA16F baseline). Milestone 5 delivered configurable
 phase quantisation for the shared-pose crowd path with exact-time control,
 16/32/64-bucket sweeps at 100/500 characters, unique-pose reduction,
-phase/palette/silhouette quality metrics and timing results. No engine C++ or
-production animation/render defaults were changed. See sections 16-20.
+phase/palette/silhouette quality metrics and timing results. Milestone 6
+delivered the common animation state/timebase API, a C# temporal signed-
+distance-field SAT prototype and validator with yaw/elevation rows kept
+separate, and a Vulkan GPU proof of concept driving Bone VAT skinning and a
+linearly interpolated temporal SAT shadow from the same shared state. No engine
+C++ or production animation/render defaults were changed. See sections 16-21.
 
 ---
 
@@ -2000,3 +2004,216 @@ Artifacts:
 
 **Review gate:** Milestone 5 stops here. Awaiting owner review before
 Milestone 6 (SAT timeline integration).
+
+
+---
+
+# 21. Milestone 6 status and results
+
+**Status:** MILESTONE 6 IMPLEMENTED -- READY FOR OWNER REVIEW.
+Variant name: **shared animation timeline/timebase + temporal SAT SDF
+prototype**. Implemented in `2dogMT/twodog.bonevat` (C# shared state/timeline,
+temporal SDF baker, validator, tests) and in the isolated GPU proof harness
+`animation-bench-webgpu/bonevat/bonevat_sat_timeline_validate.gd` + `.tscn` +
+`bonevat_sat_shadow.gdshader` (committed snapshot
+`goddem/tests/bonevat/harness_m6/`). No engine C++ or production animation/
+render/SAT defaults were changed; the existing SAT production path, RGBA16F
+Bone VAT baseline and compressed format remain untouched. Milestone 7 (optional
+shared skinned geometry) must wait for owner review.
+
+## 21.1 Delivered shared timeline and temporal SDF prototype
+
+### Shared animation state/timebase API (`2dogMT/twodog.bonevat`)
+
+- `BoneVatAnimationTimeline.cs`:
+  - `BoneVatAnimationState` is the common mutable state exposed to skeletal
+    Bone VAT and SAT: clip id, clip index, local time, duration, playback
+    speed, looping flag, derived normalized phase, blend state and procedural
+    override flag. `SetPhase()` maps phase to time with looping wrap / non-loop
+    clamp; `Clone()` is explicit.
+  - `BoneVatAnimationTimeline` builds from `BoneVatClipMetadata`/animation
+    metadata or an explicit clip descriptor, creates/advances/seeks state, and
+    maps state to temporal sample indices/alpha via `BoneVatTimelineSample`
+    (`Index0`, `Index1`, `Alpha`, `Phase`, `TimeSeconds`).
+  - Looping convention matches SAT temporal baking: sample i is at phase
+    `i / sampleCount`, interpolation wraps from the final sample to sample 0.
+    Non-looping clips sample both endpoints at `i / (sampleCount - 1)` and
+    clamp at the final sample. Yaw/orientation and elevation bands are never
+    mixed into the temporal interpolation.
+- `BoneVatTemporalSdfModels.cs`, `BoneVatTemporalSdfBaker.cs`,
+  `BoneVatTemporalSdfValidator.cs`:
+  - Format `bvat_temporal_sdf_v1` metadata + grayscale R8 PNG atlas;
+    `layout = temporal_grid_v1` uniform cells: `row = band * orientations +
+    orientation`, cell `(frame, row)` at pixel `[frame * tile, row * tile,
+    tile, tile]`. Frames carry normalized `sample_phases`; `kind` distinguishes
+    temporal keys (`temporal`) from ground-truth actual poses (`actual`).
+  - Baker samples glTF geometry with the shared timeline, projects each pose
+    for independent yaw orientations and solar-elevation bands, computes a
+    conservative per-band ground radius over dense clip samples, rasterizes
+    supersampled silhouettes, and converts binary coverage to a normalized
+    signed distance field using exact 2D Euclidean distance transforms.
+    Encoding: byte `0.5 +/- 0.5` maps to signed distance
+    `-PixelRange/2 .. +PixelRange/2` texels (`PixelRange` default 8).
+  - Validator maps each interior evaluation phase through the shared timeline,
+    rasterizes the actual intermediate pose with the identical projection/SDF
+    path, and compares linearly interpolated `D(t) = D0 + (D1 - D0) * alpha`
+    (within one row) against the actual SDF. Reports silhouette IoU, mask diff
+    pixels, false positives/negatives, mean/max field error in texels and a
+    nearest-lower-frame baseline, per evaluation, per row and overall.
+  - `BoneVatTemporalSdfAtlas` writes PNG + metadata and exposes cell copies;
+    tests cover timeline math/wrap, deterministic synthetic bakes, quality
+    comparison, row separation, invalid options/indices, real avatar quality,
+    and an env-gated `BONEVAT_SAT_OUT` writer for the GPU assets/sweep.
+
+### GPU proof of concept (`animation-bench-webgpu/bonevat/`, snapshot `harness_m6/`)
+
+- `bonevat_sat_timeline_validate.gd` + `.tscn`:
+  - Maintains one GDScript shared animation state mirroring the C# API and
+    drives both the Milestone 2 Bone VAT compute palette + vertex-skinning path
+    and the temporal SAT shadow shader from the exact same state/phase/time.
+  - Loads `human-priest_Walk_temporal16` (16 temporal SDF frames) and
+    `human-priest_Walk_actual16` (16 actual midpoint-pose frames at phases
+    `(k+0.5)/16`) with identical layout/radius/timeline (2 elevation bands x 4
+    yaw orientations = 8 rows, 96 px tiles, 1536x768).
+  - Per sample, captures shadow-only linear-interpolated, nearest-lower-frame
+    and actual ground-truth arms plus a combined VAT character + interpolated
+    shadow image, compares masks against a hidden-shadow background reference,
+    checks palette finite readback, timeline mapping (`index0 = actual_frame`,
+    midpoint `alpha = 0.5`) and shared-state advance/wrap self-checks.
+  - `--row=N` selects one row (yaw/elevation pair) independently; no row mixing.
+- `bonevat_sat_shadow.gdshader`:
+  - Samples one logical row from the `temporal_grid_v1` atlas; mode 0 mixes two
+    adjacent temporal SDF frames with `timeline_phase`, mode 1 displays the
+    lower frame (nearest baseline), mode 2 displays a fixed actual-pose frame.
+    Coverage is `clamp((field - 0.5) * pixel_range + 0.5, 0, 1)`; yaw/elevation
+    remain external row selection dimensions.
+- Unchanged Milestone 2 compute/skinning shaders are copied into the snapshot
+  for a self-contained proof.
+
+## 21.2 Verification results
+
+### CPU temporal SDF quality sweep (human-priest, 64 px tiles, 2 yaw rows, 20-60 deg band)
+
+Sweep evaluates 1 interior midpoint per interval per row against actual
+intermediate-pose SDFs; 8/16/32 temporal samples per clip:
+
+| Clip | Samples | Worst IoU | Mean IoU | Max diff px | Worst nearest IoU | Mean nearest IoU | Mean gain vs nearest | Worst mean field err (texels) |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Idle | 8 | 0.9718 | 0.9839 | 5 | 0.9771 | 0.9877 | -0.0039 | 0.0078 |
+| Idle | 16 | 0.9771 | 0.9919 | 4 | 0.9771 | 0.9911 | +0.0008 | 0.0043 |
+| Idle | 32 | 0.9828 | 0.9965 | 3 | 0.9828 | 0.9964 | +0.0001 | 0.0032 |
+| Walk | 8 | 0.9038 | 0.9394 | 15 | 0.8961 | 0.9389 | +0.0006 | 0.0207 |
+| Walk | 16 | 0.9404 | 0.9675 | 9 | 0.9400 | 0.9646 | +0.0030 | 0.0128 |
+| Walk | 32 | 0.9595 | 0.9835 | 6 | 0.9600 | 0.9834 | +0.0001 | 0.0081 |
+| Run | 8 | 0.7986 | 0.8835 | 28 | 0.6968 | 0.8442 | +0.0392 | 0.0429 |
+| Run | 16 | 0.8507 | 0.9200 | 20 | 0.8134 | 0.9091 | +0.0109 | 0.0270 |
+| Run | 32 | 0.9023 | 0.9569 | 13 | 0.8692 | 0.9500 | +0.0068 | 0.0185 |
+
+Full Walk GPU asset quality (96 px, 8 rows = 2 bands x 4 yaws, 16 samples, 2
+interior points per interval -> 256 comparisons): worst linear IoU 0.89375,
+mean 0.96470, max mask diff 45 px; worst nearest IoU 0.81657, mean 0.94086,
+mean linear gain +0.02384; worst mean field error 0.0373 texels, worst max
+field error 3.42 texels. Per-row means range 0.9418-0.9818; orientation 1/3
+rows have the larger errors and gains vs nearest, confirming yaw rows remain
+independent and that linear interpolation helps most when silhouettes change
+quickly. Run (limb crossing/fast motion) shows the largest error; 32 temporal
+samples reduces worst IoU from 0.799 to 0.902. Linear SDF interpolation is not
+an exact signed distance field and can add/remove small silhouette regions;
+this is measured via false-positive/negative pixels and mask diff rather than
+assumed away.
+
+### GPU proof of concept (Vulkan Forward+, RTX 3060, 1280x720, 8 samples)
+
+Bone VAT character skinned from the compute palette and temporal SAT shadow
+quad driven by the same shared state/phase; shadow masks compared against
+actual midpoint-pose SDF frames:
+
+| Row | Band / yaw | Radius (m) | Min interp IoU | Mean interp IoU | Min nearest IoU | Mean nearest IoU | Mean gain | Max diff px |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|
+| 0 | 0 / 0 | 6.571 | 0.966747 | 0.981012 | 0.970871 | 0.980364 | +0.000649 | 1505 |
+| 4 | 1 / 0 | 1.351 | 0.965565 | 0.972686 | 0.947540 | 0.958448 | +0.014238 | 397 |
+| 5 | 1 / 1 | 1.351 | 0.944283 | 0.957922 | 0.879463 | 0.925120 | +0.032801 | 460 |
+
+All three GPU runs exited 0 with `assertions_ok=true`, finite palette
+readback, timeline mapping `index0 = actual_frame` with midpoint `alpha = 0.5`,
+and no engine/RD/script errors. Row 4 vs row 5 differ only in yaw orientation;
+row 0 vs row 4 differ in elevation band (and radius), proving the harness
+renders independent yaw/elevation rows while interpolating only time. Combined
+character+shadow screenshots show the skeleton pose and SAT shadow advancing
+from the identical shared state. `BONEVAT_SAT_OUT` env-gated C# test generated
+the temporal/actual assets, quality report and sweep report.
+
+Artifacts:
+- C# implementation/tests: `2dogMT/twodog.bonevat/BoneVatAnimationTimeline.cs`,
+  `BoneVatTemporalSdfModels.cs`, `BoneVatTemporalSdfBaker.cs`,
+  `BoneVatTemporalSdfValidator.cs`; tests in
+  `2dogMT/twodog.bonevat.tests/BoneVatTests.cs`.
+- Committed snapshot: `goddem/tests/bonevat/harness_m6/` (harness source,
+  shaders, generated `assets/*.png/.json`, `result_Walk_row{0,4,5}.json`,
+  `README.md`).
+- Live generated assets:
+  `W:\Work\Godot\animation-bench-webgpu\bonevat\sat_m6\`.
+- GPU run outputs: `W:\temp\bonevat_m6_walk_row{0,4,5}\` (PNG captures and
+  reports); log `W:\Work\Godot\.tmp\bonevat-m6-runs.log`.
+
+## 21.3 Milestone 6 compliance checklist
+
+- [x] `2dogMT/twodog.bonevat/BoneVatAnimationTimeline.cs` [compliant - new] --
+  XML docs, guard clauses, explicit state/timebase API, deterministic
+  looping/non-looping temporal sample mapping; UTF-8 BOM.
+- [x] `2dogMT/twodog.bonevat/BoneVatTemporalSdfModels.cs` [compliant - new] --
+  options, `bvat_temporal_sdf_v1` metadata, atlas I/O, evaluation/quality
+  report DTOs; explicit JSON property names and docs.
+- [x] `2dogMT/twodog.bonevat/BoneVatTemporalSdfBaker.cs` [compliant - new] --
+  shared-timeline pose sampling, independent yaw/elevation rows, supersampled
+  rasterization, exact EDT signed-distance encoding, deterministic grid atlas,
+  PNG/JSON writing, option validation.
+- [x] `2dogMT/twodog.bonevat/BoneVatTemporalSdfValidator.cs` [compliant - new] --
+  actual intermediate-pose rasterization vs linear temporal interpolation,
+  silhouette/field metrics, nearest baseline, row aggregation, input/metadata
+  validation.
+- [x] `2dogMT/twodog.bonevat.tests/BoneVatTests.cs` [compliant - new tests] --
+  5 new tests (timeline, synthetic bake/determinism, synthetic quality, invalid
+  options/indices, real-avatar sample-count quality) + env-gated real asset
+  and sweep writer; total suite 17 passed / 3 env-gated skipped.
+- [x] `tests/bonevat/harness_m6/bonevat_sat_timeline_validate.gd` [compliant -
+  new] -- `##` docs, shared-state helpers matching C# API, Bone VAT + SAT
+  capture arms, background-mask metrics, timeline/palette assertions, ordered
+  cleanup; UTF-8 BOM.
+- [x] `tests/bonevat/harness_m6/bonevat_sat_shadow.gdshader` [compliant - new] --
+  documented temporal SDF shader with linear/nearest/fixed-frame modes and
+  fixed row selection; no cross-row blending; UTF-8 BOM.
+- [x] `tests/bonevat/harness_m6/bonevat_sat_timeline_validate.tscn`,
+  `README.md`, `assets/*`, `result_*.json`, unchanged M2 shader copies
+  [compliant] -- runnable scene, generated temporal/actual assets, quality
+  reports and recorded Vulkan results.
+- [x] No engine C++/production animation/render/SAT defaults changed; M1-M5
+  baselines/assets remain intact; no `twodog.sat` source edits (reused existing
+  glTF/rasterizer/band helpers through the existing friend assembly).
+
+## 21.4 Known limitations / follow-ups for Milestone 6 review
+
+1. Prototype-level integration only: C# API/validator and harness-side GPU
+   proof; no engine C++ SAT runtime/manager changes and no production animation
+   or shadow default changes.
+2. Linear SDF interpolation is an approximation, not an exact signed distance
+   field. Fast Run motion/limb crossings have the largest silhouette error
+   (worst ~0.80 IoU at 8 samples, ~0.85 at 16, ~0.90 at 32 on the 64 px CPU
+   sweep; ~0.89 worst on the full 96 px Walk asset), and interpolation can add
+   or remove small regions. Topology-aware or higher-order interpolation is not
+   attempted yet.
+3. Yaw/elevation are preserved as separate row dimensions; no angular
+   interpolation or runtime band selection/LOD policy yet. The generated GPU
+   asset uses 4 yaw orientations x 2 elevation bands (96 px tiles) and uniform
+   grid cells (`temporal_grid_v1`) rather than production 16 yaw x 9 bands
+   packed SAT atlases; production layout/LOD integration is future work.
+4. GPU proof validates one selected row at a time on generated Walk assets;
+   Idle/Run and temporal sample sweeps are CPU-validated only. Full crowd SAT
+   shadow integration, phase quantisation of SAT time, and benchmark timing
+   remain follow-up toward the benchmark/milestone 7 work.
+5. WebGPU runtime remains absent from the current native pin; Vulkan Forward+
+   only. Flat unshaded harness materials, hidden non-skinned props, and no
+   lighting/shadow-map/culling integration remain as in M2-M5.
+
+**Review gate:** Milestone 6 stops here. Awaiting owner review before
+Milestone 7 (optional shared skinned geometry).

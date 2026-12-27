@@ -1,6 +1,6 @@
 ﻿# Goddem Handover (2026-12-27)
 
-> **Active experimental workstream (2026-12-27): `BoneVATAnimations` - Milestones 1-5 complete, awaiting review.**
+> **Active experimental workstream (2026-12-27): `BoneVATAnimations` - Milestones 1-6 complete + 10K benchmark prototype.**
 > Branches `BoneVATAnimations` in `goddem` and `2dogMT` (from `SATShadows` HEAD
 > `b4bfdabf05b6bd` / `457a6c78`). M1 (`2dogMT/twodog.bonevat` + tests) added
 > separate animation/skeleton assets, RGBA16F DDS baker, compatibility
@@ -28,10 +28,23 @@
 > 8000 -> 768-4096 B; phase error max <= half bucket (~0.031/0.0156/0.0078
 > cycle); min silhouette IoU B 0.976/0.986/0.992 and D 0.995/0.998/0.999 at
 > 16/32/64; exact control identical; 13 Vulkan runs all assertions pass.
-> 12 C# tests pass/2 env-gated; SAT 21 pass. WebGPU runtime absent from current
+> M6 added shared animation state/timeline API + temporal SAT SDF prototype
+> (`2dogMT/twodog.bonevat/BoneVatAnimationTimeline.cs`, `BoneVatTemporalSdf*`,
+> `harness_m6/`): temporal/actual atlases, linear SDF vs actual intermediate-pose
+> validation (Walk 16-sample worst/mean IoU 0.894/0.965 vs nearest 0.817/0.941),
+> separate yaw/elevation rows, GPU proof rows 0/4/5 pass.
+> Owner authorized continuing past milestone gates to a 10K benchmark
+> indication: added experimental VAT MultiMesh benchmark mode
+> (`animation-bench-webgpu/bonevat/bonevat_bench_10k.gd/.tscn`,
+> `bonevat_multimesh_skin.gdshader`) extending the existing optimized benchmark
+> with shared 4-model/64-bucket palettes + SAT single96 shadows. 3 paired 10K
+> Walk runs: VAT **~92.2 FPS / 10.77 ms median** vs optimized built-in
+> **~33.75 FPS / 25.7 ms median**; RuntimeProfiler frame 10.73 vs 26.14 ms;
+> engine VRAM 104.3 MB vs 4.10-4.14 GB; actual GPU VRAM peak 2019 vs 5694 MiB
+> (delta 432 vs 4107); sysRAM delta 0.21 vs 2.24 GB; draws 40 vs 100,009.
+> C# tests 17 pass/3 env-gated; SAT 21 pass. WebGPU runtime absent from current
 > native pin; engine C++/defaults unchanged. Authoritative spec/status:
-> `Plans/BoneVATAnimationSystem.MD` sections 16-20 (stop for review before
-> Milestone 6 SAT timeline integration).
+> `Plans/BoneVATAnimationSystem.MD` sections 16-22.
 >
 > **Current state (2026-12-27): SATShadows workstream COMPLETE ? pinned release `2026-12-27.1`.**
 > Branch `SATShadows` is complete (no longer an active experiment). New pinned

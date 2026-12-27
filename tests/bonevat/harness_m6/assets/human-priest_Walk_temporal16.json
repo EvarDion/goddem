@@ -1,0 +1,52 @@
+{
+  "format": "bvat_temporal_sdf_v1",
+  "kind": "temporal",
+  "model": "human-priest.glb",
+  "stem": "human-priest_Walk_temporal16",
+  "clip": "Walk",
+  "duration": 1.3333333333333333,
+  "looping": true,
+  "frames": 16,
+  "orientations": 4,
+  "tile": 96,
+  "pixel_range": 8,
+  "supersample": 2,
+  "atlas_w": 1536,
+  "atlas_h": 768,
+  "rows": 8,
+  "layout": "temporal_grid_v1",
+  "sample_phases": [
+    0,
+    0.0625,
+    0.125,
+    0.1875,
+    0.25,
+    0.3125,
+    0.375,
+    0.4375,
+    0.5,
+    0.5625,
+    0.625,
+    0.6875,
+    0.75,
+    0.8125,
+    0.875,
+    0.9375
+  ],
+  "bands": [
+    {
+      "lo": 10,
+      "hi": 45,
+      "rep": 16.688334378375338,
+      "radius": 6.57110435962677
+    },
+    {
+      "lo": 45,
+      "hi": 80,
+      "rep": 59.53751163197862,
+      "radius": 1.3509843826293946
+    }
+  ],
+  "interpolation": "linear_sdf",
+  "note": "row = band*orientations + orientation; cell (frame,row) = [frame*tile, row*tile, tile, tile]; only temporal interpolation within one row is allowed"
+}
