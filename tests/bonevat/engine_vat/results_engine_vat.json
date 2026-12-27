@@ -1,0 +1,202 @@
+﻿{
+  "format": "bonevat_engine_vat_validation_v1",
+  "engine": "goddem BoneVATAnimations new build (Vulkan Forward+, RTX 3060 12GB, 1280x720 uncapped)",
+  "backend_default": "legacy (goddem/animation/backend=0)",
+  "runs": [
+    {
+      "name": "c4_walk_legacy_static",
+      "log": "W:\\Work\\Godot\\.tmp\\bonevat-attrib\\shot_legacy.log",
+      "runtime_profiler_frame_ms": 0.402,
+      "runtime_profiler_cpu_ms": 0.401,
+      "render_gpu_ms": 0.271,
+      "render_cpu_submit_ms": 0.135,
+      "counters": {
+        "skeleton_uploads": 0,
+        "skinned_mesh_instances": 0,
+        "skinning_dispatches": 33
+      },
+      "arm": "legacy",
+      "clip": "Walk",
+      "instances": "4",
+      "skeletons": "4",
+      "skinned_meshes": "33",
+      "draws": "43",
+      "primitives": "23988",
+      "avg_fps": "2326.75",
+      "median_frame_ms": "0.39",
+      "time_process_avg_ms": "88.836",
+      "vram_peak_mb": "42.7",
+      "counter_ok": "true"
+    },
+    {
+      "name": "c4_walk_engine_vat_static",
+      "log": "W:\\Work\\Godot\\.tmp\\bonevat-attrib\\shot_vat.log",
+      "diagnostics": [
+        "ENGINE_VAT bound=4 failed=0 backend=VAT",
+        "ENGINE_VAT_DIAG queues=7590 status=queued resolver=vat"
+      ],
+      "runtime_profiler_frame_ms": 0.35,
+      "runtime_profiler_cpu_ms": 0.349,
+      "render_gpu_ms": 0.269,
+      "render_cpu_submit_ms": 0.122,
+      "counters": {
+        "skeleton_uploads": 0,
+        "skinned_mesh_instances": 0,
+        "skinning_dispatches": 33
+      },
+      "arm": "engine_vat",
+      "clip": "Walk",
+      "instances": "4",
+      "skeletons": "4",
+      "skinned_meshes": "33",
+      "draws": "43",
+      "primitives": "23988",
+      "avg_fps": "2524.64",
+      "median_frame_ms": "0.38",
+      "time_process_avg_ms": "98.660",
+      "vram_peak_mb": "43.5",
+      "counter_ok": "true"
+    },
+    {
+      "name": "c4_idle_engine_vat",
+      "log": "W:\\Work\\Godot\\.tmp\\bonevat-attrib\\engine_idle.log",
+      "diagnostics": [
+        "ENGINE_VAT bound=4 failed=0 backend=VAT",
+        "ENGINE_VAT_DIAG i=0 queues=4924 status=queued resolver=vat cpu_bones=0 gpu_attach=true",
+        "ENGINE_VAT_DIAG i=1 queues=4924 status=queued resolver=vat cpu_bones=0 gpu_attach=true",
+        "ENGINE_VAT_DIAG i=2 queues=4924 status=queued resolver=vat cpu_bones=0 gpu_attach=true",
+        "ENGINE_VAT_DIAG i=3 queues=4924 status=queued resolver=vat cpu_bones=8 gpu_attach=false"
+      ],
+      "runtime_profiler_frame_ms": 0.536,
+      "runtime_profiler_cpu_ms": 0.535,
+      "render_gpu_ms": 0.484,
+      "render_cpu_submit_ms": 0.168,
+      "counters": {
+        "skeleton_uploads": 0,
+        "skinned_mesh_instances": 0,
+        "skinning_dispatches": 33
+      },
+      "arm": "engine_vat",
+      "clip": "Idle",
+      "instances": "4",
+      "skeletons": "4",
+      "skinned_meshes": "33",
+      "draws": "150",
+      "primitives": "83517",
+      "avg_fps": "1674.59",
+      "median_frame_ms": "0.55",
+      "time_process_avg_ms": "4.493",
+      "vram_peak_mb": "77.1",
+      "counter_ok": "true"
+    },
+    {
+      "name": "c4_mixed_override",
+      "log": "W:\\Work\\Godot\\.tmp\\bonevat-attrib\\engine_mix.log",
+      "diagnostics": [
+        "ENGINE_VAT bound=4 failed=0 backend=VAT",
+        "ENGINE_VAT_DIAG i=0 queues=5452 status=queued resolver=vat cpu_bones=0 gpu_attach=true",
+        "ENGINE_VAT_DIAG i=1 queues=0 status=not_queried resolver=legacy cpu_bones=0 gpu_attach=true",
+        "ENGINE_VAT_DIAG i=2 queues=5452 status=queued resolver=vat cpu_bones=0 gpu_attach=true",
+        "ENGINE_VAT_DIAG i=3 queues=0 status=not_queried resolver=legacy cpu_bones=8 gpu_attach=false"
+      ],
+      "runtime_profiler_frame_ms": 0.504,
+      "runtime_profiler_cpu_ms": 0.503,
+      "render_gpu_ms": 0.445,
+      "render_cpu_submit_ms": 0.135,
+      "counters": {
+        "skeleton_uploads": 0,
+        "skinned_mesh_instances": 0,
+        "skinning_dispatches": 27
+      },
+      "arm": "engine_vat_mix",
+      "clip": "Walk",
+      "instances": "4",
+      "skeletons": "8",
+      "skinned_meshes": "66",
+      "draws": "51",
+      "primitives": "24004",
+      "avg_fps": "1828.42",
+      "median_frame_ms": "0.52",
+      "time_process_avg_ms": "4.285",
+      "vram_peak_mb": "94.3",
+      "counter_ok": "true"
+    },
+    {
+      "name": "c1k_walk_engine_vat",
+      "log": "W:\\Work\\Godot\\.tmp\\bonevat-attrib\\engine_1k.log",
+      "diagnostics": [
+        "ENGINE_VAT bound=1000 failed=0 backend=VAT",
+        "ENGINE_VAT_DIAG i=0 queues=666 status=queued resolver=vat",
+        "ENGINE_VAT_DIAG i=1 queues=666 status=queued resolver=vat",
+        "ENGINE_VAT_DIAG i=2 queues=666 status=queued resolver=vat",
+        "ENGINE_VAT_DIAG i=3 queues=666 status=queued resolver=vat"
+      ],
+      "runtime_profiler_frame_ms": 3.82,
+      "runtime_profiler_cpu_ms": 3.805,
+      "render_gpu_ms": 3.894,
+      "render_cpu_submit_ms": 0.737,
+      "counters": {
+        "skeleton_uploads": 0,
+        "skinned_mesh_instances": 0,
+        "skinning_dispatches": 33
+      },
+      "arm": "engine_vat",
+      "clip": "Walk",
+      "instances": "1000",
+      "skeletons": "2000",
+      "skinned_meshes": "16500",
+      "draws": "10010",
+      "primitives": "3531598",
+      "avg_fps": "249.17",
+      "median_frame_ms": "4.07",
+      "time_process_avg_ms": "9.040",
+      "vram_peak_mb": "489.5",
+      "counter_ok": "true"
+    },
+    {
+      "name": "c10k_walk_engine_vat",
+      "log": "W:\\Work\\Godot\\.tmp\\bonevat-attrib\\engine_10k.log",
+      "diagnostics": [
+        "ENGINE_VAT bound=10000 failed=0 backend=VAT",
+        "ENGINE_VAT_DIAG queues=58 status=queued resolver=vat"
+      ],
+      "runtime_profiler_frame_ms": 53.353,
+      "runtime_profiler_cpu_ms": 53.324,
+      "render_gpu_ms": 27.343,
+      "render_cpu_submit_ms": 15.862,
+      "counters": {
+        "skeleton_uploads": 0,
+        "skinned_mesh_instances": 0,
+        "skinning_dispatches": 33
+      },
+      "arm": "engine_vat",
+      "clip": "Walk",
+      "instances": "10000",
+      "skeletons": "20000",
+      "skinned_meshes": "165000",
+      "draws": "100009",
+      "primitives": "22027061",
+      "avg_fps": "19.20",
+      "median_frame_ms": "51.47",
+      "time_process_avg_ms": "78.757",
+      "vram_peak_mb": "4056.2",
+      "counter_ok": "true"
+    }
+  ],
+  "screenshot_comparison": {
+    "legacy": "W:\\temp\\engine_vat_legacy_test.png",
+    "vat": "W:\\temp\\engine_vat_vat_test.png",
+    "size": "1280x720",
+    "mean_abs_diff_rgba": 1.5368,
+    "max_abs_diff": 247,
+    "changed_pixels": 62351,
+    "total_pixels": 921600,
+    "note": "anim_speed=0 anim_phase=0.5, no shadows; visual poses match closely with minor quantization/raster differences."
+  },
+  "caveats": [
+    "Engine-native path currently preserves stock per-node MeshInstance draws; no engine MultiMesh batching yet.",
+    "At 10K the per-instance engine path is slower than optimized legacy (per-instance draws/VRAM plus CPU attachment fallback for one model).",
+    "Blends/AnimationTree/modifiers/ragdoll/signals fall back legacy; SAT timeline is preserved via AnimationPlayer clock; temporal SDF/SAT engine runtime not implemented.",
+    "All runs exited 0 and counter_ok=true; no script/engine errors in VAT runs."
+  ]
+}

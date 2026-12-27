@@ -20,7 +20,8 @@ starting the next milestone.
 **Milestones 1-6 complete, post-M6 10K benchmark prototype run, and
 follow-up 10K attribution controls + 100-10K crossover sweep complete.
 Option A (engine-native dual-path VAT animation) adopted as the integration
-plan on 2026-12-28; next implementation milestone is Milestone 8 (section 24).**
+plan on 2026-12-28; Milestone 8 engine runtime foundation implemented and
+M9/M10 partially implemented (section 24.6).**
 Milestone 1 delivered the Bone VAT asset format, C# baker, skeleton asset /
 compatibility signature, CPU reference validation, real-avatar bakes and
 retargeting CPU tests. Milestone 2 delivered an isolated GDScript/RenderingDevice
@@ -1104,26 +1105,32 @@ Each milestone ends here for owner review before the next starts.
   Completed: 10K 7-arm attribution matrix (original/frozen/flat parity/VAT
   frozen/plain MultiMesh floor) and 100-10K original vs VAT crossover, 3
   repetitions each; results in `tests/bonevat/benchmark_attrib/` and section 23.
-- [ ] **Milestone 8 -- Engine VAT runtime foundation (Option A Phase 1).**
-  External baked asset resource/loader + compatibility validation; engine
-  project setting/CLI/API switch and per-entity override; `AnimationMixer` /
-  `AnimationPlayer` dual-path VAT resolver (clip play/seek/pause/speed/loop/
-  one-shot events/clip switch; blends/overrides fall back to legacy initially);
-  engine-side palette compute + skinned rendering for existing
-  `MeshInstance3D`s; `Skeleton3D` bones preserved with pose query/sync and
-  VAT-to-legacy escalation. Details section 24.4.
+- [x] **Milestone 8 -- Engine VAT runtime foundation (Option A Phase 1).**
+  Implemented (details sections 24.4/24.6, `tests/bonevat/engine_vat/`):
+  external baked asset loader + signature validation, global project
+  setting/Engine API switch, per-entity override, dual-path
+  `AnimationMixer`/`AnimationPlayer` VAT resolver via existing GDR GPU
+  animation path, stock `MeshInstance3D`/material/SAT rendering preserved,
+  preserved skeleton bones with legacy fallback/escalation, diagnostics.
+  Validation: 4/4 skeleton binding, Idle/Walk, mixed override, SAT shadows
+  runner, counter_ok=true; visual A/B near-match.
 - [ ] **Milestone 9 -- Engine-managed VAT batch rendering + hybrid escalation
-  (Option A Phase 2).** Transparent engine-managed VAT instancing/batching of
-  existing skinned meshes/materials/props/attachments with moving roots,
-  terrain, culling/LOD and GDR integration; automatic and explicit per-entity
-  escalation to legacy for IK/aim/kneel/ragdoll/blends/overrides with
-  phase/pose handoff; 10K/crossover re-validation and optional M7 shared
-  geometry evaluation. Details section 24.4.
+  (Option A Phase 2).** PARTIAL: engine-managed rendering now uses the stock
+  GDR skeleton atlas/skinning/materials/props/shadows/culling with
+  moving-root/terrain compatibility and explicit/automatic legacy escalation
+  for modifiers/overrides/blends/CPU attachments; **dedicated engine
+  MultiMesh/instancing batching is not implemented** and 10K engine-path
+  performance is currently slower than legacy (19.2 FPS engine VAT vs ~33.5
+  optimized legacy; 100k draws/4 GB VRAM). Batching/performance follow-up
+  remains before M9 completion.
 - [ ] **Milestone 10 -- SAT/temporal shadow asset + shared timeline integration
-  (Option A Phase 3).** Engine consumes external baked SAT/temporal SDF assets
-  and metadata; one VAT animation/shadow timeline drives phase, clips and
-  fallback transitions; survivor-compatible SAT shadow API and validation.
-  Details section 24.4.
+  (Option A Phase 3).** PARTIAL: shared animation/shadow timeline is preserved
+  because `AnimationPlayer` still owns playback time/events while VAT resolves
+  poses; existing SAT shadow path runs with engine VAT (counter_ok=true in
+  harness). Engine-side external SAT/temporal SDF asset runtime/API and
+  engine-managed shadow path are not implemented; survivor `LivingShadowField`
+  can continue to consume its existing SAT assets/phase via AnimationPlayer
+  state.
 - [ ] **Milestone 11 -- SurvivorDemo adoption, parity validation and release pin
   (Option A Phase 4).** Add VAT choice to SurvivorDemo's existing animation
   switch, bind external baked assets, validate workers/animals/gameplay
@@ -2548,8 +2555,11 @@ and driver allocation reuse; use engine VRAM peak for small-count comparisons.
   move-root/terrain/clip switching, WebGPU validation, engine-native
   integration only after measurable justification.
 
-**Current stopping point:** attribution controls and 100-10K crossover complete;
-no further optimisation/engine integration started pending owner direction.
+**Current stopping point (2026-12-28):** Option A M8 engine runtime foundation
+implemented and validated; M9/M10 partial (functionally drop-in stock-scene
+rendering + per-entity fallback + shared animator timeline; engine batching
+performance and engine SAT/temporal runtime remain follow-ups). Stop here for
+owner review/integration-agent handoff.
 
 
 ---
@@ -2852,3 +2862,64 @@ signature validation, global switch API + per-entity override enum, dual-path
 `AnimationPlayer`/`AnimationMixer` VAT timeline resolver, and a minimal engine
 palette/skinning path validated on an existing `AnimationPlayer` avatar scene
 with legacy fallback intact.
+
+
+## 24.6 Implementation status (2026-12-28)
+
+**M8 engine runtime foundation implemented; M9/M10 partial -- stopped for owner
+review/Integration-agent handoff.** Engine changes are on branch
+`BoneVATAnimations` in `goddem`; stock defaults remain legacy and no release has
+been pinned.
+
+Implemented:
+
+- `core/goddem/bonevat/bonevat.h/.cpp`: backend/resolver mode parsing, project
+  setting init, external `.bvat.json` + RGBA16F DDS loader, signature
+  computation/validation, shared asset cache and float32 texel payload.
+- `core/core_bind.*`, `core/register_core_types.cpp`, `main/main.cpp`:
+  `goddem/animation/backend` setting and `Engine.set_animation_backend` /
+  `get_animation_backend`.
+- `scene/3d/skeleton_3d.*`: `bonevat_set_asset_path`,
+  `bonevat_set_resolver_mode`, effective resolver/queue/status diagnostics,
+  shared renderer asset RID cache, VAT GPU setup using skeleton rest/parents/
+  bind data and preserved bones.
+- `scene/animation/animation_mixer.*` / `animation_player.*`: VAT resolution
+  branch in the existing single-animation fast path with normal playback time,
+  clip name, lifecycle and signals; GDR LOD early-skip bypassed for VAT;
+  per-entity legacy override/fallback.
+- `servers/rendering/...`: new VAT asset/clip/texel renderer API and buffers;
+  `gdr_animation.glsl` branch samples baked delta texels, applies
+  reference-relative pose reconstruction/FK/bind compose into the skeleton
+  atlas; existing engine skinning/materials/shadows/bounds continue.
+- Harness/snapshot: `animation-bench-webgpu/bonevat/bonevat_engine_harness.gd/.tscn`,
+  `goddem/tests/bonevat/engine_vat/` (README, results, harness copy);
+  integration guide `goddem/docs/bonevat_engine_integration.md`.
+
+Validation summary:
+
+- 4-avatar stock scene (no mesh/animator replacement), Walk static-phase
+  screenshots legacy vs VAT near-match (mean pixel delta 1.54/255); all 4
+  skeletons bound and queued every frame.
+- Idle/Walk clip runs, mixed per-entity override (alternating VAT/legacy),
+  SAT-shadow runner and `counter_ok=true` all pass with no script/engine errors.
+- 1,000 avatars engine VAT: 249.2 FPS / 4.07 ms median / 10,010 draws / 489.5 MB
+  engine VRAM.
+- 10,000 avatars engine VAT: 19.2 FPS / 51.47 ms median / 53.35 ms profiler
+  frame / 100,009 draws / 4,056 MB engine VRAM. This is **slower than the
+  optimized legacy arm** because per-node draws/VRAM remain and one model
+  (human-priest) has CPU attachment-bone fallback; dedicated engine
+  MultiMesh/batching is the main remaining performance work for M9.
+- SAT shared timeline: existing SAT shadow path remains driven by the same
+  `AnimationPlayer` clock; no engine SAT/temporal asset runtime yet (M10 partial).
+
+Remaining follow-ups before calling M9/M10 complete:
+
+1. Engine-native MultiMesh/instancing batch renderer for VAT-driven
+   `MeshInstance3D` surfaces preserving materials/props/attachments (M9) and
+   re-run 10K/crossover.
+2. Fix/move GPU-ineligible attachment props to GPU path or otherwise remove
+   the human-priest CPU attachment fallback cost.
+3. Engine-side SAT/temporal SDF asset resource/API and optional engine-managed
+   living-creature shadow path (M10).
+4. SurvivorDemo integration/validation/release pin (M11) remains for the other
+   agent.

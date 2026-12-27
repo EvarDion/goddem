@@ -36,6 +36,7 @@
 #include "core/crypto/crypto_core.h"
 #include "core/goddem/gpi/gpi.h"
 #include "core/goddem/gdr/gdr.h"
+#include "core/goddem/bonevat/bonevat.h"
 #include "core/goddem/gdr/animation_scheduler.h"
 #include "core/goddem/sat/sat_shadow_config.h"
 #include "core/debugger/engine_debugger.h"
@@ -2076,6 +2077,25 @@ String Engine::get_gdr_mode() const {
 }
 
 /**
+ * See core_bind.h: sets the global Bone VAT animation backend.
+ */
+void Engine::set_animation_backend(const String &p_mode) {
+	BoneVAT::BackendMode mode = BoneVAT::BACKEND_DEFAULT;
+	if (!BoneVAT::parse_backend_mode(p_mode, mode)) {
+		ERR_PRINT(vformat("Unknown animation backend '%s' (expected default or vat).", p_mode));
+		return;
+	}
+	BoneVAT::set_backend_mode(mode);
+}
+
+/**
+ * See core_bind.h: returns current global animation backend name.
+ */
+String Engine::get_animation_backend() const {
+	return String(BoneVAT::get_backend_mode_name(BoneVAT::get_backend_mode()));
+}
+
+/**
  * See core_bind.h: sets one stage's Inherit/Disabled/Enabled override.
  * Purpose: GDScript-facing per-stage switch for A/B testing/debugging.
  * Parameters: p_stage - stage key; p_override - "inherit"/"disabled"/"enabled".
@@ -2888,6 +2908,8 @@ void Engine::_bind_methods() {
 
 	ClassDB::bind_method(D_METHOD("set_gdr_mode", "mode"), &Engine::set_gdr_mode);
 	ClassDB::bind_method(D_METHOD("get_gdr_mode"), &Engine::get_gdr_mode);
+	ClassDB::bind_method(D_METHOD("set_animation_backend", "mode"), &Engine::set_animation_backend);
+	ClassDB::bind_method(D_METHOD("get_animation_backend"), &Engine::get_animation_backend);
 	ClassDB::bind_method(D_METHOD("set_gdr_stage_override", "stage", "override"), &Engine::set_gdr_stage_override);
 	ClassDB::bind_method(D_METHOD("get_gdr_stage_override", "stage"), &Engine::get_gdr_stage_override);
 	ClassDB::bind_method(D_METHOD("is_gdr_stage_enabled", "stage"), &Engine::is_gdr_stage_enabled);

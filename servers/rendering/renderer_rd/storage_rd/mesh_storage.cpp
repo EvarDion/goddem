@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  mesh_storage.cpp                                                      */
 /**************************************************************************/
 /*                         This file is part of:                          */
@@ -250,6 +250,8 @@ MeshStorage::~MeshStorage() {
 		gdr_anim_clip_header_buffer,
 		gdr_anim_clip_key_buffer,
 		gdr_anim_batch_item_buffer,
+		gdr_vat_clip_info_buffer,
+		gdr_vat_texel_buffer,
 	};
 	for (RID &buffer : gdr_anim_buffers) {
 		if (buffer.is_valid()) {
@@ -423,6 +425,9 @@ bool MeshStorage::free(RID p_rid) {
 		return true;
 	} else if (owns_skeleton(p_rid)) {
 		skeleton_free(p_rid);
+		return true;
+	} else if (gdr_vat_asset_owner.owns(p_rid)) {
+		gdr_vat_asset_owner.free(p_rid);
 		return true;
 	} else if (gdr_anim_instance_owner.owns(p_rid)) {
 		gdr_anim_instance_owner.free(p_rid);
@@ -3956,20 +3961,31 @@ void MeshStorage::_gdr_anim_ensure_buffer(RID &r_buffer, uint32_t &r_capacity, u
  * Limitations: Requires all animation buffers plus atlas and global buffers.
  */
 RID MeshStorage::_gdr_anim_get_uniform_set() {
+	// Ensure all persistent bindings exist even when the first queued animation is
+	// VAT-only (no legacy GDR clip buffers have been created yet).
+	auto ensure_buffer = [&](RID &r_buffer, uint32_t &r_capacity, uint32_t p_stride) {
+		if (!r_buffer.is_valid()) {
+			_gdr_anim_ensure_buffer(r_buffer, r_capacity, 1u, p_stride);
+		}
+	};
+	ensure_buffer(gdr_anim_instance_info_buffer, gdr_anim_instance_info_capacity, sizeof(GdrAnimInstanceInfo));
+	ensure_buffer(gdr_anim_setup_int_buffer, gdr_anim_setup_int_capacity, sizeof(uint32_t));
+	ensure_buffer(gdr_anim_setup_float_buffer, gdr_anim_setup_float_capacity, sizeof(float));
+	ensure_buffer(gdr_anim_clip_info_buffer, gdr_anim_clip_info_capacity, sizeof(GdrAnimClipInfo));
+	ensure_buffer(gdr_anim_clip_header_buffer, gdr_anim_clip_header_capacity, sizeof(uint32_t));
+	ensure_buffer(gdr_anim_clip_key_buffer, gdr_anim_clip_key_capacity, sizeof(float));
+	ensure_buffer(gdr_anim_batch_item_buffer, gdr_anim_batch_item_capacity, sizeof(GdrAnimBatchItem));
+	ensure_buffer(gdr_vat_clip_info_buffer, gdr_vat_clip_info_capacity, sizeof(GdrVatClipInfo));
+	ensure_buffer(gdr_vat_texel_buffer, gdr_vat_texel_capacity, sizeof(float));
 	if (gdr_animation_uniform_set.is_valid() &&
 			gdr_animation_uniform_atlas == skeleton_atlas_buffer &&
 			gdr_animation_uniform_global == skeleton_global_buffer &&
+			gdr_animation_uniform_vat_clips == gdr_vat_clip_info_buffer &&
+			gdr_animation_uniform_vat_texels == gdr_vat_texel_buffer &&
 			RD::get_singleton()->uniform_set_is_valid(gdr_animation_uniform_set)) {
 		return gdr_animation_uniform_set;
 	}
-	if (!skeleton_atlas_buffer.is_valid() || !skeleton_global_buffer.is_valid() ||
-			!gdr_anim_instance_info_buffer.is_valid() ||
-			!gdr_anim_setup_int_buffer.is_valid() ||
-			!gdr_anim_setup_float_buffer.is_valid() ||
-			!gdr_anim_clip_info_buffer.is_valid() ||
-			!gdr_anim_clip_header_buffer.is_valid() ||
-			!gdr_anim_clip_key_buffer.is_valid() ||
-			!gdr_anim_batch_item_buffer.is_valid()) {
+	if (!skeleton_atlas_buffer.is_valid() || !skeleton_global_buffer.is_valid()) {
 		return RID();
 	}
 	if (gdr_animation_uniform_set.is_valid() && RD::get_singleton()->uniform_set_is_valid(gdr_animation_uniform_set)) {
@@ -3992,10 +4008,14 @@ RID MeshStorage::_gdr_anim_get_uniform_set() {
 	add_uniform(6, gdr_anim_batch_item_buffer);
 	add_uniform(7, skeleton_atlas_buffer);
 	add_uniform(8, skeleton_global_buffer);
+	add_uniform(9, gdr_vat_clip_info_buffer);
+	add_uniform(10, gdr_vat_texel_buffer);
 	const RID shader = gdr_animation_shader.version_get_shader(gdr_animation_shader_version, 0);
 	gdr_animation_uniform_set = RD::get_singleton()->uniform_set_create(uniforms, shader, 0);
 	gdr_animation_uniform_atlas = skeleton_atlas_buffer;
 	gdr_animation_uniform_global = skeleton_global_buffer;
+	gdr_animation_uniform_vat_clips = gdr_vat_clip_info_buffer;
+	gdr_animation_uniform_vat_texels = gdr_vat_texel_buffer;
 	return gdr_animation_uniform_set;
 }
 
@@ -4063,6 +4083,17 @@ void MeshStorage::_gdr_anim_upload_buffers() {
 		}
 		gdr_anim_instance_buffers_dirty = false;
 	}
+	if (gdr_vat_buffers_dirty) {
+		if (!gdr_vat_clip_infos.is_empty()) {
+			_gdr_anim_ensure_buffer(gdr_vat_clip_info_buffer, gdr_vat_clip_info_capacity, gdr_vat_clip_infos.size(), sizeof(GdrVatClipInfo));
+			RD::get_singleton()->buffer_update(gdr_vat_clip_info_buffer, 0, gdr_vat_clip_infos.size() * sizeof(GdrVatClipInfo), gdr_vat_clip_infos.ptr());
+		}
+		if (!gdr_vat_texels.is_empty()) {
+			_gdr_anim_ensure_buffer(gdr_vat_texel_buffer, gdr_vat_texel_capacity, gdr_vat_texels.size(), sizeof(float));
+			RD::get_singleton()->buffer_update(gdr_vat_texel_buffer, 0, gdr_vat_texels.size() * sizeof(float), gdr_vat_texels.ptr());
+		}
+		gdr_vat_buffers_dirty = false;
+	}
 }
 
 /**
@@ -4075,6 +4106,97 @@ void MeshStorage::_gdr_anim_upload_buffers() {
  * Performance: O(1).
  * Limitations: Must be followed by gdr_animation_clip_initialize().
  */
+RID MeshStorage::bonevat_asset_allocate() {
+	return gdr_vat_asset_owner.allocate_rid();
+}
+
+void MeshStorage::bonevat_asset_initialize(RID p_rid) {
+	gdr_vat_asset_owner.initialize_rid(p_rid);
+}
+
+void MeshStorage::bonevat_asset_update(RID p_asset, int p_width, int p_height, const Vector<float> &p_texels, const Vector<int> &p_clip_row_offsets, const Vector<int> &p_clip_frame_counts, const Vector<float> &p_clip_sample_rates, const Vector<int> &p_clip_looping) {
+	GdrVatAsset *asset = gdr_vat_asset_owner.get_or_null(p_asset);
+	if (asset == nullptr) {
+		return;
+	}
+	const int clip_count = p_clip_row_offsets.size();
+	const bool valid = p_width > 0 && p_height > 0 && p_texels.size() == p_width * p_height * 4 &&
+			clip_count > 0 && p_clip_frame_counts.size() == clip_count &&
+			p_clip_sample_rates.size() == clip_count && p_clip_looping.size() == clip_count;
+	if (!valid) {
+		asset->valid = false;
+		return;
+	}
+	const uint32_t texel_offset = gdr_vat_texels.size() / 4u;
+	for (int i = 0; i < p_texels.size(); i++) {
+		gdr_vat_texels.push_back(p_texels[i]);
+	}
+	asset->clip_base = gdr_vat_clip_infos.size();
+	asset->clip_count = uint32_t(clip_count);
+	for (int i = 0; i < clip_count; i++) {
+		const bool clip_valid = p_clip_row_offsets[i] >= 0 && p_clip_frame_counts[i] > 0 &&
+				p_clip_row_offsets[i] + p_clip_frame_counts[i] <= p_height && p_clip_sample_rates[i] > 0.0f;
+		if (!clip_valid) {
+			asset->valid = false;
+			return;
+		}
+		GdrVatClipInfo info;
+		info.texel_offset = texel_offset * 4u;
+		info.width = uint32_t(p_width);
+		info.height = uint32_t(p_height);
+		info.row_offset = uint32_t(p_clip_row_offsets[i]);
+		info.frame_count = uint32_t(p_clip_frame_counts[i]);
+		info.sample_rate = p_clip_sample_rates[i];
+		info.looping = p_clip_looping[i] != 0 ? 1u : 0u;
+		info.pad = 0;
+		gdr_vat_clip_infos.push_back(info);
+	}
+	asset->valid = true;
+	gdr_vat_buffers_dirty = true;
+}
+
+void MeshStorage::bonevat_animation_instance_setup(RID p_instance, RID p_asset, int p_clip_index, int p_bone_count, const Vector<int> &p_parents, const Vector<float> &p_rest_pose, RID p_skeleton, const Vector<float> &p_bind_pose) {
+	GdrAnimInstance *instance = gdr_anim_instance_owner.get_or_null(p_instance);
+	GdrVatAsset *asset = gdr_vat_asset_owner.get_or_null(p_asset);
+	Skeleton *skeleton = skeleton_owner.get_or_null(p_skeleton);
+	if (instance == nullptr || asset == nullptr || !asset->valid || skeleton == nullptr) {
+		return;
+	}
+	if (!use_skeleton_atlas || skeleton->use_2d || skeleton->size <= 0 ||
+			p_clip_index < 0 || uint32_t(p_clip_index) >= asset->clip_count ||
+			p_bone_count <= 0 || uint32_t(p_bone_count) > GDR::ANIMATION_MAX_BONES ||
+			p_parents.size() != p_bone_count || p_rest_pose.size() != p_bone_count * 10 ||
+			p_bind_pose.size() != p_bone_count * 12) {
+		instance->valid = false;
+		return;
+	}
+	const uint32_t bone_count = uint32_t(p_bone_count);
+	GdrAnimInstanceInfo info;
+	info.parent_offset = gdr_anim_setup_ints.size();
+	for (int i = 0; i < p_parents.size(); i++) {
+		gdr_anim_setup_ints.push_back(uint32_t(p_parents[i]));
+	}
+	info.track_offset = 0;
+	info.pose_offset = gdr_anim_setup_floats.size();
+	for (int i = 0; i < p_rest_pose.size(); i++) {
+		gdr_anim_setup_floats.push_back(p_rest_pose[i]);
+	}
+	info.bind_pose_offset = gdr_anim_setup_floats.size();
+	for (int i = 0; i < p_bind_pose.size(); i++) {
+		gdr_anim_setup_floats.push_back(p_bind_pose[i]);
+	}
+	info.clip_index = 0;
+	info.bone_count = bone_count;
+	info.atlas_offset = skeleton->atlas_offset;
+	info.vat_clip_index = asset->clip_base + uint32_t(p_clip_index);
+	instance->info_index = gdr_anim_instance_infos.size();
+	instance->atlas_offset = skeleton->atlas_offset;
+	instance->skeleton = p_skeleton;
+	instance->valid = true;
+	gdr_anim_instance_infos.push_back(info);
+	gdr_anim_instance_buffers_dirty = true;
+}
+
 RID MeshStorage::gdr_animation_clip_allocate() {
 	return gdr_anim_clip_owner.allocate_rid();
 }
@@ -4215,7 +4337,7 @@ void MeshStorage::gdr_animation_instance_setup(RID p_instance, RID p_clip, int p
 	info.clip_index = clip->info_index;
 	info.bone_count = bone_count;
 	info.atlas_offset = skeleton->atlas_offset;
-	info.pad = 0;
+	info.vat_clip_index = UINT32_MAX;
 	instance->info_index = gdr_anim_instance_infos.size();
 	instance->atlas_offset = skeleton->atlas_offset;
 	instance->skeleton = p_skeleton;

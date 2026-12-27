@@ -379,6 +379,8 @@ void register_core_settings() {
 	// inherit from it unless explicitly forced. Every stage keeps an exact CPU
 	// fallback.
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "goddem/gdr/mode", PROPERTY_HINT_ENUM, "Disabled,Auto,Enabled"), 0);
+	// Project Goddem: opt-in Bone VAT animation backend (default keeps legacy).
+	GLOBAL_DEF(PropertyInfo(Variant::INT, "goddem/animation/backend", PROPERTY_HINT_ENUM, "Default,VAT"), 0);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "goddem/gdr/gpu_culling", PROPERTY_HINT_ENUM, "Inherit,Disabled,Enabled"), 0);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "goddem/gdr/gpu_occlusion", PROPERTY_HINT_ENUM, "Inherit,Disabled,Enabled"), 0);
 	GLOBAL_DEF(PropertyInfo(Variant::INT, "goddem/gdr/gpu_lod", PROPERTY_HINT_ENUM, "Inherit,Disabled,Enabled"), 0);

@@ -31,6 +31,7 @@
 #pragma once
 
 #include "core/goddem/gdr/gdr.h"
+#include "core/goddem/bonevat/bonevat.h"
 #include "core/goddem/gdr/animation_scheduler.h"
 #include "core/templates/a_hash_map.h"
 #include "scene/3d/node_3d.h"
@@ -131,6 +132,14 @@ private:
 	mutable bool pose_precomputed = false;
 	bool pending_fk_batch = false;
 	RID gdr_anim_instance; ///< Renderer GPU animation instance RID (invalid when CPU-owned).
+	bool gdr_anim_setup_is_vat = false; ///< True when gdr_anim_instance is configured for VAT.
+	BoneVAT::ResolverMode bonevat_resolver_mode = BoneVAT::RESOLVER_INHERIT; ///< Per-entity VAT override.
+	String bonevat_asset_path; ///< Bound external baked animation metadata path.
+	Ref<BoneVAT::BoneVatAsset> bonevat_asset; ///< Loaded immutable baked animation asset.
+	RID bonevat_asset_rid; ///< Renderer-side VAT asset RID.
+	int bonevat_anim_clip_index = -1; ///< Cached VAT clip index used by gdr_anim_instance.
+	uint64_t bonevat_queue_count = 0; ///< Successful VAT GPU queue count (diagnostics).
+	String bonevat_last_status = "not_queried"; ///< Last VAT queue decision reason.
 	bool gdr_gpu_animation_pending = false; ///< Queued for GPU evaluation this frame.
 	bool gdr_gpu_animation_active = false; ///< Current update_skeleton skips CPU FK/skin_write.
 	/// True when the queued GPU update has no observable skeleton notification
@@ -597,6 +606,49 @@ public:
 	 * early-skip check with no intervening skeleton state change.
 	 */
 	bool gdr_queue_gpu_animation(RID p_clip, uint64_t p_clip_revision, double p_time, const LocalVector<GDR::AnimationBoneTrack> &p_bindings, bool p_prevalidated = false, bool p_idle_callback = false);
+
+	/**
+	 * Binds an external baked VAT animation asset (.bvat.json) to this skeleton.
+	 * Validates the skeleton compatibility signature and uploads the baked
+	 * texture/clip tables to the renderer. Main thread only.
+	 */
+	void bonevat_set_asset_path(const String &p_path);
+
+	/** Returns the bound VAT asset path (empty when none). */
+	String bonevat_get_asset_path() const { return bonevat_asset_path; }
+
+	/** Sets per-entity resolver override ("inherit", "legacy" or "vat"). */
+	void bonevat_set_resolver_mode(const String &p_mode);
+
+	/** Returns per-entity resolver override name. */
+	String bonevat_get_resolver_mode() const { return String(BoneVAT::get_resolver_mode_name(bonevat_resolver_mode)); }
+
+	/** Returns effective resolver name for this skeleton. */
+	String bonevat_get_effective_resolver() const { return BoneVAT::is_vat_requested(bonevat_resolver_mode) ? "vat" : "legacy"; }
+
+	/** Diagnostic accessors for VAT queueing. */
+	int bonevat_get_queue_count() const { return int(bonevat_queue_count); }
+	String bonevat_get_last_status() const { return bonevat_last_status; }
+	int bonevat_get_cpu_bone_count() const { return int(gdr_cpu_bone_count); }
+	bool bonevat_get_attachments_gpu_owned() const { return gdr_are_attachment_props_gpu_owned(); }
+
+	/**
+	 * Returns true when this skeleton may resolve p_clip_name through VAT right
+	 * now (global/override switch, bound asset, clip present, GPU path eligible).
+	 */
+	bool bonevat_can_use_vat(const StringName &p_clip_name) const;
+
+	/**
+	 * Queues one VAT timeline update for this skeleton's GPU animation instance.
+	 * Returns true when queued; false to let the legacy CPU/GDR path run.
+	 */
+	bool bonevat_queue_gpu_animation(const StringName &p_clip_name, double p_time, bool p_idle_callback = false);
+
+	/** Releases/rebuilds the renderer VAT asset binding. Main thread only. */
+	void _bonevat_clear_asset();
+
+	/** Ensures the renderer VAT instance setup matches asset/clip/skeleton state. */
+	bool _bonevat_ensure_gpu_setup(int p_clip_index);
 
 	/**
 	 * Returns whether this callback should be skipped by the animation LOD

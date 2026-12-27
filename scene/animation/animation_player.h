@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  animation_player.h                                                    */
 /**************************************************************************/
 /*                         This file is part of:                          */
@@ -212,6 +212,7 @@ protected:
 	 * exact original path.
 	 */
 	virtual bool _try_gdr_animation_lod_skip(double p_delta) override;
+	StringName _get_vat_clip_name() const override;
 
 	virtual void _animation_changed(const StringName &p_name) override;
 	virtual void _animation_removed(const StringName &p_name, const StringName &p_library) override;

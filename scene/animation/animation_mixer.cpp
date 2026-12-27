@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  animation_mixer.cpp                                                   */
 /**************************************************************************/
 /*                         This file is part of:                          */
@@ -1729,7 +1729,13 @@ bool AnimationMixer::_try_fast_single_animation(AnimationTrackCache *p_t_cache, 
 	const ObjectID skeleton_id = t_cache->fast_skeleton_id;
 	bool gpu_queued = false;
 #ifndef REAL_T_IS_DOUBLE
-	if (t_cache->gdr_clip.is_valid()) {
+	const StringName vat_clip_name = _get_vat_clip_name();
+	if (vat_clip_name != StringName() && skeleton->bonevat_can_use_vat(vat_clip_name)) {
+		if (skeleton->bonevat_queue_gpu_animation(vat_clip_name, time, p_allow_animation_lod)) {
+			gpu_queued = true;
+		}
+	}
+	if (!gpu_queued && t_cache->gdr_clip.is_valid()) {
 		if (!GDR::is_stage_enabled(GDR::STAGE_GPU_ANIMATION)) {
 			// Leaving GPU animation must not leave stale scheduler timers.
 			if (skeleton->gdr_animation_lod_is_active()) {

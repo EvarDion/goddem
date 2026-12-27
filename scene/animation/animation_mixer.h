@@ -569,6 +569,9 @@ protected:
 	// Returns true when the current animation set can use the compact
 	// single-animation blend fast path; writes its track cache view.
 	bool _can_fast_single_animation_blend(AnimationTrackCache *&r_t_cache);
+	// Returns the active animation name for VAT resolution, or empty when the
+	// mixer does not expose one (base AnimationMixer default).
+	virtual StringName _get_vat_clip_name() const { return StringName(); }
 	// Runs the compact single-animation sample/apply path (CPU or GPU-driven).
 	// Returns false to continue with the generic blend pipeline.
 	bool _try_fast_single_animation(AnimationTrackCache *p_t_cache, double p_delta, bool p_allow_animation_lod);

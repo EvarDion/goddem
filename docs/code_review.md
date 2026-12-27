@@ -422,6 +422,12 @@ Additional 2dogMT SAT files cleaned in this pass (beyond the original external l
 - [x] `tests/bonevat/benchmark_attrib/bonevat_builtin_flat.gd`, `bonevat_builtin_flat.tscn`, `bonevat_flat_parity.gdshader` [compliant - new] - opt-in attribution controls: stock built-in scene tree with VAT-parity flat unshaded tints and hidden non-skinned props, plus shared flat parity shader.
 - [x] `tests/bonevat/benchmark_attrib/bonevat_bench_10k.gd`, `bonevat_bench_10k.tscn`, `bonevat_multimesh_skin.gdshader`, `bonevat_crowd_compute.glsl` [compliant - updated snapshot] - backward-compatible opt-in `--vat_plain_mm=1` static MultiMesh rendering-floor control; default VAT behaviour preserved.
 - [x] `tests/bonevat/benchmark_attrib/run_bench_vram.ps1`, `run_attribution.ps1`, `run_crossover.ps1`, `results_attribution.json`, `results_crossover.json`, `README.md` [compliant - new] - configurable runner switches, reproducible 3-repetition attribution/crossover orchestration, per-run/median results and caveat documentation.
+- [x] `core/goddem/bonevat/bonevat.h`, `core/goddem/bonevat/bonevat.cpp`, `core/goddem/SCsub` [compliant - new] - engine Bone VAT runtime: backend/resolver mode parsing, project setting, external `.bvat.json`+RGBA16F DDS loader, compatibility signature validation, shared asset cache and float32 texel payload.
+- [x] `core/core_bind.h`, `core/core_bind.cpp`, `core/register_core_types.cpp`, `main/main.cpp` [compliant - updated] - `goddem/animation/backend` project setting, `Engine.set_animation_backend`/`get_animation_backend` API and startup initialization; default legacy.
+- [x] `scene/3d/skeleton_3d.h`, `scene/3d/skeleton_3d.cpp` [compliant - updated] - per-skeleton VAT asset binding/signature validation/shared renderer asset RID cache, per-entity resolver override, VAT GPU setup/queue/diagnostics, preserved bones and legacy fallback.
+- [x] `scene/animation/animation_mixer.h`, `animation_mixer.cpp`, `animation_player.h`, `animation_player.cpp` [compliant - updated] - VAT resolution in existing single-animation fast path, clip-name hook, GDR LOD bypass for VAT, preserved playback/signals and legacy fallback for blends/unsupported states.
+- [x] `servers/rendering/rendering_server.h`, `rendering_server_default.h`, `storage/mesh_storage.h`, `renderer_rd/storage_rd/mesh_storage.h/.cpp`, `renderer_rd/shaders/gdr_animation.glsl` [compliant - updated] - renderer VAT asset/clip/texel API and buffers plus GDR GPU animation shader VAT texel sampling, reference-relative pose reconstruction, FK and skeleton-atlas skin output.
+- [x] `tests/bonevat/engine_vat/bonevat_engine_harness.gd`, `.tscn`, `results_engine_vat.json`, `README.md`, `docs/bonevat_engine_integration.md`, `Plans/BoneVATAnimationSystem.MD` section 24.6 [compliant - new/updated] - drop-in engine switch harness, validation results, integration guide and honest partial M9/M10 status.
 
 ---
 
@@ -1344,3 +1350,59 @@ buckets, static camera/sun/move=0 and baked human-priest clips. Full Scenario
 A-D matrix, M7 shared skinned geometry, WebGPU validation and engine-native
 integration remain follow-ups. See section 23 of
 `Plans/BoneVATAnimationSystem.MD`.
+
+
+---
+
+## 17. BoneVATAnimations business - Option A engine runtime foundation (2026-12-28)
+
+Implemented Milestone 8 engine-native VAT runtime foundation with external
+baking retained; M9/M10 are partial and documented honestly. Stock default
+remains legacy; no production defaults or pinned release changed.
+
+### Per-file explanations
+
+- `core/goddem/bonevat/bonevat.h/.cpp`: backend and resolver mode parsing,
+  project setting init, immutable `.bvat.json` + RGBA16F DDS loading into
+  float32 texels, skeleton compatibility signature computation/validation and
+  ref-counted cache; main-thread loading, atomic global mode.
+- `core/core_bind.*`, `core/register_core_types.cpp`, `main/main.cpp`:
+  `goddem/animation/backend` (Default/VAT), `Engine.set_animation_backend` and
+  getter, initialized at startup next to GDR.
+- `scene/3d/skeleton_3d.*`: asset binding with signature validation and shared
+  renderer asset RID cache; per-entity resolver override; VAT GPU setup/queue
+  into the existing GDR animation instance; diagnostics; preserves bones and
+  falls back to legacy for modifiers/overrides/rest/unsupported states.
+- `scene/animation/animation_mixer.*`, `animation_player.*`: VAT branch in the
+  compact single-animation fast path; normal playback clock, clip name,
+  lifecycle/signals retained; GDR LOD early-skip bypassed for VAT; blends and
+  unsupported paths use legacy resolution.
+- `servers/rendering/...`: RenderingServer/MeshStorage VAT asset/clip/texel
+  API and buffers; `gdr_animation.glsl` VAT branch samples baked delta texels,
+  reconstructs reference-relative local poses, runs FK/bind compose into the
+  skeleton atlas so existing engine materials/shadows/skinning render stock
+  meshes.
+- `tests/bonevat/engine_vat/` + `docs/bonevat_engine_integration.md`: harness
+  (stock scene, only switch + skeleton binding), result summary and C#/GDScript
+  integration guide.
+
+### Verification
+
+- New native editor build compiled successfully (`scons ...`, exit 0;
+  `build_number.txt` restored).
+- 4-avatar stock-scene Walk static-phase visual A/B near-match (mean pixel
+  delta 1.54/255); all 4 skeletons bound/queued; Idle, mixed VAT/legacy
+  per-entity override and SAT-shadow runs exit 0 `counter_ok=true` with no
+  script/engine errors.
+- 1,000 avatars engine VAT 249.2 FPS / 4.07 ms median / 10,010 draws /
+  489.5 MB engine VRAM; 10,000 avatars engine VAT 19.2 FPS / 51.47 ms median /
+  100,009 draws / 4,056 MB engine VRAM.
+
+### Limitations
+
+Dedicated engine MultiMesh/instancing batching is not implemented, so 10K
+engine path is slower than optimized legacy and keeps per-node draws/VRAM;
+one model has CPU attachment-bone fallback; AnimationTree/multi-clip VAT
+blends/morph/quantised decode/temporal SDF/engine SAT runtime remain follow-ups.
+Shared SAT timeline is preserved via the normal AnimationPlayer clock. M9/M10
+are partial; M11 SurvivorDemo integration/pin remains for the other agent.

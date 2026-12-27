@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  animation_player.cpp                                                  */
 /**************************************************************************/
 /*                         This file is part of:                          */
@@ -363,6 +363,13 @@ AnimationMixer::AnimationTrackCache *AnimationPlayer::_gdr_resolve_fast_track_ca
  * linear loops, no blend/queue/capture/root-motion/mixer_applied signal and
  * fast single-skeleton transform-only caches.
  */
+StringName AnimationPlayer::_get_vat_clip_name() const {
+	if (!playback.current.is_enabled) {
+		return StringName();
+	}
+	return playback.current.animation_name;
+}
+
 bool AnimationPlayer::_try_gdr_animation_lod_skip(double p_delta) {
 #ifndef _3D_DISABLED
 	if (!idle_process_active || callback_mode_process != ANIMATION_CALLBACK_MODE_PROCESS_IDLE) {
@@ -421,6 +428,12 @@ bool AnimationPlayer::_try_gdr_animation_lod_skip(double p_delta) {
 			return false;
 		}
 		gdr_fast_skeleton_token = GDR::animation_skip_skeleton_token_get(uint64_t(animation_track_cache->fast_skeleton_id), skeleton);
+	}
+	if (skeleton->bonevat_can_use_vat(current.animation_name)) {
+		// VAT resolution runs in the due single-animation fast path; do not let
+		// the GDR animation-LOD scheduler skip the callback that must queue it.
+		gdr_lod_precheck_valid = false;
+		return false;
 	}
 	const double speed = speed_scale * current.speed_scale;
 	const double raw_pos = current.pos + p_delta * speed;

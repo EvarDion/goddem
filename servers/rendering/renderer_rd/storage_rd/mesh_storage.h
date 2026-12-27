@@ -467,6 +467,25 @@ private:
 		uint32_t bone_count;
 		uint32_t atlas_offset;
 		uint32_t bind_pose_offset;
+		uint32_t vat_clip_index; // UINT32_MAX for legacy track clip, else VAT clip slot.
+	};
+
+	/** External baked VAT animation asset registered with the renderer. */
+	struct GdrVatAsset {
+		uint32_t clip_base = 0;
+		uint32_t clip_count = 0;
+		bool valid = false;
+	};
+
+	/** Mirrors VatClipInfo in gdr_animation.glsl (32 bytes). */
+	struct GdrVatClipInfo {
+		uint32_t texel_offset;
+		uint32_t width;
+		uint32_t height;
+		uint32_t row_offset;
+		uint32_t frame_count;
+		float sample_rate;
+		uint32_t looping;
 		uint32_t pad;
 	};
 
@@ -524,6 +543,18 @@ private:
 	RID_Owner<GdrAnimClip, true> gdr_anim_clip_owner;
 	RID_Owner<GdrAnimInstance, true> gdr_anim_instance_owner;
 	uint32_t gdr_anim_last_batch_count = 0;
+
+	// Bone VAT asset storage shared by VAT-enabled GPU animation instances.
+	RID_Owner<GdrVatAsset, true> gdr_vat_asset_owner;
+	LocalVector<GdrVatClipInfo> gdr_vat_clip_infos;
+	LocalVector<float> gdr_vat_texels;
+	RID gdr_vat_clip_info_buffer;
+	RID gdr_vat_texel_buffer;
+	uint32_t gdr_vat_clip_info_capacity = 0;
+	uint32_t gdr_vat_texel_capacity = 0;
+	bool gdr_vat_buffers_dirty = false;
+	RID gdr_animation_uniform_vat_clips;
+	RID gdr_animation_uniform_vat_texels;
 
 	/**
 	 * Ensures a persistent GPU animation storage buffer is large enough.
@@ -1488,6 +1519,10 @@ public:
 
 	/* GPU ANIMATION API */
 
+	virtual RID bonevat_asset_allocate() override;
+	virtual void bonevat_asset_initialize(RID p_rid) override;
+	virtual void bonevat_asset_update(RID p_asset, int p_width, int p_height, const Vector<float> &p_texels, const Vector<int> &p_clip_row_offsets, const Vector<int> &p_clip_frame_counts, const Vector<float> &p_clip_sample_rates, const Vector<int> &p_clip_looping) override;
+	virtual void bonevat_animation_instance_setup(RID p_instance, RID p_asset, int p_clip_index, int p_bone_count, const Vector<int> &p_parents, const Vector<float> &p_rest_pose, RID p_skeleton, const Vector<float> &p_bind_pose) override;
 	virtual RID gdr_animation_clip_allocate() override;
 	virtual void gdr_animation_clip_initialize(RID p_rid) override;
 	virtual void gdr_animation_clip_update(RID p_clip, int p_track_count, const Vector<int> &p_headers, const Vector<float> &p_keys) override;

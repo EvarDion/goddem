@@ -44,7 +44,7 @@
 > (delta 432 vs 4107); sysRAM delta 0.21 vs 2.24 GB; draws 40 vs 100,009.
 > C# tests 17 pass/3 env-gated; SAT 21 pass. WebGPU runtime absent from current
 > native pin; engine C++/defaults unchanged. Authoritative spec/status:
-> `Plans/BoneVATAnimationSystem.MD` sections 16-24.
+> `Plans/BoneVATAnimationSystem.MD` sections 16-24 (impl status 24.6).
 >
 > **Commits (BoneVATAnimations):** `2dogMT` M1 `24e59da6`, M4 `3eaf87e3`,
 > M6 `2a3d9f85`; `goddem` M1 `d30510552861d3`, M2 `2261deb9bb3a82`,
@@ -107,6 +107,23 @@
 > pinned `2026-12-27.1` remains untouched until M11. Full architecture,
 > supported/fallback matrix, M8-M11 roadmap and risks: `Plans/BoneVATAnimationSystem.MD`
 > section 24.
+
+> **Option A engine implementation (2026-12-28):** M8 engine VAT runtime
+> foundation implemented on `BoneVATAnimations`: `core/goddem/bonevat/` external
+> `.bvat.json`+DDS loader/signature validation, `Engine.set_animation_backend`
+> + `goddem/animation/backend` setting, `Skeleton3D.bonevat_set_asset_path`/
+> `bonevat_set_resolver_mode` per-entity hybrid, dual-path `AnimationMixer`/
+> `AnimationPlayer` VAT fast path driving existing GDR GPU animation compute
+> (`gdr_animation.glsl` VAT branch) into skeleton atlas, preserving stock
+> meshes/materials/props/shadows/bones. Harness/results:
+> `tests/bonevat/engine_vat/` + live `bonevat_engine_harness.gd/.tscn`;
+> integration guide `docs/bonevat_engine_integration.md`. Validation: 4-avatar
+> legacy/VAT visual near-match, Idle/Walk/mixed override/SAT runs exit 0
+> counter_ok; 1K 249 FPS; 10K engine path 19.2 FPS (slower than legacy) due
+> per-instance draws/VRAM + human-priest CPU attachment fallback. M9/M10 are
+> PARTIAL: dedicated engine MultiMesh/batching, engine SAT/temporal runtime and
+> M11 SurvivorDemo integration/pin remain open. No production defaults changed;
+> existing pin untouched. See Plan section 24.6.
 
 > **Current state (2026-12-27): SATShadows workstream COMPLETE - pinned release `2026-12-27.1`.**
 > Branch `SATShadows` is complete (no longer an active experiment). New pinned

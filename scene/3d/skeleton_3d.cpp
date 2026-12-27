@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  skeleton_3d.cpp                                                       */
 /**************************************************************************/
 /*                         This file is part of:                          */
@@ -29,6 +29,10 @@
 /**************************************************************************/
 
 #include "skeleton_3d.h"
+
+namespace {
+HashMap<String, RID> g_bonevat_renderer_assets;
+}
 #include "skeleton_3d.compat.inc"
 
 #include "core/config/project_settings.h"
@@ -2544,7 +2548,7 @@ bool Skeleton3D::_gdr_ensure_gpu_animation_setup(RID p_clip, uint64_t p_clip_rev
 	// Steady-state fast path: same skeleton version/pose serial, clip and single
 	// skin binding as the cached setup. Avoids the RenderingServer lookup and
 	// setup validation branch on every queued skeleton every frame.
-	if (gdr_anim_instance.is_valid() && gdr_anim_binding != nullptr &&
+	if (gdr_anim_instance.is_valid() && !gdr_anim_setup_is_vat && gdr_anim_binding != nullptr &&
 			skin_bindings.size() == 1 && skin_bindings.has(gdr_anim_binding) &&
 			gdr_anim_binding->skin.is_valid() && gdr_anim_binding->skeleton.is_valid() &&
 			gdr_anim_binding_skeleton == gdr_anim_binding->skeleton &&
@@ -2583,7 +2587,8 @@ bool Skeleton3D::_gdr_ensure_gpu_animation_setup(RID p_clip, uint64_t p_clip_rev
 		return false;
 	}
 
-	const bool same_setup = gdr_anim_setup_skeleton_version == version &&
+	const bool same_setup = !gdr_anim_setup_is_vat &&
+			gdr_anim_setup_skeleton_version == version &&
 			gdr_anim_setup_pose_serial == gdr_pose_change_serial &&
 			gdr_anim_clip == p_clip &&
 			gdr_anim_clip_revision == p_clip_revision &&
@@ -2695,6 +2700,7 @@ bool Skeleton3D::_gdr_ensure_gpu_animation_setup(RID p_clip, uint64_t p_clip_rev
 	memcpy(gdr_anim_track_ids.ptr(), track_ids.ptr(), bone_count * 3 * sizeof(int));
 	gdr_anim_init_pose.resize(bone_count * 10);
 	memcpy(gdr_anim_init_pose.ptr(), init_pose.ptr(), bone_count * 10 * sizeof(float));
+	gdr_anim_setup_is_vat = false;
 	gdr_anim_clip = p_clip;
 	gdr_anim_clip_revision = p_clip_revision;
 	gdr_anim_setup_skeleton_version = version;
@@ -2707,6 +2713,288 @@ bool Skeleton3D::_gdr_ensure_gpu_animation_setup(RID p_clip, uint64_t p_clip_rev
 	}
 	gdr_cpu_mask_valid = false;
 	return true;
+}
+
+void Skeleton3D::_bonevat_clear_asset() {
+	bonevat_asset_rid = RID();
+	bonevat_asset = Ref<BoneVAT::BoneVatAsset>();
+	bonevat_asset_path = String();
+	bonevat_anim_clip_index = -1;
+	if (gdr_anim_setup_is_vat) {
+		gdr_anim_setup_is_vat = false;
+	}
+}
+
+void Skeleton3D::bonevat_set_asset_path(const String &p_path) {
+	if (bonevat_asset_path == p_path && bonevat_asset.is_valid() && bonevat_asset_rid.is_valid()) {
+		return;
+	}
+	_bonevat_clear_asset();
+	if (p_path.is_empty()) {
+		return;
+	}
+	String error;
+	Ref<BoneVAT::BoneVatAsset> asset = BoneVAT::load_asset(p_path, error);
+	if (asset.is_null()) {
+		ERR_PRINT(vformat("BoneVAT: failed to load '%s': %s", p_path, error));
+		return;
+	}
+	Vector<String> bone_names;
+	Vector<int> parents;
+	bone_names.resize(bones.size());
+	parents.resize(bones.size());
+	for (uint32_t i = 0; i < bones.size(); i++) {
+		bone_names.set(int(i), String(bones[i].name));
+		parents.set(int(i), bone_parents[i]);
+	}
+	const String signature = BoneVAT::compute_compatibility_signature(bone_names, parents);
+	if (signature != asset->skeleton_signature) {
+		ERR_PRINT(vformat("BoneVAT: skeleton signature mismatch for '%s' (skeleton '%s' vs asset '%s').", p_path, signature, asset->skeleton_signature));
+		return;
+	}
+	RenderingServer *rs = RenderingServer::get_singleton();
+	if (rs == nullptr) {
+		return;
+	}
+	RID asset_rid;
+	if (g_bonevat_renderer_assets.has(p_path)) {
+		asset_rid = g_bonevat_renderer_assets[p_path];
+	} else {
+		asset_rid = rs->bonevat_asset_create();
+		if (!asset_rid.is_valid()) {
+			ERR_PRINT("BoneVAT: renderer asset allocation failed.");
+			return;
+		}
+		Vector<int> row_offsets;
+		Vector<int> frame_counts;
+		Vector<float> sample_rates;
+		Vector<int> looping;
+		row_offsets.resize(asset->clips.size());
+		frame_counts.resize(asset->clips.size());
+		sample_rates.resize(asset->clips.size());
+		looping.resize(asset->clips.size());
+		for (int i = 0; i < asset->clips.size(); i++) {
+			const BoneVAT::Clip &clip = asset->clips[i];
+			row_offsets.set(i, clip.row_offset);
+			frame_counts.set(i, clip.frame_count);
+			sample_rates.set(i, float(clip.sample_rate));
+			looping.set(i, clip.looping ? 1 : 0);
+		}
+		rs->bonevat_asset_update(asset_rid, asset->width, asset->height, asset->texels, row_offsets, frame_counts, sample_rates, looping);
+		g_bonevat_renderer_assets[p_path] = asset_rid;
+	}
+	bonevat_asset_path = p_path;
+	bonevat_asset = asset;
+	bonevat_asset_rid = asset_rid;
+	bonevat_anim_clip_index = -1;
+	gdr_anim_setup_is_vat = false;
+}
+
+void Skeleton3D::bonevat_set_resolver_mode(const String &p_mode) {
+	BoneVAT::ResolverMode mode = BoneVAT::RESOLVER_INHERIT;
+	if (!BoneVAT::parse_resolver_mode(p_mode, mode)) {
+		ERR_PRINT(vformat("BoneVAT: unknown resolver mode '%s' (expected inherit, legacy or vat).", p_mode));
+		return;
+	}
+	bonevat_resolver_mode = mode;
+}
+
+bool Skeleton3D::bonevat_can_use_vat(const StringName &p_clip_name) const {
+	if (!BoneVAT::is_vat_requested(bonevat_resolver_mode)) {
+		return false;
+	}
+	if (bonevat_asset.is_null() || !bonevat_asset_rid.is_valid()) {
+		return false;
+	}
+	if (p_clip_name == StringName() || bonevat_asset->find_clip(p_clip_name) < 0) {
+		return false;
+	}
+	return true;
+}
+
+bool Skeleton3D::_bonevat_ensure_gpu_setup(int p_clip_index) {
+	const uint32_t bone_count = bones.size();
+	if (bone_count == 0 || bone_count > GDR::ANIMATION_MAX_BONES || pose_capacity < bone_count) {
+		return false;
+	}
+	if (skin_bindings.size() != 1) {
+		return false;
+	}
+	SkinReference *binding = nullptr;
+	for (SkinReference *E : skin_bindings) {
+		binding = E;
+		break;
+	}
+	if (binding == nullptr || !binding->skin.is_valid() || !binding->skeleton.is_valid()) {
+		return false;
+	}
+	const Skin *skin = binding->skin.operator->();
+	if (skin->get_bind_count() != int(bone_count)) {
+		return false;
+	}
+	const bool same_setup = gdr_anim_instance.is_valid() && gdr_anim_setup_is_vat &&
+			gdr_anim_setup_skeleton_version == version &&
+			gdr_anim_setup_pose_serial == gdr_pose_change_serial &&
+			bonevat_anim_clip_index == p_clip_index &&
+			gdr_anim_binding == binding &&
+			gdr_anim_binding_skeleton == binding->skeleton;
+	if (same_setup) {
+		return true;
+	}
+	RenderingServer *rs = RenderingServer::get_singleton();
+	if (rs == nullptr) {
+		return false;
+	}
+	if (!gdr_anim_instance.is_valid()) {
+		gdr_anim_instance = rs->gdr_animation_instance_create();
+		if (!gdr_anim_instance.is_valid()) {
+			return false;
+		}
+		gdr_anim_setup_skeleton_version = 0;
+	}
+	const Bone *bones_ptr = bones.ptr();
+	for (uint32_t b = 0; b < bone_count; b++) {
+		int resolved = -1;
+		const StringName bind_name = skin->get_bind_name(int(b));
+		if (bind_name != StringName()) {
+			for (uint32_t j = 0; j < bone_count; j++) {
+				if (bones_ptr[j].name == bind_name) {
+					resolved = int(j);
+					break;
+				}
+			}
+		} else {
+			const int bind_bone = skin->get_bind_bone(int(b));
+			if (bind_bone >= 0 && bind_bone < int(bone_count)) {
+				resolved = bind_bone;
+			}
+		}
+		if (resolved != int(b)) {
+			return false;
+		}
+	}
+	Vector<int> parents;
+	Vector<float> rest_pose;
+	Vector<float> bind_pose;
+	parents.resize(bone_count);
+	rest_pose.resize(bone_count * 10);
+	bind_pose.resize(bone_count * 12);
+	for (uint32_t b = 0; b < bone_count; b++) {
+		parents.set(b, bone_parents[b]);
+		const Transform3D &rest = bones_ptr[b].rest;
+		const int base = int(b * 10);
+		rest_pose.set(base + 0, rest.origin.x);
+		rest_pose.set(base + 1, rest.origin.y);
+		rest_pose.set(base + 2, rest.origin.z);
+		const Quaternion q = rest.basis.get_rotation_quaternion();
+		rest_pose.set(base + 3, q.x);
+		rest_pose.set(base + 4, q.y);
+		rest_pose.set(base + 5, q.z);
+		rest_pose.set(base + 6, q.w);
+		const Vector3 s = rest.basis.get_scale();
+		rest_pose.set(base + 7, s.x);
+		rest_pose.set(base + 8, s.y);
+		rest_pose.set(base + 9, s.z);
+		const Transform3D t = skin->get_bind_pose(int(b));
+		const int bind_base = int(b * 12);
+		bind_pose.set(bind_base + 0, t.basis.rows[0][0]);
+		bind_pose.set(bind_base + 1, t.basis.rows[0][1]);
+		bind_pose.set(bind_base + 2, t.basis.rows[0][2]);
+		bind_pose.set(bind_base + 3, t.origin.x);
+		bind_pose.set(bind_base + 4, t.basis.rows[1][0]);
+		bind_pose.set(bind_base + 5, t.basis.rows[1][1]);
+		bind_pose.set(bind_base + 6, t.basis.rows[1][2]);
+		bind_pose.set(bind_base + 7, t.origin.y);
+		bind_pose.set(bind_base + 8, t.basis.rows[2][0]);
+		bind_pose.set(bind_base + 9, t.basis.rows[2][1]);
+		bind_pose.set(bind_base + 10, t.basis.rows[2][2]);
+		bind_pose.set(bind_base + 11, t.origin.z);
+	}
+	rs->bonevat_animation_instance_setup(gdr_anim_instance, bonevat_asset_rid, p_clip_index, int(bone_count), parents, rest_pose, binding->skeleton, bind_pose);
+	gdr_anim_setup_is_vat = true;
+	bonevat_anim_clip_index = p_clip_index;
+	gdr_anim_clip = RID();
+	gdr_anim_clip_revision = 0;
+	gdr_anim_setup_skeleton_version = version;
+	gdr_anim_setup_pose_serial = gdr_pose_change_serial;
+	gdr_anim_binding = binding;
+	gdr_anim_binding_skeleton = binding->skeleton;
+	gdr_anim_lod_slot = GDR::animation_lod_get_or_create_slot(binding->skeleton);
+	if (gdr_attachment_props_gpu_registered) {
+		_gdr_unregister_attachment_props();
+	}
+	gdr_cpu_mask_valid = false;
+	return true;
+}
+
+bool Skeleton3D::bonevat_queue_gpu_animation(const StringName &p_clip_name, double p_time, bool p_idle_callback) {
+#ifndef REAL_T_IS_DOUBLE
+	if (bonevat_asset.is_null() || !bonevat_asset_rid.is_valid()) {
+		bonevat_last_status = "no_asset";
+		return false;
+	}
+	if (!BoneVAT::is_vat_requested(bonevat_resolver_mode)) {
+		bonevat_last_status = "legacy_mode";
+		return false;
+	}
+	const int clip_index = bonevat_asset->find_clip(p_clip_name);
+	if (clip_index < 0) {
+		bonevat_last_status = "clip_missing";
+		return false;
+	}
+	if (!is_inside_tree() || !Thread::is_main_thread()) {
+		return false;
+	}
+	if (gdr_cpu_pose_frames < 2) {
+		bonevat_last_status = "warmup";
+		return false;
+	}
+	if (updating || modifier_updating || (update_flags & UPDATE_FLAG_MODIFIER) != 0) {
+		return false;
+	}
+	if (show_rest_only || rest_dirty || global_pose_override_active > 0 || skin_scaled_bone_count > 0) {
+		return false;
+	}
+	if (modifiers_dirty) {
+		_find_modifiers();
+	}
+	if (!modifiers.is_empty() || disabled_bone_count > 0) {
+		return false;
+	}
+	if (bones.size() == 0 || uint32_t(bones.size()) > GDR::ANIMATION_MAX_BONES || pose_capacity < bones.size()) {
+		return false;
+	}
+	if (skin_bindings.size() != 1) {
+		bonevat_last_status = "skin_bindings_" + itos(skin_bindings.size());
+		return false;
+	}
+	if (has_connections_fast(SceneStringName(skeleton_updated)) || has_connections_fast(SceneStringName(pose_updated))) {
+		bonevat_last_status = "signal_connected";
+		return false;
+	}
+	if (!_bonevat_ensure_gpu_setup(clip_index)) {
+		bonevat_last_status = "setup_failed";
+		return false;
+	}
+	if (!gdr_cpu_mask_valid) {
+		_gdr_build_cpu_bone_mask();
+	}
+	gdr_anim_time = p_time;
+	gdr_gpu_animation_pending = true;
+	gdr_gpu_animation_active = false;
+	const bool direct_idle_update = p_idle_callback && !gdr_has_cpu_bone_mask() &&
+			(bone_attachments.is_empty() || gdr_are_attachment_props_gpu_owned()) &&
+			!has_connections_fast(SceneStringName(skeleton_updated));
+	_make_dirty(direct_idle_update);
+	bonevat_queue_count++;
+	bonevat_last_status = "queued";
+	return true;
+#else
+	(void)p_clip_name;
+	(void)p_time;
+	(void)p_idle_callback;
+	return false;
+#endif
 }
 
 /**
@@ -3410,6 +3698,16 @@ void Skeleton3D::remove_child_notify(Node *p_child) {
 
 void Skeleton3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("add_bone", "name"), &Skeleton3D::add_bone);
+	ClassDB::bind_method(D_METHOD("bonevat_set_asset_path", "path"), &Skeleton3D::bonevat_set_asset_path);
+	ClassDB::bind_method(D_METHOD("bonevat_get_asset_path"), &Skeleton3D::bonevat_get_asset_path);
+	ClassDB::bind_method(D_METHOD("bonevat_set_resolver_mode", "mode"), &Skeleton3D::bonevat_set_resolver_mode);
+	ClassDB::bind_method(D_METHOD("bonevat_get_resolver_mode"), &Skeleton3D::bonevat_get_resolver_mode);
+	ClassDB::bind_method(D_METHOD("bonevat_get_effective_resolver"), &Skeleton3D::bonevat_get_effective_resolver);
+	ClassDB::bind_method(D_METHOD("bonevat_can_use_vat", "clip_name"), &Skeleton3D::bonevat_can_use_vat);
+	ClassDB::bind_method(D_METHOD("bonevat_get_queue_count"), &Skeleton3D::bonevat_get_queue_count);
+	ClassDB::bind_method(D_METHOD("bonevat_get_last_status"), &Skeleton3D::bonevat_get_last_status);
+	ClassDB::bind_method(D_METHOD("bonevat_get_cpu_bone_count"), &Skeleton3D::bonevat_get_cpu_bone_count);
+	ClassDB::bind_method(D_METHOD("bonevat_get_attachments_gpu_owned"), &Skeleton3D::bonevat_get_attachments_gpu_owned);
 	ClassDB::bind_method(D_METHOD("find_bone", "name"), &Skeleton3D::find_bone);
 	ClassDB::bind_method(D_METHOD("get_bone_name", "bone_idx"), &Skeleton3D::get_bone_name);
 	ClassDB::bind_method(D_METHOD("set_bone_name", "bone_idx", "name"), &Skeleton3D::set_bone_name);

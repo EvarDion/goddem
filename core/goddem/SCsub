@@ -1,4 +1,4 @@
-#!/usr/bin/env python
+﻿#!/usr/bin/env python
 from misc.utility.scons_hints import *
 
 Import("env")
@@ -11,6 +11,7 @@ env.add_source_files(env.core_sources, [
     "gdr/gdr.cpp",
     "gdr/animation_scheduler.cpp",
     "sat/sat_shadow_config.cpp",
+    "bonevat/bonevat.cpp",
 ])
 
 if env["gpi_enable_simd"]:

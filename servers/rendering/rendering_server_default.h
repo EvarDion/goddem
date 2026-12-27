@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  rendering_server_default.h                                            */
 /**************************************************************************/
 /*                         This file is part of:                          */
@@ -479,6 +479,9 @@ public:
 	FUNC3(skeleton_bone_set_transform_2d, RID, int, const Transform2D &)
 	FUNC2RC(Transform2D, skeleton_bone_get_transform_2d, RID, int)
 	FUNC2(skeleton_set_base_transform_2d, RID, const Transform2D &)
+	FUNCRIDSPLIT(bonevat_asset)
+	FUNC8(bonevat_asset_update, RID, int, int, const Vector<float> &, const Vector<int> &, const Vector<int> &, const Vector<float> &, const Vector<int> &)
+	FUNC8(bonevat_animation_instance_setup, RID, RID, int, int, const Vector<int> &, const Vector<float> &, RID, const Vector<float> &)
 	FUNCRIDSPLIT(gdr_animation_clip)
 	FUNC4(gdr_animation_clip_update, RID, int, const Vector<int> &, const Vector<float> &)
 	FUNCRIDSPLIT(gdr_animation_instance)

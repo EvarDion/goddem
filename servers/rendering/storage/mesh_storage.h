@@ -283,6 +283,10 @@ public:
 	 * Performance: O(1).
 	 * Limitations: RD storage only.
 	 */
+	virtual RID bonevat_asset_allocate() { return RID(); }
+	virtual void bonevat_asset_initialize(RID p_rid) {}
+	virtual void bonevat_asset_update(RID p_asset, int p_width, int p_height, const Vector<float> &p_texels, const Vector<int> &p_clip_row_offsets, const Vector<int> &p_clip_frame_counts, const Vector<float> &p_clip_sample_rates, const Vector<int> &p_clip_looping) {}
+	virtual void bonevat_animation_instance_setup(RID p_instance, RID p_asset, int p_clip_index, int p_bone_count, const Vector<int> &p_parents, const Vector<float> &p_rest_pose, RID p_skeleton, const Vector<float> &p_bind_pose) {}
 	virtual RID gdr_animation_clip_allocate() { return RID(); }
 
 	/**

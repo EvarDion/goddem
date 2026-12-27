@@ -319,6 +319,9 @@ public:
 	// the animation compute shader; mark_gpu_animated flags atlas ownership so
 	// dirty-instance/culling paths use GPU-evaluated bounds. All are render-thread
 	// entry points and no-ops on backends without GPU animation.
+	virtual RID bonevat_asset_create() = 0;
+	virtual void bonevat_asset_update(RID p_asset, int p_width, int p_height, const Vector<float> &p_texels, const Vector<int> &p_clip_row_offsets, const Vector<int> &p_clip_frame_counts, const Vector<float> &p_clip_sample_rates, const Vector<int> &p_clip_looping) = 0;
+	virtual void bonevat_animation_instance_setup(RID p_instance, RID p_asset, int p_clip_index, int p_bone_count, const Vector<int> &p_parents, const Vector<float> &p_rest_pose, RID p_skeleton, const Vector<float> &p_bind_pose) = 0;
 	virtual RID gdr_animation_clip_create() = 0;
 	virtual void gdr_animation_clip_update(RID p_clip, int p_track_count, const Vector<int> &p_headers, const Vector<float> &p_keys) = 0;
 	virtual RID gdr_animation_instance_create() = 0;

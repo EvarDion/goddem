@@ -37,6 +37,7 @@
 #include "core/debugger/engine_debugger.h"
 #include "core/goddem/gpi/gpi.h"
 #include "core/goddem/gdr/gdr.h"
+#include "core/goddem/bonevat/bonevat.h"
 #include "core/goddem/gdr/animation_scheduler.h"
 #include "core/goddem/sat/sat_shadow_config.h"
 #include "core/extension/extension_api_dump.h"
@@ -429,6 +430,7 @@ void Main::cleanup_setup_phase() {
 	// 2dog: setup() creates the accessibility server and a failed start() leaves the display and rendering servers.
 	CoreGlobals::print_ready = false;
 	finalize_display();
+	BoneVAT::clear_asset_cache();
 
 	EngineDebugger::deinitialize();
 
@@ -2591,6 +2593,7 @@ Error Main::setup(const char *execpath, int argc, char *argv[], bool p_second_ph
 		GPI::set_simd_enabled(GLOBAL_GET("goddem/gpi/simd"));
 		// Project Goddem: GDR stage switches (default Disabled / pure CPU path).
 		GDR::initialize();
+		BoneVAT::initialize();
 		// Project Goddem: SAT shadow LOD distances/mapping/tints from project settings.
 		SAT::initialize();
 #ifdef TOOLS_ENABLED

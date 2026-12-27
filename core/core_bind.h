@@ -683,6 +683,24 @@ public:
 	String get_gdr_mode() const;
 
 	/**
+	 * Sets the global Bone VAT animation backend from a string.
+	 * Purpose: Opt-in switch selecting legacy or VAT resolution for animation.
+	 * Parameters: p_mode - "default"/"legacy" or "vat"/"enabled".
+	 * Returns: Nothing; invalid values are reported and ignored.
+	 * Side effects: Updates the atomic backend mode; call at frame boundary.
+	 * Thread safety: Main thread API; backend load is atomic.
+	 * Performance: O(1).
+	 * Limitations: Per-entity overrides and unsupported assets can still use legacy.
+	 */
+	void set_animation_backend(const String &p_mode);
+
+	/**
+	 * Returns the current global animation backend name ("Default" or "VAT").
+	 * Thread safety: Any thread; atomic load.
+	 */
+	String get_animation_backend() const;
+
+	/**
 	 * Sets one stage's Inherit/Disabled/Enabled override from strings.
 	 * Purpose: GDScript-facing per-stage switch for A/B testing/debugging.
 	 * Parameters: p_stage - stage key ("gpu_indirect_draw", etc.);

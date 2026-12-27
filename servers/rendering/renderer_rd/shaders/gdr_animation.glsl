@@ -50,7 +50,7 @@ struct InstanceInfo {
 	uint bone_count;
 	uint atlas_offset;
 	uint bind_pose_offset;
-	uint pad2;
+	uint vat_clip_index;
 };
 
 /**
@@ -76,6 +76,18 @@ struct BatchItem {
 	uint instance_index;
 	uint output_offset;
 	float time;
+	uint pad;
+};
+
+/** Per-baked-clip layout in the VAT asset buffers. */
+struct VatClipInfo {
+	uint texel_offset;
+	uint width;
+	uint height;
+	uint row_offset;
+	uint frame_count;
+	float sample_rate;
+	uint looping;
 	uint pad;
 };
 
@@ -114,6 +126,14 @@ layout(set = 0, binding = 7, std430) buffer SkeletonAtlasBuffer {
 layout(set = 0, binding = 8, std430) buffer SkeletonGlobalBuffer {
 	float data[];
 } skeleton_global;
+
+layout(set = 0, binding = 9, std430) readonly buffer VatClipBuffer {
+	VatClipInfo data[];
+} vat_clips;
+
+layout(set = 0, binding = 10, std430) readonly buffer VatTexelBuffer {
+	float data[];
+} vat_texels;
 
 
 shared float local_affine[MAX_BONES * 12u];
@@ -385,6 +405,63 @@ void build_local_affine(vec3 p_pos, vec4 p_quat, vec3 p_scale, out float r_out[1
 	r_out[11] = p_pos.z;
 }
 
+/** Returns one VAT animation texel as vec4 from the flat float buffer. */
+vec4 vat_texel(VatClipInfo p_clip, uint p_x, uint p_y) {
+	uint base = p_clip.texel_offset + (p_y * p_clip.width + p_x) * 4u;
+	return vec4(vat_texels.data[base + 0u], vat_texels.data[base + 1u],
+			vat_texels.data[base + 2u], vat_texels.data[base + 3u]);
+}
+
+/** Resolves the two VAT frame rows and linear alpha for one clip time. */
+void vat_frame_and_alpha(VatClipInfo p_clip, float p_time, out uint r_row0, out uint r_row1, out float r_alpha) {
+	float frame_count = float(p_clip.frame_count);
+	float position = p_time * p_clip.sample_rate;
+	if (p_clip.looping != 0u) {
+		position = position - floor(position / frame_count) * frame_count;
+		uint index0 = uint(floor(position));
+		if (index0 >= p_clip.frame_count) {
+			index0 = 0u;
+		}
+		uint index1 = (index0 + 1u) % p_clip.frame_count;
+		r_row0 = p_clip.row_offset + index0;
+		r_row1 = p_clip.row_offset + index1;
+		r_alpha = position - floor(position);
+		return;
+	}
+	position = clamp(position, 0.0, frame_count - 1.0);
+	uint index0 = uint(floor(position));
+	uint index1 = min(index0 + 1u, p_clip.frame_count - 1u);
+	r_row0 = p_clip.row_offset + index0;
+	r_row1 = p_clip.row_offset + index1;
+	r_alpha = position - floor(position);
+}
+
+/** Samples one bone's reference-relative delta from the VAT texture. */
+void vat_sample_delta(VatClipInfo p_clip, uint p_row0, uint p_row1, float p_alpha, uint p_bone,
+		out vec4 r_delta_rot, out vec3 r_delta_pos, out float r_delta_scale) {
+	uint base_x = p_bone * 2u;
+	vec4 quat0 = vat_texel(p_clip, base_x, p_row0);
+	vec4 quat1 = vat_texel(p_clip, base_x, p_row1);
+	if (dot(quat0, quat1) < 0.0) {
+		quat1 = -quat1;
+	}
+	r_delta_rot = normalize(mix(quat0, quat1, p_alpha));
+	vec4 trs0 = vat_texel(p_clip, base_x + 1u, p_row0);
+	vec4 trs1 = vat_texel(p_clip, base_x + 1u, p_row1);
+	vec4 trs = mix(trs0, trs1, p_alpha);
+	r_delta_pos = trs.xyz;
+	r_delta_scale = trs.w;
+}
+
+/** Multiplies two XYZW quaternions in the VAT/Godot local rotation convention. */
+vec4 vat_quat_multiply(vec4 a, vec4 b) {
+	return vec4(
+			a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+			a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+			a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+			a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z);
+}
+
 /**
  * Entry point: evaluates the animation batch item assigned to this work group.
  *
@@ -416,37 +493,57 @@ void main() {
 		vec4 init_rot = vec4(setup_floats.data[pose_base + 3u], setup_floats.data[pose_base + 4u], setup_floats.data[pose_base + 5u], setup_floats.data[pose_base + 6u]);
 		vec3 init_scale = vec3(setup_floats.data[pose_base + 7u], setup_floats.data[pose_base + 8u], setup_floats.data[pose_base + 9u]);
 
-		uint track_base = info.track_offset + bone * 3u;
-		int pos_track = int(setup_ints.data[track_base + 0u]);
-		int rot_track = int(setup_ints.data[track_base + 1u]);
-		int scale_track = int(setup_ints.data[track_base + 2u]);
+		if (info.vat_clip_index != 0xFFFFFFFFu) {
+			VatClipInfo vat_clip = vat_clips.data[info.vat_clip_index];
+			uint row0;
+			uint row1;
+			float alpha;
+			vat_frame_and_alpha(vat_clip, item.time, row0, row1, alpha);
+			vec4 delta_rot;
+			vec3 delta_pos;
+			float delta_scale;
+			vat_sample_delta(vat_clip, row0, row1, alpha, bone, delta_rot, delta_pos, delta_scale);
+			vec4 animated_rot = normalize(vat_quat_multiply(init_rot, delta_rot));
+			vec3 animated_pos = init_pos + delta_pos;
+			vec3 animated_scale = init_scale * delta_scale;
+			float local_rows[12];
+			build_local_affine(animated_pos, animated_rot, animated_scale, local_rows);
+			for (uint i = 0u; i < 12u; i++) {
+				local_affine[bone * 12u + i] = local_rows[i];
+			}
+		} else {
+			uint track_base = info.track_offset + bone * 3u;
+			int pos_track = int(setup_ints.data[track_base + 0u]);
+			int rot_track = int(setup_ints.data[track_base + 1u]);
+			int scale_track = int(setup_ints.data[track_base + 2u]);
 
-		vec3 pos = init_pos;
-		uint key_base;
-		uint key_count;
-		if (resolve_track(clip, pos_track, KIND_POSITION, key_base, key_count)) {
-			vec3 sampled = sample_vec3(key_base, key_count, item.time, init_pos);
-			pos = init_pos + (sampled - init_pos);
-		}
+			vec3 pos = init_pos;
+			uint key_base;
+			uint key_count;
+			if (resolve_track(clip, pos_track, KIND_POSITION, key_base, key_count)) {
+				vec3 sampled = sample_vec3(key_base, key_count, item.time, init_pos);
+				pos = init_pos + (sampled - init_pos);
+			}
 
-		vec4 rot = init_rot;
-		if (resolve_track(clip, rot_track, KIND_ROTATION, key_base, key_count)) {
-			vec4 sampled = sample_quat(key_base, key_count, item.time, init_rot);
-			float len = sqrt(sampled.x * sampled.x + sampled.y * sampled.y + sampled.z * sampled.z + sampled.w * sampled.w);
-			float inv_len = 1.0 / len;
-			rot = sampled * inv_len;
-		}
+			vec4 rot = init_rot;
+			if (resolve_track(clip, rot_track, KIND_ROTATION, key_base, key_count)) {
+				vec4 sampled = sample_quat(key_base, key_count, item.time, init_rot);
+				float len = sqrt(sampled.x * sampled.x + sampled.y * sampled.y + sampled.z * sampled.z + sampled.w * sampled.w);
+				float inv_len = 1.0 / len;
+				rot = sampled * inv_len;
+			}
 
-		vec3 scale = init_scale;
-		if (resolve_track(clip, scale_track, KIND_SCALE, key_base, key_count)) {
-			vec3 sampled = sample_vec3(key_base, key_count, item.time, init_scale);
-			scale = init_scale + (sampled - init_scale);
-		}
+			vec3 scale = init_scale;
+			if (resolve_track(clip, scale_track, KIND_SCALE, key_base, key_count)) {
+				vec3 sampled = sample_vec3(key_base, key_count, item.time, init_scale);
+				scale = init_scale + (sampled - init_scale);
+			}
 
-		float local_rows[12];
-		build_local_affine(pos, rot, scale, local_rows);
-		for (uint i = 0u; i < 12u; i++) {
-			local_affine[bone * 12u + i] = local_rows[i];
+			float local_rows[12];
+			build_local_affine(pos, rot, scale, local_rows);
+			for (uint i = 0u; i < 12u; i++) {
+				local_affine[bone * 12u + i] = local_rows[i];
+			}
 		}
 	}
 	barrier();
