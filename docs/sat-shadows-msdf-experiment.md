@@ -491,7 +491,8 @@ phase scheduler 4, uncapped, HUD off, 2 s sample, SAT single96 SDF with
 ## 13. Workstream completion and pin (2026-12-27)
 
 - Branch `SATShadows` is marked **complete** (no longer an active experiment)
-  and pinned as release `2026-12-27.1` (tag `goddem-sat-2026-12-27`, pin
+  and pinned as release `2026-12-27.1` (tag `goddem-sat-2026-12-27`, commit
+  `9965507f58c885`, version `4.8.stable.mono.2dog.b52.9965507f5`, pin
   `W:\Work\Godot\pinned\goddem-gdr\2026-12-27.1\`), superseding
   `2026-12-26.1`; baseline `feature/gdr` tag `goddem-gdr-2026-12-26` and stable
   BC4 revert points remain untouched.

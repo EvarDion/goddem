@@ -15,7 +15,8 @@ Authoritative design/results: `docs/sat-shadows-msdf-experiment.md` and
 
 **Workstream COMPLETE (2026-12-27):** branch `SATShadows` experiment/workstream
 is complete and pinned as release `2026-12-27.1` (tag `goddem-sat-2026-12-27`,
-pin `W:\Work\Godot\pinned\goddem-gdr\2026-12-27.1\`). The release
+commit `9965507f58c885`, version `4.8.stable.mono.2dog.b52.9965507f5`, pin
+`W:\Work\Godot\pinned\goddem-gdr\2026-12-27.1\`). The release
 includes the official single96 SDF SAT implementation, coding-standard
 cleanup/docs/tests, and the GDScript terrain validation fixture with
 terrain-conforming SAT shadows and 10K no-regression verification. Stable BC4
@@ -903,7 +904,8 @@ separate follow-up branch):**
 ## 10. Workstream completion (2026-12-27)
 
 - **Status:** branch `SATShadows` marked complete; pinned release `2026-12-27.1`
-  (tag `goddem-sat-2026-12-27`, pin
+  (tag `goddem-sat-2026-12-27`, commit `9965507f58c885`, version
+  `4.8.stable.mono.2dog.b52.9965507f5`, pin
   `W:\Work\Godot\pinned\goddem-gdr\2026-12-27.1\`), superseding
   `2026-12-26.1`. Baseline `feature/gdr` tag `goddem-gdr-2026-12-26` and stable
   BC4 branches/tags are preserved unchanged.

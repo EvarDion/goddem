@@ -3,7 +3,8 @@
 > **Current state (2026-12-27): SATShadows workstream COMPLETE ? pinned release `2026-12-27.1`.**
 > Branch `SATShadows` is complete (no longer an active experiment). New pinned
 > release: `W:\Work\Godot\pinned\goddem-gdr\2026-12-27.1\` (tag
-> `goddem-sat-2026-12-27`; exact commit/version/hashes in `PIN.txt`), superseding
+> `goddem-sat-2026-12-27`, commit `9965507f58c885`, version
+> `4.8.stable.mono.2dog.b52.9965507f5`; hashes in `PIN.txt`), superseding
 > `2026-12-26.1`; baseline tag `goddem-gdr-2026-12-26` and stable BC4 tags remain
 > untouched. This release carries the official single96 SDF SAT implementation,
 > coding-standard cleanup/docs/tests, and the GDScript terrain validation fixture:

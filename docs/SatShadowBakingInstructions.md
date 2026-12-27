@@ -1,9 +1,10 @@
 ﻿# SAT Shadow Baking Instructions
 
 Official SAT SDF shadow toolkit reference for Goddem / 2Dog. Current pinned
-release: `2026-12-27.1` (tag `goddem-sat-2026-12-27`; exact commit/version/hashes
-in the pin's `PIN.txt`). Previous releases `2026-12-26.1` and `2026-12-26`
-remain preserved unchanged.
+release: `2026-12-27.1` (tag `goddem-sat-2026-12-27`, commit
+`9965507f58c885`, engine version `4.8.stable.mono.2dog.b52.9965507f5`; hashes
+in the pin's `PIN.txt`). SATShadows workstream is complete. Previous releases
+`2026-12-26.1` and `2026-12-26` remain preserved unchanged.
 
 ## 1. Paths
 
@@ -99,8 +100,8 @@ SAT rendering currently lives in the harness, not in an automatic engine stage:
 
 Current official tags:
 
-- `goddem`: `goddem-sat-2026-12-27` (pinned release `2026-12-27.1`, exact commit in `PIN.txt`; previous `goddem-sat-2026-12-26` at `940a093b981552` preserved).
-- `2dogMT`: `sat-shadows-2026-12-26` (`400c6d85`); branch `SATShadows` at `457a6c78` carries the coding-standard cleanup/tests.
+- `goddem`: `goddem-sat-2026-12-27` (`9965507f58c885`, pinned release `2026-12-27.1`); previous `goddem-sat-2026-12-26` (`940a093b981552`) preserved.
+- `2dogMT`: `sat-shadows-2026-12-27` (`457a6c78`); previous `sat-shadows-2026-12-26` (`400c6d85`) preserved.
 
 ## 2. Official defaults
 
