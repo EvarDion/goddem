@@ -60,4 +60,4 @@ func _print_result_report(p_metrics: Dictionary, p_gpi: Dictionary, p_mem_deltas
 		for i in range(mini(4, _avatars.size())):
 			var sk := _find_skeleton(_avatars[i])
 			if sk != null:
-				print("ENGINE_VAT_DIAG i=%d queues=%d status=%s resolver=%s cpu_bones=%d gpu_attach=%s" % [i, int(sk.call("bonevat_get_queue_count")), str(sk.call("bonevat_get_last_status")), str(sk.call("bonevat_get_effective_resolver")), int(sk.call("bonevat_get_cpu_bone_count")), str(sk.call("bonevat_get_attachments_gpu_owned"))])
+				print("ENGINE_VAT_DIAG i=%d queues=%d status=%s resolver=%s cpu_bones=%d gpu_attach=%s batched=%s batch_status=%s" % [i, int(sk.call("bonevat_get_queue_count")), str(sk.call("bonevat_get_last_status")), str(sk.call("bonevat_get_effective_resolver")), int(sk.call("bonevat_get_cpu_bone_count")), str(sk.call("bonevat_get_attachments_gpu_owned")), str(sk.call("bonevat_is_batched")), str(sk.call("bonevat_get_batch_status"))])

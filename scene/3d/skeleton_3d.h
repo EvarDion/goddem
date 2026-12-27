@@ -140,6 +140,9 @@ private:
 	int bonevat_anim_clip_index = -1; ///< Cached VAT clip index used by gdr_anim_instance.
 	uint64_t bonevat_queue_count = 0; ///< Successful VAT GPU queue count (diagnostics).
 	String bonevat_last_status = "not_queried"; ///< Last VAT queue decision reason.
+	Vector<int> bonevat_gpu_parents; ///< Cached VAT setup parent table for batch palette build.
+	Vector<float> bonevat_gpu_rest_pose; ///< Cached VAT setup rest pose (10 floats/bone).
+	Vector<float> bonevat_gpu_bind_pose; ///< Cached VAT setup bind pose (12 floats/bone).
 	bool gdr_gpu_animation_pending = false; ///< Queued for GPU evaluation this frame.
 	bool gdr_gpu_animation_active = false; ///< Current update_skeleton skips CPU FK/skin_write.
 	/// True when the queued GPU update has no observable skeleton notification
@@ -626,9 +629,13 @@ public:
 	/** Returns effective resolver name for this skeleton. */
 	String bonevat_get_effective_resolver() const { return BoneVAT::is_vat_requested(bonevat_resolver_mode) ? "vat" : "legacy"; }
 
-	/** Diagnostic accessors for VAT queueing. */
+	/** Returns true when this skeleton's skinned surfaces are engine-batched. */
+	bool bonevat_is_batched() const;
+
+	/** Diagnostic accessors for VAT queueing/batching. */
 	int bonevat_get_queue_count() const { return int(bonevat_queue_count); }
 	String bonevat_get_last_status() const { return bonevat_last_status; }
+	String bonevat_get_batch_status() const { return bonevat_is_batched() ? "batched" : "per_node"; }
 	int bonevat_get_cpu_bone_count() const { return int(gdr_cpu_bone_count); }
 	bool bonevat_get_attachments_gpu_owned() const { return gdr_are_attachment_props_gpu_owned(); }
 

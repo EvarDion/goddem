@@ -3134,3 +3134,36 @@ yet. Live files: `animation-bench-webgpu/bonevat/bonevat_bench_100k_terrain.gd/.
   whenever tier changes for non-BC4 maps; verified on a 5K overview->close zoom
   (`tier_counts [0,153,1142,3705]`, red/green/blue near-to-far bands in
   `W:\temp\bonevat_100k_tint_zoom_test2.png`). 100K HUD shows the F1 legend.
+
+
+### 24.9 M9 first slice - engine-managed VAT batch renderer (2026-12-28, partial)
+
+Started M9 after the 100K scene quick win; this is an engine-side slice, not the
+scene chunk optimization. Implemented `scene/3d/bonevat_batch.h/.cpp` and
+`Skeleton3D` integration (+ harness diagnostics): engine-owned RenderingServer
+MultiMesh instances, cached 64-bucket palette ImageTextures computed from baked
+VAT asset + skeleton rest/bind data, vertex-colour PBR batch shader, original
+MeshInstance3D RS instances hidden while batched and restored on legacy/fallback
+or unregister. Nodes/bones/props remain; `bonevat_is_batched()` /
+`bonevat_get_batch_status()` diagnostics added; shared batch shader/palette
+cache; buffers flushed once per frame via `frame_pre_draw`. Main cleanup calls
+`BoneVatBatch::shutdown()`.
+
+Validation/results (`tests/bonevat/engine_vat/results_m9_batch_slice.json`):
+- 4 avatars: legacy 51 draws / 24,004 prims / 94.1 MB / 1,946 FPS vs engine VAT
+  batched 51 draws / 24,004 prims / 93.1 MB / 1,962 FPS (33 groups/33 instances,
+  visual matches legacy); `engine_vat_mix` batches 2 VAT skeletons (19 bindings)
+  and keeps 2 legacy overrides per-node.
+- 10K engine VAT: 17,542 draws (was 100,009), 4.19M primitives (was 22.0M),
+  **312.1 MB engine VRAM** (was 4,056 MB), render GPU 18.55 ms (was 27.34 ms),
+  but profiler frame 55.98 ms / 14.33 FPS (was 53.35 ms / 19.2 FPS),
+  `counter_ok=true`, no errors. 33 batch groups / 82,500 batched instances.
+
+Status: **M9 partial**, not complete. Batching currently supports only
+single-surface opaque vertex-colour BaseMaterial3D skinned meshes; textured/
+custom/transparent materials and rigid props remain on M8 per-node draws (most
+of the 17,542 remaining draws are props/attachments). AnimationPlayer/M8 queue +
+batch sync CPU (~56 ms) keeps FPS slightly below M8 despite huge VRAM/draw/GPU
+wins. Remaining M9: batch props/attachments; reduce queue/sync/GDR overhead;
+full visibility/LOD/culling/GDR integration and stress/lifetime tests; complete
+hybrid escalation policy. Defaults/pin unchanged.

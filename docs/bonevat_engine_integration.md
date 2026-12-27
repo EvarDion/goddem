@@ -83,3 +83,16 @@ signature mismatch log an error on bind and fall back to legacy.
   or remain consumer-side (existing SAT/LivingShadowField path) where applicable.
 - WebGPU/mobile fallback is legacy; only Vulkan Forward+ desktop validated.
 - Global default is legacy; opt-in project setting or `Engine.set_animation_backend`.
+
+
+## M9 engine batch slice (2026-12-28, partial)
+
+Compatible VAT-resolved skeletons now automatically use the engine-owned batch
+renderer (`scene/3d/bonevat_batch.*`): skinned meshes with single-surface
+opaque vertex-colour `BaseMaterial3D` materials are drawn through engine-owned
+MultiMesh instances with cached 64-bucket palette textures; original
+`MeshInstance3D` draws are suppressed while batched and restored on legacy
+fallback/unregister. Bones, props, scene nodes and `AnimationPlayer` remain.
+Diagnostics: `Skeleton3D.bonevat_is_batched()` / `bonevat_get_batch_status()`.
+Unsupported materials (textures/custom shaders/transparency) and rigid props
+remain on the exact M8 per-node path. No script API change is required.

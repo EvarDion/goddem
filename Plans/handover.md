@@ -282,6 +282,30 @@
 > LOD levels (no decimation; LOD2 -> LODs 2-3 and 4) and SAT billboard final
 > LOD remain the next milestone. Production defaults/pin unchanged.
 >
+> **M9 first slice - engine-managed VAT batching (2026-12-28, partial):**
+> started next milestone M9 (engine-native, not scene culling). Added
+> `scene/3d/bonevat_batch.h/.cpp` + `Skeleton3D` integration: engine-owned
+> RenderingServer MultiMesh instances, cached 64-bucket palette ImageTextures
+> from baked VAT asset + skeleton rest/bind, vertex-colour PBR batch shader,
+> original skinned MeshInstance3D RS instances hidden while batched and
+> restored on fallback/unregister, `frame_pre_draw` buffer flush, cleanup in
+> Main::cleanup. Diagnostics `Skeleton3D.bonevat_is_batched()` /
+> `bonevat_get_batch_status()`; harness prints `batched=` in ENGINE_VAT_DIAG.
+> Results (`tests/bonevat/engine_vat/results_m9_batch_slice.json`): 4 avatars
+> legacy 51 draws/24,004 prims/94.1 MB/1,946 FPS vs batched 51/24,004/93.1 MB/
+> 1,962 FPS (33 groups/33 instances, visual matches legacy); engine_vat_mix
+> batches 2 VAT skeletons (19 bindings) and leaves 2 legacy overrides per-node.
+> 10K engine VAT: **17,542 draws** (was 100,009), 4.19M prims (was 22.0M),
+> **312.1 MB VRAM** (was 4,056 MB), render GPU 18.55 ms (was 27.34 ms), but
+> profiler frame 55.98 ms / 14.33 FPS (was 53.35 ms / 19.2 FPS); 33 groups /
+> 82,500 instances; counter_ok true, no errors. **M9 partial:** only
+> single-surface opaque vertex-colour BaseMaterial3D skinned meshes batched;
+> textured/custom/transparent + rigid props remain M8 per-node (most 17.5k
+> draws are props/attachments); AnimationPlayer/M8 queue + sync CPU keeps FPS
+> slightly below M8; next: batch props/attachments, reduce queue/sync/GDR
+> overhead, full culling/LOD/GDR integration & stress/lifetime tests.
+> Defaults/pin unchanged.
+>
 > **Current state (2026-12-27): SATShadows workstream COMPLETE - pinned release `2026-12-27.1`.**
 > Branch `SATShadows` is complete (no longer an active experiment). New pinned
 > release: `W:\Work\Godot\pinned\goddem-gdr\2026-12-27.1\` (tag

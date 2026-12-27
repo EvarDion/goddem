@@ -75,6 +75,38 @@ avatars/meshes/animators (only global switch + skeleton asset binding).
   takes the legacy CPU fallback for its 8 attachment-chain bones, adding CPU
   work; remaining models queue VAT.
 
+## M9 first slice: engine-managed VAT batching (2026-12-28, partial)
+
+Implemented `scene/3d/bonevat_batch.h/.cpp` + `Skeleton3D` integration:
+engine-owned RenderingServer MultiMesh instances + cached 64-bucket palette
+textures + vertex-colour PBR batch shader. Compatible skinned meshes are
+registered per VAT skeleton, their original MeshInstance3D RS instances are
+hidden, and draws are restored on fallback/unregister. Nodes, bones, props and
+legacy fallback remain intact. Diagnostics: `Skeleton3D.bonevat_is_batched()`
+and `bonevat_get_batch_status()`; harness prints `batched=` in
+`ENGINE_VAT_DIAG`.
+
+Measured (see `results_m9_batch_slice.json`):
+
+- 4 avatars: legacy 51 draws / 24,004 prims / 94.1 MB VRAM / 1,946 FPS; engine
+  VAT batched 51 draws / 24,004 prims / 93.1 MB / 1,962 FPS, 33 batch groups /
+  33 instances; visual capture matches legacy scene. Mixed `engine_vat_mix`
+  batches only the 2 VAT skeletons (19 bindings) and keeps 2 legacy overrides
+  per-node.
+- 10,000 avatars engine VAT: **17,542 draws** (was 100,009), **4.19M primitives**
+  (was 22.0M), **312.1 MB engine VRAM** (was 4,056 MB), render GPU 18.55 ms (was
+  27.34 ms), profiler frame 55.98 ms / 14.33 FPS (was 53.35 ms / 19.2 FPS),
+  `counter_ok=true`, no errors. 33 batch groups / 82,500 batched instances.
+
+This is a **first M9 slice, not full M9**: batching currently covers single-surface
+opaque vertex-colour BaseMaterial3D skinned meshes only; textured/custom/
+transparent materials and rigid props stay on M8 per-node draws (the remaining
+17,542 draws are mostly props/attachments). CPU AnimationPlayer/M8 queue + batch
+sync overhead (~56 ms) keeps FPS slightly below M8 despite the 13x VRAM and 5.7x
+draw reduction. Next M9 work: batch props/attachments, cut VAT queue/sync/GDR
+overhead, integrate culling/LOD/GDR render-list policy and complete hybrid
+escalation tests. Production defaults and pin unchanged.
+
 ## Known limitations / stop point
 
 - **No dedicated engine MultiMesh/instancing batching yet.** Stock

@@ -1464,6 +1464,17 @@ decimation, no LOD simplification yet. Live files in
   Animation LOD frequency-halving pipeline not built in VAT path yet; stock GDR
   animation LOD profiles don't apply to these MultiMeshes and palette update is
   ~0.04 ms CPU; next milestone = LOD levels + halved frequency + SAT billboard.
+- `scene/3d/bonevat_batch.h/.cpp`, `scene/3d/skeleton_3d.h/.cpp`,
+  `main/main.cpp`, `tests/bonevat/engine_vat/` [compliant - M9 first slice]:
+  engine-managed VAT batch renderer using RS MultiMesh RIDs/instances, cached
+  palette textures, vertex-colour PBR batch shader, hidden original skinned
+  MeshInstance3D draws restored on fallback, `frame_pre_draw` flush, cleanup,
+  `bonevat_is_batched()` diagnostics and `results_m9_batch_slice.json`.
+  Verified 4-avatar parity/mixed override and 10K engine VAT: draws
+  100,009 -> 17,542, primitives 22.0M -> 4.19M, engine VRAM 4,056 -> 312.1 MB,
+  render GPU 27.34 -> 18.55 ms; FPS 19.2 -> 14.33 (CPU queue/sync/props remain).
+  M9 partial: opaque vertex-colour skinned meshes batched; props/textured/
+  custom/transparent and full hybrid/culling/LOD/GDR integration remain.
 - Shared harness `animation-bench-webgpu/main.gd` (not in this repo):
   `_sat_rebuild_tier_changes` now adds a fixed-slot rewrite for tier changes
   whose pure-atlas entry is unchanged when `_sat_rep != "bc4"`, fixing stale

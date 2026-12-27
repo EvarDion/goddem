@@ -72,6 +72,7 @@
 #include "main/gpu_transaction_profiler.h"
 #include "main/splash.gen.h"
 #include "scene/main/scene_tree.h"
+#include "scene/3d/bonevat_batch.h"
 #include "scene/main/window.h"
 #include "scene/property_list_helper.h"
 #include "scene/register_scene_types.h"
@@ -5899,6 +5900,7 @@ void Main::cleanup(bool p_force) {
 	message_queue->flush();
 
 	OS::get_singleton()->delete_main_loop();
+	BoneVatBatch::shutdown();
 	BoneVAT::clear_asset_cache();
 
 	OS::get_singleton()->_cmdline.clear();

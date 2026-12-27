@@ -30,6 +30,8 @@
 
 #include "skeleton_3d.h"
 
+#include "scene/3d/bonevat_batch.h"
+
 namespace {
 struct BoneVatRendererAssetRef {
 	RID rid;
@@ -620,6 +622,10 @@ void Skeleton3D::_notification(int p_what) {
 			}
 			if (gdr_gpu_animation_active) {
 				gdr_gpu_animation_active = false;
+			} else {
+				// Legacy CPU/fallback update: drop engine batch so the original
+				// MeshInstance3D draws are restored for this skeleton.
+				BoneVatBatch::unregister_skeleton(this);
 			}
 			if (gdr_attachment_props_gpu_registered) {
 				_gdr_unregister_attachment_props();
@@ -940,6 +946,7 @@ void Skeleton3D::_notification(int p_what) {
 			advance(get_physics_process_delta_time());
 		} break;
 		case NOTIFICATION_EXIT_TREE: {
+			BoneVatBatch::unregister_skeleton(this);
 			if (gdr_attachment_props_gpu_registered) {
 				_gdr_unregister_attachment_props();
 			}
@@ -2720,6 +2727,7 @@ bool Skeleton3D::_gdr_ensure_gpu_animation_setup(RID p_clip, uint64_t p_clip_rev
 }
 
 void Skeleton3D::_bonevat_clear_asset() {
+	BoneVatBatch::unregister_skeleton(this);
 	if (!bonevat_asset_path.is_empty() && g_bonevat_renderer_assets.has(bonevat_asset_path)) {
 		BoneVatRendererAssetRef &entry = g_bonevat_renderer_assets[bonevat_asset_path];
 		entry.refs--;
@@ -2817,6 +2825,13 @@ void Skeleton3D::bonevat_set_resolver_mode(const String &p_mode) {
 		return;
 	}
 	bonevat_resolver_mode = mode;
+	if (!BoneVAT::is_vat_requested(mode)) {
+		BoneVatBatch::unregister_skeleton(this);
+	}
+}
+
+bool Skeleton3D::bonevat_is_batched() const {
+	return BoneVatBatch::is_batched(this);
 }
 
 bool Skeleton3D::bonevat_can_use_vat(const StringName &p_clip_name) const {
@@ -2930,6 +2945,9 @@ bool Skeleton3D::_bonevat_ensure_gpu_setup(int p_clip_index) {
 		bind_pose.set(bind_base + 10, t.basis.rows[2][2]);
 		bind_pose.set(bind_base + 11, t.origin.z);
 	}
+	bonevat_gpu_parents = parents;
+	bonevat_gpu_rest_pose = rest_pose;
+	bonevat_gpu_bind_pose = bind_pose;
 	rs->bonevat_animation_instance_setup(gdr_anim_instance, bonevat_asset_rid, p_clip_index, int(bone_count), parents, rest_pose, binding->skeleton, bind_pose);
 	gdr_anim_setup_is_vat = true;
 	bonevat_anim_clip_index = p_clip_index;
@@ -2949,6 +2967,15 @@ bool Skeleton3D::_bonevat_ensure_gpu_setup(int p_clip_index) {
 
 bool Skeleton3D::bonevat_queue_gpu_animation(const StringName &p_clip_name, double p_time, bool p_idle_callback) {
 #ifndef REAL_T_IS_DOUBLE
+	struct BoneVatBatchGuard {
+		Skeleton3D *skeleton;
+		bool keep = false;
+		~BoneVatBatchGuard() {
+			if (!keep) {
+				BoneVatBatch::unregister_skeleton(skeleton);
+			}
+		}
+	} batch_guard{ this };
 	if (bonevat_asset.is_null() || !bonevat_asset_rid.is_valid()) {
 		bonevat_last_status = "no_asset";
 		return false;
@@ -3006,6 +3033,8 @@ bool Skeleton3D::bonevat_queue_gpu_animation(const StringName &p_clip_name, doub
 			(bone_attachments.is_empty() || gdr_are_attachment_props_gpu_owned()) &&
 			!has_connections_fast(SceneStringName(skeleton_updated));
 	_make_dirty(direct_idle_update);
+	batch_guard.keep = true;
+	BoneVatBatch::sync_skeleton(this, bonevat_asset_rid, bonevat_asset, clip_index, p_time, bonevat_gpu_parents, bonevat_gpu_rest_pose, bonevat_gpu_bind_pose);
 	bonevat_queue_count++;
 	bonevat_last_status = "queued";
 	return true;
@@ -3728,6 +3757,8 @@ void Skeleton3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("bonevat_get_last_status"), &Skeleton3D::bonevat_get_last_status);
 	ClassDB::bind_method(D_METHOD("bonevat_get_cpu_bone_count"), &Skeleton3D::bonevat_get_cpu_bone_count);
 	ClassDB::bind_method(D_METHOD("bonevat_get_attachments_gpu_owned"), &Skeleton3D::bonevat_get_attachments_gpu_owned);
+	ClassDB::bind_method(D_METHOD("bonevat_is_batched"), &Skeleton3D::bonevat_is_batched);
+	ClassDB::bind_method(D_METHOD("bonevat_get_batch_status"), &Skeleton3D::bonevat_get_batch_status);
 	ClassDB::bind_method(D_METHOD("find_bone", "name"), &Skeleton3D::find_bone);
 	ClassDB::bind_method(D_METHOD("get_bone_name", "bone_idx"), &Skeleton3D::get_bone_name);
 	ClassDB::bind_method(D_METHOD("set_bone_name", "bone_idx", "name"), &Skeleton3D::set_bone_name);
