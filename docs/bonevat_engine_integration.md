@@ -1,8 +1,11 @@
 ﻿# Bone VAT engine integration (Option A, experimental)
 
-**Status:** Milestone 8 engine runtime foundation implemented; M9/M10 partial (see
-`Plans/BoneVATAnimationSystem.MD` section 24.6 and `tests/bonevat/engine_vat/README.md`).
-No production defaults changed: `goddem/animation/backend` defaults to legacy.
+**Status:** Option A M8 runtime + M9 first batch slice + M10 first SAT/temporal
++ shared timeline slice implemented; M9/M10 remain partial and M11 SurvivorDemo
+integration/release pin is ready to start (see `Plans/M11_HANDOVER.md`,
+`Plans/BoneVATAnimationSystem.MD` sections 24.6/24.9/24.10/24.11 and
+`tests/bonevat/engine_vat/README.md`). No production defaults changed:
+`goddem/animation/backend` defaults to legacy; pinned `2026-12-27.1` unchanged.
 
 ## What is implemented
 
@@ -47,13 +50,19 @@ No production defaults changed: `goddem/animation/backend` defaults to legacy.
 
 ```csharp
 // Once at startup or when switching backend (default remains legacy):
-Godot.Engine.Call("set_animation_backend", "vat");
-
-// After instantiating each model/prototype, bind the external baked asset to
-// the stock Skeleton3D (the path is validated and shared inside the engine):
+// Option A: per-entity opt-in works with the global default left legacy.
+// (Or set Engine.Call("set_animation_backend", "vat") if a global VAT default
+// is explicitly wanted.)
 Skeleton3D skeleton = AvatarModelLoader.FindSkeleton3D(model);
 skeleton.Call("bonevat_set_asset_path", "res://Assets/Vat/human-priest_all.bvat.json");
-skeleton.Call("bonevat_set_resolver_mode", "inherit"); // or "legacy"/"vat"
+skeleton.Call("bonevat_set_resolver_mode", "vat"); // "inherit"/"legacy"/"vat"
+
+// Optional M10 SAT/temporal asset binding + shared timeline query for shadow fields:
+skeleton.Call("bonevat_set_sat_asset_path", "res://Assets/Shadows/human-priest_Walk_sdf.json");
+skeleton.Call("bonevat_set_temporal_sat_asset_path", "res://Assets/Vat/human-priest_Walk_temporal16.json");
+Godot.Collections.Dictionary shadow = skeleton.Call("bonevat_query_shadow_timeline").AsGodotDictionary();
+// shadow["phase"], shadow["sat_frame"], shadow["sat_clip_match"],
+// shadow["sample_index0"/"sample_index1"/"sample_alpha"], shadow["sample_status"]
 
 // Existing AnimationPlayer API, clip switching, signals and CurrentAnimationPosition
 // stay in use. Per-entity IK/ragdoll/override escalation can force "legacy":
@@ -68,22 +77,29 @@ signature mismatch log an error on bind and fall back to legacy.
 
 ## Current limitations / follow-ups
 
-- No dedicated engine MultiMesh/instancing batch renderer yet: stock
-  `MeshInstance3D` draws remain per instance (100,009 draws / ~4 GB scene VRAM
-  at 10K). Engine-native path is functionally drop-in and visually matching for
-  stock scenes but at 10K is slower than optimized legacy until batching is
-  added (19.2 vs ~33.5 FPS in the benchmark harness).
-- One benchmark model with non-GPU-eligible attachment wrappers (human-priest)
-  takes CPU attachment-bone fallback (8 bones/avatar); supported and correct,
-  but adds CPU cost at large counts.
+- **M9 batch slice partial:** engine-owned MultiMesh/palette batching covers
+  compatible single-surface opaque vertex-colour BaseMaterial3D skinned
+  meshes; textured/custom/transparent materials and rigid props/attachments
+  remain on the exact M8 per-node path. First-slice 10K results: engine VRAM
+  4,056 -> 312 MB, draws 100,009 -> 17,542, render GPU 27.34 -> 18.55 ms,
+  profiler 53.35 -> 55.98 ms (14.33 vs 19.2 FPS) because props/attachments and
+  animator/queue+batch sync CPU remain. Full M9 props/attachments batching,
+  queue/sync/GDR reduction, visibility/LOD/culling and stress/lifetime tests
+  remain open.
+- External baking only; no import/bake plugin in engine yet.
 - `AnimationTree`, multi-clip cross-fade VAT blending, morph/blend shapes,
   non-uniform animated scale, quantised `bvat_quantized_v1` engine decode,
-  temporal SDF engine runtime, engine-managed SAT shadow rendering and
-  import/bake tooling are not implemented yet; these paths fall back to legacy
-  or remain consumer-side (existing SAT/LivingShadowField path) where applicable.
+  engine-managed SAT shadow mesh rendering and temporal interpolation
+  shader/renderer path are not implemented; these paths fall back to legacy or
+  remain consumer-side where applicable.
+- M10 shared timeline API is present (`Skeleton3D.bonevat_query_shadow_timeline()`
+  etc); existing consumer SAT shadow paths (`LivingShadowField`) still own
+  their per-clip atlas lookup/sampling and must consume the API/fallback state
+  during M11. One SAT/temporal asset path is bound per Skeleton3D at a time.
 - WebGPU/mobile fallback is legacy; only Vulkan Forward+ desktop validated.
 - Global default is legacy; opt-in project setting or `Engine.set_animation_backend`.
-
+  Per-entity `bonevat_set_resolver_mode("vat")` also enables VAT without
+  changing the global default.
 
 ## M10 engine SAT/temporal slice (2026-12-28, partial)
 
@@ -125,3 +141,10 @@ fallback/unregister. Bones, props, scene nodes and `AnimationPlayer` remain.
 Diagnostics: `Skeleton3D.bonevat_is_batched()` / `bonevat_get_batch_status()`.
 Unsupported materials (textures/custom shaders/transparency) and rigid props
 remain on the exact M8 per-node path. No script API change is required.
+
+## M11 handover
+
+Start with `Plans/M11_HANDOVER.md`: it records the exact SurvivorDemo file
+entry points, current animation-backend switch/menu/host locations, external
+bake/action-clip gaps, validation checklist, reproduce commands and release-pin
+rules. No SurvivorDemo files were modified during the M10/readiness pass.

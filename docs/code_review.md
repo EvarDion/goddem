@@ -35,6 +35,7 @@ Status legend: `- [x] [compliant]` = verified/cleaned against `goddem/docs/Godem
 - [x] `core/goddem/gpi/gpi_types.h` [compliant]
 - [x] `core/goddem/sat/sat_shadow_config.cpp` [compliant]
 - [x] `core/goddem/bonevat/bonevat_sat.h`, `core/goddem/bonevat/bonevat_sat.cpp`, `core/goddem/SCsub` [compliant - new M10]: shared VAT/SAT timeline math, SAT packed_v1 and temporal SDF asset loaders/validators/cache; engine math/validation APIs in `core/core_bind.*`.
+- [x] `Plans/M11_HANDOVER.md`, `Plans/BoneVATAnimationSystem.MD` section 24.11, `Plans/handover.md`, `docs/bonevat_engine_integration.md`, `tests/bonevat/engine_vat/` [compliant - M11 readiness docs]: complete handoff for SurvivorDemo M11 integration, accurate M9/M10 partial limitations/API guide, durable M10 raw logs and reproduce commands; no code/defaults/pin changed.
 - [x] `core/goddem/sat/sat_shadow_config.h` [compliant]
 - [x] `core/math/aabb.h` [compliant — upstream/ported base; fork hunks reviewed]
 - [x] `core/math/basis.cpp` [compliant — upstream/ported base; fork hunks reviewed]

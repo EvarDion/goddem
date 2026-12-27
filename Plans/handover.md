@@ -1,5 +1,10 @@
 ﻿# Goddem Handover (2026-12-27)
 
+> **M11 START HERE (2026-12-28):** read `Plans/M11_HANDOVER.md` first. Engine
+> M8 + M9/M10 first slices are ready for SurvivorDemo M11 integration/validation
+> and release-pin preparation. Current tested binary: `goddem/bin/godot.windows.editor.x86_64.mono.exe`.
+> No SurvivorDemo files were modified; defaults and pinned `2026-12-27.1` unchanged.
+
 > **Active experimental workstream (2026-12-27): `BoneVATAnimations` - Milestones 1-6 complete + 10K benchmark prototype + attribution/crossover; Option A engine-native dual-path VAT plan adopted (2026-12-28).**
 > Branches `BoneVATAnimations` in `goddem` and `2dogMT` (from `SATShadows` HEAD
 > `b4bfdabf05b6bd` / `457a6c78`). M1 (`2dogMT/twodog.bonevat` + tests) added
@@ -305,6 +310,21 @@
 > slightly below M8; next: batch props/attachments, reduce queue/sync/GDR
 > overhead, full culling/LOD/GDR integration & stress/lifetime tests.
 > Defaults/pin unchanged.
+>
+> **M11 handover READY (2026-12-28):** another agent can start Milestone 11
+> (SurvivorDemo adoption, parity validation and release pin) from
+> `Plans/M11_HANDOVER.md` (also `Plans/BoneVATAnimationSystem.MD` section
+> 24.11). Current tested engine binary: `goddem/bin/godot.windows.editor.x86_64.mono.exe`
+> / `.console.exe`. `goddem` branch `BoneVATAnimations` latest code commit
+> `b0b50306919c13` plus this readiness docs/logs commit; `2dogMT` HEAD
+> `2a3d9f85` with only pre-existing dirty AGENTS files. SurvivorDemo repo
+> (`W:\Work\Visual Studio\AlphiSoft\AlphiSoft.Simulation.SurvivorDemo`) was
+> surveyed read-only; it has pre-existing unrelated dirty files - do not touch.
+> M11 handover includes concrete entry points, external bake/action-clip gaps
+> (merged Gathering/ChopSwing/DrawArrow/TwoHandIdle + mirrored variants are not
+> in model GLBs), M10 API cheat sheet, validation commands and release-pin
+> rules. M10 logs copied to `tests/bonevat/engine_vat/raw/`. Defaults/pin
+> unchanged; M11 not started.
 >
 > **M10 first slice - SAT/temporal assets + shared timeline (2026-12-28, partial):**
 > started after owner reviewed the 100K full-screen 4K spiral (mesh + shadow

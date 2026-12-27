@@ -132,8 +132,8 @@ Measured (`results_m10_sat_timeline.json`, Vulkan Forward+, 1280x720 uncapped):
 - 4-avatar engine VAT + SAT/temporal binding (`m10=1`, shadows+SAT on):
   validation ok, **sat_bound=4 / temporal_bound=4**, **11,393 checks,
   0 failures**, max phase error **0.000025** across walk, pause, resume 2x,
-  seek +0.25, speed 1x, Walk?Idle?Walk clip switch and runtime
-  legacy?vat resolver escalation; `counter_ok=true`, exit 0.
+  seek +0.25, speed 1x, Walk->Idle->Walk clip switch and runtime
+  legacy->vat resolver escalation; `counter_ok=true`, exit 0.
 - Mixed `engine_vat_mix` with moving roots, terrain, sun orbit and SAT:
   2 VAT + 2 legacy skeletons, **sat_bound=4 / temporal_bound=4**,
   **8,784 checks, 0 failures**, max phase error 0.000025; exit 0.
@@ -151,32 +151,58 @@ Defaults and pinned release unchanged.
 
 ## Known limitations / stop point
 
-- **No dedicated engine MultiMesh/instancing batching yet.** Stock
-  `MeshInstance3D`s are still drawn per instance (100k draws, ~4 GB scene VRAM
-  at 10K). At 10K the engine-native path is currently slower than the optimized
-  legacy arm (19.2 vs ~33.5 FPS) because per-instance draws/skinning/VRAM and
-  mixed CPU attachment fallback dominate; the prototype MultiMesh benchmark
-  (90+ FPS) remains the performance target for a follow-up batch renderer.
-  The engine path is functionally ready for SurvivorDemo integration and
-  correctness testing at demo-representative counts; performance at 10K is not
-  yet parity with the prototype.
+- **M9 batch slice is partial.** Engine-owned MultiMesh/palette batching is
+  active for compatible single-surface opaque vertex-colour BaseMaterial3D
+  skinned meshes; textured/custom/transparent materials and rigid
+  props/attachments remain on the exact M8 per-node path. At 10K the first
+  slice cut engine VRAM 4,056 -> 312 MB, draws 100,009 -> 17,542 and render
+  GPU 27.34 -> 18.55 ms, but profiler FPS was 14.33 vs M8 19.2 because
+  props/attachments and AnimationPlayer/queue+batch sync CPU remain. Full M9
+  props/attachments batching, queue/sync/GDR reduction, visibility/LOD/culling
+  and stress/lifetime tests are still open.
+- **M10 is a first slice.** Engine accepts/validates/binds external SAT
+  single96 and temporal SDF assets and exposes shared timeline/shadow query
+  APIs; engine-managed SAT shadow mesh rendering, temporal interpolation
+  shader/renderer path, multi-clip temporal bindings (one SAT/temporal asset
+  path per Skeleton3D is currently bound at a time), and stop/reset timeline
+  clearing remain open. Consumer shadow fields still own SAT atlas lookups and
+  samplers; `LivingShadowField` can use `bonevat_query_shadow_timeline()` for
+  phase/clip-mismatch fallback state.
 - External baking only; no import/bake plugin in engine yet.
 - `AnimationTree`, full multi-clip cross-fade VAT blending, morph/blend shapes,
-  non-uniform animated scale, quantised `bvat_quantized_v1` engine decode,
-  temporal SDF engine runtime and engine-managed SAT shadow runtime are not
-  implemented. Blends/overrides/ragdolls automatically use legacy.
-- SAT shared timeline currently relies on the preserved `AnimationPlayer`
-  playback state (no new SAT engine API); existing consumer SAT shadow paths
-  continue to work and stay phase-synchronized because VAT does not replace the
-  animator clock.
+  non-uniform animated scale, quantised `bvat_quantized_v1` engine decode and
+  engine-managed SAT shadow rendering are not implemented. Blends/overrides/
+  ragdolls automatically use legacy.
 - WebGPU/mobile fallback is legacy; only Vulkan Forward+ desktop validated.
 - No production defaults changed; global backend default remains legacy
-  (`goddem/animation/backend=0`).
+  (`goddem/animation/backend=0`). Pinned release `2026-12-27.1` unchanged.
+
+## M11 handover / next steps
+
+See `Plans/M11_HANDOVER.md` for the complete SurvivorDemo integration
+handover, concrete file/line entry points, external bake/action-clip caveats,
+validation commands and release-pin checklist. Raw M10 logs are copied under
+`tests/bonevat/engine_vat/raw/`.
 
 ## Reproduce
 
 Use the new engine console binary (built from `BoneVATAnimations` engine changes)
-and the GPU coordinator exclusively. Example VAT harness run:
+and the GPU coordinator exclusively. Example M10 validation run:
+
+```powershell
+& "W:\Work\Godot\goddem\bin\godot.windows.editor.x86_64.mono.console.exe" `
+  --path "W:\Work\Godot\animation-bench-webgpu" `
+  res://bonevat/bonevat_engine_harness.tscn `
+  --rendering-method forward_plus --rendering-driver vulkan `
+  --resolution 1280x720 --disable-vsync -- `
+  --count=4 --models=1 --clip=Walk --anim=1 --anim_speed=1.0 `
+  --shadows=1 --sat=1 --sat_rep=sdf --sat_dir=res://sat/single96 `
+  --sat_shadow_map=0,0,0,0 --engine_vat=1 --m10=1 --arm=m10_validate `
+  --sample_seconds=5 --hud=0 --profile=0 --quit=1
+```
+
+Run it through `gpu-lock` with `--access exclusive` (see `AGENTS.md`).
+Example 4-avatar M8/VAT smoke (without M10 checks):
 
 ```powershell
 & "W:\Work\Tools\OpenCode.CLI\AlphiSoft.OpenCode.CLI.exe" gpu-lock run `

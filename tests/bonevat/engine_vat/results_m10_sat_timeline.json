@@ -36,7 +36,8 @@
         "resolve_legacy": 0,
         "resolve_vat": 0
       },
-      "counter_ok": true
+      "counter_ok": true,
+      "durable_log": "goddem/tests/bonevat/engine_vat/raw/m10_harness_1.log.txt"
     },
     "m10_mix_move_terrain_sat": {
       "log": "W:\\Work\\Godot\\.tmp\\bonevat-attrib\\m10_harness_mix_move.log",
@@ -61,7 +62,8 @@
       "checks": 8784,
       "failures": 0,
       "max_phase_error": 2.5e-05,
-      "counter_ok": true
+      "counter_ok": true,
+      "durable_log": "goddem/tests/bonevat/engine_vat/raw/m10_harness_mix_move.log.txt"
     },
     "m10_bind_negative": {
       "log": "W:\\Work\\Godot\\.tmp\\bonevat-attrib\\m10_harness_negative.log",
@@ -77,7 +79,9 @@
       "checks": 11327,
       "failures": 0,
       "max_phase_error": 2.5e-05,
-      "counter_ok": true
+      "counter_ok": true,
+      "durable_log": "goddem/tests/bonevat/engine_vat/raw/m10_harness_negative.log.txt",
+      "durable_err_log": "goddem/tests/bonevat/engine_vat/raw/m10_harness_negative.err.log.txt"
     }
   },
   "validated_behaviour": [

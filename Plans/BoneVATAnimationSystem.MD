@@ -3221,3 +3221,50 @@ temporal interpolation shader/renderer path, multi-clip temporal bindings and
 stop/reset timeline clearing remain. M9 first slice is still partial (props/
 attachments not batched, CPU queue/sync overhead); M11 SurvivorDemo integration
 and release pin remain open. Defaults and pinned `2026-12-27.1` unchanged.
+
+
+### 24.11 M11 handover readiness (2026-12-28)
+
+Prepared for handoff to the next agent to start **M11 - SurvivorDemo adoption,
+parity validation and release pin**. No SurvivorDemo source, no production
+default and no pinned release were changed in this readiness pass.
+
+Readiness artifacts:
+- `Plans/M11_HANDOVER.md` - complete M11 handover: branch/commit/binary state,
+  build/Tracy notes, engine API cheat sheet, M11 deliverable checklist,
+  read-only SurvivorDemo entry points (`AnimationBackend.cs`,
+  `SurvivorDemoView.cs/Menu.cs`, `SurvivorSettings.cs`, host `Main.cs`,
+  `WorkerAvatarView.cs`, `AnimalActorView.cs`, `LivingShadowField.cs`,
+  `AnimationCatalog.cs`, `RigRagdoll.cs`, `RigMeshVariants.cs`,
+  `AvatarModelLoader.cs`), external baking/action-clip caveats, validation
+  commands, recommended order and owner decisions.
+- `docs/bonevat_engine_integration.md` updated with accurate M9/M10 partial
+  status, M10 APIs and M11 pointer; `tests/bonevat/engine_vat/README.md`
+  updated with accurate limitations/reproduce commands.
+- Raw M10 validation logs copied durably to
+  `tests/bonevat/engine_vat/raw/m10_*.log.txt`; `results_m10_sat_timeline.json`
+  references durable copies.
+- Current tested engine binary: `goddem/bin/godot.windows.editor.x86_64.mono.exe`
+  / `.console.exe` (M10 code, built 2026-12-28 08:15); Tracy binary is older
+  and must be rebuilt before profiling.
+
+M11 start sequence:
+1. Re-read `Plans/M11_HANDOVER.md`, `Plans/handover.md`, SurvivorDemo
+   `AGENTS.md`/`handover.md`; check dirty SurvivorDemo/2dogMT trees and do not
+   disturb unrelated changes.
+2. Bake/validate VAT assets for SurvivorDemo models (action clips merged at
+   runtime from `Assets/Animations` need merged/mirrored baking or documented
+   legacy fallback).
+3. Add opt-in VAT selection to SurvivorDemo's existing animation switch
+   (`AnimationBackend`/`AnimatorMethod`/menu/host) with default/index 4
+   unchanged; bind per skeleton and use resolver `"vat"`, keeping global
+   default legacy.
+4. Integrate worker/animal views with AnimationPlayer active, procedural
+   aim/kneel/bow/ragdoll escalation to legacy and back, attachments/props,
+   moving units/terrain, and LivingShadowField consumption of M10 shared
+   timeline/fallback state.
+5. Run C# suite + GPU validation/parity/perf, update plan/code_review/handover/
+   benchmarks; build/tag/pin only on explicit owner request and keep existing
+   pinned `2026-12-27.1` untouched.
+
+Status: **Ready for M11 handoff** (M9/M10 remain partial; M11 not started).
