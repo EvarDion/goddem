@@ -422,6 +422,7 @@ Additional 2dogMT SAT files cleaned in this pass (beyond the original external l
 - [x] `tests/bonevat/benchmark_attrib/bonevat_builtin_flat.gd`, `bonevat_builtin_flat.tscn`, `bonevat_flat_parity.gdshader` [compliant - new] - opt-in attribution controls: stock built-in scene tree with VAT-parity flat unshaded tints and hidden non-skinned props, plus shared flat parity shader.
 - [x] `tests/bonevat/benchmark_attrib/bonevat_bench_10k.gd`, `bonevat_bench_10k.tscn`, `bonevat_multimesh_skin.gdshader`, `bonevat_crowd_compute.glsl` [compliant - updated snapshot] - backward-compatible opt-in `--vat_plain_mm=1` static MultiMesh rendering-floor control; default VAT behaviour preserved.
 - [x] `tests/bonevat/benchmark_attrib/run_bench_vram.ps1`, `run_attribution.ps1`, `run_crossover.ps1`, `results_attribution.json`, `results_crossover.json`, `README.md` [compliant - new] - configurable runner switches, reproducible 3-repetition attribution/crossover orchestration, per-run/median results and caveat documentation.
+- [x] `tests/bonevat/benchmark_100k_terrain/bonevat_bench_100k_terrain.gd`, `.tscn`, `bonevat_bench_10k.gd`, `.tscn`, `bonevat_multimesh_skin.gdshader`, `sat_shadow_terrain_distance.gdshader`, `bonevat_crowd_compute.glsl`, `run_100k_terrain.ps1`, `results_100k_terrain.json`, `README.md` [compliant - new snapshot] - 100K irregular-terrain manual VAT/SAT benchmark, terrain placement update, optional vertex render cull, spatial chunk close-up LOD, runner, structured measurements and caveats.
 - [x] `core/goddem/bonevat/bonevat.h`, `core/goddem/bonevat/bonevat.cpp`, `core/goddem/SCsub` [compliant - new] - engine Bone VAT runtime: backend/resolver mode parsing, project setting, external `.bvat.json`+RGBA16F DDS loader, compatibility signature validation, shared asset cache and float32 texel payload.
 - [x] `core/core_bind.h`, `core/core_bind.cpp`, `core/register_core_types.cpp`, `main/main.cpp` [compliant - updated] - `goddem/animation/backend` project setting, `Engine.set_animation_backend`/`get_animation_backend` API and startup initialization; default legacy.
 - [x] `scene/3d/skeleton_3d.h`, `scene/3d/skeleton_3d.cpp` [compliant - updated] - per-skeleton VAT asset binding/signature validation/shared renderer asset RID cache, per-entity resolver override, VAT GPU setup/queue/diagnostics, preserved bones and legacy fallback.
@@ -1406,3 +1407,53 @@ one model has CPU attachment-bone fallback; AnimationTree/multi-clip VAT
 blends/morph/quantised decode/temporal SDF/engine SAT runtime remain follow-ups.
 Shared SAT timeline is preserved via the normal AnimationPlayer clock. M9/M10
 are partial; M11 SurvivorDemo integration/pin remains for the other agent.
+
+---
+
+## 18. BoneVATAnimations business - 100K irregular-terrain manual benchmark (2026-12-28)
+
+Separate manual stress level outside the 100..10K sweep on pinned
+`2026-12-27.1`; engine defaults and release unchanged. Live files in
+`animation-bench-webgpu/bonevat/` and `sat/`; self-contained snapshot in
+`tests/bonevat/benchmark_100k_terrain/`.
+
+### Per-file explanations
+
+- `bonevat_bench_100k_terrain.gd/.tscn`: extends the VAT benchmark with 100K
+  defaults, terrain placement via the base terrain heightfield, compact manual
+  HUD, camera presets/overrides, `C` close-up render-cull toggle, 8x8 spatial
+  chunk MultiMeshes for close-up LOD (hidden at overview so all 100K use the
+  33 merged MultiMeshes), SAT shadow cull syncing and terrain-aware camera
+  clamp. Forced `models=4` above 30K to stay within SAT slot-state texture
+  width.
+- `bonevat_bench_10k.gd/.tscn`: updated to place roots/MultiMeshes on terrain
+  when `--terrain=1` (previously rejected); flat benchmark unchanged.
+- `bonevat_multimesh_skin.gdshader`: optional `render_cull_radius` (default 0)
+  collapses far avatar instances using `MODEL_MATRIX` origin and camera world
+  position; no effect when disabled.
+- `sat_shadow_terrain_distance.gdshader`: optional `render_cull_radius`
+  (default 0) culls far terrain SAT shadow slots from `slot_state` origin.
+- `bonevat_crowd_compute.glsl`: unchanged palette compute dependency.
+- `run_100k_terrain.ps1`: manual/automated launcher preset (`-Preset`,
+  `-NoCull`, `-AutoQuit`, `-NoHud`, `-Shot`, `-LogPath`).
+- `results_100k_terrain.json`, `README.md`: structured measurements, cull-LOD
+  behavior/caveats and reproduction instructions.
+
+### Verification
+
+- Overview full 100K: 18.25-18.66 FPS / 53.3-53.6 ms median; depth ~22.7-22.9
+  ms + opaque ~27.4-30.3 ms + SAT transparent ~3.0 ms; 39 draws, 441.5 MB
+  engine VRAM (469.2 MB with HUD); `counter_ok=true`, no script/engine errors.
+- Raw close-up (no chunk LOD): 2.31 FPS / 433.5 ms median. Close/low presets
+  with chunk LOD (radius 45 m): 33.88/32.55 FPS, 29.59/29.96 ms median, 138
+  draws, ~441-444 MB engine VRAM, `counter_ok=true`.
+- 1K close HUD smoke confirms readable compact panel; screenshots/logs listed
+  in snapshot README.
+
+### Limitations
+
+Chunk LOD is a manual-inspection prototype duplicating MultiMesh data (64
+chunks, 2112 hidden nodes, +~100 MB VRAM, ~2.8 s setup) and is not engine M9
+batching; culled close-up FPS is not raw 100K throughput. Base sun changes at
+100K use slow per-avatar SAT scan/rebuild; no moving roots or clip switching in
+this scene; flat unshaded tints/hidden props/64 phase buckets remain.

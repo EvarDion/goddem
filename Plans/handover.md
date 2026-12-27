@@ -191,6 +191,33 @@
 >   release `2026-12-27.1` remains untouched. Tests: `twodog.bonevat.tests`
 >   17 pass/3 env-gated, `twodog.sat.tests` 21 pass (from pre-engine M6 baseline).
 >
+> **100K irregular-terrain manual benchmark (2026-12-28):** separate manual
+> stress level added outside the 100..10K sweep on pinned `2026-12-27.1`:
+> live `animation-bench-webgpu/bonevat/bonevat_bench_100k_terrain.gd/.tscn`
+> + `run_100k_terrain.ps1`, updated terrain placement in
+> `bonevat_bench_10k.gd`, optional vertex render-cull in
+> `bonevat_multimesh_skin.gdshader` and
+> `sat/sat_shadow_terrain_distance.gdshader`; snapshot/results/README
+> `goddem/tests/bonevat/benchmark_100k_terrain/` (Plan 24.8). Workload:
+> 100,000 avatars on the built-in irregular terrain (827.4 m, 160 cells, 5 m
+> amplitude), 4 models, Walk, VAT64, SAT single96 SDF terrain shadows,
+> 1280x720 uncapped, RTX 3060. Results: overview full 100k **18.25-18.66 FPS /
+> 53.3-53.6 ms median** (depth ~22.7-22.9 ms + opaque ~27.4-30.3 ms + SAT
+> transparent ~3.0 ms; 39 draws, ~441-469 MB engine VRAM) vs 10K flat 92.2 FPS /
+> 10.77 ms / 104.3 MB; raw close-up 2.31 FPS / 433.5 ms; 8x8 spatial chunk LOD
+> (64 chunks / 2112 hidden nodes, built ~2.8 s, +~100 MB VRAM) gives close/low
+> presets **32.6-33.9 FPS / 29.6-30.0 ms** at radius 45 m (~138 draws, HUD shows
+> visible/culled FPS; `C` toggles LOD for raw FPS). Chunk LOD is prototype-only,
+> not M9 engine batching; `models` forced to 4 above 30k; sun changes use slow
+> base 100K SAT scan/rebuild. Live manual session launched from
+> `run_100k_terrain.ps1` under exclusive gpu-lock; production defaults and pin
+> unchanged. Screenshots `W:\temp\bonevat_100k_close_chunks.png`,
+> `bonevat_100k_terrain_close_test.png`, `bonevat_100k_terrain_full_test.png`,
+> `bonevat_100k_hud_test3.png`; logs in `W:\Work\Godot\.tmp\bonevat-attrib\`
+> (`vat_100k_manual.log`, `vat_100k_final_HOME.log`,
+> `vat_100k_iso_L2_100k_close_chunks.log`, `vat_100k_final_LOW.log`,
+> `vat_100k_terrain_close_test.log`).
+>
 > **Current state (2026-12-27): SATShadows workstream COMPLETE - pinned release `2026-12-27.1`.**
 > Branch `SATShadows` is complete (no longer an active experiment). New pinned
 > release: `W:\Work\Godot\pinned\goddem-gdr\2026-12-27.1\` (tag

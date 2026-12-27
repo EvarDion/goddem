@@ -3028,3 +3028,34 @@ lock, same SAT/workload as M6/10K benchmarks):
 **Benchmarking stop point:** implementation is paused at M8 complete + partial
 M9/M10 so benchmarking can proceed before the next milestone. No production
 defaults changed; pinned release untouched.
+
+### 24.8 100K irregular-terrain manual benchmark (2026-12-28)
+
+Separate manual stress-test level added after the 10K VAT prototype, outside
+the 100..10K sweep and using the pinned `2026-12-27.1` release. Live files:
+`animation-bench-webgpu/bonevat/bonevat_bench_100k_terrain.gd/.tscn`,
+`run_100k_terrain.ps1`; updated terrain placement in `bonevat_bench_10k.gd`,
+optional vertex cull in `bonevat_multimesh_skin.gdshader` and
+`sat/sat_shadow_terrain_distance.gdshader`. Snapshot/results/README:
+`goddem/tests/bonevat/benchmark_100k_terrain/`.
+
+- Workload: 100,000 avatars on `main.gd`'s irregular heightfield terrain
+  (827.37 m, 160 cells, 5.0 m amplitude, -7.84..2.01 m), 4 models, Walk,
+  VAT 64 buckets, SAT single96 SDF terrain-conforming shadows, 1280x720
+  uncapped, RTX 3060.
+- Results: overview full 100k **18.25-18.66 FPS / 53.3-53.6 ms median**
+  (depth prepass ~22.7-22.9 ms + opaque ~27.4-30.3 ms + SAT transparent
+  ~3.0 ms; 39 draws, ~441-469 MB engine VRAM) versus 10K flat prototype
+  92.2 FPS / 10.77 ms / 104.3 MB. Raw dense close-up without LOD is
+  **2.31 FPS / 433.5 ms** (dense full-detail crowd GPU cost). With the
+  manual scene's 8x8 spatial chunk LOD + shader cull, close/low presets run
+  **32.6-33.9 FPS / 29.6-30.0 ms** (radius 45 m, ~138 draws, HUD reports
+  visible/culled FPS). `C` toggles LOD off for raw close-up FPS.
+- The chunk LOD is prototype-only (duplicate chunked MultiMeshes + hidden
+  nodes, built in ~2.8 s, +~100 MB VRAM) to make manual shadow inspection
+  interactive; it is **not** the engine M9 batch renderer and must not be
+  cited as raw 100K throughput when close-up culled. `models` is forced to 4
+  above 30k avatars because base terrain SAT slot-state texture width would
+  exceed device limits; sun changes use the base slow 100K SAT rebuild path.
+- Pinned release/defaults unchanged; M9 dedicated engine batching and M10
+  engine SAT/temporal runtime remain open.
