@@ -1443,7 +1443,15 @@ decimation, no LOD simplification yet. Live files in
 - `run_100k_terrain.ps1`: full-detail manual/automated launcher (`-Preset`,
   `-AutoQuit`, `-NoHud`, `-Shot`, `-LogPath`; no cull switch).
 - `results_100k_terrain.json`, `README.md`: structured full-detail measurements,
-  implementation notes, F1 SAT tier-slot zoom fix and next-LOD caveats.
+  implementation notes, F1 SAT tier-slot zoom fix, spiral RuntimeProfiler/Tracy
+  bottleneck findings and next-LOD caveats.
+- `bonevat_bench_100k_profile.gd/.tscn`, `capture_tracy_100k_spiral.ps1`,
+  `tracy_overview.csv/.tracy`, `tracy_closeup.csv/.tracy`,
+  `results_100k_spiral_profile.json`: RuntimeProfiler per-phase sampling
+  overlay, Tracy spiral capture helper, capture exports and structured phase/
+  GPU/Tracy hotspot results. Profile confirms GPU-bound 47-draw/117M-primitive
+  always-submitted workload (13-visible-avatar test still 1.69 FPS); SAT
+  transparent pass 2.5-3.8 ms, moving-camera SAT CPU ~12.7 ms/frame secondary.
 - Shared harness `animation-bench-webgpu/main.gd` (not in this repo):
   `_sat_rebuild_tier_changes` now adds a fixed-slot rewrite for tier changes
   whose pure-atlas entry is unchanged when `_sat_rep != "bc4"`, fixing stale

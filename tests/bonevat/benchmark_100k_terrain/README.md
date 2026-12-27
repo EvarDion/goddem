@@ -133,6 +133,70 @@ near-to-far (`W:\temp\bonevat_100k_tint_zoom_test2.png`). At the home overview
 all avatars are >45 m away, so all shadows are correctly blue there (L3). The
 100K HUD now also shows the F1 colour legend.
 
+## Spiral bottleneck profile (RuntimeProfiler + Tracy, 2026-12-28)
+
+Full-detail 100K spiral workload (`--flyby=1 --flyby_timeline=0
+--sample_seconds=50`, 8 s settle / 14 s descent / 8 s closeup / 20 s ascent,
+same 100K terrain/VAT64/PBR/props/SAT workload). Artifacts:
+`results_100k_spiral_profile.json`, `bonevat_bench_100k_profile.gd/.tscn`
+(overlay printing `SPIRAL_PROFILE` every second), `capture_tracy_100k_spiral.ps1`,
+`tracy_overview.csv/.tracy`, `tracy_closeup.csv/.tracy`; raw logs/traces in
+`W:\Work\Godot\.tmp\bonevat-100k-profile\` (`runtime_profile_spiral.log`,
+`spiral_frame_trace.jsonl`, `few_visible_redflag_test.log`,
+`tracy_overview.*`, `tracy_closeup.*`).
+
+### RuntimeProfiler spiral phases
+
+Overall run: 236 frames over 50.07 s = **4.71 FPS**, median 158.8 ms, p95
+594.1 ms, 47 draws, 117.0M primitives, 318.4 MB engine VRAM, 507.4 MB static,
+`counter_ok=true`.
+
+| Phase | Frames | Avg FPS | Median frame | p95 frame | Avg GPU passes (depth / opaque / SAT transparent) |
+|---|---:|---:|---:|---:|---|
+| top_settle (cam y 917.8 m) | 50 | **6.37** | 156.2 ms | 165.4 ms | 61.9 / 91.8 / 3.8 ms = 157.6 ms |
+| spiral_down | 78 | 5.61 | 157.0 ms | 269.2 ms | 71.9 / 111.0 / 3.2 ms (avg 186.2 ms) |
+| closeup_hold (cam y 5.8 m) | 13 | **1.68** | 594.2 ms | 594.7 ms | 224.2 / 366.9 / 2.5 ms = 593.6 ms |
+| spiral_up | 95 | 4.62 | 168.8 ms | 593.6 ms | 103.9 / 164.9 / 3.0 ms (avg 271.9 ms) |
+| motion (descent+closeup+ascent) | 186 | 4.41 | 162.6 ms | 594.2 ms | ? |
+
+### Tracy captures
+
+- **Overview/top settle** (6.5 s capture, 39 frames): `OS_Windows::run` mean
+  156.25 ms; `RenderingServer::draw` 155.70 ms; `driver->fence_wait` 154.75 ms
+  (**99.0% of frame waiting on GPU**); SceneTree process 0.44 ms; VAT clock +
+  palette dispatch ~0.04 ms; memory-info polling 0.22 ms. GPU-bound, CPU is
+  effectively idle.
+- **Closeup hold** (7.5 s capture around t=22.5-30 s, 11 frames): `OS_Windows::run`
+  mean 595.31 ms; `driver->fence_wait` **580.83 ms (97.6%)**; SceneTree process
+  13.27 ms, of which `_sat_update` / `_sat_maybe_rebuild` 12.71 ms (max 15.65 ms)
+  from 100K tier scan/rebuild while the camera moves; VAT palette/clock ~0.06 ms;
+  memory polling 0.26 ms. GPU still dominates; CPU SAT scan is a secondary cost.
+
+### Diagnosis: why zoomed-in FPS does not recover (red flag confirmed)
+
+- Draws stay **47** and primitives stay **~117,005,000-117,021,000** in every
+  phase and camera view. All 100,000 avatars are submitted through 41
+  full-grid MultiMeshes; the renderer has **no per-instance or per-chunk
+  visibility culling** for these VAT MultiMeshes. Zooming changes only
+  rasterization/overdraw, not the submitted vertex/skinning workload.
+- Proof: a fixed camera looking steeply down with only **~13 avatar origins in
+  the camera frustum** (`--cam_pos=0,4,0 --cam_focus=0,0.8,3`, screenshot
+  `W:\temp\bonevat_100k_few_visible_redflag.png`) still renders at
+  **1.69 FPS / 591.54 ms median, 47 draws, 117,021,022 primitives, 318.4 MB
+  VRAM** ? identical to the closeup/full-crowd cost. The few-visible test is the
+  same GPU depth (224.2 ms) + opaque (365.0 ms) + SAT (2.5 ms) breakdown.
+- SAT terrain shadows cost only ~2.5-3.8 ms in the transparent pass and are not
+  the bottleneck. The bottleneck is the always-submitted 100K full-detail
+  vertex/palette-skinning workload plus dense-crowd overdraw in depth prepass
+  and opaque passes.
+- Next optimisation targets (later milestone, not implemented now): real
+  per-instance/spatial LOD/culling so off-screen/far instances are not submitted
+  at full detail, extended LOD levels (owner: no decimation; LOD2 -> LODs 2-3
+  and 4) and SAT-style billboarding as final LOD; reduce close-up overdraw and
+  keep all in-view avatars visible. Also worth reducing the 100K SAT GDScript
+  tier scan/rebuild cost during camera motion (~13 ms/frame CPU closeup), though
+  it is far below the GPU wait.
+
 ## Caveats / next step
 
 - This is intentionally the **before-optimisation** baseline requested after

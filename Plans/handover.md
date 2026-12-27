@@ -229,6 +229,31 @@
 > bands; overview all-blue is expected (all avatars >45 m = L3). 100K HUD now
 > carries the F1 colour legend. Snapshot README documents the harness hunk.
 >
+> **100K full-detail spiral profile (2026-12-28, RuntimeProfiler + Tracy):**
+> 50 s flyby (8/14/8/20 s) overall 4.71 FPS (236 frames, median 158.8 ms, p95
+> 594.1 ms, 47 draws, 117.0M primitives, 318.4 MB VRAM); phase FPS top_settle
+> 6.37 (156.2 ms; depth 61.9 + opaque 91.8 + SAT 3.8), spiral_down 5.61,
+> closeup_hold **1.68 FPS** (594.2 ms; depth 224.2 + opaque 366.9 + SAT 2.5),
+> spiral_up 4.62. Tracy overview: fence wait 154.75 of 156.25 ms (99% GPU wait,
+> CPU process 0.44 ms); Tracy closeup: fence wait 580.83 of 595.31 ms (97.6%),
+> SceneTree process 13.27 ms incl. `_sat_update` 12.71 ms (moving-camera 100K
+> SAT tier scan/rebuild). **Red flag confirmed:** draws 47 and ~117M primitives
+> constant in every phase/view; steep-down camera with only ~13 avatar origins
+> in frustum still 1.69 FPS / 591.54 ms / 47 draws / 117,021,022 primitives
+> (`W:\temp\bonevat_100k_few_visible_redflag.png`) because 41 full-grid VAT
+> MultiMeshes have no per-instance visibility culling. SAT transparent pass
+> 2.5-3.8 ms; bottleneck is all-submitted full-detail 100K skinning/geometry +
+> close-up overdraw, not SAT/CPU. Artifacts:
+> `tests/bonevat/benchmark_100k_terrain/results_100k_spiral_profile.json`,
+> `bonevat_bench_100k_profile.gd/.tscn`, `capture_tracy_100k_spiral.ps1`,
+> `tracy_{overview,closeup}.{csv,tracy}`; raw logs/frame trace in
+> `W:\Work\Godot\.tmp\bonevat-100k-profile\`. Tracy-enabled current engine
+> built at `goddem/bin/godot.windows.editor.x86_64.tracy_prof.mono*.exe`
+> (b? current `extra_suffix=tracy_prof`, debug_symbols; build_number restored).
+> Next: per-instance/spatial visibility+LOD (no decimation; extend LOD levels,
+> later SAT billboard final LOD) so zoom/culling actually removes work while all
+> in-view avatars stay visible; secondary reduce moving-camera SAT scan cost.
+>
 > **Current state (2026-12-27): SATShadows workstream COMPLETE - pinned release `2026-12-27.1`.**
 > Branch `SATShadows` is complete (no longer an active experiment). New pinned
 > release: `W:\Work\Godot\pinned\goddem-gdr\2026-12-27.1\` (tag

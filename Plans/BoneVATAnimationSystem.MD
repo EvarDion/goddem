@@ -3075,6 +3075,29 @@ yet. Live files: `animation-bench-webgpu/bonevat/bonevat_bench_100k_terrain.gd/.
   scan/rebuild path; camera movement triggers only the incremental tier-rebuild
   path (camera/LOD rebuild; it does not rebuild SAT rows/transforms). Pinned
   release and production defaults unchanged; M9/M10 remain open.
+- **Spiral profiling 2026-12-28 (RuntimeProfiler + Tracy):** 50 s flyby
+  (8/14/8/20 s settle/descent/closeup/ascent): overall 4.71 FPS (236 frames,
+  median 158.8 ms, p95 594.1 ms, 47 draws, 117.0M primitives, 318.4 MB VRAM).
+  Phase FPS: top_settle 6.37 (median 156.2 ms; GPU depth 61.9 + opaque 91.8 +
+  SAT 3.8), spiral_down 5.61 (median 157.0), closeup_hold **1.68 FPS** (median
+  594.2 ms; depth 224.2 + opaque 366.9 + SAT 2.5), spiral_up 4.62 (median
+  168.8). Tracy overview: fence wait 154.75 ms of 156.25 ms (99% GPU wait; CPU
+  process 0.44 ms). Tracy closeup: fence wait 580.83 ms of 595.31 ms (97.6%);
+  SceneTree process 13.27 ms of which `_sat_update`/`_sat_maybe_rebuild`
+  12.71 ms (camera-moving 100K SAT tier scan/rebuild; max 15.65 ms).
+  **Red flag confirmed:** draws stay 47 and primitives ~117M in all phases;
+  a steep-down fixed camera with only ~13 avatar origins in frustum still runs
+  1.69 FPS / 591.54 ms / 47 draws / 117,021,022 primitives ? zooming does not
+  reduce submission because 41 full-grid VAT MultiMeshes have no per-instance
+  visibility culling. SAT transparent pass is only 2.5-3.8 ms. Bottleneck is
+  submitted full-detail 100K skinning/geometry plus close-up overdraw, not SAT
+  or CPU. Artifacts: `tests/bonevat/benchmark_100k_terrain/
+  results_100k_spiral_profile.json`, `bonevat_bench_100k_profile.gd/.tscn`,
+  `capture_tracy_100k_spiral.ps1`, CSV/trace copies; raw logs in
+  `W:\Work\Godot\.tmp\bonevat-100k-profile\`. Next: implement real
+  per-instance/spatial LOD+culling while keeping in-view avatars visible
+  (extended LOD levels, later SAT billboard final LOD); reduce moving-camera
+  SAT tier-scan CPU cost as secondary.
 - F1 SAT debug tint fix (shared harness `main.gd` `_sat_rebuild_tier_changes`):
   with pure-atlas map `0,0,0,0` all tiers share one atlas entry, so camera-tier
   changes previously skipped fixed-slot rewrites and terrain shaders kept a
