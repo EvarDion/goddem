@@ -416,6 +416,9 @@ Additional 2dogMT SAT files cleaned in this pass (beyond the original external l
 - [x] `tests/bonevat/harness_m6/bonevat_sat_timeline_validate.gd` [compliant - new] - shared-state GDScript SAT timeline proof harness driving VAT skinning and temporal SAT shadow captures/assertions.
 - [x] `tests/bonevat/harness_m6/bonevat_sat_shadow.gdshader` [compliant - new] - temporal SDF shadow shader (linear/nearest/fixed-frame modes, fixed row selection).
 - [x] `tests/bonevat/harness_m6/bonevat_sat_timeline_validate.tscn`, `README.md`, `assets/*`, `result_*.json`, unchanged M2 shader copies [compliant - new] - runnable proof scene, generated temporal/actual assets, quality reports and recorded Vulkan rows.
+- [x] `tests/bonevat/benchmark_10k/bonevat_bench_10k.gd` [compliant - new] - experimental 10K MultiMesh VAT benchmark mode extending the existing benchmark with shared palettes, phase buckets, shared SAT timeline and reused RuntimeProfiler/memory reporting.
+- [x] `tests/bonevat/benchmark_10k/bonevat_bench_10k.tscn`, `bonevat_multimesh_skin.gdshader`, unchanged `bonevat_crowd_compute.glsl` copy [compliant - new] - runnable bench scene, MultiMesh VAT skinning shader with per-instance phase custom data and shared palette lookup.
+- [x] `tests/bonevat/benchmark_10k/run_bench_vram.ps1`, `results_summary.json`, `README.md` [compliant - new] - fixed-argument 10K SAT benchmark runner with nvidia-smi VRAM/utilization polling, per-run/median results and documentation.
 
 ---
 
@@ -1212,3 +1215,61 @@ uniform-grid layout rather than production packed 16x9 SAT; GPU proof validates
 one selected row at a time; WebGPU absent; flat material/props hidden. Owner
 requested continuing past the milestone gate to a 10K benchmark indication, so
 the 10K VAT benchmark prototype follows as section 15.
+
+---
+
+## 15. BoneVATAnimations business - post-M6 10K VAT benchmark prototype (2026-12-27)
+
+Added after owner authorization to continue past milestone gates for a 10K
+character benchmark indication comparing VAT animation against the optimized
+built-in animation mode with shadows in both arms. No existing `main.gd` or
+engine C++ code changed; prototype is isolated in new harness files.
+
+### Per-file explanations
+
+- `benchmark_10k/bonevat_bench_10k.gd`: extends `res://main.gd`; replaces
+  per-avatar node scenes with lightweight roots + 33 MultiMeshes, loads shared
+  human-priest RGBA16F asset and 4 compatible skeleton setups, builds 256
+  skeleton/bucket palette rows with unchanged `bonevat_crowd_compute.glsl`
+  (256 workgroups/dispatch per frame), drives VAT shader phase and SAT
+  `sat_phase_offset` from one timeline clock, and reuses existing
+  RuntimeProfiler/memory/result reporting.
+- `benchmark_10k/bonevat_bench_10k.tscn`: runnable benchmark scene for the VAT
+  arm.
+- `benchmark_10k/bonevat_multimesh_skin.gdshader`: per-instance custom-data
+  phase offset, nearest-bucket palette row selection and 4-influence
+  vertex-shader skinning from the shared palette texture.
+- `benchmark_10k/bonevat_crowd_compute.glsl`: unchanged M3 compute shader copy.
+- `benchmark_10k/run_bench_vram.ps1`, `results_summary.json`, `README.md`:
+  reproducible 10K SAT runner (3 alternating pairs) with nvidia-smi VRAM/util
+  sampling, per-run/median result JSON and method/caveat documentation.
+
+### Verification
+
+- Workload: RTX 3060 12 GB, Vulkan Forward+, 1280x720, pinned native
+  `4.8.stable.mono.2dog.b52.9965507f5`, 10,000 avatars, 4 models, Walk, anim=1,
+  SAT single96 SDF pure-atlas shadows (`sat_shadow_map=0,0,0,0`),
+  `gdr=enabled` balanced phase-buckets=4, profile=1, 5 s sample, 3 alternating
+  pairs; VAT buckets 64; all exit 0 with `counter_ok=true`. VAT logged no
+  errors/warnings; original arm logged one existing engine shutdown error
+  (`Found open draw list at the end of the frame`) after reporting in all three
+  runs, with no effect on metrics.
+- Median results: original optimized built-in **33.75 FPS** / median wall
+  25.70 ms / RuntimeProfiler frame 26.135 ms vs VAT prototype **92.20 FPS** /
+  median wall 10.77 ms / RuntimeProfiler frame 10.726 ms (+173.2% FPS, -59.0%
+  profiler frame time). Engine VRAM peak 4,103.6 MB -> 104.3 MB (-97.5%);
+  actual GPU VRAM peak 5,694 -> 2,019 MiB, delta 4,107 -> 432 MiB (-89.5%,
+  9.5x lower); engine system RAM delta 2,157.6 -> 200.2 MB (-90.7%); draws
+  100,009 -> 40; primitives 22.03M -> 0.334M.
+- Baseline CPU-bound (~26.1 ms CPU vs 16.8 ms render GPU, ~20% mean GPU util);
+  VAT GPU-bound (~10.7 ms CPU/GPU, ~77% mean util), among other things
+  reflecting removal of per-avatar animation/skinning and MultiMesh batching.
+
+### Limitations
+
+Prototype-level upper-bound indication: MultiMesh batching/instancing and
+hiding non-skinned props/flat unshaded materials contribute alongside VAT
+animation; VAT uses 64 phase buckets vs baseline exact phases; static
+camera/sun/move=0 path only; M7 shared-skinned-geometry not separately
+measured; no engine C++ integration; WebGPU absent from current pin. See
+section 22 of `Plans/BoneVATAnimationSystem.MD`.

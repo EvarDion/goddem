@@ -17,7 +17,8 @@ compatibility.
 **Review gates:** Stop after every milestone below for owner review before
 starting the next milestone.
 
-**Milestones 1, 2, 3, 4, 5 and 6 complete -- awaiting owner review.**
+**Milestones 1-6 complete and post-M6 10K benchmark prototype run (owner
+authorized continuing past milestone gates for a 10K indication).**
 Milestone 1 delivered the Bone VAT asset format, C# baker, skeleton asset /
 compatibility signature, CPU reference validation, real-avatar bakes and
 retargeting CPU tests. Milestone 2 delivered an isolated GDScript/RenderingDevice
@@ -37,8 +38,12 @@ phase/palette/silhouette quality metrics and timing results. Milestone 6
 delivered the common animation state/timebase API, a C# temporal signed-
 distance-field SAT prototype and validator with yaw/elevation rows kept
 separate, and a Vulkan GPU proof of concept driving Bone VAT skinning and a
-linearly interpolated temporal SAT shadow from the same shared state. No engine
-C++ or production animation/render defaults were changed. See sections 16-21.
+linearly interpolated temporal SAT shadow from the same shared state. After
+owner authorization to continue beyond milestone gates for an indication, a
+10K MultiMesh VAT benchmark mode was added to the existing benchmark scene and
+compared with the optimized built-in animation arm with SAT shadows (section
+22). No engine C++ or production animation/render defaults were changed. See
+sections 16-22.
 
 ---
 
@@ -2217,3 +2222,149 @@ Artifacts:
 
 **Review gate:** Milestone 6 stops here. Awaiting owner review before
 Milestone 7 (optional shared skinned geometry).
+
+
+---
+
+# 22. Post-M6 10K MultiMesh VAT benchmark prototype and results
+
+**Status:** 10K BENCHMARK PROTOTYPE RUN COMPLETE -- INDICATION AVAILABLE.
+Owner requested continuing past the milestone review gates just far enough to
+run the original 10,000-character benchmark with shadows in both the VAT
+animation mode and the optimized built-in animation mode, reporting frame-rate,
+RuntimeProfiler frame-time and memory (especially VRAM) differences. Full M7
+optional shared-skinned-geometry exploration and engine production integration
+were not required for this indication. No engine C++ or production defaults
+were changed; the existing `main.gd` benchmark was left untouched.
+
+## 22.1 Prototype implementation
+
+Live files: `W:\Work\Godot\animation-bench-webgpu\bonevat\bonevat_bench_10k.gd`,
+`bonevat_bench_10k.tscn`, `bonevat_multimesh_skin.gdshader`,
+`bonevat/run_bench_vram.ps1`; committed snapshot
+`goddem/tests/bonevat/benchmark_10k/` plus `results_summary.json` and README.
+
+- `bonevat_bench_10k.gd` extends `res://main.gd` as an opt-in benchmark arm,
+  reusing the existing 10,000-avatar grid, camera, environment, official SAT
+  single96 shadow atlas pipeline, RuntimeProfiler, memory/VRAM counters, HUD
+  and `ANIM_BENCH_*` reporting:
+  - creates 10,000 lightweight placeholder `Node3D` roots for the shared SAT
+    shadow layout (no per-avatar skeleton/mesh scene trees);
+  - loads the shared M1 RGBA16F human-priest animation asset and the four
+    compatible model skeleton JSONs (all matching signature);
+  - builds one batched palette with `models * vat_buckets` = `4 x 64 = 256`
+    rows (`width = 66` texels RGBA32F = 270,336 B palette) using the unchanged
+    M3 `bonevat_crowd_compute.glsl`; pose descriptors for every
+    `(skeleton, bucket)` row are uploaded once and one compute dispatch with
+    256 workgroups runs per frame;
+  - instantiates each source model once to extract its skinned
+    `MeshInstance3D` mesh parts and creates 33 `MultiMeshInstance3D` nodes
+    (one per skinned mesh part across the four models, 2,500 instances each at
+    10K) with custom data storing each instance's initial normalized phase
+    offset;
+  - `bonevat_multimesh_skin.gdshader` computes
+    `phase = fract(shared_timeline_phase + instance_offset)`, selects
+    `pose_id = skeleton_row_base + round(phase * buckets) % buckets`
+    (M5 nearest-bucket quantisation) and skins 4 influences directly from the
+    palette texture; no CPU bone evaluation occurs;
+  - a shared VAT clock advances `timeline_phase` and drives the existing SAT
+    `sat_phase_offset` uniforms from the same timeline so VAT meshes and SAT
+    shadows remain synchronized; `--vat_buckets=N` configures bucket count
+    (default 64).
+- `bonevat_multimesh_skin.gdshader`: per-model MultiMesh skinning shader with
+  per-instance phase offset custom data, shared palette lookup, flat unshaded
+  per-model tint albedo.
+- `run_bench_vram.ps1`: runner around the pinned native Godot executable with
+  fixed 10K/SAT benchmark arguments and 100 ms `nvidia-smi` polling for actual
+  GPU peak VRAM/utilization alongside engine-reported counters.
+
+### Benchmark configuration (identical for both arms except scene script)
+
+- RTX 3060 12 GB, Vulkan Forward+, 1280x720, uncapped, pinned native release
+  `4.8.stable.mono.2dog.b52.9965507f5` (`2026-12-27.1`).
+- `count=10000`, `clip=Walk`, `anim=1`, `models=4`, `shadows=1`, `sat=1`,
+  `sat_rep=sdf`, `sat_dir=res://sat/single96`, `sat_shadow_map=0,0,0,0`
+  (pure SAT atlas for all 10,000 shadows), `gdr=enabled`,
+  `gdr_anim_lod_profile=balanced`, `gdr_anim_scheduler=phase_buckets`,
+  `gdr_anim_lod_buckets=4`, `gdr_anim_lod_lod0=bucket`, `profile=1`,
+  `profile_nodes=64`, `sample_seconds=5`, `hud=0`, `quit=1`.
+- Arms: **original_opt** = existing `main.tscn` stock scene-tree
+  `AnimationPlayer`/`Skeleton3D`/skinned meshes on the optimized GDR build;
+  **vat_b64** = `bonevat_bench_10k.tscn` MultiMesh VAT prototype at 64 phase
+  buckets. Three alternating pairs were run; all exit code 0 and
+  `counter_ok=true`. The VAT arm logged no errors/warnings; the original arm
+  emitted one existing engine shutdown error at process exit
+  (`Found open draw list at the end of the frame`, `RenderingDevice::_end_frame`)
+  after reporting in all three runs; metrics were unaffected.
+
+## 22.2 Measured results (median of 3 alternating 10K pairs, 5 s sample)
+
+| Metric | original_opt (built-in optimized) | vat_b64 (VAT prototype) | Difference |
+|---|---:|---:|---:|
+| Average FPS (verified wall) | **33.75** (33.85/33.08/33.75) | **92.20** (92.20/92.21/92.04) | **+58.45 FPS / 2.73x / +173.2%** |
+| Average wall frame time | 29.63 ms | 10.85 ms | -18.78 ms / -63.4% |
+| Median wall frame time | 25.70 ms | 10.77 ms | -14.93 ms / -58.1% |
+| p95 / p99 wall frame time | 35.06 / 144.50 ms | 11.38 / 11.75 ms | -23.68 / -132.75 ms |
+| RuntimeProfiler frame time | **26.135 ms** (28.81/26.14/25.71) | **10.726 ms** (10.73/10.71/10.75) | **-15.41 ms / -59.0%** |
+| RuntimeProfiler CPU/process | 26.106 ms | 10.716 ms | -15.39 ms |
+| RuntimeProfiler render GPU | 16.792 ms | 10.698 ms | -6.09 ms |
+| RuntimeProfiler scene_tree_process | 16.099 ms (AnimationMixer 7.57 ms) | 0.048 ms (no mixer) | -16.05 ms |
+| RuntimeProfiler render CPU submit | 9.106 ms | 0.183 ms | -8.92 ms |
+| Engine VRAM peak | **4,103.57 MB** | **104.33 MB** | **-3,999.24 MB / -97.5% / 39.3x lower** |
+| Engine buffer peak | 3,758.3 MB | 23.5 MB | -3,734.8 MB |
+| Actual GPU VRAM peak (`nvidia-smi`) | **5,694 MiB** | **2,019 MiB** | **-3,675 MiB / -64.5%** |
+| Actual GPU VRAM delta from idle | **4,107 MiB** | **432 MiB** | **-3,675 MiB / -89.5% / 9.51x lower** |
+| Engine system RAM delta | 2,157.6 MB | 200.2 MB | -1,957.5 MB / -90.7% |
+| Draws | 100,009 | 40 | -99.96% |
+| Primitives | 22,027,671 | 334,452 | -98.5% |
+| Mean GPU utilization | 20.0% | 77.2% | +57.2 points |
+| Peak GPU utilization | 73-100% | 100% | same peak |
+
+## 22.3 Interpretation and caveats
+
+- The baseline is CPU-bound: RuntimeProfiler CPU frame ~26.1 ms vs render GPU
+  ~16.8 ms, mean GPU utilization ~20%, with ~100k draws and ~3.76 GB of engine
+  buffers. The VAT prototype is GPU-bound: CPU frame ~10.7 ms, render GPU
+  ~10.7 ms, mean GPU utilization ~77%, with 40 draws; opaque/depth passes
+  consume ~5.7/4.9 ms GPU. VAT palette compute is cheap (~3-9 us CPU dispatch
+  record per frame, 270 KB palette).
+- This is a working-prototype comparison, not an isolated VAT-animation
+  measurement. The VAT arm removes per-avatar `AnimationPlayer`/`Skeleton3D`
+  evaluation and skinning uploads AND collapses tens of thousands of
+  individual skinned draw calls into 33 MultiMesh draws; that render batching
+  and instancing contributes heavily to the CPU/frame-time/draw/VRAM gains.
+  The spec's optional shared-skinned-geometry stage and engine-native
+  integration were not completed/isolated.
+- VAT arm uses 64-bucket phase quantisation and a persistent shared palette;
+  baseline advances exact per-avatar phases. VAT hides non-skinned attachment
+  props and uses flat unshaded per-model tint materials; baseline keeps full
+  GLB materials/props. The result is therefore an upper-bound indication of
+  the architecture's potential, not a final render-quality parity benchmark.
+- VAT benchmark currently supports static camera/sun/move=0 and the baked
+  Walk/Idle/Run human-priest asset; moving-root/spin, terrain, runtime
+  clip-switching and full M7 shared-skinned-geometry measurements remain
+  follow-ups. Both arms use the same pure SAT atlas map `0,0,0,0` so shadows
+  are present in both and animation mode differences dominate.
+
+Artifacts:
+- Snapshot: `goddem/tests/bonevat/benchmark_10k/` (`bonevat_bench_10k.gd/.tscn`,
+  `bonevat_multimesh_skin.gdshader`, unchanged `bonevat_crowd_compute.glsl`
+  copy, `run_bench_vram.ps1`, `results_summary.json`, `README.md`).
+- Raw logs/VRAM JSON: `W:\Work\Godot\.tmp\bonevat-10k-bench\`.
+- Screenshots: `W:\temp\bonevat_10k_{orig,vat}_p{1,2,3}.png`.
+
+## 22.4 Compliance / follow-ups
+
+- [x] New benchmark prototype isolated in `bonevat/bonevat_bench_10k.gd/.tscn`
+  + `bonevat_multimesh_skin.gdshader` + runner script; existing `main.gd` and
+  engine/C++ defaults unchanged; UTF-8 BOM source files.
+- [x] Results captured with RuntimeProfiler, engine memory counters and
+  external `nvidia-smi` VRAM/utilization polling; alternating 3 pairs stable.
+- Follow-ups: isolate animation savings from MultiMesh batching (M7 / shared
+  skinned geometry), preserve GLB materials/props or compare geometry parity,
+  profile GPU-bound VAT opaque/depth cost (~10.7 ms) for further optimization,
+  move-root/terrain/clip-switch support, WebGPU validation, engine-native VAT
+  integration after performance justification.
+
+**Current stopping point:** 10K indication delivered per owner request; no
+further milestone/optimisation work started pending owner direction.
