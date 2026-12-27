@@ -107,6 +107,33 @@ M10 validation results (Vulkan Forward+, 4 avatars, models=1 human-priest):
   Walk->Idle->Walk, runtime legacy->VAT resolver switch, SAT/temporal clip
   match/mismatch reporting.
 
+
+### Attachment prop correctness fix (2026-12-28, before pin)
+
+`Skeleton3D` VAT animation runs independently of GDR stage enablement, but the
+renderer's GPU BoneAttachment transform path lives in the GDR anim-AABB pass.
+Previously VAT skeletons marked eligible BoneAttachment props GPU-owned even
+when that pass was inactive (for example `--gdr=disabled`, or GDR stages not
+ready), which skipped CPU BoneAttachment updates without any renderer transform
+override; attached props such as the elf-hunter's recurve bow could stay at
+their last CPU/rest pose while the hands animated.
+
+Fixed in commit `dba4d820c35e3a` (`fix(bonevat): keep attachment props on CPU
+when GPU attachment path is inactive`):
+- `Skeleton3D::_gdr_gpu_attachment_transform_ready()` checks the GDR stages
+  and `is_gpu_animation_ready()` for VAT skeletons;
+- `_gdr_sync_attachment_gpu_readiness()` unregisters GPU prop metadata and
+  invalidates the CPU attachment mask when availability flips;
+- `_gdr_build_cpu_bone_mask()` falls back to exact CPU attachment-chain
+  updates when the GPU attachment path is unavailable, returning to GPU props
+  when it is active;
+- `_gdr_register_attachment_props()` refuses GPU ownership if the path became
+  unavailable.
+`bonevat_engine_harness.gd` now supports `--prop_check=1` to log a
+`ENGINE_PROP_CHECK` line for the first BoneAttachment prop (moved origin/basis,
+`gpu_owned`, `cpu_bones`, GDR stage flags) so prop follow regressions are
+caught in engine VAT smoke runs. Legacy/default paths are unchanged.
+
 ## 3. Engine API cheat sheet for M11
 
 GDScript/C# via `Call` (no new generated C# bindings; existing style):

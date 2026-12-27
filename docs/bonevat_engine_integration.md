@@ -142,6 +142,17 @@ Diagnostics: `Skeleton3D.bonevat_is_batched()` / `bonevat_get_batch_status()`.
 Unsupported materials (textures/custom shaders/transparency) and rigid props
 remain on the exact M8 per-node path. No script API change is required.
 
+## Attachment prop correctness note (2026-12-28)
+
+VAT animation can run with GDR stages disabled/unready, but BoneAttachment prop
+transforms are GPU-applied only through the GDR anim-AABB pass. `Skeleton3D`
+now keeps attachment props on the exact CPU attachment-chain path whenever
+that GPU path is unavailable and re-registers them when it becomes ready, so
+props such as the elf-hunter's recurve bow keep moving with the hands in every
+mode (commit `dba4d820c35e3a`). Harness `--prop_check=1` logs
+`ENGINE_PROP_CHECK` diagnostics for regression testing. Legacy/default paths
+are unchanged.
+
 ## M11 handover
 
 Start with `Plans/M11_HANDOVER.md`: it records the exact SurvivorDemo file

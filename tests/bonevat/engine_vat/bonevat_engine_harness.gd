@@ -382,9 +382,12 @@ func _print_result_report(p_metrics: Dictionary, p_gpi: Dictionary, p_mem_deltas
 		var gpu_owned := bool(sk.call("bonevat_get_attachments_gpu_owned"))
 		var gdr_anim := bool(Engine.call("is_gdr_stage_enabled", "gpu_animation"))
 		var gdr_spatial := bool(Engine.call("is_gdr_stage_enabled", "gpu_spatial_processing"))
-		var prop_ok := moved > 0.001 or moved_basis > 0.001
-		if not gdr_anim or not gdr_spatial:
-			prop_ok = prop_ok and not gpu_owned
+		var gpu_path_available := gdr_anim and gdr_spatial
+		var prop_ok := true
+		if gpu_owned:
+			prop_ok = gpu_path_available
+		else:
+			prop_ok = moved > 0.001 or moved_basis > 0.001
 		print("ENGINE_PROP_CHECK ok=%d attachment=%s prop=%s moved_origin=%.5f moved_basis=%.5f gpu_owned=%s cpu_bones=%d gdr_anim=%s gdr_spatial=%s" % [
 			1 if prop_ok else 0, _prop_name, str(_prop_node.name), moved, moved_basis, str(gpu_owned),
 			int(sk.call("bonevat_get_cpu_bone_count")), str(gdr_anim), str(gdr_spatial)])

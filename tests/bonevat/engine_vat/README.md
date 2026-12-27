@@ -177,6 +177,14 @@ Defaults and pinned release unchanged.
 - No production defaults changed; global backend default remains legacy
   (`goddem/animation/backend=0`). Pinned release `2026-12-27.1` unchanged.
 
+## Attachment prop check
+
+`--prop_check=1` on the engine harness logs `ENGINE_PROP_CHECK` for the first
+BoneAttachment prop (origin/basis movement, `gpu_owned`, CPU bone count and GDR
+stage flags). With GDR disabled/unready it expects `gpu_owned=false` and a
+moved prop; this guards the attachment fix `dba4d820c35e3a` (VAT props no
+longer stay frozen when the GDR GPU attachment transform pass is inactive).
+
 ## M11 handover / next steps
 
 See `Plans/M11_HANDOVER.md` for the complete SurvivorDemo integration
