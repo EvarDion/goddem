@@ -8,7 +8,7 @@
     "frame_trace": "W:\\Work\\Godot\\.tmp\\bonevat-100k-profile\\spiral_frame_trace.jsonl",
     "result": {
       "instances": "100000",
-      "frames": "20",
+      "frames": "236",
       "avg_fps": "4.71",
       "median_frame_ms": "158.78",
       "p95_frame_ms": "594.10",

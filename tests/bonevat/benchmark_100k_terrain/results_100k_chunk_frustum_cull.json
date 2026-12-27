@@ -1,0 +1,192 @@
+﻿{
+  "format": "bonevat_100k_chunk_frustum_cull_v1",
+  "date": "2026-12-28",
+  "title": "100K full-detail quick win: spatial chunk MultiMeshes + engine frustum culling",
+  "summary": "Split the 41 full-grid VAT MultiMeshes into spatial chunk MultiMeshes (axis default 16 => 256 chunks, 10,496 chunk MultiMeshInstance3D nodes, ~20x20 avatars per chunk) with per-chunk custom AABB. Every chunk stays visible; Godot frustum-culls off-screen chunks. No distance cull, no per-instance hiding, no decimation, no LOD change. All in-view avatars remain visible.",
+  "engine": "pinned 2026-12-27.1, Vulkan Forward+, RTX 3060 12GB, 1280x720 uncapped, GDR disabled for chunked runs (manual runner default)",
+  "workload": "100000 full-detail avatars, irregular terrain, 4 models, Walk, VAT64, 41 parts (33 skinned + 8 props), vertex-colour PBR, SAT single96 SDF terrain shadows",
+  "axis_comparison_few_visible_camera": {
+    "camera": "--cam_pos=0,4,0 --cam_focus=0,0.8,3 (~13 avatar origins in strict frustum; steep down)",
+    "rows": [
+      {
+        "chunk_axis": 8,
+        "chunks": 64,
+        "nodes": 2624,
+        "build_ms": 3471.9,
+        "avg_fps": 25.19,
+        "median_frame_ms": 39.68,
+        "p95_frame_ms": 39.96,
+        "draws": 170,
+        "primitives": 19596082,
+        "engine_vram_mb": 365.3,
+        "static_peak_mb": 526.9,
+        "depth_ms": 14.65,
+        "opaque_ms": 23.51,
+        "sat_ms": 1.67
+      },
+      {
+        "chunk_axis": 10,
+        "chunks": 100,
+        "nodes": 4100,
+        "build_ms": 3504.7,
+        "avg_fps": 38.26,
+        "median_frame_ms": 26.19,
+        "p95_frame_ms": 26.4,
+        "draws": 170,
+        "primitives": 17196466,
+        "engine_vram_mb": 365.4,
+        "static_peak_mb": 544.9,
+        "depth_ms": 9.14,
+        "opaque_ms": 15.45,
+        "sat_ms": 1.65
+      },
+      {
+        "chunk_axis": 12,
+        "chunks": 144,
+        "nodes": 5904,
+        "build_ms": 3536.5,
+        "avg_fps": 45.99,
+        "median_frame_ms": 21.74,
+        "p95_frame_ms": 22.01,
+        "draws": 211,
+        "primitives": 16740014,
+        "engine_vram_mb": 365.4,
+        "static_peak_mb": 559.3,
+        "depth_ms": 7.47,
+        "opaque_ms": 12.39,
+        "sat_ms": 1.64
+      },
+      {
+        "chunk_axis": 16,
+        "chunks": 256,
+        "nodes": 10496,
+        "build_ms": 3576.8,
+        "avg_fps": 54.64,
+        "median_frame_ms": 18.2,
+        "p95_frame_ms": 18.58,
+        "draws": 375,
+        "primitives": 16747392,
+        "engine_vram_mb": 365.4,
+        "static_peak_mb": 601.3,
+        "depth_ms": 6.16,
+        "opaque_ms": 10.23,
+        "sat_ms": 1.64
+      }
+    ],
+    "baseline": {
+      "chunk_axis": 1,
+      "avg_fps": 1.69,
+      "median_frame_ms": 591.54,
+      "p95_frame_ms": 591.75,
+      "draws": 47,
+      "primitives": 117021022,
+      "engine_vram_mb": 318.4,
+      "depth_ms": 224.22,
+      "opaque_ms": 364.95,
+      "sat_ms": 2.48
+    },
+    "speedup_axis16": "FPS 1.69 -> 54.64 (32.3x); frame 591.54 -> 18.20 ms (32.5x lower); primitives 117.0M -> 16.7M (7.0x fewer submitted)"
+  },
+  "chosen_default_axis16": {
+    "close_preset_camera": "focus + (8, 6.5, 13), horizon-facing dense close-up",
+    "close_baseline": {
+      "avg_fps": 1.69,
+      "median_frame_ms": 591.52,
+      "draws": 47,
+      "primitives": 117021022
+    },
+    "close_chunk16": {
+      "avg_fps": 14.4,
+      "median_frame_ms": 69.22,
+      "p95_frame_ms": 70.18,
+      "draws": 2958,
+      "primitives": 43459534,
+      "engine_vram_mb": 365.4,
+      "static_peak_mb": 603.6,
+      "depth_ms": 26.67,
+      "opaque_ms": 40.27,
+      "sat_ms": 2.07,
+      "build_ms": 3597.4,
+      "speedup": "FPS 8.5x, frame 8.5x lower, primitives 2.7x fewer"
+    },
+    "overview_chunk16": {
+      "avg_fps": 6.21,
+      "median_frame_ms": 160.16,
+      "p95_frame_ms": 163.9,
+      "draws": 10502,
+      "primitives": 118009170,
+      "engine_vram_mb": 369.5,
+      "static_peak_mb": 612.9,
+      "build_ms": 3551.6,
+      "note": "all 256 chunks in frustum; GPU still processes all 100K; draw-count overhead hidden under GPU wait; vs top_settle baseline 6.37 FPS / 156.2 ms"
+    },
+    "overview_chunk12": {
+      "avg_fps": 6.31,
+      "median_frame_ms": 158.66,
+      "draws": 5910,
+      "primitives": 117568674
+    },
+    "spiral_chunk16": {
+      "sample_seconds": 50,
+      "result_frames": 805,
+      "avg_fps": 16.05,
+      "median_frame_ms": 40.68,
+      "p95_frame_ms": 157.89,
+      "final_draws": 10502,
+      "final_primitives": 117983730,
+      "engine_vram_mb": 369.5,
+      "static_peak_mb": 615.2,
+      "counter_ok": true,
+      "phases": {
+        "top_settle": {
+          "frames": 50,
+          "avg_fps": 6.3492,
+          "median_frame_ms": 156.4,
+          "p95_frame_ms": 162.26
+        },
+        "spiral_down": {
+          "frames": 220,
+          "avg_fps": 15.6483,
+          "median_frame_ms": 32.2,
+          "p95_frame_ms": 158.81
+        },
+        "closeup_hold": {
+          "frames": 119,
+          "avg_fps": 14.8437,
+          "median_frame_ms": 67.4,
+          "p95_frame_ms": 70.05
+        },
+        "spiral_up": {
+          "frames": 416,
+          "avg_fps": 20.6026,
+          "median_frame_ms": 28.27,
+          "p95_frame_ms": 155.73
+        },
+        "motion": {
+          "frames": 755,
+          "avg_fps": 17.8624,
+          "median_frame_ms": 38.87,
+          "p95_frame_ms": 157.5
+        }
+      },
+      "baseline_phases": {
+        "top_settle_fps": 6.369,
+        "spiral_down_fps": 5.6058,
+        "closeup_hold_fps": 1.6828,
+        "spiral_up_fps": 4.6158,
+        "motion_fps": 4.4054,
+        "overall_fps": 4.71
+      },
+      "speedup": "overall 4.71 -> 16.05 FPS (3.4x); closeup_hold 1.68 -> 14.84 FPS (8.8x); spiral_down 5.61 -> 15.65 FPS; spiral_up 4.62 -> 20.60 FPS"
+    }
+  },
+  "notes": [
+    "Frustum culling is per chunk AABB by the stock engine; all chunks remain visible, no avatar disappears based on zoom.",
+    "Chunk AABBs use +/-3 m horizontal and terrain min-4..max+4 m vertical margins (conservative).",
+    "Chunking does not change VAT skinning math, materials, props or SAT shadows.",
+    "Static peak rises from ~507 MB to ~603 MB and engine VRAM from ~318 MB to ~365 MB with 10,496 chunk nodes, built in ~3.6 s.",
+    "Chunked scene runs with GDR disabled (manual runner default). Passing --gdr=enabled with 10k MultiMesh chunk nodes stalls in the current GDR path; separate follow-up.",
+    "Animation LOD frequency-halving pipeline is NOT built in the VAT prototype/100K path yet. Stock GDR animation LOD exists for engine skeletons (Balanced profile {0,30,15,8,4,2} Hz) but does not apply to these MultiMeshes; it would not change the close-up vertex/submission bottleneck measured here.",
+    "Logs: W:\\Work\\Godot\\.tmp\\bonevat-100k-profile\\chunk{8,10,12,16}_few_visible_nogdr.log, chunk{12,16}_overview_nogdr.log, chunk16_close_preset_nogdr.log, runtime_profile_spiral_chunk16.log, spiral_frame_trace_chunk16.jsonl; screenshots W:\\temp\\bonevat_100k_chunk8_few_visible_nogdr.png, W:\\temp\\bonevat_100k_chunk16_close.png."
+  ]
+}

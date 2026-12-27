@@ -29,7 +29,10 @@ const FULL_DETAIL_ROUGHNESS := 0.85
 const FULL_DETAIL_METALLIC := 0.0
 const FULL_DETAIL_SPECULAR := 0.5
 const FULL_DETAIL_SMOKE_ALPHA := 0.6
+const CHUNK_GRID_AXIS := 16
 
+var _chunk_axis := CHUNK_GRID_AXIS
+var _vat_chunk_count := 0
 var _manual_cam_pos := Vector3.INF
 var _manual_cam_focus := Vector3.INF
 var _manual_cam_preset := ""
@@ -56,6 +59,8 @@ func _parse_options() -> void:
 		_manual_cam_focus = _parse_vec3_option(str(params["cam_focus"]), Vector3.INF)
 	if params.has("cam_preset"):
 		_manual_cam_preset = str(params["cam_preset"]).to_lower()
+	if params.has("chunk_axis"):
+		_chunk_axis = clampi(int(str(params["chunk_axis"])), 1, 32)
 	if not params.has("count"):
 		_count = BENCH_100K_DEFAULT_COUNT
 	if not params.has("terrain"):
@@ -118,6 +123,117 @@ func _make_full_detail_material(p_shader: Shader, p_slot: int, p_alpha: float, p
 	if p_is_alpha_shader:
 		mat.set_shader_parameter("alpha", p_alpha)
 	return mat
+
+
+## Builds spatially chunked VAT MultiMeshes instead of one full-grid MultiMesh
+## per part. Every chunk node stays visible; Godot frustum-culls chunks whose
+## AABB is outside the camera, so all in-view avatars stay visible while
+## off-screen geometry is not submitted. No distance culling or LOD changes.
+func _create_vat_multimeshes(p_scenes: Array[PackedScene], p_grid_half_x: float, p_grid_half_z: float) -> void:
+	_vat_multimesh_count = 0
+	_vat_mesh_part_count = 0
+	_vat_chunk_count = 0
+	var chunk_w := int(ceil(float(_grid_cols) / float(_chunk_axis)))
+	var chunk_h := int(ceil(float(_grid_rows) / float(_chunk_axis)))
+	var chunk_cols := int(ceil(float(_grid_cols) / float(chunk_w)))
+	var chunk_rows := int(ceil(float(_grid_rows) / float(chunk_h)))
+	var half_cols := float(_grid_cols - 1) * 0.5
+	var half_rows := float(_grid_rows - 1) * 0.5
+	var y_min := (_terrain_min_height - 4.0) if _terrain_enabled else -4.0
+	var y_max := (_terrain_max_height + 4.0) if _terrain_enabled else 4.0
+	var model_parts: Array = []
+	for slot in _vat_model_count:
+		var parts: Array = []
+		if slot < p_scenes.size() and p_scenes[slot] != null:
+			var scene_root := p_scenes[slot].instantiate() as Node3D
+			if scene_root != null:
+				_collect_vat_mesh_parts(scene_root, Transform3D.IDENTITY, parts)
+				scene_root.free()
+		model_parts.append(parts)
+	var any_part := false
+	for m in model_parts.size():
+		if not (model_parts[m] as Array).is_empty():
+			any_part = true
+			break
+	if not any_part:
+		return
+	for slot in _vat_model_count:
+		_vat_mesh_part_count += (model_parts[slot] as Array).size()
+	var build_t0 := Time.get_ticks_usec()
+	for cy in chunk_rows:
+		for cx in chunk_cols:
+			var col0 := cx * chunk_w
+			var col1 := mini(col0 + chunk_w, _grid_cols)
+			var row0 := cy * chunk_h
+			var row1 := mini(row0 + chunk_h, _grid_rows)
+			if col0 >= _grid_cols or row0 >= _grid_rows:
+				continue
+			var min_x := (float(col0) - half_cols) * GRID_SPACING - 3.0
+			var max_x := (float(col1 - 1) - half_cols) * GRID_SPACING + 3.0
+			var min_z := (float(row0) - half_rows) * GRID_SPACING - 3.0
+			var max_z := (float(row1 - 1) - half_rows) * GRID_SPACING + 3.0
+			var chunk_aabb := AABB(Vector3(min_x, y_min, min_z), Vector3(max_x - min_x, y_max - y_min, max_z - min_z))
+			var chunk_indices: Array = []
+			for slot in _vat_model_count:
+				chunk_indices.append([])
+			var chunk_has_instance := false
+			for row in range(row0, row1):
+				for col in range(col0, col1):
+					var idx := row * _grid_cols + col
+					if idx >= _count:
+						continue
+					var slot := idx % _vat_model_count
+					(chunk_indices[slot] as Array).append(idx)
+					chunk_has_instance = true
+			if not chunk_has_instance:
+				continue
+			_vat_chunk_count += 1
+			for slot in _vat_model_count:
+				var indices: Array = chunk_indices[slot]
+				if indices.is_empty():
+					continue
+				var parts: Array = model_parts[slot]
+				for part_variant in parts:
+					var part: Dictionary = part_variant
+					var part_mesh := part.get("mesh") as Mesh
+					var part_xform := part.get("transform") as Transform3D
+					if part_mesh == null:
+						continue
+					var multimesh := MultiMesh.new()
+					multimesh.transform_format = MultiMesh.TRANSFORM_3D
+					multimesh.use_custom_data = true
+					multimesh.mesh = part_mesh
+					multimesh.instance_count = indices.size()
+					for local_j in indices.size():
+						var idx := int(indices[local_j])
+						var col := idx % _grid_cols
+						var row := idx / _grid_cols
+						var ax := (float(col) - half_cols) * GRID_SPACING
+						var az := (float(row) - half_rows) * GRID_SPACING
+						var base_yaw := deg_to_rad(_avatar_yaw_deg + float(idx) * _avatar_yaw_step_deg)
+						if absf(_avatar_spin_deg_s) > 0.0001:
+							base_yaw = 0.0
+						var ay := _terrain_height_at(ax, az) if _terrain_enabled else 0.0
+						var avatar_xform := Transform3D(Basis(Vector3.UP, base_yaw), Vector3(ax, ay, az))
+						multimesh.set_instance_transform(local_j, avatar_xform * part_xform)
+						multimesh.set_instance_custom_data(local_j, Color(_vat_instance_phase_offset(idx), 0.0, 0.0, 0.0))
+					var instance := MultiMeshInstance3D.new()
+					instance.name = "VatChunk_%d_%d_M%d_%d" % [cx, cy, slot, _vat_multimesh_count]
+					instance.multimesh = multimesh
+					if bool(part.get("alpha", false)) and slot < _vat_alpha_materials.size():
+						instance.material_override = _vat_alpha_materials[slot]
+					else:
+						instance.material_override = _vat_materials[slot]
+					instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+					instance.custom_aabb = chunk_aabb
+					instance.visible = true
+					add_child(instance)
+					_vat_multimeshes.append(instance)
+					_vat_multimesh_count += 1
+	print("BENCH_100K_CHUNKS axis=%d chunks=%d meshparts=%d multimesh_nodes=%d build_ms=%.1f" % [
+		_chunk_axis, _vat_chunk_count, _vat_mesh_part_count, _vat_multimesh_count,
+		float(Time.get_ticks_usec() - build_t0) / 1000.0,
+	])
 
 
 ## Collects skinned source meshes plus full-detail rigid props (baked into
@@ -343,8 +459,8 @@ func _refresh_label() -> void:
 	lines.append("%d-avatar Bone VAT terrain benchmark (full detail)" % _count)
 	lines.append("LIVE FPS: %.2f   frame: %.2f ms   (0.5 s wall-clock window)" % [_hud_fps, _hud_frame_ms])
 	lines.append("avatars: %d / %d rendered in full detail (all in view; no render cull)" % [_count, _count])
-	lines.append("parts: %d VAT MultiMeshes (%d skinned + %d rigid props), vertex-colour PBR" % [
-		_vat_multimesh_count, _full_detail_skinned_parts, _full_detail_prop_parts,
+	lines.append("parts: %d skinned + %d props | %d chunk MultiMeshes (axis %d, frustum-culled), vertex-colour PBR" % [
+		_full_detail_skinned_parts, _full_detail_prop_parts, _vat_multimesh_count, _chunk_axis,
 	])
 	lines.append("terrain: %.0f m, %d cells, amp %.2f m  |  clip: %s  anim: %s  VAT buckets: %d" % [
 		_terrain_size, _terrain_resolution, _terrain_height_amplitude, _clip,
@@ -377,8 +493,8 @@ func _print_ready_summary(p_model_slots: int) -> void:
 		_count, _grid_cols, _grid_rows, _grid_max_dim, _terrain_size, _terrain_resolution,
 		_terrain_cell, _terrain_height_amplitude, _terrain_min_height, _terrain_max_height,
 	])
-	print("BENCH_100K_FULL_DETAIL mode=full_detail materials=vertex_color_pbr+props parts=%d skinned=%d props=%d multimeshes=%d render_cull=off" % [
-		_vat_mesh_part_count, _full_detail_skinned_parts, _full_detail_prop_parts, _vat_multimesh_count,
+	print("BENCH_100K_FULL_DETAIL mode=full_detail materials=vertex_color_pbr+props parts=%d skinned=%d props=%d chunks=%d multimeshes=%d chunk_axis=%d render_cull=off" % [
+		_vat_mesh_part_count, _full_detail_skinned_parts, _full_detail_prop_parts, _vat_chunk_count, _vat_multimesh_count, _chunk_axis,
 	])
 
 

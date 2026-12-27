@@ -1452,6 +1452,18 @@ decimation, no LOD simplification yet. Live files in
   GPU/Tracy hotspot results. Profile confirms GPU-bound 47-draw/117M-primitive
   always-submitted workload (13-visible-avatar test still 1.69 FPS); SAT
   transparent pass 2.5-3.8 ms, moving-camera SAT CPU ~12.7 ms/frame secondary.
+- `bonevat_bench_100k_terrain.gd` (updated quick win) +
+  `results_100k_chunk_frustum_cull.json`: spatial chunk MultiMeshes (default
+  `chunk_axis=16`, 256 chunks/10,496 nodes, conservative per-chunk AABB, all
+  chunks visible, engine frustum culling; no distance cull/decimation/LOD).
+  Few-visible steep-down camera 1.69 -> 54.64 FPS / 18.2 ms (32x), close preset
+  1.69 -> 14.40 FPS / 69.2 ms (8.5x), 50 s spiral overall 4.71 -> 16.05 FPS,
+  closeup_hold 1.68 -> 14.84 FPS; overview unchanged 6.2-6.35 FPS. Axis sweep
+  8/10/12/16 -> 25.19/38.26/45.99/54.64 FPS; build ~3.5 s, +47 MB VRAM/+94 MB
+  static. GDR disabled for chunked runs (enabled stalls on 10k nodes; follow-up).
+  Animation LOD frequency-halving pipeline not built in VAT path yet; stock GDR
+  animation LOD profiles don't apply to these MultiMeshes and palette update is
+  ~0.04 ms CPU; next milestone = LOD levels + halved frequency + SAT billboard.
 - Shared harness `animation-bench-webgpu/main.gd` (not in this repo):
   `_sat_rebuild_tier_changes` now adds a fixed-slot rewrite for tier changes
   whose pure-atlas entry is unchanged when `_sat_rep != "bc4"`, fixing stale

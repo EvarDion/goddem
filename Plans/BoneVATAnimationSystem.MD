@@ -3098,6 +3098,35 @@ yet. Live files: `animation-bench-webgpu/bonevat/bonevat_bench_100k_terrain.gd/.
   per-instance/spatial LOD+culling while keeping in-view avatars visible
   (extended LOD levels, later SAT billboard final LOD); reduce moving-camera
   SAT tier-scan CPU cost as secondary.
+- **Quick win implemented 2026-12-28: spatial chunk frustum culling.** Split
+  the 41 full-grid VAT MultiMeshes into spatial chunks (default
+  `chunk_axis=16` => 256 chunks, 10,496 MultiMesh nodes, ~20x20 avatars/chunk,
+  conservative per-chunk AABB). All chunks stay visible and are frustum-culled
+  by Godot; no distance cull, no hiding, no decimation/LOD change; no avatar
+  disappears on zoom. Results (GDR disabled; manual runner default):
+  steep-down camera with ~13 origins in frustum **1.69 -> 54.64 FPS / 591.5 ->
+  18.20 ms**, 117.0M -> 16.7M primitives, 375 draws, depth 6.16 + opaque 10.23
+  + SAT 1.64 ms; `close` preset 1.69 -> **14.40 FPS / 69.22 ms** (2958 draws,
+  43.5M prims, depth 26.67 + opaque 40.27 + SAT 2.07); 50 s spiral overall
+  4.71 -> **16.05 FPS** (805 frames, median 40.7 ms, p95 157.9 ms), closeup_hold
+  1.68 -> **14.84 FPS / 67.4 ms**, spiral_down 5.61 -> 15.65, spiral_up 4.62 ->
+  20.60, motion 4.41 -> 17.86. Overview/top settle unchanged 6.2-6.35 FPS
+  / 156-160 ms (all 256 chunks in frustum; 10,502 draws hidden under GPU wait).
+  Axis sweep few-visible: 8 -> 25.19, 10 -> 38.26, 12 -> 45.99, 16 -> 54.64 FPS;
+  build ~3.5-3.6 s; +~47 MB VRAM, +~94 MB static vs full-grid. Caveat:
+  `--gdr=enabled` stalls on 10k MultiMesh chunk nodes (GDR follow-up); manual
+  runner does not enable GDR. Artifacts: `results_100k_chunk_frustum_cull.json`,
+  updated `bonevat_bench_100k_terrain.gd`, logs under
+  `W:\Work\Godot\.tmp\bonevat-100k-profile\` (`chunk*_few_visible_nogdr.log`,
+  `runtime_profile_spiral_chunk16.log`), screenshots
+  `W:\temp\bonevat_100k_chunk8_few_visible_nogdr.png`,
+  `W:\temp\bonevat_100k_chunk16_close.png`.
+- **Animation-LOD pipeline status:** not built in the VAT 100K path. Stock GDR
+  has animation LOD profiles for engine skeletons (`Balanced` `{0,30,15,8,4,2}`
+  Hz) but they do not apply to these MultiMeshes and palette update is ~0.04 ms
+  CPU; per-LOD animation-frequency halving, extended LOD levels (no decimation;
+  LOD2 -> LODs 2-3 and 4) and SAT billboarding remain the next milestone after
+  this culling quick win.
 - F1 SAT debug tint fix (shared harness `main.gd` `_sat_rebuild_tier_changes`):
   with pure-atlas map `0,0,0,0` all tiers share one atlas entry, so camera-tier
   changes previously skipped fixed-slot rewrites and terrain shaders kept a

@@ -197,6 +197,58 @@ Overall run: 236 frames over 50.07 s = **4.71 FPS**, median 158.8 ms, p95
   tier scan/rebuild cost during camera motion (~13 ms/frame CPU closeup), though
   it is far below the GPU wait.
 
+## Quick win implemented: spatial chunk frustum culling (2026-12-28)
+
+**What changed:** `bonevat_bench_100k_terrain.gd` now builds spatially chunked
+VAT MultiMeshes instead of 41 full-grid MultiMeshes. Default `chunk_axis=16`
+=> 256 chunks, ~20x20 avatars per chunk, **10,496** chunk MultiMeshInstance3D
+nodes (41 parts x chunks), each with a conservative per-chunk `custom_aabb`
+(+/-3 m horizontal, terrain min-4..max+4 m vertical). **All chunks stay
+visible; Godot frustum-culls off-screen chunks.** There is no distance cull,
+no per-instance hiding, no decimation and no LOD change; every in-view avatar
+is still rendered in full detail. Override with `--chunk_axis=N` (tested
+8/10/12/16). The chunked scene runs with GDR disabled (manual runner default;
+`--gdr=enabled` currently stalls on 10k MultiMesh nodes ? separate follow-up).
+
+### Measured quick-win results (full-detail 100K, RTX 3060, 720p)
+
+| Case | Before (1 full-grid MultiMesh set) | After (chunk axis 16) | Improvement |
+|---|---:|---:|---:|
+| Steep-down zoom, ~13 avatar origins in frustum | 1.69 FPS / 591.54 ms, 47 draws, 117.0M prims | **54.64 FPS / 18.20 ms**, 375 draws, 16.7M prims | **32.3x FPS**, 32.5x lower frame, 7.0x fewer submitted prims |
+| `close` preset (horizon-facing dense view) | 1.69 FPS / 591.52 ms, 47 draws, 117.0M prims | **14.40 FPS / 69.22 ms**, 2958 draws, 43.5M prims | 8.5x FPS, 8.5x lower frame |
+| Overview / top settle (all chunks in frustum) | 6.37 FPS / 156.2 ms, 47 draws | 6.21-6.35 FPS / 156.4-160.2 ms, 10502 draws | unchanged (GPU still skinned/submitted all 100K; draw overhead hidden under GPU wait) |
+| 50 s spiral overall | 4.71 FPS (236 frames, median 158.8 ms) | **16.05 FPS** (805 frames, median 40.7 ms, p95 157.9 ms) | 3.4x FPS |
+| spiral closeup_hold | 1.68 FPS / 594.2 ms median | **14.84 FPS / 67.4 ms median** | 8.8x FPS |
+| spiral_down | 5.61 FPS / 157.0 ms median | **15.65 FPS / 32.2 ms median** | 2.8x FPS |
+| spiral_up | 4.62 FPS / 168.8 ms median | **20.60 FPS / 28.3 ms median** | 4.5x FPS |
+
+Axis sweep on the steep-down camera: axis 8 -> 25.19 FPS (64 chunks, 2624
+nodes), axis 10 -> 38.26 FPS (100/4100), axis 12 -> 45.99 FPS (144/5904),
+axis 16 -> 54.64 FPS (256/10496). Build time was ~3.5-3.6 s for every axis.
+Axis 16 costs +~47 MB engine VRAM (318 -> 365 MB) and +~94 MB static peak
+(507 -> 601 MB) versus the baseline full-grid scene; overview FPS is unchanged
+(6.2-6.35 FPS).
+
+Closeup axis-16 GPU breakdown: depth 26.67 ms + opaque 40.27 ms + SAT 2.07 ms
+= 69.1 ms (before: 224.2 + 365.0 + 2.5 = 591.7 ms). Few-visible axis-16:
+depth 6.16 + opaque 10.23 + SAT 1.64 = 18.4 ms.
+
+**Answer to animation-LOD question:** the per-LOD animation-frequency halving
+pipeline is **not built in the VAT 100K path yet**. Stock GDR has an animation
+LOD scheduler for engine skeletons (`Balanced` profile `{0,30,15,8,4,2}` Hz)
+but it does not apply to these VAT MultiMeshes, and animation palette update
+cost is only ~0.04 ms CPU at 100K ? not the close-up bottleneck. The close-up
+cost was always-submitted geometry/skinning (now cut by chunk frustum culling);
+real LOD levels with halved animation frequency, later extended LODs and SAT
+billboarding remain the next milestone.
+
+Artifacts: `results_100k_chunk_frustum_cull.json`; raw logs/traces in
+`W:\Work\Godot\.tmp\bonevat-100k-profile\` (`chunk{8,10,12,16}_few_visible_nogdr.log`,
+`chunk{12,16}_overview_nogdr.log`, `chunk16_close_preset_nogdr.log`,
+`runtime_profile_spiral_chunk16.log`, `spiral_frame_trace_chunk16.jsonl`);
+screenshots `W:\temp\bonevat_100k_chunk8_few_visible_nogdr.png`,
+`W:\temp\bonevat_100k_chunk16_close.png`.
+
 ## Caveats / next step
 
 - This is intentionally the **before-optimisation** baseline requested after

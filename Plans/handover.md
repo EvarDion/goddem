@@ -254,6 +254,34 @@
 > later SAT billboard final LOD) so zoom/culling actually removes work while all
 > in-view avatars stay visible; secondary reduce moving-camera SAT scan cost.
 >
+> **100K quick win - spatial chunk frustum culling (2026-12-28):** split 41
+> full-grid VAT MultiMeshes into 256 spatial chunks (default `chunk_axis=16`,
+> 10,496 MultiMesh nodes, ~20x20 avatars/chunk, conservative per-chunk AABB).
+> All chunks stay visible; engine frustum culls off-screen chunks; no distance
+> cull/no disappearing/no decimation/no LOD change. GDR disabled for chunked
+> runs (manual runner default; `--gdr=enabled` currently stalls on 10k nodes).
+> Measured: steep-down few-visible camera **1.69 -> 54.64 FPS, 591.5 -> 18.2 ms**
+> (375 draws, 16.7M primitives vs 117M; depth 6.16 + opaque 10.23 + SAT 1.64);
+> close preset **1.69 -> 14.40 FPS / 69.2 ms** (2958 draws, 43.5M prims);
+> overview unchanged 6.2-6.35 FPS / 156-160 ms (10,502 draws hidden under GPU
+> wait); 50 s spiral overall **4.71 -> 16.05 FPS** (805 frames, median 40.7 ms,
+> p95 157.9 ms), closeup_hold **1.68 -> 14.84 FPS / 67.4 ms**, spiral_down
+> 5.61 -> 15.65, spiral_up 4.62 -> 20.60, motion 4.41 -> 17.86. Axis sweep
+> few-visible: 8 25.19 / 10 38.26 / 12 45.99 / 16 54.64 FPS; build ~3.5-3.6 s;
+> +~47 MB engine VRAM, +~94 MB static vs baseline. Artifacts:
+> `tests/bonevat/benchmark_100k_terrain/results_100k_chunk_frustum_cull.json`,
+> updated `bonevat_bench_100k_terrain.gd`; logs
+> `W:\Work\Godot\.tmp\bonevat-100k-profile\chunk{8,10,12,16}_few_visible_nogdr.log`,
+> `chunk{12,16}_overview_nogdr.log`, `chunk16_close_preset_nogdr.log`,
+> `runtime_profile_spiral_chunk16.log`; screenshots
+> `W:\temp\bonevat_100k_chunk8_few_visible_nogdr.png`,
+> `W:\temp\bonevat_100k_chunk16_close.png`.
+> **Animation-LOD pipeline is NOT built in VAT 100K path yet** (stock GDR
+> animation LOD profiles exist for engine skeletons, not these MultiMeshes;
+> palette update ~0.04 ms CPU). Per-LOD animation-frequency halving, extended
+> LOD levels (no decimation; LOD2 -> LODs 2-3 and 4) and SAT billboard final
+> LOD remain the next milestone. Production defaults/pin unchanged.
+>
 > **Current state (2026-12-27): SATShadows workstream COMPLETE - pinned release `2026-12-27.1`.**
 > Branch `SATShadows` is complete (no longer an active experiment). New pinned
 > release: `W:\Work\Godot\pinned\goddem-gdr\2026-12-27.1\` (tag
