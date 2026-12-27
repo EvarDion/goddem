@@ -373,6 +373,22 @@ Additional 2dogMT SAT files cleaned in this pass (beyond the original external l
 - [x] `W:/Work/Godot/2dogMT/twodog.sat/Gltf/GltfGeometry.cs` [compliant]
 - [x] `W:/Work/Godot/2dogMT/twodog.sat/Gltf/Mat4.cs` [compliant]
 
+### BoneVATAnimations (Milestone 1, 2026-12-27) - new C# baker/CPU reference
+
+- [x] `W:/Work/Godot/2dogMT/twodog.bonevat/BoneVatModels.cs` [compliant] - animation/skeleton/retargeting/validation schemas and bake result/writers; animation metadata deliberately excludes reference transforms/inverse binds.
+- [x] `W:/Work/Godot/2dogMT/twodog.bonevat/BoneVatMath.cs` [compliant] - XYZW quaternion delta/SLERP/stable angle, row/column-major matrix conversion and affine inverse; pure helpers.
+- [x] `W:/Work/Godot/2dogMT/twodog.bonevat/BoneVatSkeleton.cs` [compliant] - separate skeleton asset, glTF skin ingestion, hierarchy/cycle validation, compatibility signature (identities/order/parents only), JSON save/load; rejects tampered signatures.
+- [x] `W:/Work/Godot/2dogMT/twodog.bonevat/BoneVatDds.cs` [compliant] - single-level RGBA16F DDS writer (FourCC 113, validated sizes), loaded by Godot headless DDS loader.
+- [x] `W:/Work/Godot/2dogMT/twodog.bonevat/BoneVatCpuReference.cs` [compliant] - direct frame indexing with looping wrap/non-loop clamp, half-float texel fetch, delta interpolation, reference-relative reconstruction, FK, inverse-bind palette; mirrors runtime formulas.
+- [x] `W:/Work/Godot/2dogMT/twodog.bonevat/BoneVatValidator.cs` [compliant] - compares local/world bones and skinned positions/normals to direct glTF sampling; maps bone worlds to glTF node indices explicitly.
+- [x] `W:/Work/Godot/2dogMT/twodog.bonevat/BoneVatBaker.cs` [compliant] - configurable clips/sample rate/looping, deterministic RGBA16F packing, validation report, input/failure validation.
+- [x] `W:/Work/Godot/2dogMT/twodog.bonevat.tests/BoneVatTests.cs` [compliant - new tests] - synthetic layout/delta/DDS/loop/sample-rate/failure tests, real avatar validation, A/B/C retargeting and incompatible-ordering rejection; env-gated bake/sweep test.
+- [x] `W:/Work/Godot/2dogMT/twodog.sat/Gltf/ClipSampler.cs` [compliant - fork extension] - normalized local TRS sampling and explicit LINEAR/STEP/CUBICSPLINE handling; existing SAT sampling preserved.
+- [x] `W:/Work/Godot/2dogMT/twodog.sat/Gltf/GltfDocument.cs` [compliant - fork extension] - optional NORMAL and sampler interpolation parsing.
+- [x] `W:/Work/Godot/2dogMT/twodog.sat/Gltf/GltfGeometry.cs` [compliant - fork extension] - shared skinning helpers, optional normals, world-matrix position/normal overloads for validation.
+- [x] `W:/Work/Godot/2dogMT/twodog.sat/twodog.sat.csproj`, `W:/Work/Godot/2dogMT/twodog.bonevat/twodog.bonevat.csproj`, `W:/Work/Godot/2dogMT/twodog.bonevat.tests/twodog.bonevat.tests.csproj`, `W:/Work/Godot/2dogMT/2dog.slnx` [compliant] - friend assembly references and solution entries only.
+- [x] `Plans/BoneVATAnimationSystem.MD` [compliant] - full specification, critical review, milestones, M1 results and compliance checklist; UTF-8 BOM.
+
 ---
 
 ## 2. Summary of non-compliance by subsystem (final status)
@@ -761,3 +777,85 @@ Existing fork test suites were also re-verified: `test_sat_shadow_config.cpp`, `
 ---
 
 *Report updated 2026-12-27: cleanup, documentation, test coverage and benchmark regression sweep completed; all tests passing, no reproducible benchmark regression found.*
+
+---
+
+## 9. BoneVATAnimations business - Milestone 1 review (2026-12-27)
+
+Branch `BoneVATAnimations` was created in `goddem` and `2dogMT` from
+`SATShadows` HEAD. Milestone 1 (Stage 1A: asset format/baker/CPU reference) is
+implemented in 2dogMT only; no engine C++/GPU runtime files were modified and
+all existing animation/render defaults remain untouched.
+
+### Per-file explanations
+
+- `twodog.bonevat/BoneVatModels.cs`: public bake options, `bvat_animation_v1` /
+  `bvat_skeleton_v1` metadata, validation report and write helpers. Keeps
+  animation data (deltas, timing, skeleton signature) strictly separate from
+  skeleton reference/inverse-bind data so one asset can serve compatible
+  skeletons.
+- `twodog.bonevat/BoneVatMath.cs`: explicit quaternion convention and delta
+  reconstruction formulas (`inv(R_ref)*R_anim`, `P_anim-P_ref`, scale ratio),
+  stable rotation error metric (double-precision relative quaternion) and
+  affine inverse for synthetic reference-pose variants.
+- `twodog.bonevat/BoneVatSkeleton.cs`: extracts ordered bones/hierarchy/rest
+  TRS/inverse binds from glTF skins, rejects incompatible skins/duplicates/
+  cycles, computes SHA-256 signature over `index:name:parent` only, saves/loads
+  skeleton JSON and validates the signature on load.
+- `twodog.bonevat/BoneVatDds.cs`: writes a single-mip RGBA16F DDS (128-byte
+  legacy header, FourCC 113, pitch width*8) verified by Godot's DDS loader.
+- `twodog.bonevat/BoneVatCpuReference.cs`: reproduces the GPU-side addressing
+  and reconstruction path on CPU using decoded half texels, including loop
+  wrap/non-loop clamp, SLERP rotation, linear translation/scale, hierarchical
+  FK and inverse-bind palettes.
+- `twodog.bonevat/BoneVatValidator.cs`: samples direct glTF animation and Bone
+  VAT reconstruction at identical times (including between frames and loop
+  boundary), maps bone-index worlds to glTF node-index worlds, and reports
+  bone/vertex/normal errors across all geometry parts.
+- `twodog.bonevat/BoneVatBaker.cs`: validates options/clips, builds uniform
+  sample rows (`width=2*bones`, one row per keyframe, 16 bytes/bone/frame),
+  encodes deltas as half floats, packs clips vertically with row offsets, and
+  attaches validation results.
+- `twodog.bonevat.tests/BoneVatTests.cs`: 8 regular tests + 1 env-gated test
+  covering synthetic GLB baking, layout/DDS, loop wrap/non-loop clamp,
+  sample-rate scaling, failure paths, signature invariance/rejection,
+  skeleton JSON roundtrip, real avatar Idle/Walk/Run validation, sample-rate
+  sweep and A/B/C retargeting with incompatible ordering rejection.
+- `twodog.sat/Gltf/ClipSampler.cs`: added `GltfLocalTransform` /
+  `SampleLocalTransform` returning normalized local TRS, explicit STEP
+  handling and CUBICSPLINE rejection; existing SAT world sampling preserved.
+- `twodog.sat/Gltf/GltfDocument.cs`: added optional NORMAL accessor parsing and
+  sampler interpolation metadata; no existing field semantics changed.
+- `twodog.sat/Gltf/GltfGeometry.cs`: retained optional normals, extracted
+  skinning helpers into shared methods, added internal world-matrix position/
+  normal overloads for Bone VAT validation; existing sampler overload now
+  delegates to the same helper.
+- Project/solution files: only InternalsVisibleTo wiring for the new
+  `twodog.bonevat` assemblies and project entries in `2dog.slnx`.
+- `goddem/Plans/BoneVATAnimationSystem.MD`: full requested specification plus
+  repository critical review, settled decisions, milestone gates, M1 results,
+  sample-rate/validation metrics, limitations and per-file compliance list.
+
+### Verification
+
+- Bone VAT tests: **8 passed, 0 failed, 1 env-gated skipped**.
+- Env-gated real bake/sweep (`BONEVAT_BAKE_OUT=W:\Work\Godot\animation-bench-webgpu\bonevat`):
+  **1 passed, 0 failed**; generated animation DDS/JSON, four compatible skeleton
+  JSON files, validation report and 15/30/60/120 Hz Walk sweep.
+- 30 Hz all-clip validation (human-priest Idle/Walk/Run): max vertex error
+  0.01434 m, mean 0.000489 m, max normal 0.03344 rad, max bone position
+  0.01275 m, max rotation 0.06747 rad, 1,045,710 vertex comparisons.
+- Godot headless DDS load of `human-priest_all.bvat.dds`: OK, 44x143, RGBAH
+  format, non-zero texels; gpu-lock used.
+- SAT regression suite: **21 passed, 0 failed, 2 env-gated skipped**.
+- Build: 0 warnings/0 errors for new projects and referenced toolkit.
+- Encoding: all new/modified source/docs/csproj/slnx files have UTF-8 BOM;
+  generated metadata JSON is UTF-8 without BOM.
+
+### Limitations / next gate
+
+No `Turn` or dedicated upper/lower-body asset exists in current GLBs (synthetic
+clips cover those mechanics). Scale delta is uniform-scalar only. Model C is a
+synthetic reference-pose variant. Engine GPU compute reconstruction, shared
+pose cache, vertex-shader skinning and rendered equivalence are Milestone 2 and
+are intentionally not started until owner review of Milestone 1.

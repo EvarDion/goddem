@@ -1,5 +1,17 @@
 ﻿# Goddem Handover (2026-12-27)
 
+> **Active experimental workstream (2026-12-27): `BoneVATAnimations` - Milestone 1 complete, awaiting review.**
+> Branches `BoneVATAnimations` created in `goddem` and `2dogMT` from `SATShadows` HEAD
+> (`b4bfdabf05b6bd` / `457a6c78`). Milestone 1 added `2dogMT/twodog.bonevat` +
+> `twodog.bonevat.tests`: separate animation/skeleton assets (`bvat_animation_v1`,
+> `bvat_skeleton_v1`), RGBA16F DDS baker (layout 2 texels/bone/keyframe), skeleton
+> compatibility signature, CPU reconstruction/validation and A/B/C retargeting tests.
+> Verification: Bone VAT 8 passed/1 env-gated; real bake + 15/30/60/120 Hz sweep passed;
+> SAT regression 21 passed; Godot headless DDS load OK. Sample assets in
+> `W:\Work\Godot\animation-bench-webgpu\bonevat\`. No engine runtime/default changes yet.
+> Authoritative spec/status: `Plans/BoneVATAnimationSystem.MD` (stop for review before
+> Milestone 2 GPU compute/skinning/visual equivalence).
+>
 > **Current state (2026-12-27): SATShadows workstream COMPLETE ? pinned release `2026-12-27.1`.**
 > Branch `SATShadows` is complete (no longer an active experiment). New pinned
 > release: `W:\Work\Godot\pinned\goddem-gdr\2026-12-27.1\` (tag

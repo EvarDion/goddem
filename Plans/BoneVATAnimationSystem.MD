@@ -1,0 +1,1284 @@
+﻿# Goddem -- Bone VAT Animation System (Experimental Specification & Plan)
+
+**Branch:** `BoneVATAnimations` in `W:\Work\Godot\goddem` and
+`W:\Work\Godot\2dogMT` (created 2026-12-27 from `SATShadows` HEAD).  
+**Baseline for engine work:** `goddem` `b4bfdabf05b6bd` (post-pin
+`2026-12-27.1` documentation tip on `SATShadows`; official SAT workstream
+complete). The release tag `goddem-sat-2026-12-27` remains pinned at
+`9965507f58c885`; baseline tag `goddem-gdr-2026-12-26` and the stable BC4
+branches/tags remain untouched.  
+**Status:** EXPERIMENTAL -- active workstream. This is not a replacement for
+the existing animation system. Existing functionality remains the default;
+all experimental paths are opt-in and measured before any production
+integration is considered.  
+**Coding standard:** `docs/GodemCodingStandard.md` (single source of truth).
+All new text/source files use UTF-8 with BOM for Windows/Visual Studio
+compatibility.  
+**Review gates:** Stop after every milestone below for owner review before
+starting the next milestone.
+
+**Milestone 1 (in progress):** Bone VAT asset format, C# baker, skeleton asset
+/ compatibility signature, CPU reference reconstruction and validation,
+real-avatar bakes, and retargeting CPU tests. No engine GPU runtime changes
+yet. See section 15 for milestone status and results.
+
+---
+
+# Specification
+
+## 1. Objective
+
+Implement an experimental GPU-driven skeletal animation system using Bone
+Vertex Animation Textures (Bone VAT).
+
+Instead of storing animated vertex positions, the system stores compact
+per-bone transform data in GPU textures.
+
+At runtime:
+
+1. The GPU reads the animation data for a character's current animation time.
+2. It reconstructs the animated bone transforms relative to the skeleton's
+   reference pose.
+3. It builds the required bone transformation palette.
+4. The vertex shader uses that palette to skin the character's mesh.
+5. Multiple characters using the same effective animation pose share the
+   reconstructed bone palette.
+
+The primary objective is to determine whether this architecture can
+substantially reduce CPU animation overhead and support very large animated
+crowds.
+
+This is an experiment, not an immediate replacement for the existing
+animation system. Preserve existing functionality and establish measurable
+comparisons before considering production integration.
+
+## 2. Core design
+
+### 2.1 Reference pose
+
+Every skeleton has a reference pose, normally its bind/rest pose.
+
+All animation transforms are stored as offsets relative to this pose.
+
+For each bone, store:
+
+- Rotation relative to the reference rotation.
+- Translation offset relative to the reference translation.
+- Optional scale offset.
+
+The reference pose is not duplicated in every animation frame.
+
+For a bone with reference local transform:
+
+`T_reference = (R_reference, P_reference, S_reference)`
+
+And an animated transform:
+
+`T_animated = (R_animated, P_animated, S_animated)`
+
+Store the relative values:
+
+- `R_delta = inverse(R_reference) * R_animated`
+- `P_delta = P_animated - P_reference`
+- `S_delta = S_animated / S_reference`
+
+Reconstruct at runtime:
+
+- `R_animated = R_reference * R_delta`
+- `P_animated = P_reference + P_delta`
+- `S_animated = S_reference * S_delta`
+
+Use quaternion rotations. Do not interpolate Euler angles.
+
+The implementation must use a consistent transform convention throughout the
+baker, texture layout, reconstruction shader and skinning shader. Validate the
+multiplication order against Godot's existing skeleton and bind-pose
+conventions.
+
+### 2.2 Animation keyframes
+
+The initial implementation should use uniformly sampled animation frames.
+
+Each animation clip contains:
+
+- Clip identifier.
+- Duration.
+- Looping information.
+- Sample rate.
+- Bone count.
+- Reference skeleton identifier.
+- Bone transform data for each sample.
+
+For each keyframe, store the relative transform of every bone.
+
+At runtime, calculate:
+
+`frame_position = animation_time * sample_rate`
+
+Then:
+
+- Determine the preceding and following samples.
+- Calculate the interpolation fraction.
+- Interpolate the two bone transforms.
+- Reconstruct the final bone transform relative to the reference pose.
+
+Interpolation:
+
+- Rotation: quaternion SLERP, or NLERP where its visual error is acceptable.
+- Translation: linear interpolation.
+- Scale: linear interpolation where required.
+
+Support looping correctly, including interpolation across the final-to-first
+frame boundary.
+
+Do not perform a search through arbitrary keyframes for every vertex. The
+initial uniform sampling layout should allow direct frame indexing.
+
+### 2.3 Texture representation
+
+Store animation data in GPU-readable textures.
+
+The first implementation should prioritise correctness and predictable
+performance over extreme compression.
+
+Recommended initial representation:
+
+**RGBA16F, two texels per bone per keyframe.**
+
+Texel A:
+- Quaternion delta X.
+- Quaternion delta Y.
+- Quaternion delta Z.
+- Quaternion delta W.
+
+Texel B:
+- Translation delta X.
+- Translation delta Y.
+- Translation delta Z.
+- Uniform scale delta.
+
+This provides a simple 32-bit-float-equivalent transform representation using
+16 bytes per bone per sample.
+
+The scale channel can be treated as 1.0 for skeletons that do not animate
+scale.
+
+Texture layout must provide deterministic addressing using:
+
+- Skeleton identifier.
+- Animation clip identifier.
+- Keyframe index.
+- Bone index.
+
+Avoid requiring expensive dynamic texture searches or CPU-side lookups at
+runtime.
+
+The texture layout should support packing multiple clips and skeletons into
+atlases or texture arrays where practical.
+
+Document the addressing scheme and ensure it is compatible with Godot's
+supported rendering backends, particularly WebGPU.
+
+### 2.4 Compression experiment
+
+Once the initial implementation works, add a second representation using
+compact quantised bone transforms.
+
+Investigate:
+
+- Smallest-three quaternion encoding.
+- Quantised translation offsets using per-track minimum and maximum ranges.
+- Quantised scale offsets.
+- Constant-track elimination.
+- Per-bone translation and rotation ranges.
+- Optional variable bit rates based on an error tolerance.
+
+A target of approximately 16 bytes per bone per keyframe is a useful initial
+compressed format, but do not compromise correctness to hit that number.
+
+Measure actual storage and visual error against the uncompressed reference.
+
+Keep the original RGBA16F representation available as a correctness baseline.
+
+## 3. GPU animation reconstruction
+
+### 3.1 Pose reconstruction
+
+Implement a GPU compute path that reconstructs bone poses.
+
+The compute shader should:
+
+1. Receive a list of unique animation states.
+2. Identify the clip and current animation time.
+3. Fetch the required keyframe data.
+4. Interpolate the relative bone transforms.
+5. Reconstruct local bone transforms using the reference pose.
+6. Calculate the final hierarchical bone transforms.
+7. Generate the skinning palette using the inverse bind transforms.
+
+The result should be a contiguous GPU buffer containing reconstructed bone
+palettes.
+
+Each palette must be addressable by a pose identifier.
+
+The vertex shader should be able to retrieve a character's palette using its
+assigned pose identifier.
+
+Do not dispatch one compute job per character.
+
+Batch reconstruction across all unique poses in the frame.
+
+### 3.2 GPU skinning
+
+Implement normal skeletal GPU skinning in the vertex shader.
+
+Each vertex should use its existing:
+
+- Bone indices.
+- Bone weights.
+- Vertex position.
+- Vertex normal.
+- Other required vertex attributes.
+
+Use the reconstructed palette to perform weighted skinning.
+
+Support the normal multi-bone influence configuration used by Godot meshes.
+
+The implementation must correctly handle:
+
+- Position deformation.
+- Normal deformation.
+- Multiple bone influences.
+- Different meshes using the same skeleton.
+- Different materials and textures using the same animation pose.
+
+Do not assume that sharing a bone palette means sharing the skinned vertex
+output.
+
+Different meshes or skin weights still need their own skinning calculations.
+
+However, they should be able to reuse the same reconstructed bone palette.
+
+### 3.3 Optional shared skinned geometry experiment
+
+After the basic vertex-shader skinning implementation is working, investigate
+a further optimisation.
+
+If multiple characters use:
+
+- The same mesh.
+- The same skin weights.
+- The same skeleton.
+- The same effective pose.
+
+It may be possible to skin the mesh once into a shared GPU vertex buffer and
+render multiple instances using that result.
+
+This is an optional second-stage experiment.
+
+Do not make it a prerequisite for the initial implementation.
+
+Measure whether the additional compute and buffer-management costs are
+worthwhile.
+
+## 4. Shared animation poses
+
+This is one of the most important parts of the experiment.
+
+The system must not assume that 10,000 characters represent 10,000 independent
+animation calculations.
+
+In a crowd, many characters will be playing the same animation.
+
+For example:
+
+- 3,000 characters walking.
+- 2,000 characters standing idle.
+- 1,500 characters running.
+- 1,000 characters turning.
+- The remaining characters playing other clips.
+
+Characters may have different meshes, materials, textures, colours and world
+transforms while sharing the same skeleton animation.
+
+### 4.1 Pose grouping
+
+Group characters by their effective animation state.
+
+A compatible pose group must have matching:
+
+- Skeleton hierarchy and reference pose.
+- Animation clip.
+- Animation time or phase.
+- Playback speed.
+- Animation blend state.
+- Any other parameter that changes the resulting bone transforms.
+
+Characters with different mesh geometry or materials may still share the same
+bone palette.
+
+Characters with different IK, ragdoll, physics or procedural bone
+modifications must not incorrectly share a palette.
+
+### 4.2 Pose reconstruction cache
+
+Create a pose cache for the current frame.
+
+Each unique animation state receives a pose identifier.
+
+The GPU reconstructs each unique pose once.
+
+Characters then reference the resulting palette.
+
+The intended architecture is:
+
+`Character instances -> Animation state grouping -> Unique pose list -> GPU pose reconstruction -> Shared bone palettes -> Character GPU skinning`
+
+The pose grouping should be efficient and avoid excessive CPU-side sorting or
+allocation.
+
+Reuse persistent buffers where possible.
+
+Avoid allocating new resources for every frame.
+
+### 4.3 Animation phase sharing
+
+Exact animation time will prevent characters with slightly different phases
+from sharing a pose.
+
+Investigate optional phase quantisation.
+
+For example:
+
+- 16 phase buckets.
+- 32 phase buckets.
+- 64 phase buckets.
+
+Characters playing the same looping clip can be assigned to the nearest phase
+bucket.
+
+This allows many characters to share a reconstructed pose while retaining
+enough animation variation to avoid an obviously synchronised crowd.
+
+Make phase quantisation configurable.
+
+Test it independently so that its performance and visual consequences are
+measurable.
+
+For close-up characters, retain exact animation time if necessary.
+
+For distant characters, phase quantisation may be acceptable.
+
+Do not assume that phase quantisation is automatically beneficial. Measure the
+number of unique poses it eliminates and its effect on animation quality.
+
+## 5. Shared animation timeline and SAT shadows
+
+The animation system should be designed so that it can eventually drive the
+SAT shadow system using the same animation clock.
+
+The objective is to prevent skeletal animation and animated shadow data from
+becoming desynchronised.
+
+Each character should have a common animation state containing:
+
+- Clip identifier.
+- Animation time.
+- Playback speed.
+- Looping state.
+- Phase.
+- Blend state.
+
+The skeletal animation and SAT animation systems should evaluate this same
+state.
+
+### 5.1 SAT integration preparation
+
+Do not make the first Bone VAT implementation dependent on SAT changes.
+
+However, design the clip and animation-time interfaces so that SAT can use
+them later.
+
+The eventual SAT implementation should support temporal SDF samples
+associated with the same animation timeline.
+
+For example:
+
+- Reference shadow SDF.
+- Subsequent shadow SDF samples.
+- Matching animation clip duration and timebase.
+
+The shadow system may use fewer samples than the skeletal animation system if
+its visual interpolation error remains acceptable.
+
+The key requirement is a shared timebase, not necessarily identical sample
+counts.
+
+### 5.2 Future SDF interpolation
+
+A future experiment should interpolate between two SDF samples:
+
+`D(t) = D0 + (D1 - D0) * alpha`
+
+The result should be compared against shadows baked from the actual
+intermediate skeletal poses.
+
+Do not assume that linearly interpolating two distance fields always
+produces an accurate signed distance field.
+
+Measure silhouette error, particularly when limbs cross, separate or change
+the topology of the projected silhouette.
+
+The SAT system also has yaw and elevation dimensions. Preserve these as
+separate sampling dimensions rather than mixing angular interpolation into
+the first Bone VAT implementation.
+
+## 6. Animation baking tool
+
+Implement a baker that converts existing Godot skeletal animation clips into
+Bone VAT textures.
+
+The baker should:
+
+1. Load a skeleton and its reference pose.
+2. Load the selected animation clips.
+3. Sample each clip at the configured sample rate.
+4. Evaluate every bone at each sample.
+5. Convert each bone transform into a delta relative to its reference pose.
+6. Encode the data into the selected texture format.
+7. Generate metadata describing clips, skeletons, durations, bone counts and
+   texture offsets.
+8. Validate that the generated data can be reconstructed.
+
+The baker must support multiple clips per skeleton.
+
+Initial test clips should include:
+
+- Idle.
+- Walk.
+- Run.
+- Turn.
+- At least one clip with significant upper-body and lower-body movement.
+
+The baker should also be able to export a reference animation for visual
+comparison.
+
+Provide a configurable sample rate.
+
+Start with 30 samples per second, then test lower and higher rates.
+
+Do not assume 30 FPS is sufficient for every animation.
+
+## 7. Reference and correctness testing
+
+Before performance optimisation, verify that the GPU reconstruction matches
+the original animation.
+
+Create a comparison mode that renders:
+
+- Original Godot skeletal animation.
+- Bone VAT animation.
+
+Use identical:
+
+- Mesh.
+- Skeleton.
+- Camera.
+- Animation clip.
+- Animation time.
+- Material.
+- Lighting.
+
+Test at multiple animation times, including between keyframes.
+
+Measure and report:
+
+- Maximum vertex position error.
+- Mean vertex position error.
+- Maximum vertex normal error where practical.
+- Bone transform error.
+- Visual silhouette differences.
+
+Test foot contact and ground penetration carefully.
+
+The system should not introduce visible discontinuities when looping.
+
+Check that different mesh variants using the same skeleton produce correct
+results.
+
+## 8. Performance benchmark
+
+The primary purpose is to measure whether GPU Bone VAT can outperform the
+existing animation pipeline.
+
+Create repeatable benchmark scenes with:
+
+- 100 characters.
+- 500 characters.
+- 1,000 characters.
+- 2,500 characters.
+- 5,000 characters.
+- 10,000 characters.
+
+If practical, test beyond 10,000.
+
+Use the same character models and animation clips across all implementations.
+
+Include both:
+
+1. Identical mesh instances.
+2. Multiple visually different meshes using the same skeleton and animation
+   clips.
+
+The second test is particularly important because the system must support
+different character appearances without recalculating the same bone pose
+unnecessarily.
+
+### 8.1 Comparison implementations
+
+Compare:
+
+- Existing AnimationPlayer.
+- Existing PerformanceAnimator.
+- Bone VAT with GPU pose reconstruction and GPU skinning.
+- Bone VAT with shared pose reconstruction.
+- Bone VAT with shared pose reconstruction and phase quantisation.
+
+If practical, include a CPU-generated shared-pose palette as an intermediate
+baseline.
+
+### 8.2 Benchmark configurations
+
+Test at least these scenarios:
+
+**Scenario A -- Worst case**
+
+Every character has an independent animation state and phase.
+
+This measures the cost of the system when pose sharing is unavailable.
+
+**Scenario B -- Common crowd**
+
+Characters share a small collection of clips but have varied animation phases.
+
+This measures the benefits of grouping and phase quantisation.
+
+**Scenario C -- Highly shared crowd**
+
+Large groups of characters use the same clip and phase.
+
+This measures the maximum benefit of shared pose reconstruction.
+
+**Scenario D -- Mixed character models**
+
+Different meshes, materials and textures share compatible skeletons and
+animation states.
+
+This verifies that appearance differences do not prevent bone palette reuse.
+
+### 8.3 Metrics
+
+Record:
+
+- Average FPS.
+- Frame time.
+- CPU frame time.
+- GPU frame time where available.
+- Animation evaluation time.
+- Pose grouping time.
+- GPU reconstruction time.
+- Skinning/rendering time where measurable.
+- Number of unique poses.
+- Number of characters sharing each pose.
+- Number of GPU compute dispatches.
+- Bone palette memory.
+- Animation texture memory.
+- Total animation asset size.
+- Upload and buffer update costs.
+
+Do not report FPS alone.
+
+The most important result is how the animation cost scales as the number of
+characters increases.
+
+## 9. Performance optimisation requirements
+
+Avoid the following:
+
+- One compute dispatch per character.
+- CPU evaluation of every bone every frame.
+- Repeated reconstruction of identical poses.
+- Dynamic allocation of pose buffers every frame.
+- Per-vertex searches through animation keyframes.
+- Unnecessary CPU-to-GPU uploads.
+- Repeated texture reads for the same bone data where a shared palette can be
+  used.
+- Excessive synchronisation between CPU and GPU.
+- Unnecessary conversion between transform formats.
+
+Use persistent GPU buffers and batch work.
+
+Keep the animation data compact and GPU-friendly.
+
+Measure the cost of pose reconstruction separately from vertex skinning.
+
+Do not assume that compute reconstruction is faster than direct
+vertex-shader reconstruction. Implement the compute-palette approach first,
+then optionally benchmark direct vertex-shader reconstruction for comparison.
+
+## 10. Platform requirements
+
+The implementation must be compatible with Goddem's target rendering
+platforms.
+
+Prioritise:
+
+- Vulkan desktop.
+- WebGPU.
+- Android/WebGPU where supported.
+
+Do not depend on features that are unavailable in the WebGPU target path.
+
+Avoid relying on hardware ray tracing or specialised GPU features.
+
+Use standard texture sampling, storage buffers and compute functionality
+supported by the intended backends.
+
+If a platform does not support the preferred texture or buffer format, provide
+an appropriate fallback.
+
+## 11. Suggested implementation stages
+
+### Stage 1 -- Basic Bone VAT
+
+- Implement the animation baker.
+- Store reference-relative bone transforms in RGBA16F textures.
+- Implement GPU interpolation.
+- Reconstruct bone palettes.
+- Implement GPU vertex skinning.
+- Verify against the original Godot animation.
+
+Deliverable: a working animated character using Bone VAT.
+
+### Stage 2 -- Shared pose reconstruction
+
+- Add animation-state grouping.
+- Build a unique pose list.
+- Reconstruct each unique pose once.
+- Allow multiple character instances to reference the same palette.
+- Test multiple meshes and materials.
+
+Deliverable: a crowd using shared bone palettes.
+
+### Stage 3 -- Quantisation and compression
+
+- Add compact quaternion encoding.
+- Add quantised translation and scale.
+- Add constant-track elimination.
+- Measure memory and visual error.
+
+Deliverable: compressed Bone VAT assets with measured quality and memory
+costs.
+
+### Stage 4 -- Phase quantisation
+
+- Add configurable phase buckets.
+- Test 16, 32 and 64 phase buckets.
+- Compare unique pose counts and performance.
+- Assess visual synchronisation and animation quality.
+
+Deliverable: an optional crowd animation optimisation.
+
+### Stage 5 -- SAT timeline integration
+
+- Expose the common animation state to SAT.
+- Prototype temporally sampled SDF shadow data.
+- Interpolate SDF samples using the shared animation time.
+- Compare against shadows generated from actual intermediate poses.
+
+Deliverable: a proof of concept for synchronised skeletal and SAT animation.
+
+### Stage 6 -- Optional shared skinned geometry
+
+- Investigate skinning identical mesh/weight/pose combinations once.
+- Store the resulting geometry in a reusable GPU buffer.
+- Render multiple instances from that result.
+- Compare against ordinary vertex-shader skinning.
+
+Deliverable: measured results showing whether shared skinning is worthwhile.
+
+## 12. Acceptance criteria
+
+The experiment is successful when:
+
+1. A character can be animated entirely from Bone VAT data without CPU bone
+   evaluation every frame.
+2. The reconstructed animation is visually equivalent to the original within
+   a documented error tolerance.
+3. Different meshes using the same compatible skeleton can share reconstructed
+   bone palettes.
+4. Multiple characters using the same effective animation pose do not trigger
+   duplicate pose reconstruction.
+5. The system supports multiple animation clips and correct looping.
+6. The implementation works on the intended WebGPU and Vulkan paths.
+7. Performance is measured against AnimationPlayer and PerformanceAnimator at
+   identical crowd sizes.
+8. Animation texture storage, GPU palette memory and CPU/GPU costs are
+   reported separately.
+9. The experiment identifies the point at which GPU reconstruction, pose
+   sharing or skinning becomes the bottleneck.
+
+Do not integrate the experimental implementation into the production animation
+path until the benchmark results demonstrate a meaningful advantage.
+
+## 13. Important architectural principle
+
+Keep these operations separate:
+
+- Animation asset storage.
+- Animation-time evaluation.
+- Pose grouping.
+- Bone transform reconstruction.
+- Skinning.
+- Instance rendering.
+- SAT shadow reconstruction.
+
+This separation is important because the biggest performance improvement may
+not come from compression alone.
+
+Compression reduces animation storage and bandwidth.
+
+GPU reconstruction removes CPU animation evaluation.
+
+Shared pose reconstruction eliminates redundant bone calculations.
+
+Shared skinned geometry may eliminate redundant vertex deformation for
+identical meshes.
+
+Measure these gains independently so that we know which optimisations are
+actually responsible for the performance improvement.
+
+**The primary hypothesis to test is that a crowd of 10,000 characters may
+require only a relatively small number of unique GPU bone-pose reconstructions
+per frame, even though it contains 10,000 independently positioned and
+rendered character instances.**
+
+## 14. Additional Requirement: Animation Retargeting Across Compatible Skeletons
+
+### Objective
+
+A single Bone VAT animation asset must be reusable across multiple character
+skeletons that share a compatible bone hierarchy, even when their
+reference/bind-pose bone transforms and proportions differ.
+
+The system must not assume that an animation asset belongs to one specific
+skeleton instance.
+
+### 1. Separate animation data from skeleton data
+
+Animation assets must contain:
+
+- Ordered bone transform tracks.
+- Relative rotation deltas.
+- Relative translation deltas.
+- Optional scale deltas.
+- Animation timing and interpolation information.
+- A skeleton compatibility identifier.
+
+Skeleton assets must independently contain:
+
+- Bone hierarchy.
+- Bone ordering.
+- Reference/rest-pose local transforms.
+- Inverse bind transforms.
+- Bone names or stable bone identifiers.
+- Optional retargeting metadata.
+
+The animation asset must not contain absolute transforms that assume one
+particular character's reference pose.
+
+### 2. Skeleton compatibility
+
+Support reuse when skeletons have:
+
+- The same bone count.
+- The same bone ordering or an explicitly defined mapping.
+- The same compatible parent-child hierarchy.
+- Matching semantic bone identities.
+- Compatible local coordinate conventions.
+
+Bone count alone is not sufficient to establish compatibility.
+
+Create a skeleton compatibility signature based on bone identities, ordering
+and hierarchy.
+
+Different reference-pose transforms and bone proportions must not invalidate
+an otherwise compatible animation.
+
+### 3. Per-skeleton reconstruction
+
+For each skeleton, reconstruct animated local transforms using its own
+reference pose and the shared animation deltas.
+
+For example:
+
+`AnimatedLocalTransform = SkeletonReferenceTransform * AnimationDelta`
+
+Implement the correct transform composition for Godot's local transform
+conventions.
+
+Calculate the final hierarchical transforms using that skeleton's own
+hierarchy and reference data.
+
+Generate skinning palettes using that skeleton's own inverse bind transforms.
+
+This ensures that the same animation can produce different final bone matrices
+for different character proportions.
+
+### 4. Translation adaptation
+
+Implement direct translation-delta application as the initial default.
+
+Add optional per-skeleton translation adaptation parameters for later testing.
+
+Investigate:
+
+- Uniform translation scaling.
+- Per-bone translation scaling.
+- Parent-relative scaling.
+- Semantic retargeting rules for limbs and torso.
+
+Do not require retargeting for compatible skeletons with sufficiently similar
+proportions.
+
+### 5. Shared-pose grouping
+
+Pose reconstruction sharing must account for the skeleton's reference-pose
+identity.
+
+Characters may share an animation asset and animation time but must not share a
+reconstructed bone palette when their reference transforms differ.
+
+Group reconstruction jobs by:
+
+- Skeleton reference-pose identity.
+- Animation asset and clip.
+- Animation time or phase.
+- Playback speed.
+- Blend state.
+- Retargeting/adaptation parameters.
+- Procedural modifications.
+
+Characters with the same effective skeleton pose may share a palette,
+regardless of mesh material or texture.
+
+Characters with different reference poses must reconstruct separate palettes,
+even when using the same animation asset.
+
+### 6. Required test
+
+Create at least three character models:
+
+- Model A: standard Mixamo proportions.
+- Model B: same Mixamo bone hierarchy but different limb and torso proportions.
+- Model C: same Mixamo hierarchy with a substantially different reference pose.
+
+Apply the same Bone VAT animation asset to all three.
+
+Verify:
+
+- Correct animation playback.
+- Correct local bone reconstruction.
+- Correct skinning using each model's inverse bind transforms.
+- No dependence on the original model's absolute reference transforms.
+- No unexpected bone displacement or deformation.
+
+Also test a skeleton with a different bone ordering and verify that the
+compatibility system rejects it or applies an explicit mapping.
+
+### Acceptance criterion
+
+One baked animation asset must be usable by multiple compatible skeletons
+without rebaking the animation for each model.
+
+Each skeleton must reconstruct its own correct bone palette from the shared
+relative animation data.
+
+---
+
+# 15. Critical review, architecture findings and milestone plan
+
+## 15.1 Repository findings (verified before coding)
+
+These findings are based on the actual tree at the branch point, not
+assumptions.
+
+1. **Existing GPU animation is GDR track evaluation, not Bone VAT.**
+   `core/goddem/gdr/` provides stage switches and animation-LOD scheduling.
+   `servers/rendering/renderer_rd/shaders/gdr_animation.glsl` evaluates raw
+   position/rotation/scale tracks per skeleton instance in a compute pass and
+   writes skin matrices into the skeleton atlas
+   (`servers/rendering/renderer_rd/storage_rd/mesh_storage.cpp`). It does not
+   store reference-relative Bone VAT textures and does not share reconstructed
+   poses between instances. Existing GDR behaviour remains the default and is
+   not modified by this experiment.
+2. **Existing GPU skinning is M4 batched compute skinning.**
+   `shaders/skeleton.glsl` reads bone transforms from the skeleton atlas and
+   skins vertices (position/normal/tangent, 4 or 8 influences) into a shared
+   vertex pool. The new Bone VAT runtime must be a separate, opt-in path; the
+   existing M4/mesh pipeline remains untouched unless a later milestone
+   explicitly integrates it.
+3. **Transform convention to validate:** Godot stores row-major affine rows
+   (`12` floats per bone) and composes `global = parent_global * local`
+   (`compose_affine(global, local)` in `gdr_animation.glsl` and
+   `Skeleton3D::_skeleton_compose_affine`). glTF parsing in the existing
+   toolkit uses column-vector `Matrix * vector` with the same local=parent*local
+   composition; quaternions are XYZW in both. The baker and CPU reference must
+   pin `R_delta = inverse(R_ref) * R_anim` and `local_anim = (R_ref*R_delta,
+   P_ref+P_delta, S_ref*S_delta)`.
+4. **Reusable C# glTF infrastructure exists in `2dogMT/twodog.sat/Gltf/`:**
+   `GltfDocument` parses nodes, skins, meshes and animations;
+   `ClipSampler` samples local/world matrices; `GltfGeometry` performs CPU
+   linear-blend skinning. The new `twodog.bonevat` project reuses these files
+   through assembly friendship rather than duplicating the parser. Minimal
+   additions are needed for optional normals and explicit glTF interpolation
+   mode metadata; existing SAT behaviour remains unchanged.
+5. **Real avatar assets:** all four benchmark avatars
+   (`dwarf-berserker`, `dwarf-knight`, `elf-hunter`, `human-priest`) have
+   exactly 22 joints named and ordered identically, with the same parent
+   hierarchy and reference rotations. Their rest translations/proportions
+   differ (for example dwarf vs elf/human), which supplies Model A/B coverage
+   without rebaking. Their clips are `Idle` (2.5 s), `Walk` (1.3333 s) and
+   `Run` (0.9333 s), all exact multiples of 1/30 s. **No `Turn` or dedicated
+   upper/lower-body clip exists in the current assets**; synthetic clips in
+   tests cover those cases until authored assets exist.
+6. **Model C (different reference pose)** is not present in the asset set.
+   Milestone 1 synthesizes a compatible skeleton variant with changed rest
+   transforms and recomputed inverse bind matrices in CPU tests; visual
+   validation in Milestone 2 uses the same generated variant.
+7. **DDS RGBA16F is a valid Godot texture path:** the fork's DDS loader
+   accepts legacy FourCC `DDFCC_RGBA16F` (113) and DX10
+   `DXGI_R16G16B16A16_FLOAT`, so the baker can emit an RGBA16F DDS directly
+   (`DDFCC_RGBA16F`, 8 bytes/texel) without custom runtime decode. Texture
+   layout is 2D and small enough for WebGPU limits: `width = 2 * bone_count`
+   (44 for current assets), `height = sum(clip frame_count)` (143 for all three
+   clips at 30 Hz).
+8. **PerformanceAnimator is retired in this tree** (owner decision
+   2026-12-18, recorded in `Plans/projectplan.md` and `benchmarks.md`). It is
+   not an available comparison implementation. The benchmark arm will compare
+   stock `AnimationPlayer`, the existing GDR GPU animation path (as the
+   engine-native GPU baseline), and Bone VAT arms; if a legacy
+   PerformanceAnimator binary/asset is required, it is an explicit follow-up
+   gap rather than something reimplemented here.
+9. **GPU coordination:** all GPU runs/benchmarks must go through
+   `gpu-lock` (`--access exclusive` for benchmarks). Milestone 1 is pure
+   managed C# (no GPU use).
+
+## 15.2 Settled initial design decisions
+
+1. **Animation asset vs skeleton asset are separate files.** The animation
+   asset holds only clip timing, texture addressing, relative bone deltas and
+   a skeleton compatibility signature. It never stores rest transforms or
+   inverse bind matrices. Each model has a skeleton asset with hierarchy,
+   reference local TRS and inverse bind matrices. One animation asset is
+   reused by all compatible skeletons with the same signature.
+2. **Skeleton compatibility signature** is a SHA-256 over the ordered list of
+   `index:bone_name:parent_index` records (with explicit version prefix). It
+   intentionally excludes reference/rest transforms and proportions. A
+   different bone count, ordering, name or parent hierarchy changes the
+   signature and rejects reuse unless an explicit mapping is added later.
+3. **RGBA16F layout:** 2D texture, `width = 2 * bone_count`, each keyframe is
+   one row. Clip `row_offset` gives the first row; frame `f` is row
+   `row_offset + f`; bone `b` uses column `b * 2` for quaternion delta XY ZW
+   and column `b * 2 + 1` for translation delta XYZ + uniform scale delta.
+   Addressing is deterministic texel fetch: no binary key search and no
+   per-vertex clip lookup.
+4. **Uniform sampling:** `frame_count = max(2, round(duration * sample_rate))`
+   for looping clips; sample times are `i / sample_rate` and the effective
+   looping period is `frame_count / sample_rate`. For non-looping clips,
+   `frame_count = max(2, ceil(duration * sample_rate) + 1)` with clamping at
+   the last sample. Metadata records both the source duration and effective
+   duration. Runtime interpolation:
+   - looping: `p = mod(time * sample_rate, frame_count)`, `i0 = floor(p)`,
+     `i1 = (i0 + 1) % frame_count`, `alpha = p - i0`;
+   - non-looping: `p = clamp(time * sample_rate, 0, frame_count - 1)`,
+     `i0 = floor(p)`, `i1 = min(i0 + 1, frame_count - 1)`, `alpha = p - i0`.
+   Rotation interpolation uses shortest-path SLERP in the CPU reference
+   (shader may use NLERP if measured error is acceptable); translation and
+   scale are linearly interpolated. Sign-flipped quaternion keys are handled
+   by the interpolation shortest-path dot check.
+5. **Scale delta** is stored as one scalar: the mean per-axis ratio
+   `S_anim / S_ref`; current assets have identity/no scale channels. This is
+   exact for uniform scale; non-uniform animated scale is documented as a
+   limitation for the initial RGBA16F baseline.
+6. **Rounding/half-float quantization** is part of the measured error. The
+   CPU reference decodes the baked RGBA16F half data before interpolation so
+   validation measures what the GPU will see, not idealized float32 data.
+7. **Retargeting initial mode** is direct translation-delta application:
+   `P_anim = P_ref_skeleton + P_delta` using each skeleton's own rest pose
+   and hierarchy. Optional translation scaling/adaptation parameters are
+   deferred to the retargeting milestone after the direct baseline is measured.
+8. **Do not touch production animation or renderer defaults** until measured
+   results justify integration. Milestone 1 adds no engine binary/runtime
+   changes.
+
+## 15.3 Milestones and review gates
+
+Each milestone ends here for owner review before the next starts.
+
+- **Milestone 1 -- Bone VAT asset format + baker + CPU reference (Stage 1A).**
+  RGBA16F layout/DDS writer, animation + skeleton metadata schemas, skeleton
+  compatibility signature, baker for glTF clips (configurable sample rate,
+  looping, multiple clips), CPU sampler/reconstructor/palette reference,
+  validation metrics against direct glTF sampling, synthetic and real-avatar
+  tests, retargeting tests for compatible skeleton A/B/C and rejection of
+  incompatible ordering, baked sample assets for Idle/Walk/Run. Deliverable:
+  reproducible baked assets + tests/reports; no GPU runtime yet.
+- **Milestone 2 -- GPU compute reconstruction + GPU skinning + equivalence
+  (Stage 1B).** Opt-in engine/rendering path (or isolated experimental path)
+  that loads the Milestone 1 texture/skeleton data, batched compute
+  reconstruction into a palette buffer, GPU skinning, rendered A/B comparison
+  against stock AnimationPlayer, error/silhouette report, Vulkan desktop first
+  and WebGPU compatibility check. Deliverable: one working animated character
+  and measured correctness on Vulkan.
+- **Milestone 3 -- Shared pose reconstruction + multi-mesh/material
+  (Stage 2).** Unique animation-state grouping, per-frame pose cache,
+  persistent buffers, palette identifiers, duplicate-reconstruction counters,
+  multi-model sharing, pose grouping including skeleton reference-pose
+  identity (retargeting requirement tests). Deliverable: crowd using shared
+  bone palettes.
+- **Milestone 4 -- Quantisation and compression (Stage 3).** Smallest-three
+  quaternion, quantized translation/scale with track ranges, constant-track
+  elimination, error-vs-size measurements against RGBA16F baseline.
+- **Milestone 5 -- Phase quantisation (Stage 4).** Configurable 16/32/64
+  buckets, unique-pose reduction and visual quality/performance measurements.
+- **Milestone 6 -- SAT timeline integration (Stage 5).** Shared animation
+  state/timebase API; temporal SDF prototype and interpolation error vs
+  actual intermediate poses; yaw/elevation remain separate dimensions.
+- **Milestone 7 -- Optional shared skinned geometry (Stage 6).** Measure
+  shared skinning vs ordinary GPU skinning; keep only if beneficial.
+- **Benchmark validation (across Milestones 3-7):** 100/500/1K/2.5K/5K/10K
+  scenes, Scenario A-D, all metrics in section 8.3, compared against
+  AnimationPlayer and GDR GPU animation; GPU lock always exclusive.
+
+---
+
+# 16. Milestone 1 status and results
+
+**Status:** MILESTONE 1 IMPLEMENTED -- READY FOR OWNER REVIEW. No engine C++
+or GPU runtime files were modified in this milestone; the next milestone
+(Milestone 2: GPU compute reconstruction + GPU skinning + visual equivalence)
+must wait for review.
+
+## 16.1 Deliverables implemented
+
+### 2dogMT `twodog.bonevat` (new project)
+
+- `twodog.bonevat.csproj` -- net10.0 library referencing `twodog.sat` (friend
+  assembly reuse of the existing glTF parser/sampler/geometry; no duplicated
+  parser).
+- `BoneVatModels.cs` -- bake options, animation metadata (`bvat_animation_v1`),
+  skeleton metadata (`bvat_skeleton_v1`), retargeting metadata, validation
+  report, bake result and metadata/skeleton/DDS writer.
+- `BoneVatMath.cs` -- XYZW quaternion algebra, stable relative-angle metric,
+  SLERP, delta reconstruction formulas, matrix conversion, affine inverse.
+- `BoneVatSkeleton.cs` -- separate skeleton asset with ordered bone
+  identities/hierarchy, reference local TRS, inverse bind matrices (row-major
+  in JSON), glTF skin ingestion, multi-skin compatibility checks, versioned
+  SHA-256 compatibility signature (bone names/order/parents only), JSON
+  save/load and `IsCompatible`.
+- `BoneVatDds.cs` -- single-level RGBA16F DDS writer (legacy FourCC 113,
+  tightly packed 8-byte texels, pitch = width * 8).
+- `BoneVatCpuReference.cs` -- direct-indexed frame addressing (looping wrap and
+  non-loop clamp), half-float texel fetch, SLERP/linear delta interpolation,
+  reference-relative local reconstruction, hierarchical FK world matrices,
+  inverse-bind skin palettes, rest-pose world matrices.
+- `BoneVatValidator.cs` -- compares reconstructed local/world bone transforms
+  and skinned vertex positions/normals against direct glTF sampling,
+  including between-keyframe times and loop-boundary wrap.
+- `BoneVatBaker.cs` -- configurable clips/sample rate/looping; uniform sample
+  rows; delta encoding (`R_delta = inv(R_ref) * R_anim`, `P_delta = P - P_ref`,
+  uniform scale ratio); packs all selected clips into one RGBA16F texture
+  (`width = 2 * bones`, rows = concatenated clip frames); runs validation and
+  returns/writes animation + skeleton assets.
+
+### 2dogMT `twodog.bonevat.tests` (new project)
+
+- `twodog.bonevat.tests.csproj` and `BoneVatTests.cs`: 8 regular tests + 1
+  environment-gated real-bake/sample-rate sweep test (9 total). Coverage:
+  synthetic GLB layout/deltas/DDS, loop wrap/non-loop clamp, sample-rate frame
+  counts, failure cases (missing/duplicate clip, no animations, invalid rate),
+  skeleton signature invariance/rejection/reparenting, skeleton JSON roundtrip,
+  real avatar full Idle/Walk/Run bake validation, shared-animation retargeting
+  across Model A/B/C, incompatible ordering rejection, and env-gated output.
+- `twodog.sat/Gltf/ClipSampler.cs` -- added `GltfLocalTransform` /
+  `SampleLocalTransform` (normalized TRS), STEP support and explicit
+  CUBICSPLINE rejection; existing SAT world sampling semantics preserved.
+- `twodog.sat/Gltf/GltfDocument.cs` -- parse optional `NORMAL` accessor and
+  glTF sampler interpolation mode.
+- `twodog.sat/Gltf/GltfGeometry.cs` -- retain optional normals; added internal
+  `WorldPositions(Mat4[] world)` and `WorldNormals(Mat4[] world)` overloads
+  reusing the existing linear-blend skinning path for validation.
+- `twodog.sat/twodog.sat.csproj` -- friend assembly entries for
+  `twodog.bonevat` and `twodog.bonevat.tests`; `2dog.slnx` lists the two new
+  projects.
+
+### Generated Milestone 1 assets (non-git harness directory)
+
+`W:\Work\Godot\animation-bench-webgpu\bonevat\`:
+
+- `human-priest_all.bvat.json` / `.bvat.dds` -- canonical animation asset for
+  Idle/Walk/Run at 30 Hz: 44 x 143 RGBA16F texels = 50,336 bytes payload
+  (50,464-byte DDS including 128-byte header). Animation JSON carries only
+  clip timing/addressing and skeleton signature (no reference transforms).
+- `human-priest_all.skeleton.json` -- reference pose + inverse binds for
+  human-priest.
+- `dwarf-berserker.skeleton.json`, `dwarf-knight.skeleton.json`,
+  `elf-hunter.skeleton.json` -- compatible skeleton assets sharing the same
+  signature `bvat-sk-v1:0f0e25d22a7d1847592f48b63425f2c2086e1369d008e1eacf915c2220f04257`.
+- `human-priest_all.validation.json` -- validation metrics.
+- `human-priest_Walk.sample_rates.json` -- 15/30/60/120 Hz Walk sweep.
+
+## 16.2 Verification results
+
+### Automated tests
+
+- `dotnet test W:\Work\Godot\2dogMT\twodog.bonevat.tests\twodog.bonevat.tests.csproj --nologo -v minimal`
+  (normal run): **8 passed, 0 failed, 1 environment-gated skipped**
+  (`BONEVAT_BAKE_OUT` unset).
+- Same test project with `BONEVAT_BAKE_OUT=W:\Work\Godot\animation-bench-webgpu\bonevat`
+  and filter `WriteRealBake`: **1 passed, 0 failed**; generated files above.
+- SAT regression after shared glTF edits:
+  `dotnet test ...\twodog.sat.tests\twodog.sat.tests.csproj`: **21 passed,
+  0 failed, 2 environment-gated skipped** (same as pin 2026-12-27.1).
+- Build warnings: **0 warnings / 0 errors** for `twodog.bonevat.tests` and
+  its project references.
+- Godot DDS loader check (pinned `godot.windows.editor.x86_64.mono.console.exe`
+  `--headless`, gpu-lock exclusive): `Image.load_dds_from_buffer` returned
+  OK (`err=0`), size `(44, 143)`, format `15` (RGBAH), non-zero quaternion
+  texels verified; no shader/GPU rendering path touched in M1.
+- Encoding check: all new/modified `.cs`, `.MD`, `.csproj` and `.slnx` source
+  files are UTF-8 with BOM (generated JSON metadata is UTF-8 without BOM, as
+  engine metadata).
+
+### Real avatar validation (30 Hz, all three clips)
+
+`human-priest_all.validation.json` (54 sample times covering 0, between-frame
+times and loop boundary; 1,045,710 vertex comparisons):
+
+| Metric | Value |
+|---|---:|
+| max bone position error | 0.01275 m |
+| mean bone position error | 0.000674 m |
+| max rotation error | 0.06747 rad (3.87 deg) |
+| max scale error | 0 |
+| max vertex position error | 0.01434 m |
+| mean vertex position error | 0.000489 m |
+| max vertex normal error | 0.03344 rad (1.92 deg) |
+
+The largest errors are at the fast Run clip; Walk-only at 30 Hz is much lower
+(max vertex 0.00302 m, max rotation 0.01247 rad). These are the documented
+initial 30 Hz resampling + half-float quantization tolerances for Milestone 2
+rendered comparison; 60/120 Hz remain configurable for higher fidelity.
+
+### Walk sample-rate sweep (storage vs reconstruction error)
+
+| Rate | Frames | Texture bytes | Max vertex error | Mean vertex error | Max rotation error | Max normal error |
+|---:|---:|---:|---:|---:|---:|---:|
+| 15 Hz | 20 | 7,040 | 0.01755 m | 0.001119 m | 0.09990 rad | 0.06268 rad |
+| 30 Hz | 40 | 14,080 | 0.00302 m | 0.000232 m | 0.01270 rad | 0.00804 rad |
+| 60 Hz | 80 | 28,160 | 0.000683 m | 0.0000527 m | 0.00285 rad | 0.00166 rad |
+| 120 Hz | 160 | 56,320 | 0.000250 m | 0.0000261 m | 0.000449 rad | 0.000846 rad |
+
+Storage is exactly 16 bytes per bone per keyframe (44 texels * 8 bytes = 352
+bytes per frame for 22 bones). Error drops roughly as expected with sample
+rate; 30 Hz is a reasonable initial default, 60 Hz lowers error ~4.4x at 2x
+storage.
+
+### Retargeting required test (CPU side, Milestone 1)
+
+- All four real avatars have identical geometry-independent skeleton
+  signatures and are accepted as compatible. Model A = human-priest, Model B =
+  dwarf-knight (different rest translations/proportions).
+- Model C is a synthetic compatible reference-pose variant of human-priest
+  (LeftArm rest rotation +0.6 rad, Hips rest translation +0.08 m, inverse bind
+  matrices recomputed as `inv(newRestWorld) * oldRestWorld * oldIBM`). It keeps
+  the same signature and shares the same animation asset.
+- For A/B/C at the same clip time, tests verify:
+  `P_local = P_ref + P_delta`, `R_local = R_ref * R_delta`, scale formula;
+  hierarchical FK; skinning with each skeleton's own inverse bind transforms;
+  finite plausible posed vertices; different reference proportions/pose
+  produce different skinned output while animation asset/texture is identical.
+- Reordered bone identities/parents produce a different signature and are
+  rejected (`IsCompatibleWith == false`).
+- Limitation: no explicit bone-mapping/retargeting UI yet; incompatible
+  ordering is rejected per requirement for this milestone. Optional
+  translation-scaling/adaptation parameters are represented in skeleton
+  metadata defaults only (direct translation delta, scale 1.0) and deferred
+  to the retargeting milestone.
+
+## 16.3 Known limitations / follow-ups for review
+
+1. Current real assets have only `Idle`, `Walk`, `Run`; no `Turn` or dedicated
+   upper/lower-body clip. Synthetic test clips cover rotation/translation/
+   looping/non-looping and failure paths; authored clips remain an asset
+   follow-up (flagged in 15.1 item 5).
+2. GPU compute pose reconstruction, shared pose cache, vertex-shader skinning
+   and rendered A/B comparison are Milestone 2; this branch currently has no
+   engine runtime behaviour change.
+3. Scale delta is a single uniform scalar (mean per-axis ratio); exact for
+   uniform scale and current assets (all rest/animated scales are 1), not for
+   anisotropic scale tracks.
+4. Model C is a synthetic CPU reference-pose variant, not a separately
+   authored DCC character; visual validation should add/reuse one if desired.
+5. The DDS path was validated through Godot's image loader (headless); Vulkan
+   and WebGPU texture uploads will be validated in Milestone 2.
+6. PerformanceAnimator is retired in this tree (15.1 item 8); benchmark arms
+   remain AnimationPlayer vs GDR GPU animation vs Bone VAT.
+7. The baker rejects glTF joints that have non-identity ancestors outside the
+   skin joint set (current avatar assets have an identity `body` mesh node as
+   ancestor and pass). General armature-parent transforms are a follow-up if
+   needed.
+
+## 16.4 Milestone 1 code review / compliance checklist
+
+Reviewed against `goddem/docs/GodemCodingStandard.md` (single responsibility,
+guard clauses/early returns, small functions, explicit ownership, XML
+documentation, failure-path tests, UTF-8 BOM, measured verification).
+
+- [x] `twodog.bonevat/BoneVatModels.cs` [compliant] -- schema DTOs/options
+  documented; no runtime/engine coupling; JSON names/format explicit.
+- [x] `twodog.bonevat/BoneVatMath.cs` [compliant] -- pure math helpers, XML
+  docs, stable rotation metric, no shared mutable state.
+- [x] `twodog.bonevat/BoneVatSkeleton.cs` [compliant] -- skeleton data kept
+  separate from animation; validation/cycle checks; signature excludes
+  reference transforms; JSON load rejects tampered/invalid signatures.
+- [x] `twodog.bonevat/BoneVatDds.cs` [compliant] -- validated RGBA16F DDS
+  writer with documented layout/limitations.
+- [x] `twodog.bonevat/BoneVatCpuReference.cs` [compliant] -- mirrors runtime
+  formulas using decoded half data; direct frame addressing; no per-vertex
+  keyframe search; bounded loops/allocations documented.
+- [x] `twodog.bonevat/BoneVatValidator.cs` [compliant] -- explicit mapping of
+  reconstructed bone worlds to glTF node indices; accumulators isolate stats;
+  reports measured errors.
+- [x] `twodog.bonevat/BoneVatBaker.cs` [compliant] -- validated options/input;
+  deterministic layout/addressing; validation result included; no GPU use.
+- [x] `twodog.bonevat.tests/BoneVatTests.cs` [compliant - new tests] --
+  synthetic + real success/failure/loop/sample-rate/retargeting coverage.
+- [x] `twodog.sat/Gltf/ClipSampler.cs` [compliant - fork extension] -- added
+  local TRS sampling and explicit interpolation modes; existing SAT semantics
+  preserved and SAT suite re-run.
+- [x] `twodog.sat/Gltf/GltfDocument.cs` [compliant - fork extension] -- optional
+  normals/interpolation parsing; no breaking changes.
+- [x] `twodog.sat/Gltf/GltfGeometry.cs` [compliant - fork extension] --
+  extracted shared skinning helpers and added normal/world-matrix overloads;
+  existing public methods delegate to the same code path.
+- [x] `twodog.sat/twodog.sat.csproj`, `twodog.bonevat.csproj`,
+  `twodog.bonevat.tests.csproj`, `2dog.slnx` [compliant] -- friend assembly and
+  solution wiring only.
+- [x] `goddem/Plans/BoneVATAnimationSystem.MD` [compliant] -- specification,
+  critical review, milestones, results and limitations documented; UTF-8 BOM.
+
+**Review gate:** Milestone 1 stops here. Awaiting owner review before
+starting Milestone 2 (GPU compute reconstruction + GPU skinning + rendered
+equivalence).
