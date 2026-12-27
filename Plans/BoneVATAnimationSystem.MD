@@ -3072,5 +3072,13 @@ yet. Live files: `animation-bench-webgpu/bonevat/bonevat_bench_100k_terrain.gd/.
   LOD levels after this baseline is reviewed.
 - `models` is forced to 4 above 30,000 avatars due to base terrain SAT
   slot-state texture axis limit; sun changes use the base slow 100K SAT
-  scan/rebuild path; camera movement does not rebuild SAT. Pinned release and
-  production defaults unchanged; M9/M10 remain open.
+  scan/rebuild path; camera movement triggers only the incremental tier-rebuild
+  path (camera/LOD rebuild; it does not rebuild SAT rows/transforms). Pinned
+  release and production defaults unchanged; M9/M10 remain open.
+- F1 SAT debug tint fix (shared harness `main.gd` `_sat_rebuild_tier_changes`):
+  with pure-atlas map `0,0,0,0` all tiers share one atlas entry, so camera-tier
+  changes previously skipped fixed-slot rewrites and terrain shaders kept a
+  stale packed tier (all shadows stayed blue on zoom). Slots are now refreshed
+  whenever tier changes for non-BC4 maps; verified on a 5K overview->close zoom
+  (`tier_counts [0,153,1142,3705]`, red/green/blue near-to-far bands in
+  `W:\temp\bonevat_100k_tint_zoom_test2.png`). 100K HUD shows the F1 legend.

@@ -220,6 +220,14 @@
 > `vat_100k_fulldetail_close.log`, `vat_100k_fulldetail_1k_test.log`.
 > `models` forced to 4 above 30k (SAT slot-state texture limit); sun changes use
 > slow base SAT rebuild. Production defaults and pin unchanged.
+> **F1 SAT debug-tint fix:** shared harness `animation-bench-webgpu/main.gd`
+> `_sat_rebuild_tier_changes` now rewrites fixed slots when tier changes under
+> pure-atlas non-BC4 maps even if the atlas entry is unchanged (previously
+> terrain shaders kept stale packed tier and all shadows stayed blue when
+> zooming). Verified 5K overview->close zoom: tiers `[0,153,1142,3705]`, capture
+> `W:\temp\bonevat_100k_tint_zoom_test2.png` shows red/green/blue L1/L2/L3
+> bands; overview all-blue is expected (all avatars >45 m = L3). 100K HUD now
+> carries the F1 colour legend. Snapshot README documents the harness hunk.
 >
 > **Current state (2026-12-27): SATShadows workstream COMPLETE - pinned release `2026-12-27.1`.**
 > Branch `SATShadows` is complete (no longer an active experiment). New pinned

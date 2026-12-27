@@ -104,6 +104,35 @@ Q/E/R/F orbit, Shift fast, Home reset; Left/Right yaw, Up/Down pitch, L sun
 orbit, G reset; F1 SAT debug tint. The camera is kept above the terrain.
 No avatar or shadow disappears when zooming.
 
+## F1 SAT debug-tint bands (zoom fix)
+
+SAT shadows are active by default. F1 only enables the shadow-LOD debug tint
+(L0 black <=6 m, L1 red 6-18 m, L2 green 18-45 m, L3 blue >45 m). Because the
+100K map `0,0,0,0` sends every tier to the same single96 atlas, the base SAT
+incremental tier-rebuild path historically skipped slot_state writes whenever
+the atlas entry stayed unchanged, so tier changes made by zooming were not
+packed into the terrain shader and every shadow stayed blue.
+
+Fixed in the shared benchmark harness `animation-bench-webgpu/main.gd`
+(`_sat_rebuild_tier_changes`): for pure-atlas non-BC4 maps, avatars whose tier
+changed now mark their fixed slot for rewrite even when `new_entry ==
+old_entry`, so `rowf += tier * 256` updates and the terrain SAT shader picks
+the right `tier_tints` colour:
+
+```gdscript
+		elif new_entry >= 0 and _sat_rep != "bc4":
+			(write_by_entry[new_entry] as Array).append(local_slot)
+			dirty[new_entry] = 1
+```
+
+Verified with a 5K terrain run (`count=5000`, `sat_lod_tint_enabled=1`) that
+starts at the overview camera and zooms to the close preset after 1 s: tiers
+changed from `[0, 0, 0, 5000]` to `[0, 153, 1142, 3705]`, rebuild count
+increased and the capture shows red (L1), green (L2) and blue (L3) shadow bands
+near-to-far (`W:\temp\bonevat_100k_tint_zoom_test2.png`). At the home overview
+all avatars are >45 m away, so all shadows are correctly blue there (L3). The
+100K HUD now also shows the F1 colour legend.
+
 ## Caveats / next step
 
 - This is intentionally the **before-optimisation** baseline requested after

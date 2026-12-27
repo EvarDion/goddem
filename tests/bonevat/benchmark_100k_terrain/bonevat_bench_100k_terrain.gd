@@ -359,7 +359,8 @@ func _refresh_label() -> void:
 		_mb(_mem_peak_vram_used), _mb(_mem_peak_static_used), _hud_total_frames,
 	])
 	lines.append("camera: drag orbit | MMB/Shift+RMB pan | wheel zoom | WASD move | Q/E/R/F orbit | Home reset")
-	lines.append("sun: Left/Right yaw | Up/Down pitch | L orbit | G reset | F1 SAT tint")
+	lines.append("sun: Left/Right yaw | Up/Down pitch | L orbit | G reset | F1 SAT debug tint")
+	lines.append("SAT tint legend (F1): L0 black | L1 red | L2 green | L3 blue (tiers 6/18/45 m)")
 	if not _result_summary.is_empty():
 		lines.append(_result_summary)
 	_label.text = "\n".join(lines)

@@ -1443,7 +1443,13 @@ decimation, no LOD simplification yet. Live files in
 - `run_100k_terrain.ps1`: full-detail manual/automated launcher (`-Preset`,
   `-AutoQuit`, `-NoHud`, `-Shot`, `-LogPath`; no cull switch).
 - `results_100k_terrain.json`, `README.md`: structured full-detail measurements,
-  implementation notes and next-LOD caveats.
+  implementation notes, F1 SAT tier-slot zoom fix and next-LOD caveats.
+- Shared harness `animation-bench-webgpu/main.gd` (not in this repo):
+  `_sat_rebuild_tier_changes` now adds a fixed-slot rewrite for tier changes
+  whose pure-atlas entry is unchanged when `_sat_rep != "bc4"`, fixing stale
+  packed LOD tier in terrain SAT debug tint; verified with 5K overview->close
+  zoom (`tier_counts [0,153,1142,3705]`, red/green/blue bands). 100K HUD adds
+  the F1 legend.
 
 ### Verification
 
