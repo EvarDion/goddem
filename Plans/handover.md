@@ -46,6 +46,32 @@
 > native pin; engine C++/defaults unchanged. Authoritative spec/status:
 > `Plans/BoneVATAnimationSystem.MD` sections 16-22.
 >
+> **Commits (BoneVATAnimations):** `2dogMT` M1 `24e59da6`, M4 `3eaf87e3`,
+> M6 `2a3d9f85`; `goddem` M1 `d30510552861d3`, M2 `2261deb9bb3a82`,
+> M3 `b2167b8b41beac`, M4 `99298a7b529326`, M5 `68d75ea342e92e`,
+> M6 `e8a7591e463f45`, 10K benchmark prototype `78de3597e1d43a`.
+>
+> **Snapshots / artifacts:** `goddem/tests/bonevat/harness_m2/`,
+> `harness_m3/`, `harness_m4/`, `harness_m5/`, `harness_m6/`,
+> `benchmark_10k/` (benchmark snapshot + `results_summary.json` + README);
+> live benchmark runner `animation-bench-webgpu/bonevat/run_bench_vram.ps1`;
+> raw 10K logs/VRAM JSON in `W:\Work\Godot\.tmponevat-10k-bench\`;
+> screenshots `W:	emponevat_10k_{orig,vat}_p{1,2,3}.png`.
+>
+> **Caveats / next steps:** the 10K result is an upper-bound working-prototype
+> indication (VAT arm also uses MultiMesh batching/instancing, 64 phase buckets,
+> flat unshaded materials and hides non-skinned attachment props; baseline
+> keeps full GLB materials/props and exact phases). VAT benchmark supports static
+> camera/sun/move=0 and baked Walk/Idle/Run human-priest clips only. Original arm
+> logged one existing engine shutdown error (`Found open draw list at the end of
+> the frame`) after reporting in all 3 runs; VAT arm logged none; all runs exit 0
+> with `counter_ok=true`. Follow-ups if directed: isolate VAT animation savings
+> from MultiMesh batching (optional M7 shared skinned geometry), material/prop
+> parity, profile GPU-bound VAT opaque/depth (~10.7 ms), move-root/terrain/clip
+> switching, WebGPU validation, engine-native integration only after measurable
+> justification. Full 100/500/1K/2.5K/5K/10K Scenario A-D benchmark matrix not
+> run. Pushing branches/tags remains blocked on GitHub credentials.
+>
 > **Current state (2026-12-27): SATShadows workstream COMPLETE ? pinned release `2026-12-27.1`.**
 > Branch `SATShadows` is complete (no longer an active experiment). New pinned
 > release: `W:\Work\Godot\pinned\goddem-gdr\2026-12-27.1\` (tag

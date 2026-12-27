@@ -1049,7 +1049,8 @@ assumptions.
 
 Each milestone ends here for owner review before the next starts.
 
-- **Milestone 1 -- Bone VAT asset format + baker + CPU reference (Stage 1A).**
+- [x] **Milestone 1 -- Bone VAT asset format + baker + CPU reference (Stage 1A).**
+  Completed (commit `2dogMT` `24e59da6`, `goddem` `d30510552861d3`; details section 16).
   RGBA16F layout/DDS writer, animation + skeleton metadata schemas, skeleton
   compatibility signature, baker for glTF clips (configurable sample rate,
   looping, multiple clips), CPU sampler/reconstructor/palette reference,
@@ -1057,32 +1058,39 @@ Each milestone ends here for owner review before the next starts.
   tests, retargeting tests for compatible skeleton A/B/C and rejection of
   incompatible ordering, baked sample assets for Idle/Walk/Run. Deliverable:
   reproducible baked assets + tests/reports; no GPU runtime yet.
-- **Milestone 2 -- GPU compute reconstruction + GPU skinning + equivalence
+- [x] **Milestone 2 -- GPU compute reconstruction + GPU skinning + equivalence
   (Stage 1B).** Opt-in engine/rendering path (or isolated experimental path)
   that loads the Milestone 1 texture/skeleton data, batched compute
   reconstruction into a palette buffer, GPU skinning, rendered A/B comparison
   against stock AnimationPlayer, error/silhouette report, Vulkan desktop first
   and WebGPU compatibility check. Deliverable: one working animated character
   and measured correctness on Vulkan.
-- **Milestone 3 -- Shared pose reconstruction + multi-mesh/material
+- [x] **Milestone 3 -- Shared pose reconstruction + multi-mesh/material
   (Stage 2).** Unique animation-state grouping, per-frame pose cache,
   persistent buffers, palette identifiers, duplicate-reconstruction counters,
   multi-model sharing, pose grouping including skeleton reference-pose
   identity (retargeting requirement tests). Deliverable: crowd using shared
   bone palettes.
-- **Milestone 4 -- Quantisation and compression (Stage 3).** Smallest-three
+- [x] **Milestone 4 -- Quantisation and compression (Stage 3).** Smallest-three
   quaternion, quantized translation/scale with track ranges, constant-track
   elimination, error-vs-size measurements against RGBA16F baseline.
-- **Milestone 5 -- Phase quantisation (Stage 4).** Configurable 16/32/64
+- [x] **Milestone 5 -- Phase quantisation (Stage 4).** Configurable 16/32/64
   buckets, unique-pose reduction and visual quality/performance measurements.
-- **Milestone 6 -- SAT timeline integration (Stage 5).** Shared animation
+- [x] **Milestone 6 -- SAT timeline integration (Stage 5).** Shared animation
   state/timebase API; temporal SDF prototype and interpolation error vs
   actual intermediate poses; yaw/elevation remain separate dimensions.
-- **Milestone 7 -- Optional shared skinned geometry (Stage 6).** Measure
-  shared skinning vs ordinary GPU skinning; keep only if beneficial.
-- **Benchmark validation (across Milestones 3-7):** 100/500/1K/2.5K/5K/10K
+- [x] **Post-M6 10K benchmark prototype indication (owner-authorized extension).**
+  Completed (`goddem` `78de3597e1d43a`; details section 22): 10,000 Walk avatars
+  with SAT single96 shadows, VAT MultiMesh prototype vs optimized built-in arm,
+  3 alternating pairs. Not the full matrix below and not isolated VAT-vs-batching.
+- [ ] **Milestone 7 -- Optional shared skinned geometry (Stage 6).** Measure
+  shared skinning vs ordinary GPU skinning; keep only if beneficial. Not started
+  (optional follow-up).
+- [ ] **Benchmark validation (across Milestones 3-7):** 100/500/1K/2.5K/5K/10K
   scenes, Scenario A-D, all metrics in section 8.3, compared against
-  AnimationPlayer and GDR GPU animation; GPU lock always exclusive.
+  AnimationPlayer and GDR GPU animation; GPU lock always exclusive. Partial:
+  only the requested 10K Walk + SAT-shadow indication was measured; full size
+  sweep and Scenario A-D matrix remain open.
 
 ---
 
