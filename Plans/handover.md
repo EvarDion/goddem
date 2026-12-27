@@ -306,6 +306,29 @@
 > overhead, full culling/LOD/GDR integration & stress/lifetime tests.
 > Defaults/pin unchanged.
 >
+> **M10 first slice - SAT/temporal assets + shared timeline (2026-12-28, partial):**
+> started after owner reviewed the 100K full-screen 4K spiral (mesh + shadow
+> animations smooth) and moved on. Added `core/goddem/bonevat/bonevat_sat.*`
+> (`TimelineState`/`TimelineSample` matching C# timeline math; SAT `packed_v1`
+> metadata+DDS/PNG loader/validation; `bvat_temporal_sdf_v1` metadata+PNG
+> loader/validation), Engine APIs (`bonevat_timeline_phase`,
+> `bonevat_compute_timeline_sample`, `bonevat_validate_sat_asset`,
+> `bonevat_validate_temporal_sat_asset`), and Skeleton3D SAT/temporal asset
+> bindings + shared timeline query APIs (`bonevat_get_timeline_state`,
+> `bonevat_sample_timeline`, `bonevat_query_shadow_timeline` including
+> clip_mismatch fallback state/SAT frame). AnimationMixer/AnimationPlayer update
+> the timeline for VAT and legacy/fallback with pause/stop/speed sync.
+> Results (`tests/bonevat/engine_vat/results_m10_sat_timeline.json`): 4-avatar
+> validation 11,393 checks/0 failures/max phase error 0.000025 across pause,
+> resume 2x, seek, Walk->Idle->Walk, runtime legacy->vat resolver switch;
+> mixed VAT+legacy moving-root/terrain/sun-orbit SAT run 8,784 checks/0 failures;
+> invalid-binding cross-format test rejected then recovered cleanly (expected 2
+> ERR_PRINT/exit 1). **M10 partial:** engine-managed SAT shadow mesh rendering,
+> temporal interpolation shader/renderer path, multi-clip temporal bindings and
+> stop/reset timeline clearing remain. M9 first slice still partial (props/
+> attachments not batched, queue/sync CPU); M11 SurvivorDemo integration/pin
+> open. Defaults and pinned release unchanged.
+>
 > **Current state (2026-12-27): SATShadows workstream COMPLETE - pinned release `2026-12-27.1`.**
 > Branch `SATShadows` is complete (no longer an active experiment). New pinned
 > release: `W:\Work\Godot\pinned\goddem-gdr\2026-12-27.1\` (tag

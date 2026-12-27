@@ -3167,3 +3167,57 @@ batch sync CPU (~56 ms) keeps FPS slightly below M8 despite huge VRAM/draw/GPU
 wins. Remaining M9: batch props/attachments; reduce queue/sync/GDR overhead;
 full visibility/LOD/culling/GDR integration and stress/lifetime tests; complete
 hybrid escalation policy. Defaults/pin unchanged.
+
+
+### 24.10 M10 first slice - SAT/temporal assets + shared timeline (2026-12-28, partial)
+
+Owner moved on after reviewing the 100K 4K full-screen spiral (mesh and shadow
+animations smooth). Started M10 engine SAT/temporal acceptance and shared
+timeline API while keeping M9 partial gaps documented.
+
+Implemented:
+- `core/goddem/bonevat/bonevat_sat.h/.cpp` (added to `core/goddem/SCsub`):
+  shared `TimelineState`/`TimelineSample` phase/sample math matching
+  `twodog.bonevat.BoneVatAnimationState`/`BoneVatAnimationTimeline`; external
+  SAT `packed_v1` SDF metadata+DDS/PNG loader with dimensions/bands/rects
+  validation; `bvat_temporal_sdf_v1` metadata+PNG loader with grid/rows/frames/
+  sample phases validation; cached images + metadata info dictionaries.
+- `Engine` bindings/APIs: `bonevat_timeline_phase`,
+  `bonevat_compute_timeline_sample`, `bonevat_validate_sat_asset`,
+  `bonevat_validate_temporal_sat_asset`.
+- `Skeleton3D`: `bonevat_set_sat_asset_path` /
+  `bonevat_set_temporal_sat_asset_path` (validation against bound VAT
+  asset/clip/duration/looping where present, failed status + no texture on
+  rejection, shared atlas `ImageTexture`), status/info/texture getters,
+  `bonevat_get_timeline_state`, `bonevat_get_timeline_phase`,
+  `bonevat_sample_timeline`, `bonevat_query_shadow_timeline` (timeline state +
+  SAT discrete frame + temporal sample index0/index1/alpha + clip_mismatch
+  fallback signal).
+- `AnimationMixer`/`AnimationPlayer`: shared timeline updated on VAT and
+  legacy/fallback resolution, speed/playing/paused/clip/duration/capability
+  from the normal animator clock; pause/stop/speed sync notifications to the
+  bound skeleton; timeline tracking gated to assets/SAT bound so pure stock
+  legacy hot path keeps near-zero extra work.
+- `Main::cleanup` clears SAT/temporal caches; harness `--m10=1` validation
+  covers engine math, asset accept/reject, bindings, phase/sample parity through
+  pause/resume/2x speed/seek/clip switch/runtime resolver escalation; optional
+  `--m10_negative=1` invalid-binding recovery test.
+
+Results (`tests/bonevat/engine_vat/results_m10_sat_timeline.json`):
+- `m10_validate` (4 avatars, models=1, SAT+shadows): validation ok,
+  sat_bound=4/temporal_bound=4, **11,393 checks, 0 failures**, max phase error
+  **0.000025**, all steps clean, `counter_ok=true`, exit 0.
+- `m10_mix_move_terrain_sat` (`engine_vat_mix`, moving roots, terrain, sun
+  orbit, SAT+shadows): 2 VAT + 2 legacy skeletons, 8,784 checks, 0 failures,
+  max phase error 0.000025, exit 0.
+- `m10_bind_negative`: wrong-format SAT/temporal bindings rejected (`failed:`
+  status, no texture) then recovered to bound; 11,327 checks 0 failures;
+  expected 2 `ERR_PRINT` lines (exit 1 intentional).
+
+Status: **M10 partial**. Engine accepts/binds external SAT single96 and
+temporal SDF assets and exposes the shared timeline + clip-mismatch fallback
+state for consumer shadow fields; engine-managed SAT shadow mesh rendering,
+temporal interpolation shader/renderer path, multi-clip temporal bindings and
+stop/reset timeline clearing remain. M9 first slice is still partial (props/
+attachments not batched, CPU queue/sync overhead); M11 SurvivorDemo integration
+and release pin remain open. Defaults and pinned `2026-12-27.1` unchanged.

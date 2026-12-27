@@ -1,0 +1,97 @@
+﻿{
+  "format": "bonevat_engine_m10_sat_timeline_slice_v1",
+  "date": "2026-12-28",
+  "engine": "current BoneVATAnimations editor build with M10 shared timeline + SAT/temporal asset runtime; Vulkan Forward+, RTX 3060 12GB, 1280x720 uncapped",
+  "what_was_implemented": [
+    "New core/goddem/bonevat/bonevat_sat.h/.cpp: shared TimelineState/TimelineSample math matching twodog.bonevat.BoneVatAnimationState/Timeline (looping wrap + non-looping clamp), external SAT packed_v1 SDF atlas loader/validator (metadata + DDS/PNG), and bvat_temporal_sdf_v1 loader/validator (metadata + PNG).",
+    "Engine APIs: Engine.bonevat_timeline_phase(), Engine.bonevat_compute_timeline_sample(), Engine.bonevat_validate_sat_asset(), Engine.bonevat_validate_temporal_sat_asset().",
+    "Skeleton3D binding/query APIs: bonevat_set_sat_asset_path(), bonevat_set_temporal_sat_asset_path(), status/info/texture getters, bonevat_get_timeline_state()/phase(), bonevat_sample_timeline(), and bonevat_query_shadow_timeline() returning timeline state, SAT frame, temporal sample indices/alpha and clip_mismatch fallback status.",
+    "Shared timeline updates from AnimationMixer/AnimationPlayer fast path for VAT and legacy/fallback resolution; AnimationPlayer pause/stop/speed sync notifies the bound timeline skeleton immediately. Existing AnimationPlayer clock remains authoritative.",
+    "Main cleanup calls BoneVAT::clear_sat_asset_cache(); harness M10 option validates acceptance, cross-format rejection, binding fallback, engine math and phase/sample parity through pause, resume, 2x speed, seek, Idle/Walk clip switch and runtime legacy/vat escalation."
+  ],
+  "runs": {
+    "m10_validate": {
+      "log": "W:\\Work\\Godot\\.tmp\\bonevat-attrib\\m10_harness_1.log",
+      "exit_code": 0,
+      "instances": 4,
+      "models": 1,
+      "sat": true,
+      "shadows": true,
+      "terrain": false,
+      "move": false,
+      "validation_ok": true,
+      "sat_bound": 4,
+      "temporal_bound": 4,
+      "checks": 11393,
+      "failures": 0,
+      "max_phase_error": 2.5e-05,
+      "steps": {
+        "walk": 0,
+        "pause": 0,
+        "resume_speed2": 0,
+        "seek_plus025": 0,
+        "speed1": 0,
+        "clip_idle": 0,
+        "clip_walk": 0,
+        "resolve_legacy": 0,
+        "resolve_vat": 0
+      },
+      "counter_ok": true
+    },
+    "m10_mix_move_terrain_sat": {
+      "log": "W:\\Work\\Godot\\.tmp\\bonevat-attrib\\m10_harness_mix_move.log",
+      "exit_code": 0,
+      "instances": 4,
+      "models": 1,
+      "arm": "engine_vat_mix",
+      "resolvers": [
+        "vat",
+        "legacy",
+        "vat",
+        "legacy"
+      ],
+      "sat": true,
+      "shadows": true,
+      "terrain": true,
+      "move": true,
+      "sun_orbit_deg_s": 12,
+      "validation_ok": true,
+      "sat_bound": 4,
+      "temporal_bound": 4,
+      "checks": 8784,
+      "failures": 0,
+      "max_phase_error": 2.5e-05,
+      "counter_ok": true
+    },
+    "m10_bind_negative": {
+      "log": "W:\\Work\\Godot\\.tmp\\bonevat-attrib\\m10_harness_negative.log",
+      "err_log": "W:\\Work\\Godot\\.tmp\\bonevat-attrib\\m10_harness_negative.err.log",
+      "exit_code": 1,
+      "note": "Expected exit 1 / two ERR_PRINT lines caused by intentionally binding a temporal asset as SAT and a SAT asset as temporal; validation and fallback assertions passed and bindings recovered to bound.",
+      "instances": 1,
+      "models": 1,
+      "validation_ok": true,
+      "bind_fallback_ok": true,
+      "sat_failed": true,
+      "temporal_failed": true,
+      "checks": 11327,
+      "failures": 0,
+      "max_phase_error": 2.5e-05,
+      "counter_ok": true
+    }
+  },
+  "validated_behaviour": [
+    "Engine timeline phase/sample math agrees with the C# BoneVatAnimationTimeline conventions (midpoint alpha 0.5, non-looping final sample alpha 0).",
+    "Timeline state matches AnimationPlayer current clip, position-derived phase, duration, playing/paused flag and playback speed through pause, resume, 2x speed, normalized seek and Walk->Idle->Walk clip switch.",
+    "VAT and legacy/fallback resolution both keep the same shared timeline; engine_vat_mix keeps 2 VAT and 2 legacy skeletons; runtime resolver legacy->vat switch updates source and phase without losing sync.",
+    "SAT/temporal clip mismatch returns sat_clip_match=false / temporal_clip_match=false / sample_status=clip_mismatch when the shared timeline is on Idle and only Walk SAT/temporal assets are bound (consumer fallback signal).",
+    "Single96 packed_v1 SAT atlas (human-priest Walk, BC4 DDS 6304x684) and temporal16 atlas (1536x768 PNG) load/validate through both Engine and Skeleton3D paths; wrong-format files are rejected with failed status and no texture; moving roots/terrain/sun-orbit run remains sync-clean."
+  ],
+  "limitations": [
+    "M10 first slice only: engine accepts/binds SAT/temporal assets and exposes shared timeline queries; engine-managed living-creature SAT shadow rendering is still consumer-side (documented minimal API path per M10 deliverable 3).",
+    "SAT single96 asset is discrete-phase only; temporal SDF interpolation remains in the consumer shader (M6 quality harness covers interpolation vs actual-pose quality). Engine exposes the atlas texture + sample indices/alpha and clip-mismatch fallback state.",
+    "Temporal asset clip coverage is validated at bind time against the bound VAT asset; during runtime clip switches the query reports clip_mismatch rather than carrying multiple temporal clip bindings per skeleton.",
+    "Stop/reset clearing of the timeline and automatic multiple AnimationPlayer/AnimationTree aggregation are not implemented; first-single-animation fast path and pause/stop/speed/clip-switch sync are covered.",
+    "No production defaults or pinned release changed; M9 props/attachments batching, full hybrid stress tests, M11 SurvivorDemo integration and release pin remain open."
+  ]
+}

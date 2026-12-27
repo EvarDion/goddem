@@ -59,6 +59,7 @@ private:
 	StringName finished_anim;
 
 	float speed_scale = 1.0;
+	ObjectID vat_timeline_skeleton_id;
 	double default_blend_time = 0.0;
 
 	bool auto_capture = true;
@@ -213,6 +214,12 @@ protected:
 	 */
 	virtual bool _try_gdr_animation_lod_skip(double p_delta) override;
 	StringName _get_vat_clip_name() const override;
+	double _get_vat_playback_speed() const override;
+	bool _get_vat_playing() const override;
+	double _get_vat_clip_duration() const override;
+	bool _get_vat_clip_looping() const override;
+	void _on_vat_timeline_skeleton(Skeleton3D *p_skeleton) override;
+	void _sync_vat_timeline();
 
 	virtual void _animation_changed(const StringName &p_name) override;
 	virtual void _animation_removed(const StringName &p_name, const StringName &p_library) override;

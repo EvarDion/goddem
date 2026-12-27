@@ -85,6 +85,35 @@ signature mismatch log an error on bind and fall back to legacy.
 - Global default is legacy; opt-in project setting or `Engine.set_animation_backend`.
 
 
+## M10 engine SAT/temporal slice (2026-12-28, partial)
+
+Engine acceptance and shared timeline APIs are available (no defaults changed):
+
+- `Engine.bonevat_validate_sat_asset(path)` / `Engine.bonevat_validate_temporal_sat_asset(path)`
+  validate external `packed_v1` SDF atlases (metadata + DDS/PNG) and
+  `bvat_temporal_sdf_v1` atlases (metadata + PNG) and return metadata/error.
+- `Engine.bonevat_timeline_phase(time, duration, looping)` and
+  `Engine.bonevat_compute_timeline_sample(time, duration, looping, sample_count)`
+  expose the shared phase/temporal-index math.
+- `Skeleton3D.bonevat_set_sat_asset_path(path)` and
+  `bonevat_set_temporal_sat_asset_path(path)` bind/validate assets against the
+  skeleton's bound VAT asset (clip/duration/looping where available); status,
+  metadata info and shared `ImageTexture` getters are available. Invalid
+  bindings report `failed:...` and leave no texture.
+- `Skeleton3D.bonevat_get_timeline_state()` / `bonevat_get_timeline_phase()` /
+  `bonevat_sample_timeline(sample_count)` return the shared clip/time/phase/
+  speed/paused/source state updated from the normal `AnimationPlayer` clock for
+  VAT and legacy/fallback resolution.
+- `Skeleton3D.bonevat_query_shadow_timeline()` returns the timeline plus
+  `sat_frame`, `sat_clip_match`, temporal `sample_index0/index1/alpha` and
+  `sample_status` (`ok`, `clip_mismatch`, `no_asset`, `no_timeline`) so a
+  SurvivorDemo-style shadow field can follow the same phase and fall back when
+  the bound SAT/temporal asset does not cover the current clip.
+
+This is a first slice: engine-managed SAT shadow mesh rendering and temporal
+SDF interpolation shader/renderer integration remain consumer-side; M9 batching
+is still partial (props/attachments remain per-node).
+
 ## M9 engine batch slice (2026-12-28, partial)
 
 Compatible VAT-resolved skeletons now automatically use the engine-owned batch

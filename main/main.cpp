@@ -38,6 +38,7 @@
 #include "core/goddem/gpi/gpi.h"
 #include "core/goddem/gdr/gdr.h"
 #include "core/goddem/bonevat/bonevat.h"
+#include "core/goddem/bonevat/bonevat_sat.h"
 #include "core/goddem/gdr/animation_scheduler.h"
 #include "core/goddem/sat/sat_shadow_config.h"
 #include "core/extension/extension_api_dump.h"
@@ -5902,6 +5903,7 @@ void Main::cleanup(bool p_force) {
 	OS::get_singleton()->delete_main_loop();
 	BoneVatBatch::shutdown();
 	BoneVAT::clear_asset_cache();
+	BoneVAT::clear_sat_asset_cache();
 
 	OS::get_singleton()->_cmdline.clear();
 	OS::get_singleton()->_user_args.clear();

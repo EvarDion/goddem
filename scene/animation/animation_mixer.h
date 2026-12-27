@@ -572,6 +572,12 @@ protected:
 	// Returns the active animation name for VAT resolution, or empty when the
 	// mixer does not expose one (base AnimationMixer default).
 	virtual StringName _get_vat_clip_name() const { return StringName(); }
+	// Shared timeline metadata for VAT/SAT phase queries (base defaults).
+	virtual double _get_vat_playback_speed() const { return 1.0; }
+	virtual bool _get_vat_playing() const { return true; }
+	virtual double _get_vat_clip_duration() const { return 0.0; }
+	virtual bool _get_vat_clip_looping() const { return true; }
+	virtual void _on_vat_timeline_skeleton(Skeleton3D *p_skeleton) { (void)p_skeleton; }
 	// Runs the compact single-animation sample/apply path (CPU or GPU-driven).
 	// Returns false to continue with the generic blend pipeline.
 	bool _try_fast_single_animation(AnimationTrackCache *p_t_cache, double p_delta, bool p_allow_animation_lod);

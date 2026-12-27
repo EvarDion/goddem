@@ -12,6 +12,7 @@ env.add_source_files(env.core_sources, [
     "gdr/animation_scheduler.cpp",
     "sat/sat_shadow_config.cpp",
     "bonevat/bonevat.cpp",
+    "bonevat/bonevat_sat.cpp",
 ])
 
 if env["gpi_enable_simd"]:

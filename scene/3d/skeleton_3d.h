@@ -32,10 +32,12 @@
 
 #include "core/goddem/gdr/gdr.h"
 #include "core/goddem/bonevat/bonevat.h"
+#include "core/goddem/bonevat/bonevat_sat.h"
 #include "core/goddem/gdr/animation_scheduler.h"
 #include "core/templates/a_hash_map.h"
 #include "scene/3d/node_3d.h"
 #include "scene/resources/3d/skin.h"
+#include "scene/resources/image_texture.h"
 
 typedef int BoneId;
 
@@ -143,6 +145,16 @@ private:
 	Vector<int> bonevat_gpu_parents; ///< Cached VAT setup parent table for batch palette build.
 	Vector<float> bonevat_gpu_rest_pose; ///< Cached VAT setup rest pose (10 floats/bone).
 	Vector<float> bonevat_gpu_bind_pose; ///< Cached VAT setup bind pose (12 floats/bone).
+	String bonevat_sat_asset_path; ///< Bound external SAT single96 SDF metadata path.
+	Ref<BoneVAT::SatSdfAsset> bonevat_sat_asset; ///< Loaded SAT single96 atlas asset.
+	Ref<ImageTexture> bonevat_sat_texture; ///< Shared decoded SAT atlas texture.
+	String bonevat_sat_status = "unbound"; ///< SAT asset binding status/diagnostic.
+	String bonevat_temporal_sat_asset_path; ///< Bound bvat_temporal_sdf_v1 metadata path.
+	Ref<BoneVAT::TemporalSdfAsset> bonevat_temporal_sat_asset; ///< Loaded temporal SDF atlas asset.
+	Ref<ImageTexture> bonevat_temporal_sat_texture; ///< Shared decoded temporal atlas texture.
+	String bonevat_temporal_sat_status = "unbound"; ///< Temporal asset binding status/diagnostic.
+	BoneVAT::TimelineState bonevat_timeline; ///< Shared VAT/SAT timeline state for this skeleton.
+	String bonevat_timeline_source = "none"; ///< Last timeline source ("vat"/"legacy"/"legacy_fallback").
 	bool gdr_gpu_animation_pending = false; ///< Queued for GPU evaluation this frame.
 	bool gdr_gpu_animation_active = false; ///< Current update_skeleton skips CPU FK/skin_write.
 	/// True when the queued GPU update has no observable skeleton notification
@@ -645,11 +657,67 @@ public:
 	 */
 	bool bonevat_can_use_vat(const StringName &p_clip_name) const;
 
+	/** Returns true when this skeleton needs shared VAT/SAT timeline tracking. */
+	bool bonevat_tracks_timeline() const { return bonevat_asset.is_valid() || bonevat_sat_asset.is_valid() || bonevat_temporal_sat_asset.is_valid(); }
+
 	/**
 	 * Queues one VAT timeline update for this skeleton's GPU animation instance.
 	 * Returns true when queued; false to let the legacy CPU/GDR path run.
 	 */
-	bool bonevat_queue_gpu_animation(const StringName &p_clip_name, double p_time, bool p_idle_callback = false);
+	bool bonevat_queue_gpu_animation(const StringName &p_clip_name, double p_time, bool p_idle_callback = false, double p_playback_speed = 1.0, bool p_playing = true);
+
+	/**
+	 * Updates the shared VAT/SAT timeline without consuming a VAT GPU queue.
+	 * Called by the animator fast path for legacy/fallback resolution so shadow
+	 * fields always query the same clip/time/phase as skeletal playback.
+	 */
+	void bonevat_update_timeline(const StringName &p_clip_name, double p_time, double p_duration, bool p_looping, double p_playback_speed, bool p_playing, const String &p_source);
+
+	/** Binds/validates an external SAT single96 packed SDF atlas asset. */
+	void bonevat_set_sat_asset_path(const String &p_path);
+
+	/** Returns the bound SAT single96 asset path (empty when none). */
+	String bonevat_get_sat_asset_path() const { return bonevat_sat_asset_path; }
+
+	/** Returns SAT asset binding status ("bound", "unbound" or "failed:..."). */
+	String bonevat_get_sat_status() const { return bonevat_sat_status; }
+
+	/** Returns SAT asset metadata dictionary (empty when unbound). */
+	Dictionary bonevat_get_sat_asset_info() const;
+
+	/** Returns the shared SAT atlas texture (null when unbound). */
+	Ref<ImageTexture> bonevat_get_sat_texture() const { return bonevat_sat_texture; }
+
+	/** Binds/validates an external bvat_temporal_sdf_v1 atlas asset. */
+	void bonevat_set_temporal_sat_asset_path(const String &p_path);
+
+	/** Returns the bound temporal SDF asset path (empty when none). */
+	String bonevat_get_temporal_sat_asset_path() const { return bonevat_temporal_sat_asset_path; }
+
+	/** Returns temporal asset binding status ("bound", "unbound" or "failed:..."). */
+	String bonevat_get_temporal_sat_status() const { return bonevat_temporal_sat_status; }
+
+	/** Returns temporal SDF metadata dictionary (empty when unbound). */
+	Dictionary bonevat_get_temporal_sat_asset_info() const;
+
+	/** Returns the shared temporal SDF atlas texture (null when unbound). */
+	Ref<ImageTexture> bonevat_get_temporal_sat_texture() const { return bonevat_temporal_sat_texture; }
+
+	/** Returns the shared VAT/SAT timeline state dictionary for this skeleton. */
+	Dictionary bonevat_get_timeline_state() const;
+
+	/** Returns the normalized shared timeline phase in [0,1] (0 when no timeline). */
+	double bonevat_get_timeline_phase() const;
+
+	/** Maps the shared timeline onto p_sample_count temporal samples. */
+	Dictionary bonevat_sample_timeline(int p_sample_count) const;
+
+	/**
+	 * Queries shadow-timeline bindings/samples for consumer SAT shadow fields.
+	 * Returns timeline state plus SAT/temporal clip-match and sample status
+	 * (including clip_mismatch fallback when an asset does not cover the clip).
+	 */
+	Dictionary bonevat_query_shadow_timeline() const;
 
 	/** Releases/rebuilds the renderer VAT asset binding. Main thread only. */
 	void _bonevat_clear_asset();

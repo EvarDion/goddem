@@ -37,6 +37,7 @@
 #include "core/goddem/gpi/gpi.h"
 #include "core/goddem/gdr/gdr.h"
 #include "core/goddem/bonevat/bonevat.h"
+#include "core/goddem/bonevat/bonevat_sat.h"
 #include "core/goddem/gdr/animation_scheduler.h"
 #include "core/goddem/sat/sat_shadow_config.h"
 #include "core/debugger/engine_debugger.h"
@@ -2095,6 +2096,56 @@ String Engine::get_animation_backend() const {
 	return String(BoneVAT::get_backend_mode_name(BoneVAT::get_backend_mode()));
 }
 
+double Engine::bonevat_timeline_phase(double p_time, double p_duration, bool p_looping) const {
+	return BoneVAT::timeline_phase_from_time(p_time, p_duration, p_looping);
+}
+
+Dictionary Engine::bonevat_compute_timeline_sample(double p_time, double p_duration, bool p_looping, int p_sample_count) const {
+	BoneVAT::TimelineState state;
+	state.time = p_time;
+	state.duration = p_duration;
+	state.looping = p_looping;
+	const BoneVAT::TimelineSample sample = BoneVAT::compute_timeline_sample(state, p_sample_count);
+	Dictionary result;
+	result["valid"] = sample.valid;
+	result["phase"] = sample.phase;
+	result["index0"] = sample.index0;
+	result["index1"] = sample.index1;
+	result["alpha"] = sample.alpha;
+	result["sample_count"] = sample.sample_count;
+	return result;
+}
+
+Dictionary Engine::bonevat_validate_sat_asset(const String &p_path) const {
+	String error;
+	const Ref<BoneVAT::SatSdfAsset> asset = BoneVAT::load_sat_sdf_asset(p_path, error);
+	Dictionary result;
+	if (asset.is_null()) {
+		result["ok"] = false;
+		result["error"] = error;
+		return result;
+	}
+	result = BoneVAT::sat_asset_to_dictionary(asset);
+	result["ok"] = true;
+	result["error"] = "";
+	return result;
+}
+
+Dictionary Engine::bonevat_validate_temporal_sat_asset(const String &p_path) const {
+	String error;
+	const Ref<BoneVAT::TemporalSdfAsset> asset = BoneVAT::load_temporal_sdf_asset(p_path, error);
+	Dictionary result;
+	if (asset.is_null()) {
+		result["ok"] = false;
+		result["error"] = error;
+		return result;
+	}
+	result = BoneVAT::temporal_asset_to_dictionary(asset);
+	result["ok"] = true;
+	result["error"] = "";
+	return result;
+}
+
 /**
  * See core_bind.h: sets one stage's Inherit/Disabled/Enabled override.
  * Purpose: GDScript-facing per-stage switch for A/B testing/debugging.
@@ -2910,6 +2961,10 @@ void Engine::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_gdr_mode"), &Engine::get_gdr_mode);
 	ClassDB::bind_method(D_METHOD("set_animation_backend", "mode"), &Engine::set_animation_backend);
 	ClassDB::bind_method(D_METHOD("get_animation_backend"), &Engine::get_animation_backend);
+	ClassDB::bind_method(D_METHOD("bonevat_timeline_phase", "time", "duration", "looping"), &Engine::bonevat_timeline_phase);
+	ClassDB::bind_method(D_METHOD("bonevat_compute_timeline_sample", "time", "duration", "looping", "sample_count"), &Engine::bonevat_compute_timeline_sample);
+	ClassDB::bind_method(D_METHOD("bonevat_validate_sat_asset", "path"), &Engine::bonevat_validate_sat_asset);
+	ClassDB::bind_method(D_METHOD("bonevat_validate_temporal_sat_asset", "path"), &Engine::bonevat_validate_temporal_sat_asset);
 	ClassDB::bind_method(D_METHOD("set_gdr_stage_override", "stage", "override"), &Engine::set_gdr_stage_override);
 	ClassDB::bind_method(D_METHOD("get_gdr_stage_override", "stage"), &Engine::get_gdr_stage_override);
 	ClassDB::bind_method(D_METHOD("is_gdr_stage_enabled", "stage"), &Engine::is_gdr_stage_enabled);

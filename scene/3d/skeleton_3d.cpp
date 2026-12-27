@@ -59,6 +59,8 @@ HashMap<String, BoneVatRendererAssetRef> g_bonevat_renderer_assets;
 #endif // _DISABLE_DEPRECATED && PHYSICS_3D_DISABLED
 #include "servers/rendering/rendering_server.h"
 
+#include <cmath>
+
 // Local inline transform helpers for the skeleton update hot path. Transform3D
 // operator* and Basis::set_quaternion_scale live in core/math/*.cpp, so calling
 // them per bone turns the FK/skin loops into out-of-line calls across 10k rigs.
@@ -2834,6 +2836,234 @@ bool Skeleton3D::bonevat_is_batched() const {
 	return BoneVatBatch::is_batched(this);
 }
 
+void Skeleton3D::bonevat_update_timeline(const StringName &p_clip_name, double p_time, double p_duration, bool p_looping, double p_playback_speed, bool p_playing, const String &p_source) {
+	if (p_clip_name == StringName()) {
+		return;
+	}
+	int clip_index = -1;
+	double duration = p_duration;
+	bool looping = p_looping;
+	if (bonevat_asset.is_valid()) {
+		const int index = bonevat_asset->find_clip(p_clip_name);
+		if (index >= 0) {
+			clip_index = index;
+			duration = bonevat_asset->clips[index].duration;
+			looping = bonevat_asset->clips[index].looping;
+		}
+	}
+	bonevat_timeline.clip = p_clip_name;
+	bonevat_timeline.clip_index = clip_index;
+	bonevat_timeline.time = p_time;
+	bonevat_timeline.duration = duration;
+	bonevat_timeline.looping = looping;
+	bonevat_timeline.playback_speed = p_playback_speed;
+	bonevat_timeline.playing = p_playing;
+	bonevat_timeline.blend_state = 0;
+	bonevat_timeline.procedural = false;
+	bonevat_timeline_source = p_source;
+}
+
+void Skeleton3D::bonevat_set_sat_asset_path(const String &p_path) {
+	bonevat_sat_asset_path = String();
+	bonevat_sat_asset = Ref<BoneVAT::SatSdfAsset>();
+	bonevat_sat_texture = Ref<ImageTexture>();
+	bonevat_sat_status = "unbound";
+	if (p_path.is_empty()) {
+		return;
+	}
+	String error;
+	Ref<BoneVAT::SatSdfAsset> asset = BoneVAT::load_sat_sdf_asset(p_path, error);
+	if (asset.is_null()) {
+		bonevat_sat_status = "failed:" + error;
+		ERR_PRINT(vformat("BoneVAT: failed to load SAT asset '%s': %s", p_path, error));
+		return;
+	}
+	if (bonevat_asset.is_valid()) {
+		const int clip_index = bonevat_asset->find_clip(StringName(asset->clip));
+		if (clip_index < 0) {
+			bonevat_sat_status = "failed:clip_missing_in_vat_asset";
+			ERR_PRINT(vformat("BoneVAT: SAT asset '%s' clip '%s' not found in bound VAT asset.", p_path, asset->clip));
+			return;
+		}
+		const double asset_duration = bonevat_asset->clips[clip_index].duration;
+		const double tolerance = std::max(0.05, std::fabs(asset_duration) * 0.02);
+		if (std::fabs(asset_duration - asset->duration) > tolerance) {
+			bonevat_sat_status = "failed:duration_mismatch";
+			ERR_PRINT(vformat("BoneVAT: SAT asset '%s' duration %.4f differs from VAT clip '%s' duration %.4f.", p_path, asset->duration, asset->clip, asset_duration));
+			return;
+		}
+	}
+	Ref<ImageTexture> texture = ImageTexture::create_from_image(asset->image);
+	if (texture.is_null()) {
+		bonevat_sat_status = "failed:texture_create";
+		ERR_PRINT(vformat("BoneVAT: failed to create SAT atlas texture for '%s'.", p_path));
+		return;
+	}
+	bonevat_sat_asset_path = p_path;
+	bonevat_sat_asset = asset;
+	bonevat_sat_texture = texture;
+	bonevat_sat_status = "bound";
+}
+
+Dictionary Skeleton3D::bonevat_get_sat_asset_info() const {
+	return BoneVAT::sat_asset_to_dictionary(bonevat_sat_asset);
+}
+
+void Skeleton3D::bonevat_set_temporal_sat_asset_path(const String &p_path) {
+	bonevat_temporal_sat_asset_path = String();
+	bonevat_temporal_sat_asset = Ref<BoneVAT::TemporalSdfAsset>();
+	bonevat_temporal_sat_texture = Ref<ImageTexture>();
+	bonevat_temporal_sat_status = "unbound";
+	if (p_path.is_empty()) {
+		return;
+	}
+	String error;
+	Ref<BoneVAT::TemporalSdfAsset> asset = BoneVAT::load_temporal_sdf_asset(p_path, error);
+	if (asset.is_null()) {
+		bonevat_temporal_sat_status = "failed:" + error;
+		ERR_PRINT(vformat("BoneVAT: failed to load temporal SAT asset '%s': %s", p_path, error));
+		return;
+	}
+	if (bonevat_asset.is_valid()) {
+		const int clip_index = bonevat_asset->find_clip(StringName(asset->clip));
+		if (clip_index < 0) {
+			bonevat_temporal_sat_status = "failed:clip_missing_in_vat_asset";
+			ERR_PRINT(vformat("BoneVAT: temporal SAT asset '%s' clip '%s' not found in bound VAT asset.", p_path, asset->clip));
+			return;
+		}
+		const BoneVAT::Clip &clip = bonevat_asset->clips[clip_index];
+		const double tolerance = std::max(0.05, std::fabs(clip.duration) * 0.02);
+		if (std::fabs(clip.duration - asset->duration) > tolerance) {
+			bonevat_temporal_sat_status = "failed:duration_mismatch";
+			ERR_PRINT(vformat("BoneVAT: temporal SAT asset '%s' duration %.4f differs from VAT clip '%s' duration %.4f.", p_path, asset->duration, asset->clip, clip.duration));
+			return;
+		}
+		if (clip.looping != asset->looping) {
+			bonevat_temporal_sat_status = "failed:looping_mismatch";
+			ERR_PRINT(vformat("BoneVAT: temporal SAT asset '%s' looping differs from VAT clip '%s'.", p_path, asset->clip));
+			return;
+		}
+	}
+	Ref<ImageTexture> texture = ImageTexture::create_from_image(asset->image);
+	if (texture.is_null()) {
+		bonevat_temporal_sat_status = "failed:texture_create";
+		ERR_PRINT(vformat("BoneVAT: failed to create temporal SAT atlas texture for '%s'.", p_path));
+		return;
+	}
+	bonevat_temporal_sat_asset_path = p_path;
+	bonevat_temporal_sat_asset = asset;
+	bonevat_temporal_sat_texture = texture;
+	bonevat_temporal_sat_status = "bound";
+}
+
+Dictionary Skeleton3D::bonevat_get_temporal_sat_asset_info() const {
+	return BoneVAT::temporal_asset_to_dictionary(bonevat_temporal_sat_asset);
+}
+
+Dictionary Skeleton3D::bonevat_get_timeline_state() const {
+	Dictionary state;
+	const bool available = bonevat_timeline_source != "none" && bonevat_timeline.clip != StringName();
+	const double phase = available ? BoneVAT::get_timeline_phase(bonevat_timeline) : 0.0;
+	state["available"] = available;
+	state["clip"] = String(bonevat_timeline.clip);
+	state["clip_index"] = bonevat_timeline.clip_index;
+	state["time"] = bonevat_timeline.time;
+	state["duration"] = bonevat_timeline.duration;
+	state["phase"] = phase;
+	state["playback_speed"] = bonevat_timeline.playback_speed;
+	state["looping"] = bonevat_timeline.looping;
+	state["playing"] = bonevat_timeline.playing;
+	state["paused"] = !bonevat_timeline.playing;
+	state["blend_state"] = bonevat_timeline.blend_state;
+	state["procedural"] = bonevat_timeline.procedural;
+	state["source"] = bonevat_timeline_source;
+	state["effective_resolver"] = bonevat_get_effective_resolver();
+	state["queue_count"] = int(bonevat_queue_count);
+	state["last_status"] = bonevat_last_status;
+	return state;
+}
+
+double Skeleton3D::bonevat_get_timeline_phase() const {
+	if (bonevat_timeline_source == "none" || bonevat_timeline.clip == StringName()) {
+		return 0.0;
+	}
+	return BoneVAT::get_timeline_phase(bonevat_timeline);
+}
+
+Dictionary Skeleton3D::bonevat_sample_timeline(int p_sample_count) const {
+	const BoneVAT::TimelineSample sample = BoneVAT::compute_timeline_sample(bonevat_timeline, p_sample_count);
+	Dictionary result;
+	result["valid"] = sample.valid;
+	result["clip"] = String(sample.clip);
+	result["phase"] = sample.phase;
+	result["time"] = sample.time;
+	result["index0"] = sample.index0;
+	result["index1"] = sample.index1;
+	result["alpha"] = sample.alpha;
+	result["sample_count"] = sample.sample_count;
+	return result;
+}
+
+Dictionary Skeleton3D::bonevat_query_shadow_timeline() const {
+	Dictionary result = bonevat_get_timeline_state();
+	const String clip_name = String(bonevat_timeline.clip);
+	const bool sat_bound = bonevat_sat_asset.is_valid();
+	const String sat_clip = sat_bound ? bonevat_sat_asset->clip : String();
+	const bool sat_clip_match = sat_bound && sat_clip == clip_name;
+	result["sat_bound"] = sat_bound;
+	result["sat_status"] = bonevat_sat_status;
+	result["sat_clip"] = sat_clip;
+	result["sat_clip_match"] = sat_clip_match;
+	result["sat_frames"] = sat_bound ? bonevat_sat_asset->frames : 0;
+	if (sat_clip_match) {
+		const double phase = double(result["phase"]);
+		int sat_frame = int(std::floor(phase * double(bonevat_sat_asset->frames)));
+		if (sat_frame < 0) {
+			sat_frame = 0;
+		} else if (sat_frame >= bonevat_sat_asset->frames) {
+			sat_frame = bonevat_sat_asset->frames - 1;
+		}
+		result["sat_frame"] = sat_frame;
+	} else {
+		result["sat_frame"] = 0;
+	}
+	const bool temporal_bound = bonevat_temporal_sat_asset.is_valid();
+	const String temporal_clip = temporal_bound ? bonevat_temporal_sat_asset->clip : String();
+	const bool temporal_clip_match = temporal_bound && temporal_clip == clip_name;
+	result["temporal_bound"] = temporal_bound;
+	result["temporal_status"] = bonevat_temporal_sat_status;
+	result["temporal_clip"] = temporal_clip;
+	result["temporal_clip_match"] = temporal_clip_match;
+	result["temporal_frames"] = temporal_bound ? bonevat_temporal_sat_asset->frames : 0;
+	result["sample_status"] = "no_asset";
+	result["sample_count"] = 0;
+	result["sample_index0"] = 0;
+	result["sample_index1"] = 0;
+	result["sample_alpha"] = 0.0;
+	if (!temporal_bound) {
+		return result;
+	}
+	if (!temporal_clip_match) {
+		result["sample_status"] = "clip_mismatch";
+		return result;
+	}
+	if (!bool(result["available"])) {
+		result["sample_status"] = "no_timeline";
+		return result;
+	}
+	const BoneVAT::TimelineSample sample = BoneVAT::compute_timeline_sample(bonevat_timeline, bonevat_temporal_sat_asset->frames);
+	if (!sample.valid) {
+		result["sample_status"] = "invalid_timeline";
+		return result;
+	}
+	result["sample_status"] = "ok";
+	result["sample_count"] = sample.sample_count;
+	result["sample_index0"] = sample.index0;
+	result["sample_index1"] = sample.index1;
+	result["sample_alpha"] = sample.alpha;
+	return result;
+}
+
 bool Skeleton3D::bonevat_can_use_vat(const StringName &p_clip_name) const {
 	if (!BoneVAT::is_vat_requested(bonevat_resolver_mode)) {
 		return false;
@@ -2965,7 +3195,7 @@ bool Skeleton3D::_bonevat_ensure_gpu_setup(int p_clip_index) {
 	return true;
 }
 
-bool Skeleton3D::bonevat_queue_gpu_animation(const StringName &p_clip_name, double p_time, bool p_idle_callback) {
+bool Skeleton3D::bonevat_queue_gpu_animation(const StringName &p_clip_name, double p_time, bool p_idle_callback, double p_playback_speed, bool p_playing) {
 #ifndef REAL_T_IS_DOUBLE
 	struct BoneVatBatchGuard {
 		Skeleton3D *skeleton;
@@ -3037,11 +3267,15 @@ bool Skeleton3D::bonevat_queue_gpu_animation(const StringName &p_clip_name, doub
 	BoneVatBatch::sync_skeleton(this, bonevat_asset_rid, bonevat_asset, clip_index, p_time, bonevat_gpu_parents, bonevat_gpu_rest_pose, bonevat_gpu_bind_pose);
 	bonevat_queue_count++;
 	bonevat_last_status = "queued";
+	const BoneVAT::Clip &clip = bonevat_asset->clips[clip_index];
+	bonevat_update_timeline(p_clip_name, p_time, clip.duration, clip.looping, p_playback_speed, p_playing, "vat");
 	return true;
 #else
 	(void)p_clip_name;
 	(void)p_time;
 	(void)p_idle_callback;
+	(void)p_playback_speed;
+	(void)p_playing;
 	return false;
 #endif
 }
@@ -3759,6 +3993,20 @@ void Skeleton3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("bonevat_get_attachments_gpu_owned"), &Skeleton3D::bonevat_get_attachments_gpu_owned);
 	ClassDB::bind_method(D_METHOD("bonevat_is_batched"), &Skeleton3D::bonevat_is_batched);
 	ClassDB::bind_method(D_METHOD("bonevat_get_batch_status"), &Skeleton3D::bonevat_get_batch_status);
+	ClassDB::bind_method(D_METHOD("bonevat_set_sat_asset_path", "path"), &Skeleton3D::bonevat_set_sat_asset_path);
+	ClassDB::bind_method(D_METHOD("bonevat_get_sat_asset_path"), &Skeleton3D::bonevat_get_sat_asset_path);
+	ClassDB::bind_method(D_METHOD("bonevat_get_sat_status"), &Skeleton3D::bonevat_get_sat_status);
+	ClassDB::bind_method(D_METHOD("bonevat_get_sat_asset_info"), &Skeleton3D::bonevat_get_sat_asset_info);
+	ClassDB::bind_method(D_METHOD("bonevat_get_sat_texture"), &Skeleton3D::bonevat_get_sat_texture);
+	ClassDB::bind_method(D_METHOD("bonevat_set_temporal_sat_asset_path", "path"), &Skeleton3D::bonevat_set_temporal_sat_asset_path);
+	ClassDB::bind_method(D_METHOD("bonevat_get_temporal_sat_asset_path"), &Skeleton3D::bonevat_get_temporal_sat_asset_path);
+	ClassDB::bind_method(D_METHOD("bonevat_get_temporal_sat_status"), &Skeleton3D::bonevat_get_temporal_sat_status);
+	ClassDB::bind_method(D_METHOD("bonevat_get_temporal_sat_asset_info"), &Skeleton3D::bonevat_get_temporal_sat_asset_info);
+	ClassDB::bind_method(D_METHOD("bonevat_get_temporal_sat_texture"), &Skeleton3D::bonevat_get_temporal_sat_texture);
+	ClassDB::bind_method(D_METHOD("bonevat_get_timeline_state"), &Skeleton3D::bonevat_get_timeline_state);
+	ClassDB::bind_method(D_METHOD("bonevat_get_timeline_phase"), &Skeleton3D::bonevat_get_timeline_phase);
+	ClassDB::bind_method(D_METHOD("bonevat_sample_timeline", "sample_count"), &Skeleton3D::bonevat_sample_timeline);
+	ClassDB::bind_method(D_METHOD("bonevat_query_shadow_timeline"), &Skeleton3D::bonevat_query_shadow_timeline);
 	ClassDB::bind_method(D_METHOD("find_bone", "name"), &Skeleton3D::find_bone);
 	ClassDB::bind_method(D_METHOD("get_bone_name", "bone_idx"), &Skeleton3D::get_bone_name);
 	ClassDB::bind_method(D_METHOD("set_bone_name", "bone_idx", "name"), &Skeleton3D::set_bone_name);

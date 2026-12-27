@@ -34,6 +34,7 @@ Status legend: `- [x] [compliant]` = verified/cleaned against `goddem/docs/Godem
 - [x] `core/goddem/gpi/gpi_internal.h` [compliant]
 - [x] `core/goddem/gpi/gpi_types.h` [compliant]
 - [x] `core/goddem/sat/sat_shadow_config.cpp` [compliant]
+- [x] `core/goddem/bonevat/bonevat_sat.h`, `core/goddem/bonevat/bonevat_sat.cpp`, `core/goddem/SCsub` [compliant - new M10]: shared VAT/SAT timeline math, SAT packed_v1 and temporal SDF asset loaders/validators/cache; engine math/validation APIs in `core/core_bind.*`.
 - [x] `core/goddem/sat/sat_shadow_config.h` [compliant]
 - [x] `core/math/aabb.h` [compliant — upstream/ported base; fork hunks reviewed]
 - [x] `core/math/basis.cpp` [compliant — upstream/ported base; fork hunks reviewed]
@@ -1464,6 +1465,16 @@ decimation, no LOD simplification yet. Live files in
   Animation LOD frequency-halving pipeline not built in VAT path yet; stock GDR
   animation LOD profiles don't apply to these MultiMeshes and palette update is
   ~0.04 ms CPU; next milestone = LOD levels + halved frequency + SAT billboard.
+- `core/goddem/bonevat/bonevat_sat.h/.cpp`, `core/core_bind.*`,
+  `scene/3d/skeleton_3d.*`, `scene/animation/animation_mixer.*`,
+  `scene/animation/animation_player.*`, `tests/bonevat/engine_vat/`
+  [compliant - M10 first slice]: engine SAT/temporal asset acceptance/
+  validation, shared timeline state/query APIs, clip-mismatch fallback
+  reporting, pause/stop/speed timeline sync, and M10 harness validation
+  (11,393 checks / 0 failures / max phase error 0.000025 for 4 avatars; 8,784/0
+  mixed VAT+legacy moving-root/terrain/SAT; expected-error cross-format bind
+  fallback test). M10 partial: engine-managed SAT mesh renderer and temporal
+  interpolation shader remain.
 - `scene/3d/bonevat_batch.h/.cpp`, `scene/3d/skeleton_3d.h/.cpp`,
   `main/main.cpp`, `tests/bonevat/engine_vat/` [compliant - M9 first slice]:
   engine-managed VAT batch renderer using RS MultiMesh RIDs/instances, cached

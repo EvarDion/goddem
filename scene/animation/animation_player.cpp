@@ -370,6 +370,46 @@ StringName AnimationPlayer::_get_vat_clip_name() const {
 	return playback.current.animation_name;
 }
 
+double AnimationPlayer::_get_vat_playback_speed() const {
+	return double(get_playing_speed());
+}
+
+bool AnimationPlayer::_get_vat_playing() const {
+	return is_playing();
+}
+
+double AnimationPlayer::_get_vat_clip_duration() const {
+	if (!playback.current.is_enabled) {
+		return 0.0;
+	}
+	return playback.current.animation_length;
+}
+
+bool AnimationPlayer::_get_vat_clip_looping() const {
+	return playback.current.loop_mode != Animation::LOOP_NONE;
+}
+
+void AnimationPlayer::_on_vat_timeline_skeleton(Skeleton3D *p_skeleton) {
+	vat_timeline_skeleton_id = p_skeleton != nullptr ? p_skeleton->get_instance_id() : ObjectID();
+}
+
+void AnimationPlayer::_sync_vat_timeline() {
+	if (!vat_timeline_skeleton_id.is_valid()) {
+		return;
+	}
+	Skeleton3D *skeleton = ObjectDB::get_instance<Skeleton3D>(vat_timeline_skeleton_id);
+	if (skeleton == nullptr) {
+		vat_timeline_skeleton_id = ObjectID();
+		return;
+	}
+	const StringName clip_name = _get_vat_clip_name();
+	if (clip_name == StringName()) {
+		return;
+	}
+	const String source = skeleton->bonevat_get_effective_resolver() == "vat" && skeleton->bonevat_can_use_vat(clip_name) ? "vat" : "legacy";
+	skeleton->bonevat_update_timeline(clip_name, playback.current.pos, _get_vat_clip_duration(), _get_vat_clip_looping(), _get_vat_playback_speed(), _get_vat_playing(), source);
+}
+
 bool AnimationPlayer::_try_gdr_animation_lod_skip(double p_delta) {
 #ifndef _3D_DISABLED
 	if (!idle_process_active || callback_mode_process != ANIMATION_CALLBACK_MODE_PROCESS_IDLE) {
@@ -839,6 +879,7 @@ StringName AnimationPlayer::get_assigned_animation() const {
 
 void AnimationPlayer::pause() {
 	_stop_internal(false, false);
+	_sync_vat_timeline();
 }
 
 void AnimationPlayer::stop(bool p_keep_state) {
@@ -847,6 +888,7 @@ void AnimationPlayer::stop(bool p_keep_state) {
 
 void AnimationPlayer::set_speed_scale(float p_speed) {
 	speed_scale = p_speed;
+	_sync_vat_timeline();
 }
 
 float AnimationPlayer::get_speed_scale() const {

@@ -1730,10 +1730,22 @@ bool AnimationMixer::_try_fast_single_animation(AnimationTrackCache *p_t_cache, 
 	bool gpu_queued = false;
 #ifndef REAL_T_IS_DOUBLE
 	const StringName vat_clip_name = _get_vat_clip_name();
-	if (vat_clip_name != StringName() && skeleton->bonevat_can_use_vat(vat_clip_name)) {
-		if (skeleton->bonevat_queue_gpu_animation(vat_clip_name, time, p_allow_animation_lod)) {
+	const bool vat_can_use = vat_clip_name != StringName() && skeleton->bonevat_can_use_vat(vat_clip_name);
+	const bool track_timeline = vat_can_use || skeleton->bonevat_tracks_timeline();
+	double vat_playback_speed = 1.0;
+	bool vat_playing = true;
+	if (track_timeline) {
+		_on_vat_timeline_skeleton(skeleton);
+		vat_playback_speed = _get_vat_playback_speed();
+		vat_playing = _get_vat_playing();
+	}
+	if (vat_can_use) {
+		if (skeleton->bonevat_queue_gpu_animation(vat_clip_name, time, p_allow_animation_lod, vat_playback_speed, vat_playing)) {
 			gpu_queued = true;
 		}
+	}
+	if (!gpu_queued && vat_clip_name != StringName() && track_timeline) {
+		skeleton->bonevat_update_timeline(vat_clip_name, time, _get_vat_clip_duration(), _get_vat_clip_looping(), vat_playback_speed, vat_playing, vat_can_use ? "legacy_fallback" : "legacy");
 	}
 	if (!gpu_queued && t_cache->gdr_clip.is_valid()) {
 		if (!GDR::is_stage_enabled(GDR::STAGE_GPU_ANIMATION)) {

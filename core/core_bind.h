@@ -701,6 +701,59 @@ public:
 	String get_animation_backend() const;
 
 	/**
+	 * Computes normalized Bone VAT/SAT timeline phase for a clip time.
+	 * Purpose: Shared phase math for shadow fields that follow the engine VAT
+	 * timeline without owning a skeleton instance.
+	 * Parameters: p_time - clip time in seconds; p_duration - effective clip
+	 * duration; p_looping - wrap into [0,1) when true, clamp when false.
+	 * Returns: Normalized timeline phase in [0,1).
+	 * Side effects: None.
+	 * Thread safety: Safe from any thread (pure math).
+	 * Performance: O(1).
+	 * Limitations: Returns 0 for non-positive/non-finite duration.
+	 */
+	double bonevat_timeline_phase(double p_time, double p_duration, bool p_looping) const;
+
+	/**
+	 * Maps a clip time/duration onto adjacent temporal SAT sample indices.
+	 * Purpose: GDScript-facing equivalent of BoneVatAnimationTimeline.ComputeSample.
+	 * Parameters: p_time/p_duration/p_looping - timeline state; p_sample_count -
+	 * number of temporal samples (at least 2).
+	 * Returns: Dictionary with valid, phase, index0, index1, alpha,
+	 * sample_count; valid=false when sample_count<2 or duration<=0.
+	 * Side effects: None.
+	 * Thread safety: Pure math.
+	 * Performance: O(1).
+	 * Limitations: Only the temporal dimension is mapped; yaw/elevation rows
+	 * stay separate.
+	 */
+	Dictionary bonevat_compute_timeline_sample(double p_time, double p_duration, bool p_looping, int p_sample_count) const;
+
+	/**
+	 * Validates/loads an external SAT packed_v1 SDF atlas asset.
+	 * Purpose: Engine acceptance/diagnostics for SAT atlas metadata/image assets.
+	 * Parameters: p_path - .json metadata path (sibling .dds/.png atlas).
+	 * Returns: Dictionary with ok/error plus asset metadata on success.
+	 * Side effects: Caches the decoded atlas asset on success.
+	 * Thread safety: Main thread only.
+	 * Performance: One-time decode per path.
+	 * Limitations: Accepts packed_v1 SDF assets only.
+	 */
+	Dictionary bonevat_validate_sat_asset(const String &p_path) const;
+
+	/**
+	 * Validates/loads an external bvat_temporal_sdf_v1 atlas asset.
+	 * Purpose: Engine acceptance/diagnostics for temporal SDF assets.
+	 * Parameters: p_path - .json metadata path (sibling .png atlas).
+	 * Returns: Dictionary with ok/error plus asset metadata on success.
+	 * Side effects: Caches the decoded temporal atlas on success.
+	 * Thread safety: Main thread only.
+	 * Performance: One-time decode per path.
+	 * Limitations: Accepts temporal_grid_v1 assets only.
+	 */
+	Dictionary bonevat_validate_temporal_sat_asset(const String &p_path) const;
+
+	/**
 	 * Sets one stage's Inherit/Disabled/Enabled override from strings.
 	 * Purpose: GDScript-facing per-stage switch for A/B testing/debugging.
 	 * Parameters: p_stage - stage key ("gpu_indirect_draw", etc.);

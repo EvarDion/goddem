@@ -107,6 +107,48 @@ draw reduction. Next M9 work: batch props/attachments, cut VAT queue/sync/GDR
 overhead, integrate culling/LOD/GDR render-list policy and complete hybrid
 escalation tests. Production defaults and pin unchanged.
 
+## M10 first slice: SAT/temporal assets + shared timeline (2026-12-28, partial)
+
+Implemented engine acceptance + shared timeline query APIs for M10:
+
+- `core/goddem/bonevat/bonevat_sat.h/.cpp`: shared `TimelineState`/
+  `TimelineSample` math matching the C# `BoneVatAnimationTimeline`, external
+  SAT `packed_v1` SDF atlas loader/validator (JSON + DDS/PNG) and
+  `bvat_temporal_sdf_v1` loader/validator (JSON + PNG).
+- `Engine.bonevat_timeline_phase`, `Engine.bonevat_compute_timeline_sample`,
+  `Engine.bonevat_validate_sat_asset`,
+  `Engine.bonevat_validate_temporal_sat_asset`.
+- `Skeleton3D.bonevat_set_sat_asset_path` /
+  `bonevat_set_temporal_sat_asset_path` with bind status, metadata info and
+  shared `ImageTexture` getters; `bonevat_get_timeline_state`,
+  `bonevat_get_timeline_phase`, `bonevat_sample_timeline` and
+  `bonevat_query_shadow_timeline` (timeline + SAT frame + temporal sample
+  indices/alpha + clip-mismatch fallback state).
+- Timeline updates run for VAT and legacy/fallback resolution; AnimationPlayer
+  pause/stop/speed notify the bound timeline skeleton immediately.
+
+Measured (`results_m10_sat_timeline.json`, Vulkan Forward+, 1280x720 uncapped):
+
+- 4-avatar engine VAT + SAT/temporal binding (`m10=1`, shadows+SAT on):
+  validation ok, **sat_bound=4 / temporal_bound=4**, **11,393 checks,
+  0 failures**, max phase error **0.000025** across walk, pause, resume 2x,
+  seek +0.25, speed 1x, Walk?Idle?Walk clip switch and runtime
+  legacy?vat resolver escalation; `counter_ok=true`, exit 0.
+- Mixed `engine_vat_mix` with moving roots, terrain, sun orbit and SAT:
+  2 VAT + 2 legacy skeletons, **sat_bound=4 / temporal_bound=4**,
+  **8,784 checks, 0 failures**, max phase error 0.000025; exit 0.
+- Negative binding run (`m10_negative=1`): cross-format SAT/temporal paths
+  rejected with `failed:` status and no texture, then recovered to bound;
+  11,327 timeline checks 0 failures. Expected two `ERR_PRINT` log lines cause
+  exit code 1; this is the intentional invalid-binding test.
+
+This is a **first M10 slice, not complete M10**: engine consumes/validates SAT
+and temporal assets and exposes the shared timeline + clip-mismatch fallback
+signal to shadow fields; engine-managed SAT shadow mesh rendering, temporal SDF
+interpolation shader/renderer path, multi-clip temporal bindings, stop/reset
+timeline clearing and full M11 SurvivorDemo integration/pin remain open.
+Defaults and pinned release unchanged.
+
 ## Known limitations / stop point
 
 - **No dedicated engine MultiMesh/instancing batching yet.** Stock
