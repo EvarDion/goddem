@@ -3268,3 +3268,42 @@ M11 start sequence:
    pinned `2026-12-27.1` untouched.
 
 Status: **Ready for M11 handoff** (M9/M10 remain partial; M11 not started).
+
+
+### 24.12 Release pin 2026-12-28 - BoneVAT engine release for M11 (2026-12-28)
+
+Owner requested pinning the release after M11 handover readiness; an engine-side
+attachment prop bug found during pin review was fixed before the pin was
+finalized (see `Plans/M11_HANDOVER.md` "Attachment prop correctness fix" and
+`tests/bonevat/engine_vat/raw/fix_vat_props_gdr_disabled.log.txt`).
+
+- label: `2026-12-28`
+- tag: `goddem-vat-2026-12-28`
+- commit: `e05b4b462599a2` (`docs(bonevat): document VAT attachment prop
+  fallback fix and prop check`; includes fix `dba4d820c35e3a`)
+- version: `4.8.stable.mono.2dog.b54.e05b4b462`
+- pin dir: `W:\Work\Godot\pinned\goddem-gdr\2026-12-28\`
+- `pinned\goddem-gdr\current` junction repointed to `2026-12-28`
+  (old `2026-12-27.1` preserved unchanged).
+- native payload: `godot.windows.editor.x86_64.mono.exe`,
+  `.console.exe`, and `GodotSharp\`; hashes in `PIN.txt` there.
+- docs copied in pin: `PIN.txt`, `BoneVATEngineIntegration.md`,
+  `SatShadowBakingInstructions.md`, `M11_HANDOVER.md`.
+- build: `build_number.txt` set to 53 for build -> SConstruct stamped b54;
+  version-stamped objects force-rebuilt; restored to 49 afterward. Built from
+  clean tree at `e05b4b462599a2` (ancestor includes SATShadows
+  `2026-12-27.1`).
+- attachment prop fix: VAT BoneAttachment props now stay on exact CPU
+  attachment-chain updates when the GDR GPU attachment transform pass is
+  unavailable (e.g. `--gdr=disabled`/not ready) and return to GPU ownership
+  when active; prevents props such as the elf-hunter bow from freezing at
+  rest while hands animate. Harness `--prop_check=1` added; GDR-disabled
+  4-model run reported `moved_origin=0.91662 moved_basis=1.04942
+  gpu_owned=false cpu_bones=8` and `ENGINE_PROP_CHECK ok=1`.
+- binary validation: `--version` prints `4.8.stable.mono.2dog.b54.e05b4b462`.
+  Pinned binary is revalidated with M10 timeline + prop check; prior
+  pre-fix-code-build M10 results remain in `results_m10_sat_timeline.json`.
+- pinned release carries M8 runtime + M9/M10 first slices + attachment prop
+  fix; M9/M10 remain partial, default backend remains legacy, no SurvivorDemo
+  code changed and M11 remains not started. No push performed; branch
+  `BoneVATAnimations` records the pin in a follow-up docs commit.

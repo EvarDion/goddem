@@ -36,15 +36,26 @@ modified.
 
 ## 1. Branches, commits, binaries, artifacts
 
-- `goddem` branch `BoneVATAnimations`, HEAD at readiness pass
-  `b0b50306919c13` (`feat(bonevat): add M10 SAT/temporal assets and shared
-  timeline slice`), clean after this readiness commit.
+- `goddem` branch `BoneVATAnimations`, pinned release commit/tag
+  `e05b4b462599a2` (`goddem-vat-2026-12-28`), which includes M10/M11 readiness
+  commits plus the attachment prop fix `dba4d820c35e3a`; a follow-up docs
+  commit records the pin.
+- **Pinned release `2026-12-28`:** pin dir
+  `W:\Work\Godot\pinned\goddem-gdr\2026-12-28\`; `pinned\goddem-gdr\current`
+  points there (old `2026-12-27.1` untouched). See `PIN.txt` there for
+  hashes/what-is-included/known limits; docs copied in pin include
+  `BoneVATEngineIntegration.md`, `SatShadowBakingInstructions.md`,
+  `M11_HANDOVER.md`.
 - `2dogMT` branch `BoneVATAnimations`, HEAD `2a3d9f85` (`feat(bonevat): add
   Milestone 6 shared timeline and temporal SAT SDF prototype`); only
-  pre-existing dirty `AGENTS.md` and `demos/mtdemo/AGENTS.md`.
-- Current engine binary (includes M10 code, tested):
-  - `W:\Work\Godot\goddem\bin\godot.windows.editor.x86_64.mono.exe`
-  - `W:\Work\Godot\goddem\bin\godot.windows.editor.x86_64.mono.console.exe`
+  pre-existing dirty `AGENTS.md` and `demos/mtdemo/AGENTS.md`. No `2dogMT`
+  asset/code changes were needed for the 2026-12-28 engine pin.
+- Pinned engine binary (release 2026-12-28):
+  - `W:\Work\Godot\pinned\goddem-gdr\2026-12-28\native\godot.windows.editor.x86_64.mono.exe`
+  - `W:\Work\Godot\pinned\goddem-gdr\2026-12-28\native\godot.windows.editor.x86_64.mono.console.exe`
+  - `current` junction resolves to that dir; `--version` reports
+    `4.8.stable.mono.2dog.b54.e05b4b462`.
+  - Working build output remains `goddem\bin\godot.windows.editor.x86_64.mono*.exe`.
 - Build command (from `goddem`, then restore `build_number.txt`):
   ```powershell
   scons platform=windows target=editor arch=x86_64 module_mono_enabled=yes accesskit=no d3d12=no -j24 c_compiler_launcher=ccache import_env_vars=LOCALAPPDATA,APPDATA
@@ -64,7 +75,7 @@ modified.
 - Harness live/snapshot:
   - `W:\Work\Godot\animation-bench-webgpu\bonevat\bonevat_engine_harness.gd/.tscn`
   - `W:\Work\Godot\goddem\tests\bonevat\engine_vat\bonevat_engine_harness.gd/.tscn`
-  - Supports `--engine_vat=1`, `--m10=1`, `--m10_negative=1`.
+  - Supports `--engine_vat=1`, `--m10=1`, `--m10_negative=1`, `--prop_check=1`.
 
 ## 2. What is complete vs partial (do not overclaim)
 

@@ -185,6 +185,23 @@ stage flags). With GDR disabled/unready it expects `gpu_owned=false` and a
 moved prop; this guards the attachment fix `dba4d820c35e3a` (VAT props no
 longer stay frozen when the GDR GPU attachment transform pass is inactive).
 
+## Pinned release 2026-12-28
+
+Engine M8 + M9/M10 first slices + attachment prop fix pinned as label
+**2026-12-28**:
+- tag `goddem-vat-2026-12-28`, commit `e05b4b462599a2`,
+  version `4.8.stable.mono.2dog.b54.e05b4b462`
+- pin directory `W:\Work\Godot\pinned\goddem-gdr\2026-12-28\`
+  (`current` junction repointed there; old `2026-12-27.1` preserved)
+- `PIN.txt` has hashes, build notes and known limits
+- attachment prop fix `dba4d820c35e3a`: VAT BoneAttachment props stay on CPU
+  when GDR GPU attachment transforms are inactive, preventing frozen props
+  (archer bow); `--prop_check=1` GDR-disabled validation log in
+  `raw/fix_vat_props_gdr_disabled.log.txt` (`ENGINE_PROP_CHECK ok=1 ...`).
+
+M9/M10 remain partial; default backend remains legacy; M11 SurvivorDemo
+integration/validation remains the next workstream.
+
 ## M11 handover / next steps
 
 See `Plans/M11_HANDOVER.md` for the complete SurvivorDemo integration

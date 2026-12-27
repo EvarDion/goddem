@@ -1,9 +1,16 @@
 ﻿# Goddem Handover (2026-12-27)
 
 > **M11 START HERE (2026-12-28):** read `Plans/M11_HANDOVER.md` first. Engine
-> M8 + M9/M10 first slices are ready for SurvivorDemo M11 integration/validation
-> and release-pin preparation. Current tested binary: `goddem/bin/godot.windows.editor.x86_64.mono.exe`.
-> No SurvivorDemo files were modified; defaults and pinned `2026-12-27.1` unchanged.
+> M8 runtime + M9/M10 first slices are pinned as release **`2026-12-28`**:
+> tag `goddem-vat-2026-12-28`, commit `e05b4b462599a2`, version
+> `4.8.stable.mono.2dog.b54.e05b4b462`, pin dir
+> `W:\Work\Godot\pinned\goddem-gdr\2026-12-28\`, `current` junction
+> repointed there (old `2026-12-27.1` preserved). Includes the VAT attachment
+> prop fix `dba4d820c35e3a` (BoneAttachment props fall back to CPU attachment
+> chains when GDR GPU attachment transforms are inactive; elf-hunter bow no
+> longer freezes when GDR is disabled/unready). M9/M10 remain partial; default
+> backend remains legacy; M11 SurvivorDemo integration/validation remains to
+> be done; no SurvivorDemo files were modified.
 
 > **Active experimental workstream (2026-12-27): `BoneVATAnimations` - Milestones 1-6 complete + 10K benchmark prototype + attribution/crossover; Option A engine-native dual-path VAT plan adopted (2026-12-28).**
 > Branches `BoneVATAnimations` in `goddem` and `2dogMT` (from `SATShadows` HEAD

@@ -1,11 +1,15 @@
 ﻿# Bone VAT engine integration (Option A, experimental)
 
 **Status:** Option A M8 runtime + M9 first batch slice + M10 first SAT/temporal
-+ shared timeline slice implemented; M9/M10 remain partial and M11 SurvivorDemo
-integration/release pin is ready to start (see `Plans/M11_HANDOVER.md`,
-`Plans/BoneVATAnimationSystem.MD` sections 24.6/24.9/24.10/24.11 and
-`tests/bonevat/engine_vat/README.md`). No production defaults changed:
-`goddem/animation/backend` defaults to legacy; pinned `2026-12-27.1` unchanged.
++ shared timeline slice implemented and pinned as release **`2026-12-28`**
+(tag `goddem-vat-2026-12-28`, commit `e05b4b462599a2`, version
+`4.8.stable.mono.2dog.b54.e05b4b462`, pin dir
+`W:\Work\Godot\pinned\goddem-gdr\2026-12-28\`; old `2026-12-27.1`
+preserved). M9/M10 remain partial; M11 SurvivorDemo integration is next (see
+`Plans/M11_HANDOVER.md`, `Plans/BoneVATAnimationSystem.MD` sections
+24.6/24.9/24.10/24.11/24.12 and `tests/bonevat/engine_vat/README.md`).
+Defaults remain legacy (`goddem/animation/backend=0`). The pin includes the
+VAT attachment prop CPU fallback fix (`dba4d820c35e3a`).
 
 ## What is implemented
 
