@@ -1,33 +1,92 @@
-﻿# Bone VAT 100,000-avatar irregular-terrain manual benchmark (experimental, 2026-12-28)
+﻿# Bone VAT 100,000-avatar irregular-terrain manual benchmark (full detail, 2026-12-28)
 
-Separate manual stress-test level added after the 10K VAT prototype. It is
-**not** part of the 100..10K benchmark sweep and does not change engine
-production defaults or the pinned release `2026-12-27.1`.
+Separate manual stress test outside the 100..10K sweep. It is an **unoptimised
+full-detail baseline**: every one of the 100,000 avatars is submitted at source
+mesh detail with vertex-colour PBR materials and animated props, all remain
+visible at every zoom, and the measured frame rate is the performance hit
+before adding LOD levels or later SAT billboarding. No production defaults or
+pinned release `2026-12-27.1` were changed.
 
 ## Delivered files (live copies)
 
 - `bonevat_bench_100k_terrain.gd` + `.tscn` (live:
   `animation-bench-webgpu/bonevat/`): extends the VAT benchmark with 100K
   defaults, the benchmark's procedural irregular terrain, terrain-conforming
-  SAT single96 shadows, a compact manual HUD, camera presets, interactive
-  controls and spatial chunk close-up LOD culling.
-- `bonevat_bench_10k.gd` + `.tscn` (updated): VAT prototype now places
-  avatars/MultiMeshes on terrain when `--terrain=1` instead of rejecting
-  terrain; flat-ground default behaviour is unchanged.
-- `bonevat_multimesh_skin.gdshader` (updated): optional
-  `render_cull_radius` vertex cull (default 0 = off) using `MODEL_MATRIX`
-  instance origin and `CAMERA_POSITION_WORLD`.
-- `sat_shadow_terrain_distance.gdshader` (updated): optional
-  `render_cull_radius` vertex cull for terrain SAT shadow slots (default 0 =
-  off); place in `animation-bench-webgpu/sat/`.
+  SAT single96 shadows, full-detail VAT materials/props and a compact manual
+  HUD. **No render-distance culling or mesh decimation.**
+- `bonevat_bench_10k.gd` + `.tscn` (updated): plants VAT avatars/MultiMeshes on
+  terrain when `--terrain=1` and adds the optional alpha-material hook for
+  transparent props; flat 10K default behaviour unchanged.
+- `bonevat_multimesh_pbr.gdshader` (new): full-detail VAT MultiMesh skinning
+  shader using source vertex colours under Forward+ PBR lighting
+  (roughness 0.85, metallic 0.0, specular 0.5, double-sided) matching the
+  imported avatar materials.
+- `bonevat_multimesh_pbr_alpha.gdshader` (new): same VAT skinning with
+  vertex-alpha blending for censer smoke.
+- `bonevat_multimesh_skin.gdshader`: original flat prototype shader, restored
+  with no render-cull option (10K attribution/crossover benchmark unchanged).
+- `sat_shadow_terrain_distance.gdshader`: original terrain SAT distance shader,
+  restored with no render-cull option.
 - `bonevat_crowd_compute.glsl`: unchanged palette compute dependency.
-- `run_100k_terrain.ps1`: launcher preset for the 100K manual scene.
-- `results_100k_terrain.json`: structured measurements for the runs below.
+- `run_100k_terrain.ps1`: launcher preset for the full-detail 100K manual scene.
+- `results_100k_terrain.json`: structured measurements.
+
+## Full-detail implementation
+
+- **Skinned avatar parts (33 per 4-model set):** original source meshes with
+  their original vertex colours, normals and four-influence bone weights/indices
+  are skinned directly from the shared VAT palette in
+  `bonevat_multimesh_pbr.gdshader`; no flat per-model tint is applied.
+- **Rigid props (8 per set):** bows, tower shield, maul, greataxe, prayer-bead
+  strand, censer ring/body and smoke are included. At setup each prop mesh is
+  transformed into skeleton rest-model space using its `BoneAttachment3D`
+  bone's global rest transform and given weight 1.0 on that bone, so the same
+  VAT palette animates it rigidly with the hand. Smoke uses the alpha-blended
+  material; all other props use the opaque PBR material.
+- **All visible, no cull:** 41 VAT MultiMeshes cover the whole grid; no chunk
+  visibility, no distance cull, no decimation. Camera frustum culling still
+  applies at the engine level; avatars in view are never hidden by distance.
+- **Materials:** source GLB materials are vertex-colour albedo
+  (`vertex_color_use_as_albedo=true`, `vertex_color_is_srgb=false`), roughness
+  0.85, metallic 0.0, metallic_specular 0.5, double-sided; shader reproduces
+  those values and flips NORMAL on back faces.
+
+## Workload
+
+- 100,000 avatars, 317x316 grid, 1.8 m spacing (570.6 m grid extent), 4 models
+  round-robin, Walk clip, VAT 64 phase buckets, shared 4x64 palette, 41 VAT
+  MultiMeshes (33 skinned + 8 rigid props).
+- Procedural terrain from `main.gd`: 827.37 m extent, 160 cells (5.171 m
+  cells), amplitude 5.0 m, height range -7.84..2.01 m, 51,200 triangles plus
+  flat under-plane edge-leak check.
+- Terrain-conforming SAT single96 SDF shadows (`sat_rep=sdf`,
+  `sat_dir=res://sat/single96`, pure-atlas map `0,0,0,0`).
+- Engine: pinned native `2026-12-27.1` (`4.8.stable.mono.2dog.b52.9965507f5`),
+  Vulkan Forward+, 1280x720, uncapped, GDR enabled. Hardware: RTX 3060 12 GB.
+
+## Measured performance hit (unoptimised full detail)
+
+Both runs exited 0 with `counter_ok=true`, no script or shader errors.
+
+| Run | Avg FPS | Median wall ms | Profiler frame ms | Depth GPU ms | Opaque GPU ms | Transparent/SAT GPU ms | Draws | Engine VRAM MB | Static peak MB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Overview 100K full detail | **5.98** | **166.88** | 166.53 | 65.85 | 96.84 | 3.74 | 48 | 322.4 | 507.0 |
+| Close preset 100K full detail | **1.69** | **591.52** | 591.82 | 224.06 | 365.13 | 2.54 | 47 | 318.4 | 506.6 |
+
+Reference points:
+
+- Previous 10K flat VAT prototype: 92.2 FPS / 10.77 ms / 40 draws / 104.3 MB.
+- Previous 100K flat unshaded overview (with props hidden): 18.25 FPS /
+  53.34 ms / 39 draws / 441.5 MB.
+- Full detail at 100K costs **~3.05x** the flat 100K overview frame time, and
+  **~15.4x** the 10K flat prototype frame time at overview. Close-up full
+  detail (all 100K submitted, no culling) is ~591 ms/frame.
+- GPU-bound in depth prepass + opaque pass; SAT terrain shadows remain cheap
+  in the transparent pass (~2.5-3.7 ms).
 
 ## Launch
 
-Run under the exclusive GPU coordinator. The launcher leaves the window open
-and enables the HUD; use the close button / Alt+F4 to exit.
+Run under the exclusive GPU coordinator. Leaves the window open with HUD on.
 
 ```powershell
 & "W:\Work\Tools\OpenCode.CLI\AlphiSoft.OpenCode.CLI.exe" gpu-lock run `
@@ -36,104 +95,30 @@ and enables the HUD; use the close button / Alt+F4 to exit.
   "W:\Work\Godot\animation-bench-webgpu\bonevat\run_100k_terrain.ps1"
 ```
 
-Optional switches: `-Preset close|low|wide`, `-NoCull` (raw full-crowd
-rendering everywhere), `-AutoQuit -SampleSeconds N -NoHud -Shot path` for
-automated captures, `-LogPath path` to capture stdout/stderr.
+Optional switches: `-Preset close|low|wide`, `-AutoQuit -SampleSeconds N
+-NoHud -Shot path` for automated captures, `-LogPath path` to capture
+stdout/stderr.
 
-Controls (window focus):
+Controls: LMB/RMB drag orbit, MMB or Shift+RMB pan, wheel zoom, W/A/S/D move,
+Q/E/R/F orbit, Shift fast, Home reset; Left/Right yaw, Up/Down pitch, L sun
+orbit, G reset; F1 SAT debug tint. The camera is kept above the terrain.
+No avatar or shadow disappears when zooming.
 
-- Camera: LMB/RMB drag orbit, MMB or Shift+RMB pan, wheel zoom, W/A/S/D move,
-  Q/E rotate, R/F elevation, Shift fast, Home reset. The camera is kept above
-  the terrain heightfield.
-- Sun: Left/Right yaw, Up/Down pitch, L auto-orbit, G reset. (Changing the sun
-  at 100K triggers the base SAT 100K scan/rebuild cadence; camera-only
-  inspection is much smoother.)
-- `C`: toggle close-up render-distance LOD culling (HUD shows active radius and
-  visible count; FPS with culling active is a culled-close-up FPS).
-- `F1`: toggle SAT LOD debug tint (sliders are suppressed in this compact HUD).
+## Caveats / next step
 
-## Workload
-
-- 100,000 avatars, 317x316 grid, 1.8 m spacing (570.6 m grid extent), 4 models
-  round-robin (elf-hunter, dwarf-knight, dwarf-berserker, human-priest), Walk
-  clip, VAT 64 phase buckets, shared 4x64 palette, 33 VAT MultiMeshes.
-- Procedural irregular terrain from `main.gd`: 827.37 m extent, 160 cells
-  (5.171 m cells), amplitude 5.0 m, height range -7.84..2.01 m, 51,200
-  triangles, flat under-plane edge-leak check. Every avatar root and VAT
-  instance is placed at the terrain triangle-interpolated height.
-- Terrain-conforming SAT single96 SDF shadows (`sat_rep=sdf`,
-  `sat_dir=res://sat/single96`, pure-atlas map `0,0,0,0`), 25,000 fixed slots
-  per model, 8x8 terrain grid per shadow slot, shared timeline phase with VAT.
-- Engine: pinned native release `2026-12-27.1` (`4.8.stable.mono.2dog.b52.9965507f5`),
-  Vulkan Forward+, 1280x720, uncapped, GDR enabled, balanced phase buckets.
-  Hardware: NVIDIA GeForce RTX 3060 12 GB.
-
-## Results
-
-Captured 2026-12-28 with `run_100k_terrain`/equivalent args; all runs exited 0
-with `counter_ok=true` and no script/engine errors. Full rows in
-`results_100k_terrain.json`.
-
-| Run | Avg FPS | Median wall ms | Profiler frame ms | Depth GPU ms | Opaque GPU ms | Transparent/SAT GPU ms | Draws | Engine VRAM MB | Notes |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| Overview **full 100k**, no HUD | **18.25** | **53.34** | 56.124 | 22.660 | 30.334 | 3.045 | 39 | 441.5 | all 100k submitted via 33 merged MultiMeshes; raw FPS |
-| Overview **full 100k**, manual HUD (live session) | **18.66** | **53.56** | 53.549 | 22.942 | 27.433 | 3.033 | 56 | 469.2 | 5 s sample; chunk nodes hidden |
-| `--cam_preset=close` + chunk LOD | **33.88** | **29.59** | 29.216 | 11.822 | 15.741 | 1.539 | 138 | 441.2 | cull radius 45 m, HUD shows culled close-up FPS |
-| `--cam_preset=low` + chunk LOD | **32.55** | **29.96** | 29.679 | 11.886 | 16.140 | 1.550 | 138 | 443.6 | low-angle shadow-quality view |
-| Close-up raw, no chunk LOD (pre-chunk reference) | 2.31 | 433.49 | 433.401 | 186.446 | 245.072 | 1.832 | 39 | 340.3 | dense-crowd close-up cost without spatial chunk culling |
-
-Setup timings in the chunk-enabled runs: extra chunk MultiMeshes built in
-~2.83 s (64 chunks / 2,112 hidden chunk nodes); full ready in ~10 s; SAT initial
-terrain rebuild ~1.1 s. Engine VRAM/static memory at overview rose from
-~340 MB/~456 MB (no chunk duplicates) to ~441 MB/~674 MB with chunk copies
-built.
-
-## Close-up spacing LOD and why it exists
-
-At 100K with four full-detail avatars (~15k vertices / ~5k triangles each), the
-overview is GPU-bound in the depth prepass and opaque pass (~53 ms total at
-720p); SAT terrain shadows cost only ~3 ms extra in the transparent pass. A
-raw close-up camera sees dense full-size avatars filling the view and costs
-**~433 ms/frame (2.3 FPS)** before any culling ? not usable for manually
-inspecting shadow quality.
-
-The manual scene therefore builds **8x8 spatial chunks** (64 chunks, each
-~40x40 avatars, duplicate chunked MultiMeshes, hidden by default) alongside the
-33 merged full-grid MultiMeshes:
-
-- When the camera is far enough from its focus (`>= 0.64 * grid extent` =
-  365 m for the 100K grid, including the default home overview), radius = 0,
-  chunk nodes are hidden and the merged MultiMeshes draw **all 100,000 avatars**
-  (raw full-crowd FPS).
-- When closer, only fixed-radius chunks near the camera are visible. The radius
-  is `max(45 m, 1.35 * camera-to-focus distance)`. A matching
-  `render_cull_radius` in the VAT and SAT-shader vertex paths collapses
-  avatars/shadows beyond the exact circle. The HUD reports `visible: N /
-  100000` and the active radius.
-- Press `C` at any camera position to toggle this LOD off/on. With LOD off, all
-  100K avatars render at every zoom and the HUD reports raw FPS (expect ~2 FPS
-  in dense close-ups, dropping as you zoom back toward overview).
-
-Known limitations / caveats:
-
-- This is a **benchmark prototype manual inspection aid**, not the engine M9
-  batch renderer: chunk LOD is prototype-level, duplicates MultiMesh instance
-  data and uses hidden nodes. Do not treat culled close-up FPS as raw 100K
-  render throughput.
-- `models` is forced to 4 when count > 30,000: the base terrain SAT path stores
-  per-model slot state in a `capacity x 2` RGBAF texture, and `models=1..3`
-  would exceed the per-axis texture limit at 100K. `--models=1` with count <=
-  30,000 still works.
-- VAT arm uses flat unshaded per-model tints, hides non-skinned attachment props
-  and quantises phases to 64 buckets (same prototype limitations as the 10K
-  benchmark). It is not final material/prop parity.
-- Sun changes use the base SAT 100K scan/rebuild path (GDScript per-avatar
-  classification/slot writes), which can stall at 100K; camera-only inspection
-  is smooth. Moving roots/clip switching are not part of this manual scene.
-- Screenshots/examples: `W:\temp\bonevat_100k_close_chunks.png` (close-up with
-  chunk LOD and SAT terrain shadows), `W:\temp\bonevat_100k_terrain_close_test.png`
-  (raw close-up), `W:\temp\bonevat_100k_terrain_full_test.png` (overview),
-  `W:\temp\bonevat_100k_hud_test3.png` (HUD layout at 1K smoke).
-- Raw logs live in `W:\Work\Godot\.tmp\bonevat-attrib\` (`vat_100k_manual.log`,
-  `vat_100k_final_HOME.log`, `vat_100k_iso_L2_100k_close_chunks.log`,
-  `vat_100k_final_LOW.log`, `vat_100k_terrain_close_test.log`).
+- This is intentionally the **before-optimisation** baseline requested after
+  the earlier chunk-cull demo was rejected: no disappearing avatars and no
+  flat tinting. The next optimisation milestone should extend real LOD levels
+  (without decimation where unsuitable) and later add SAT-style billboarding as
+  the final LOD; until then expect 6 FPS overview / 1.7 FPS close-up at 100K.
+- `models` is forced to 4 above 30,000 avatars because the base terrain SAT
+  slot-state texture width would otherwise exceed the device texture axis
+  limit; `--models=1` works for counts <= 30,000.
+- Sun changes use the base SAT 100K scan/rebuild path (slow per-avatar
+  GDScript work); camera movement does not rebuild SAT at 100K.
+- Moving roots/clip switching remain out of scope for this manual scene.
+- Raw logs: `W:\Work\Godot\.tmp\bonevat-attrib\vat_100k_fulldetail_overview.log`,
+  `vat_100k_fulldetail_close.log`, `vat_100k_fulldetail_1k_test.log`;
+  screenshots: `W:\temp\bonevat_100k_fulldetail_overview.png`,
+  `W:\temp\bonevat_100k_fulldetail_close.png`,
+  `W:\temp\bonevat_100k_fulldetail_1k.png`.

@@ -1410,50 +1410,60 @@ are partial; M11 SurvivorDemo integration/pin remains for the other agent.
 
 ---
 
-## 18. BoneVATAnimations business - 100K irregular-terrain manual benchmark (2026-12-28)
+## 18. BoneVATAnimations business - 100K irregular-terrain full-detail benchmark (2026-12-28)
 
 Separate manual stress level outside the 100..10K sweep on pinned
-`2026-12-27.1`; engine defaults and release unchanged. Live files in
+`2026-12-27.1`; engine defaults and release unchanged. Unoptimised full-detail
+baseline: all 100,000 avatars stay visible at every zoom with source meshes,
+vertex-colour PBR materials and rigid props; no render-distance cull, no
+decimation, no LOD simplification yet. Live files in
 `animation-bench-webgpu/bonevat/` and `sat/`; self-contained snapshot in
 `tests/bonevat/benchmark_100k_terrain/`.
 
 ### Per-file explanations
 
 - `bonevat_bench_100k_terrain.gd/.tscn`: extends the VAT benchmark with 100K
-  defaults, terrain placement via the base terrain heightfield, compact manual
-  HUD, camera presets/overrides, `C` close-up render-cull toggle, 8x8 spatial
-  chunk MultiMeshes for close-up LOD (hidden at overview so all 100K use the
-  33 merged MultiMeshes), SAT shadow cull syncing and terrain-aware camera
-  clamp. Forced `models=4` above 30K to stay within SAT slot-state texture
-  width.
-- `bonevat_bench_10k.gd/.tscn`: updated to place roots/MultiMeshes on terrain
-  when `--terrain=1` (previously rejected); flat benchmark unchanged.
-- `bonevat_multimesh_skin.gdshader`: optional `render_cull_radius` (default 0)
-  collapses far avatar instances using `MODEL_MATRIX` origin and camera world
-  position; no effect when disabled.
-- `sat_shadow_terrain_distance.gdshader`: optional `render_cull_radius`
-  (default 0) culls far terrain SAT shadow slots from `slot_state` origin.
+  defaults, terrain placement, compact manual HUD, camera presets/overrides
+  and terrain-aware camera clamp. Replaces flat prototype materials with
+  full-detail PBR + alpha materials, collects rigid props (rest-model-space
+  mesh bake with attachment-bone weights), keeps all 41 MultiMeshes visible
+  (no culling/chunk LOD). Forced `models=4` above 30K for SAT slot-state
+  texture width.
+- `bonevat_multimesh_pbr.gdshader`: full-detail VAT palette skinning + original
+  vertex-colour PBR shading (roughness 0.85, metallic 0, specular 0.5,
+  double-sided, backface normal flip).
+- `bonevat_multimesh_pbr_alpha.gdshader`: same VAT skinning with vertex-alpha
+  blending for censer smoke (alpha 0.6).
+- `bonevat_bench_10k.gd/.tscn`: updated terrain placement helper and optional
+  per-part alpha material hook (`_vat_alpha_materials`); flat 10K default path
+  unchanged.
+- `bonevat_multimesh_skin.gdshader`, `sat_shadow_terrain_distance.gdshader`:
+  restored original no-cull versions; chunk/cull shader experiments removed.
 - `bonevat_crowd_compute.glsl`: unchanged palette compute dependency.
-- `run_100k_terrain.ps1`: manual/automated launcher preset (`-Preset`,
-  `-NoCull`, `-AutoQuit`, `-NoHud`, `-Shot`, `-LogPath`).
-- `results_100k_terrain.json`, `README.md`: structured measurements, cull-LOD
-  behavior/caveats and reproduction instructions.
+- `run_100k_terrain.ps1`: full-detail manual/automated launcher (`-Preset`,
+  `-AutoQuit`, `-NoHud`, `-Shot`, `-LogPath`; no cull switch).
+- `results_100k_terrain.json`, `README.md`: structured full-detail measurements,
+  implementation notes and next-LOD caveats.
 
 ### Verification
 
-- Overview full 100K: 18.25-18.66 FPS / 53.3-53.6 ms median; depth ~22.7-22.9
-  ms + opaque ~27.4-30.3 ms + SAT transparent ~3.0 ms; 39 draws, 441.5 MB
-  engine VRAM (469.2 MB with HUD); `counter_ok=true`, no script/engine errors.
-- Raw close-up (no chunk LOD): 2.31 FPS / 433.5 ms median. Close/low presets
-  with chunk LOD (radius 45 m): 33.88/32.55 FPS, 29.59/29.96 ms median, 138
-  draws, ~441-444 MB engine VRAM, `counter_ok=true`.
-- 1K close HUD smoke confirms readable compact panel; screenshots/logs listed
-  in snapshot README.
+- 1K close-up full-detail capture confirms vertex colours, props (bows, shields,
+  mauls, greataxe, prayer beads, censer) and terrain SAT shadows render
+  correctly with no script/shader errors.
+- Overview 100K full detail: 5.98 FPS / 166.88 ms median; profiler 166.53 ms
+  (depth 65.85 + opaque 96.84 + transparent/SAT 3.74 ms); 48 draws, 322.4 MB
+  engine VRAM, 507.0 MB static; `counter_ok=true`.
+- Close preset 100K full detail (all 100K submitted): 1.69 FPS / 591.52 ms
+  median; profiler 591.82 ms (depth 224.06 + opaque 365.13 + transparent/SAT
+  2.54 ms); 47 draws, 318.4 MB engine VRAM, 506.6 MB static; `counter_ok=true`.
+- Reference: 10K flat prototype 92.2 FPS / 10.77 ms / 104.3 MB; 100K flat
+  unshaded overview 18.25 FPS / 53.34 ms. Full detail costs ~3.05x flat 100K
+  overview frame time and ~15.4x the 10K flat prototype.
 
 ### Limitations
 
-Chunk LOD is a manual-inspection prototype duplicating MultiMesh data (64
-chunks, 2112 hidden nodes, +~100 MB VRAM, ~2.8 s setup) and is not engine M9
-batching; culled close-up FPS is not raw 100K throughput. Base sun changes at
-100K use slow per-avatar SAT scan/rebuild; no moving roots or clip switching in
-this scene; flat unshaded tints/hidden props/64 phase buckets remain.
+Intentionally unoptimised baseline; no LOD levels or SAT billboard final LOD
+yet (owner plans to extend LOD levels without decimation, LOD2 -> LODs 2-3 and
+4, and SAT billboarding as a later milestone). Base sun changes at 100K use
+slow per-avatar SAT scan/rebuild; moving roots/clip switching out of scope;
+`models` forced to 4 above 30K; terrain SAT slot-state texture width limit.

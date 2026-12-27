@@ -88,6 +88,7 @@ var _vat_clips_buffer: RID
 var _vat_poses_buffer: RID
 var _vat_skeleton_setups: Array[Dictionary] = []
 var _vat_materials: Array[ShaderMaterial] = []
+var _vat_alpha_materials: Array[ShaderMaterial] = []
 var _vat_multimeshes: Array[MultiMeshInstance3D] = []
 
 
@@ -493,7 +494,10 @@ func _create_vat_multimeshes(p_scenes: Array[PackedScene], p_grid_half_x: float,
 			var instance := MultiMeshInstance3D.new()
 			instance.name = "VatMultiMesh_%d_%d" % [slot, _vat_multimesh_count]
 			instance.multimesh = multimesh
-			instance.material_override = _vat_materials[slot]
+			if bool(part.get("alpha", false)) and slot < _vat_alpha_materials.size():
+				instance.material_override = _vat_alpha_materials[slot]
+			else:
+				instance.material_override = _vat_materials[slot]
 			instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 			instance.custom_aabb = aabb
 			add_child(instance)

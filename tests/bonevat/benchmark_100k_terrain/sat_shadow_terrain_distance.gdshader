@@ -25,7 +25,6 @@ uniform vec2 terrain_min = vec2(0.0);
 uniform float terrain_cell = 1.0;
 uniform float terrain_resolution = 0.0;
 uniform float terrain_bias = 0.04;
-uniform float render_cull_radius = 0.0;
 
 varying vec2 v_sat_meta;
 varying vec2 v_world_xz;
@@ -60,24 +59,13 @@ void vertex() {
 	vec2 grid = UV;
 	ivec2 slot_coord = ivec2(slot, 0);
 	vec4 state0 = texelFetch(slot_state, slot_coord, 0);
-	bool culled = false;
-	if (render_cull_radius > 0.0) {
-		vec2 delta = state0.xy - CAMERA_POSITION_WORLD.xz;
-		culled = dot(delta, delta) > render_cull_radius * render_cull_radius;
-	}
-	if (culled) {
-		VERTEX = vec3(0.0);
-		v_sat_meta = vec2(0.0);
-		v_world_xz = vec2(0.0);
-	} else {
-		vec4 state1 = texelFetch(slot_state, slot_coord + ivec2(0, 1), 0);
-		vec2 local = grid * 2.0 - 1.0;
-		vec2 world_xz = state0.xy + local.x * state0.zw + local.y * state1.xy;
-		float terrain_y = terrain_height(world_xz);
-		VERTEX = vec3(world_xz.x, terrain_y + terrain_bias, world_xz.y);
-		v_sat_meta = vec2(state1.z, state1.w);
-		v_world_xz = world_xz;
-	}
+	vec4 state1 = texelFetch(slot_state, slot_coord + ivec2(0, 1), 0);
+	vec2 local = grid * 2.0 - 1.0;
+	vec2 world_xz = state0.xy + local.x * state0.zw + local.y * state1.xy;
+	float terrain_y = terrain_height(world_xz);
+	VERTEX = vec3(world_xz.x, terrain_y + terrain_bias, world_xz.y);
+	v_sat_meta = vec2(state1.z, state1.w);
+	v_world_xz = world_xz;
 }
 
 uniform int rep_mode = 1;

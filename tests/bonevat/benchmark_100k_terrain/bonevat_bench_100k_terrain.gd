@@ -1,9 +1,10 @@
-﻿## Manual 100,000-avatar VAT terrain benchmark (experimental prototype).
+﻿## Manual 100,000-avatar Bone VAT terrain benchmark (experimental prototype).
 ##
-## Separate from the 100..10K benchmark sweep. Defaults to 100,000 avatars on
-## the benchmark's procedural irregular terrain with VAT MultiMesh skinning and
-## terrain-conforming SAT single96 shadows, leaving the window open for
-## interactive camera/sun inspection.
+## Full-detail, unoptimised baseline: every avatar is submitted at its source
+## mesh detail with vertex-colour PBR materials, animated props and
+## terrain-conforming SAT single96 shadows. No render-distance culling and no
+## LOD simplification are applied yet; the point is to measure the real cost
+## before optimising (LOD extension / SAT billboarding will be later milestones).
 ##
 ## Typical manual launch (native Vulkan, gpu-lock exclusive):
 ##   godot --path W:\Work\Godot\animation-bench-webgpu \
@@ -13,43 +14,28 @@
 ##
 ## Controls (window focus):
 ##   Camera: LMB/RMB drag orbit, MMB or Shift+RMB pan, wheel zoom,
-##           W/A/S/D move, Q/E rotate, R/F elevation, Shift fast, Home reset.
+##           W/A/S/D move, Q/E/R/F orbit, Shift fast, Home reset.
 ##   Sun:    Left/Right yaw, Up/Down pitch, L orbit, G reset.
 ##   SAT:    F1 toggles LOD debug tint.
-##   Cull:   C toggles adaptive close-up render distance culling. Overview
-##           (camera >= 0.64 * grid extent from focus) always draws all 100,000
-##           avatars; closer inspection views keep only avatars (and terrain
-##           SAT shadows) within max(45 m, 1.35 * camera-focus distance) of the
-##           camera so dense-crowd overdraw stays interactive. HUD reports the
-##           active radius and visible count; press C for raw full-crowd frame
-##           rate at any zoom. Start with --render_cull=0 to disable by default,
-##           or --cull_radius=<m> to force a fixed radius (0 = auto).
 ##
-## Any base benchmark option can still override the defaults, e.g.
-## --count=100000 --terrain=1 --clip=Walk --models=4 --vat_buckets=64
-## --sample_seconds=5 --quit=1 --shot=path.png for automated captures.
+## Camera presets for inspection/captures: --cam_preset=home|close|low|wide
+## or explicit --cam_pos=x,y,z and --cam_focus=x,y,z.
 extends "res://bonevat/bonevat_bench_10k.gd"
 
 const BENCH_100K_DEFAULT_COUNT := 100000
-const BENCH_100K_CULL_MIN_RADIUS := 45.0
-const BENCH_100K_CULL_DISTANCE_FACTOR := 1.35
-const BENCH_100K_CULL_OVERVIEW_FACTOR := 0.64
-const BENCH_100K_CULL_COUNT_INTERVAL_USEC := 250000
-const BENCH_100K_CHUNK_AXIS := 8
+const FULL_DETAIL_PBR_SHADER_PATH := "res://bonevat/bonevat_multimesh_pbr.gdshader"
+const FULL_DETAIL_ALPHA_SHADER_PATH := "res://bonevat/bonevat_multimesh_pbr_alpha.gdshader"
+const FULL_DETAIL_ROUGHNESS := 0.85
+const FULL_DETAIL_METALLIC := 0.0
+const FULL_DETAIL_SPECULAR := 0.5
+const FULL_DETAIL_SMOKE_ALPHA := 0.6
 
 var _manual_cam_pos := Vector3.INF
 var _manual_cam_focus := Vector3.INF
 var _manual_cam_preset := ""
-var _manual_render_cull := true
-var _manual_cull_radius_override := -1.0
-var _render_cull_radius := 0.0
-var _render_cull_applied_radius := -1.0
-var _render_cull_visible := 0
-var _render_cull_count_usec := 0
-var _render_cull_toggled_count := 0
-var _vat_chunks: Array = []
-var _vat_chunks_active := false
 var _hud_panel: ColorRect = null
+var _full_detail_skinned_parts := 0
+var _full_detail_prop_parts := 0
 
 
 ## Parses a comma-separated x,y,z vector option into a Vector3, or returns fallback.
@@ -70,10 +56,6 @@ func _parse_options() -> void:
 		_manual_cam_focus = _parse_vec3_option(str(params["cam_focus"]), Vector3.INF)
 	if params.has("cam_preset"):
 		_manual_cam_preset = str(params["cam_preset"]).to_lower()
-	if params.has("render_cull"):
-		_manual_render_cull = str(params["render_cull"]) != "0"
-	if params.has("cull_radius"):
-		_manual_cull_radius_override = maxf(0.0, float(str(params["cull_radius"])))
 	if not params.has("count"):
 		_count = BENCH_100K_DEFAULT_COUNT
 	if not params.has("terrain"):
@@ -99,27 +81,169 @@ func _parse_options() -> void:
 		_use_models = 4
 
 
-## Creates a compact high-contrast HUD panel sized for manual 100K inspection.
-func _create_hud_label() -> void:
-	var layer := CanvasLayer.new()
-	add_child(layer)
-	_hud_panel = ColorRect.new()
-	_hud_panel.color = Color(0.02, 0.025, 0.035, 0.62)
-	_hud_panel.position = Vector2(12.0, 10.0)
-	_hud_panel.size = Vector2(1040.0, 220.0)
-	_hud_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	layer.add_child(_hud_panel)
-	_label = Label.new()
-	_label.position = Vector2(24.0, 18.0)
-	_label.size = Vector2(1016.0, 0.0)
-	_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_label.add_theme_font_size_override("font_size", 16)
-	_label.add_theme_color_override("font_color", Color(0.94, 0.96, 1.0))
-	_label.add_theme_color_override("font_outline_color", Color(0.0, 0.0, 0.0, 0.95))
-	_label.add_theme_constant_override("outline_size", 3)
-	layer.add_child(_label)
-	_label.visible = _hud_visible
-	_refresh_label()
+## Replaces the flat prototype materials with full-detail vertex-colour PBR
+## materials (opaque + transparent smoke) bound to the same VAT palette.
+func _setup_vat_rendering_device() -> bool:
+	if not super._setup_vat_rendering_device():
+		return false
+	var pbr_shader := load(FULL_DETAIL_PBR_SHADER_PATH) as Shader
+	var alpha_shader := load(FULL_DETAIL_ALPHA_SHADER_PATH) as Shader
+	if pbr_shader == null or alpha_shader == null:
+		push_error("Missing full-detail VAT PBR shader resources")
+		return false
+	_vat_materials.clear()
+	_vat_alpha_materials.clear()
+	for slot in _vat_model_count:
+		_vat_materials.append(_make_full_detail_material(pbr_shader, slot, 1.0, false))
+	for slot in _vat_model_count:
+		var alpha_mat := _make_full_detail_material(alpha_shader, slot, FULL_DETAIL_SMOKE_ALPHA, true)
+		_vat_alpha_materials.append(alpha_mat)
+		# Append so base timeline phase updates and VatMultiMesh indexing stay in sync.
+		_vat_materials.append(alpha_mat)
+	return true
+
+
+## Creates one full-detail VAT material for p_slot using the shared palette.
+func _make_full_detail_material(p_shader: Shader, p_slot: int, p_alpha: float, p_is_alpha_shader: bool) -> ShaderMaterial:
+	var mat := ShaderMaterial.new()
+	mat.shader = p_shader
+	mat.set_shader_parameter("palette_tex", _vat_palette_view)
+	mat.set_shader_parameter("phase_buckets", _vat_buckets)
+	mat.set_shader_parameter("skeleton_row_base", p_slot * _vat_buckets)
+	mat.set_shader_parameter("timeline_phase", 0.0)
+	mat.set_shader_parameter("tint", Color(1.0, 1.0, 1.0, 1.0))
+	mat.set_shader_parameter("roughness", FULL_DETAIL_ROUGHNESS)
+	mat.set_shader_parameter("metallic", FULL_DETAIL_METALLIC)
+	mat.set_shader_parameter("specular", FULL_DETAIL_SPECULAR)
+	if p_is_alpha_shader:
+		mat.set_shader_parameter("alpha", p_alpha)
+	return mat
+
+
+## Collects skinned source meshes plus full-detail rigid props (baked into
+## rest-model space and rigidly bound to their attachment bone in VAT).
+func _collect_vat_mesh_parts(p_node: Node, p_parent_xform: Transform3D, r_parts: Array) -> void:
+	var local_xform := p_parent_xform
+	if p_node is Node3D:
+		local_xform = p_parent_xform * (p_node as Node3D).transform
+	if p_node is MeshInstance3D:
+		var mesh_instance := p_node as MeshInstance3D
+		if mesh_instance.mesh != null:
+			if mesh_instance.skin != null:
+				r_parts.append({"mesh": mesh_instance.mesh, "transform": local_xform})
+				_full_detail_skinned_parts += 1
+			else:
+				_append_rigid_prop_part(mesh_instance, local_xform, r_parts)
+	for child in p_node.get_children():
+		_collect_vat_mesh_parts(child, local_xform, r_parts)
+
+
+## Finds the nearest Skeleton3D ancestor of p_node, or null.
+func _find_ancestor_skeleton(p_node: Node) -> Skeleton3D:
+	var current := p_node.get_parent()
+	while current != null:
+		if current is Skeleton3D:
+			return current as Skeleton3D
+		current = current.get_parent()
+	return null
+
+
+## Finds the nearest BoneAttachment3D ancestor below p_skeleton, or null.
+func _find_ancestor_bone_attachment(p_node: Node, p_skeleton: Skeleton3D) -> BoneAttachment3D:
+	var current := p_node.get_parent()
+	while current != null and current != p_skeleton:
+		if current is BoneAttachment3D:
+			return current as BoneAttachment3D
+		current = current.get_parent()
+	return null
+
+
+## Accumulates Node3D transforms from p_node up to (excluding) p_ancestor.
+func _local_transform_to_ancestor(p_node: Node, p_ancestor: Node) -> Transform3D:
+	var xform := Transform3D.IDENTITY
+	var current: Node = p_node
+	while current != null and current != p_ancestor:
+		if current is Node3D:
+			xform = (current as Node3D).transform * xform
+		current = current.get_parent()
+	return xform
+
+
+## Returns true when the source material needs alpha blending (e.g. censer smoke).
+func _mesh_uses_alpha_material(p_mesh: Mesh) -> bool:
+	var material := p_mesh.surface_get_material(0) as BaseMaterial3D
+	if material == null:
+		return false
+	return material.transparency != BaseMaterial3D.TRANSPARENCY_DISABLED or material.albedo_color.a < 0.999
+
+
+## Converts a rigid prop mesh to rest-model space with one bone weight so the
+## standard VAT skinning shader animates it with its attachment bone.
+func _bake_rigid_prop_mesh(p_mesh: Mesh, p_rest_xform: Transform3D, p_bone_idx: int) -> ArrayMesh:
+	if p_mesh == null:
+		return null
+	var baked := ArrayMesh.new()
+	var normal_basis := p_rest_xform.basis.inverse().transposed()
+	for surface in p_mesh.get_surface_count():
+		var arrays := p_mesh.surface_get_arrays(surface)
+		if arrays.is_empty():
+			continue
+		var vertices: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+		for i in vertices.size():
+			vertices[i] = p_rest_xform * vertices[i]
+		arrays[Mesh.ARRAY_VERTEX] = vertices
+		if arrays[Mesh.ARRAY_NORMAL] != null:
+			var normals: PackedVector3Array = arrays[Mesh.ARRAY_NORMAL]
+			for i in normals.size():
+				normals[i] = (normal_basis * normals[i]).normalized()
+			arrays[Mesh.ARRAY_NORMAL] = normals
+		if arrays[Mesh.ARRAY_TANGENT] != null:
+			var tangents: PackedFloat32Array = arrays[Mesh.ARRAY_TANGENT]
+			for i in range(0, tangents.size(), 4):
+				var tangent := Vector3(tangents[i], tangents[i + 1], tangents[i + 2])
+				tangent = (p_rest_xform.basis * tangent).normalized()
+				tangents[i] = tangent.x
+				tangents[i + 1] = tangent.y
+				tangents[i + 2] = tangent.z
+			arrays[Mesh.ARRAY_TANGENT] = tangents
+		var vertex_count := vertices.size()
+		var bones := PackedInt32Array()
+		bones.resize(vertex_count * 4)
+		var weights := PackedFloat32Array()
+		weights.resize(vertex_count * 4)
+		for i in vertex_count:
+			var base := i * 4
+			bones[base] = p_bone_idx
+			weights[base] = 1.0
+		arrays[Mesh.ARRAY_BONES] = bones
+		arrays[Mesh.ARRAY_WEIGHTS] = weights
+		baked.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	return baked
+
+
+## Appends one rigid prop part bound to its BoneAttachment3D bone in rest space.
+func _append_rigid_prop_part(p_mesh_instance: MeshInstance3D, p_mesh_root_xform: Transform3D, r_parts: Array) -> void:
+	var skeleton := _find_ancestor_skeleton(p_mesh_instance)
+	if skeleton == null:
+		return
+	var attachment := _find_ancestor_bone_attachment(p_mesh_instance, skeleton)
+	if attachment == null:
+		return
+	var bone_idx := skeleton.find_bone(attachment.bone_name)
+	if bone_idx < 0:
+		return
+	var local_xform := _local_transform_to_ancestor(p_mesh_instance, skeleton)
+	var rest_xform := skeleton.get_bone_global_rest(bone_idx) * local_xform
+	var baked_mesh := _bake_rigid_prop_mesh(p_mesh_instance.mesh, rest_xform, bone_idx)
+	if baked_mesh == null:
+		return
+	var skeleton_model_xform := p_mesh_root_xform * local_xform.affine_inverse()
+	r_parts.append({
+		"mesh": baked_mesh,
+		"transform": skeleton_model_xform,
+		"alpha": _mesh_uses_alpha_material(p_mesh_instance.mesh),
+	})
+	_full_detail_prop_parts += 1
 
 
 ## Builds the base camera, then applies optional manual-test framing/presets.
@@ -153,209 +277,6 @@ func _build_camera() -> void:
 	])
 
 
-## Spawns base VAT MultiMeshes, then builds spatial chunk MultiMeshes for close-up culling.
-func _spawn_avatars(p_scenes: Array[PackedScene], p_model_slots: int) -> void:
-	super._spawn_avatars(p_scenes, p_model_slots)
-	_build_vat_chunks(p_scenes)
-
-
-## Builds spatially chunked duplicate MultiMeshes used only for close-up LOD culling.
-func _build_vat_chunks(p_scenes: Array[PackedScene]) -> void:
-	_vat_chunks.clear()
-	if _vat_plain_mm:
-		return
-	var chunk_w := int(ceil(float(_grid_cols) / float(BENCH_100K_CHUNK_AXIS)))
-	var chunk_h := int(ceil(float(_grid_rows) / float(BENCH_100K_CHUNK_AXIS)))
-	var chunk_cols := int(ceil(float(_grid_cols) / float(chunk_w)))
-	var chunk_rows := int(ceil(float(_grid_rows) / float(chunk_h)))
-	var half_cols := float(_grid_cols - 1) * 0.5
-	var half_rows := float(_grid_rows - 1) * 0.5
-	var y_min := (_terrain_min_height - 4.0) if _terrain_enabled else -4.0
-	var y_max := (_terrain_max_height + 4.0) if _terrain_enabled else 4.0
-	var model_part_lists: Array = []
-	for slot in _vat_model_count:
-		var parts: Array = []
-		if slot < p_scenes.size() and p_scenes[slot] != null:
-			var scene_root := p_scenes[slot].instantiate() as Node3D
-			if scene_root != null:
-				_collect_vat_mesh_parts(scene_root, Transform3D.IDENTITY, parts)
-				scene_root.free()
-		model_part_lists.append(parts)
-	var build_t0 := Time.get_ticks_usec()
-	for cy in chunk_rows:
-		for cx in chunk_cols:
-			var col0 := cx * chunk_w
-			var col1 := mini(col0 + chunk_w, _grid_cols)
-			var row0 := cy * chunk_h
-			var row1 := mini(row0 + chunk_h, _grid_rows)
-			if col0 >= _grid_cols or row0 >= _grid_rows:
-				continue
-			var min_x := (float(col0) - half_cols) * GRID_SPACING - 3.0
-			var max_x := (float(col1 - 1) - half_cols) * GRID_SPACING + 3.0
-			var min_z := (float(row0) - half_rows) * GRID_SPACING - 3.0
-			var max_z := (float(row1 - 1) - half_rows) * GRID_SPACING + 3.0
-			var chunk_nodes: Array = []
-			var chunk_avatars := 0
-			for slot in _vat_model_count:
-				var indices := PackedInt32Array()
-				for row in range(row0, row1):
-					for col in range(col0, col1):
-						var idx := row * _grid_cols + col
-						if idx >= _count or (idx % _vat_model_count) != slot:
-							continue
-						indices.append(idx)
-				if indices.is_empty():
-					continue
-				chunk_avatars += indices.size()
-				for part_variant in (model_part_lists[slot] as Array):
-					var part: Dictionary = part_variant
-					var part_mesh := part.get("mesh") as Mesh
-					var part_xform := part.get("transform") as Transform3D
-					if part_mesh == null:
-						continue
-					var multimesh := MultiMesh.new()
-					multimesh.transform_format = MultiMesh.TRANSFORM_3D
-					multimesh.use_custom_data = true
-					multimesh.mesh = part_mesh
-					multimesh.instance_count = indices.size()
-					for local_j in indices.size():
-						var idx := indices[local_j]
-						var col := idx % _grid_cols
-						var row := idx / _grid_cols
-						var ax := (float(col) - half_cols) * GRID_SPACING
-						var az := (float(row) - half_rows) * GRID_SPACING
-						var base_yaw := deg_to_rad(_avatar_yaw_deg + float(idx) * _avatar_yaw_step_deg)
-						if absf(_avatar_spin_deg_s) > 0.0001:
-							base_yaw = 0.0
-						var ay := _terrain_height_at(ax, az) if _terrain_enabled else 0.0
-						var avatar_xform := Transform3D(Basis(Vector3.UP, base_yaw), Vector3(ax, ay, az))
-						multimesh.set_instance_transform(local_j, avatar_xform * part_xform)
-						multimesh.set_instance_custom_data(local_j, Color(_vat_instance_phase_offset(idx), 0.0, 0.0, 0.0))
-					var instance := MultiMeshInstance3D.new()
-					instance.name = "VatChunk_%d_%d_%d_%d" % [cx, cy, slot, chunk_nodes.size()]
-					instance.multimesh = multimesh
-					instance.material_override = _vat_materials[slot]
-					instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-					instance.custom_aabb = AABB(Vector3(min_x, y_min, min_z), Vector3(max_x - min_x, y_max - y_min, max_z - min_z))
-					instance.visible = false
-					add_child(instance)
-					chunk_nodes.append(instance)
-			if not chunk_nodes.is_empty():
-				_vat_chunks.append({
-					"min_x": min_x, "max_x": max_x, "min_z": min_z, "max_z": max_z,
-					"nodes": chunk_nodes, "avatars": chunk_avatars, "visible": false,
-				})
-	print("BENCH_100K_CHUNKS count=%d nodes=%d build_ms=%.1f" % [_vat_chunks.size(), _count_vat_chunk_nodes(), float(Time.get_ticks_usec() - build_t0) / 1000.0])
-
-
-## Returns the total number of MultiMeshInstance3D nodes across all VAT chunks.
-func _count_vat_chunk_nodes() -> int:
-	var total := 0
-	for chunk in _vat_chunks:
-		total += (chunk["nodes"] as Array).size()
-	return total
-
-
-## Shows either full merged MultiMeshes or the nearby spatial chunks for p_radius.
-func _set_vat_chunk_visibility(p_radius: float, p_cam_pos: Vector3) -> void:
-	var use_chunks := p_radius > 0.0 and not _vat_chunks.is_empty()
-	if _vat_chunks_active != use_chunks:
-		_vat_chunks_active = use_chunks
-		for node in _vat_multimeshes:
-			if is_instance_valid(node):
-				node.visible = not use_chunks
-		if not use_chunks:
-			for chunk in _vat_chunks:
-				if bool(chunk["visible"]):
-					chunk["visible"] = false
-					for node in (chunk["nodes"] as Array):
-						(node as Node3D).visible = false
-		print("BENCH_100K_LOD mode=%s" % ("chunked" if use_chunks else "full"))
-	if not use_chunks:
-		return
-	var cx := p_cam_pos.x
-	var cz := p_cam_pos.z
-	var r2 := p_radius * p_radius
-	for chunk in _vat_chunks:
-		var dx := maxf(maxf(float(chunk["min_x"]) - cx, 0.0), cx - float(chunk["max_x"]))
-		var dz := maxf(maxf(float(chunk["min_z"]) - cz, 0.0), cz - float(chunk["max_z"]))
-		var should_show := dx * dx + dz * dz <= r2
-		if should_show == bool(chunk["visible"]):
-			continue
-		chunk["visible"] = should_show
-		for node in (chunk["nodes"] as Array):
-			(node as Node3D).visible = should_show
-
-
-## Counts grid avatars within p_radius (XZ) of p_center using the benchmark grid layout.
-func _count_avatars_in_xz_radius(p_center: Vector2, p_radius: float) -> int:
-	if p_radius <= 0.0:
-		return _count
-	var radius_sq := p_radius * p_radius
-	var half_cols := float(_grid_cols - 1) * 0.5
-	var half_rows := float(_grid_rows - 1) * 0.5
-	var visible := 0
-	for row in _grid_rows:
-		var dz := (float(row) - half_rows) * GRID_SPACING - p_center.y
-		var dz_sq := dz * dz
-		if dz_sq > radius_sq:
-			continue
-		for col in _grid_cols:
-			var idx := row * _grid_cols + col
-			if idx >= _count:
-				break
-			var dx := (float(col) - half_cols) * GRID_SPACING - p_center.x
-			if dx * dx + dz_sq <= radius_sq:
-				visible += 1
-	return visible
-
-
-## Computes the adaptive close-up cull radius and applies it to VAT/SAT materials.
-func _update_render_cull() -> void:
-	var radius := 0.0
-	var cam_pos := Vector3.ZERO
-	if _flyby_camera != null:
-		cam_pos = _flyby_camera.global_position
-	if _manual_render_cull and _flyby_camera != null and _terrain_enabled and not _vat_chunks.is_empty():
-		var focus_dist := cam_pos.distance_to(_cam_focus)
-		var overview_dist := _grid_max_dim * BENCH_100K_CULL_OVERVIEW_FACTOR
-		if focus_dist < overview_dist:
-			radius = _manual_cull_radius_override if _manual_cull_radius_override > 0.0 else maxf(BENCH_100K_CULL_MIN_RADIUS, focus_dist * BENCH_100K_CULL_DISTANCE_FACTOR)
-	_set_vat_chunk_visibility(radius, cam_pos)
-	if absf(radius - _render_cull_radius) > 0.001:
-		_render_cull_radius = radius
-		_render_cull_applied_radius = -1.0
-	if _render_cull_applied_radius != radius:
-		_render_cull_applied_radius = radius
-		for mat in _vat_materials:
-			mat.set_shader_parameter("render_cull_radius", radius)
-		if _sat and _terrain_enabled and _sat_rep != "bc4" and _sat_rep != "vector":
-			for mat in _sat_materials:
-				mat.set_shader_parameter("render_cull_radius", radius)
-		print("BENCH_100K_CULL radius=%.1f active=%d" % [radius, 1 if radius > 0.0 else 0])
-	var now := Time.get_ticks_usec()
-	if now - _render_cull_count_usec < BENCH_100K_CULL_COUNT_INTERVAL_USEC:
-		return
-	_render_cull_count_usec = now
-	if radius <= 0.0:
-		_render_cull_visible = _count
-		return
-	_render_cull_visible = _count_avatars_in_xz_radius(Vector2(cam_pos.x, cam_pos.z), radius)
-
-
-## Toggles adaptive close-up culling with the C key while keeping base controls.
-func _handle_key_event(p_key: InputEventKey) -> bool:
-	var code := p_key.keycode
-	if code == 0:
-		code = p_key.physical_keycode
-	if code == KEY_C and p_key.pressed and not p_key.echo:
-		_manual_render_cull = not _manual_render_cull
-		_render_cull_toggled_count += 1
-		_render_cull_applied_radius = -1.0
-		return true
-	return super._handle_key_event(p_key)
-
-
 ## Keeps the VAT clock running after the initial sample report in manual mode.
 func _vat_advance_clock() -> void:
 	if _auto_quit:
@@ -367,12 +288,6 @@ func _vat_advance_clock() -> void:
 	if not _animate:
 		return
 	_vat_phase = fposmod(_vat_phase + dt * _anim_speed / maxf(_vat_duration, 0.001), 1.0)
-
-
-## Runs base frame processing, then refreshes adaptive close-up culling.
-func _process(p_delta: float) -> void:
-	super._process(p_delta)
-	_update_render_cull()
 
 
 ## Applies base interactive controls, then keeps the camera above the terrain.
@@ -391,21 +306,46 @@ func _update_interactive(p_dt: float) -> void:
 		cam.look_at(_cam_focus, Vector3.UP)
 
 
-## Rebuilds the compact manual-test HUD from live benchmark/VAT/SAT/cull state.
+## Creates a compact high-contrast HUD panel sized for manual 100K inspection.
+func _create_hud_label() -> void:
+	var layer := CanvasLayer.new()
+	add_child(layer)
+	_hud_panel = ColorRect.new()
+	_hud_panel.color = Color(0.02, 0.025, 0.035, 0.62)
+	_hud_panel.position = Vector2(12.0, 10.0)
+	_hud_panel.size = Vector2(1040.0, 220.0)
+	_hud_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hud_panel.visible = _hud_visible
+	layer.add_child(_hud_panel)
+	_label = Label.new()
+	_label.position = Vector2(24.0, 18.0)
+	_label.size = Vector2(1016.0, 0.0)
+	_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_label.add_theme_font_size_override("font_size", 16)
+	_label.add_theme_color_override("font_color", Color(0.94, 0.96, 1.0))
+	_label.add_theme_color_override("font_outline_color", Color(0.0, 0.0, 0.0, 0.95))
+	_label.add_theme_constant_override("outline_size", 3)
+	layer.add_child(_label)
+	_label.visible = _hud_visible
+	_refresh_label()
+
+
+## Suppresses the base SAT slider debug panel; the compact 100K HUD shows SAT state.
+func _sat_build_hud() -> void:
+	pass
+
+
+## Rebuilds the compact full-detail manual HUD from live benchmark/VAT/SAT state.
 func _refresh_label() -> void:
 	if _label == null:
 		return
 	var lines: Array[String] = []
-	lines.append("%d-avatar Bone VAT terrain benchmark" % _count)
+	lines.append("%d-avatar Bone VAT terrain benchmark (full detail)" % _count)
 	lines.append("LIVE FPS: %.2f   frame: %.2f ms   (0.5 s wall-clock window)" % [_hud_fps, _hud_frame_ms])
-	if _render_cull_radius > 0.0:
-		lines.append("visible: %d / %d   close-up cull radius %.0f m (LOD; FPS is culled)   [C: toggle]" % [
-			_render_cull_visible, _count, _render_cull_radius,
-		])
-	elif _manual_render_cull:
-		lines.append("visible: %d / %d   full crowd (raw FPS)   [C: close-up LOD]" % [_count, _count])
-	else:
-		lines.append("visible: %d / %d   render cull disabled (raw FPS)   [C: enable LOD]" % [_count, _count])
+	lines.append("avatars: %d / %d rendered in full detail (all in view; no render cull)" % [_count, _count])
+	lines.append("parts: %d VAT MultiMeshes (%d skinned + %d rigid props), vertex-colour PBR" % [
+		_vat_multimesh_count, _full_detail_skinned_parts, _full_detail_prop_parts,
+	])
 	lines.append("terrain: %.0f m, %d cells, amp %.2f m  |  clip: %s  anim: %s  VAT buckets: %d" % [
 		_terrain_size, _terrain_resolution, _terrain_height_amplitude, _clip,
 		"on" if _animate else "paused", _vat_buckets,
@@ -424,15 +364,10 @@ func _refresh_label() -> void:
 		lines.append(_result_summary)
 	_label.text = "\n".join(lines)
 	if _hud_panel != null:
-		_hud_panel.size.y = minf(420.0, 20.0 + float(lines.size()) * 22.0)
+		_hud_panel.size.y = minf(440.0, 20.0 + float(lines.size()) * 22.0)
 
 
-## Suppresses the base SAT slider debug panel; the compact 100K HUD shows SAT state.
-func _sat_build_hud() -> void:
-	pass
-
-
-## Prints 100K terrain setup details after the base ready summary.
+## Prints 100K terrain/full-detail setup details after the base ready summary.
 func _print_ready_summary(p_model_slots: int) -> void:
 	super._print_ready_summary(p_model_slots)
 	if not _terrain_enabled:
@@ -441,3 +376,12 @@ func _print_ready_summary(p_model_slots: int) -> void:
 		_count, _grid_cols, _grid_rows, _grid_max_dim, _terrain_size, _terrain_resolution,
 		_terrain_cell, _terrain_height_amplitude, _terrain_min_height, _terrain_max_height,
 	])
+	print("BENCH_100K_FULL_DETAIL mode=full_detail materials=vertex_color_pbr+props parts=%d skinned=%d props=%d multimeshes=%d render_cull=off" % [
+		_vat_mesh_part_count, _full_detail_skinned_parts, _full_detail_prop_parts, _vat_multimesh_count,
+	])
+
+
+## Clears appended alpha material references after base shutdown cleanup.
+func _exit_tree() -> void:
+	super._exit_tree()
+	_vat_alpha_materials.clear()

@@ -3029,33 +3029,48 @@ lock, same SAT/workload as M6/10K benchmarks):
 M9/M10 so benchmarking can proceed before the next milestone. No production
 defaults changed; pinned release untouched.
 
-### 24.8 100K irregular-terrain manual benchmark (2026-12-28)
+### 24.8 100K irregular-terrain manual benchmark - full-detail baseline (2026-12-28)
 
-Separate manual stress-test level added after the 10K VAT prototype, outside
-the 100..10K sweep and using the pinned `2026-12-27.1` release. Live files:
-`animation-bench-webgpu/bonevat/bonevat_bench_100k_terrain.gd/.tscn`,
-`run_100k_terrain.ps1`; updated terrain placement in `bonevat_bench_10k.gd`,
-optional vertex cull in `bonevat_multimesh_skin.gdshader` and
+Separate manual stress level outside the 100..10K sweep on pinned
+`2026-12-27.1`. Owner rejected the earlier chunk-cull prototype because
+avatars disappeared on zoom and flat tints hid detail; the demo was rebuilt as
+an **unoptimised full-detail baseline**: all 100,000 avatars stay visible at
+every zoom, with source meshes, original vertex colours under Forward+ PBR and
+all rigid props. No decimation, no render-distance cull, no LOD simplification
+yet. Live files: `animation-bench-webgpu/bonevat/bonevat_bench_100k_terrain.gd/.tscn`,
+`bonevat_multimesh_pbr.gdshader`, `bonevat_multimesh_pbr_alpha.gdshader`,
+`run_100k_terrain.ps1`; updated terrain placement/alpha hook in
+`bonevat_bench_10k.gd`; restored no-cull `bonevat_multimesh_skin.gdshader` and
 `sat/sat_shadow_terrain_distance.gdshader`. Snapshot/results/README:
 `goddem/tests/bonevat/benchmark_100k_terrain/`.
 
-- Workload: 100,000 avatars on `main.gd`'s irregular heightfield terrain
-  (827.37 m, 160 cells, 5.0 m amplitude, -7.84..2.01 m), 4 models, Walk,
-  VAT 64 buckets, SAT single96 SDF terrain-conforming shadows, 1280x720
-  uncapped, RTX 3060.
-- Results: overview full 100k **18.25-18.66 FPS / 53.3-53.6 ms median**
-  (depth prepass ~22.7-22.9 ms + opaque ~27.4-30.3 ms + SAT transparent
-  ~3.0 ms; 39 draws, ~441-469 MB engine VRAM) versus 10K flat prototype
-  92.2 FPS / 10.77 ms / 104.3 MB. Raw dense close-up without LOD is
-  **2.31 FPS / 433.5 ms** (dense full-detail crowd GPU cost). With the
-  manual scene's 8x8 spatial chunk LOD + shader cull, close/low presets run
-  **32.6-33.9 FPS / 29.6-30.0 ms** (radius 45 m, ~138 draws, HUD reports
-  visible/culled FPS). `C` toggles LOD off for raw close-up FPS.
-- The chunk LOD is prototype-only (duplicate chunked MultiMeshes + hidden
-  nodes, built in ~2.8 s, +~100 MB VRAM) to make manual shadow inspection
-  interactive; it is **not** the engine M9 batch renderer and must not be
-  cited as raw 100K throughput when close-up culled. `models` is forced to 4
-  above 30k avatars because base terrain SAT slot-state texture width would
-  exceed device limits; sun changes use the base slow 100K SAT rebuild path.
-- Pinned release/defaults unchanged; M9 dedicated engine batching and M10
-  engine SAT/temporal runtime remain open.
+- Workload: 100,000 avatars on `main.gd`'s irregular terrain (827.37 m, 160
+  cells, 5.0 m amplitude, -7.84..2.01 m), 4 models, Walk, VAT 64 buckets, SAT
+  single96 SDF terrain-conforming shadows, 1280x720 uncapped, RTX 3060.
+- Full detail: 33 skinned source mesh parts with original vertex colours
+  (`vertex_color_use_as_albedo`, linear/sRGB false; roughness 0.85, metallic
+  0, specular 0.5, double-sided) + 8 rigid props converted to rest-model space
+  and bound weight 1.0 to their `BoneAttachment3D` bone (bows, tower shield,
+  maul, greataxe, prayer-bead strand, censer ring/body, alpha-blended smoke).
+  41 VAT MultiMeshes total; no flat tint, no hidden props, no distance cull.
+- Measured performance hit (both runs exit 0, `counter_ok=true`, no script or
+  shader errors):
+  - Overview 100K full detail: **5.98 FPS / 166.88 ms median** (profiler
+    166.53 ms; depth 65.85 ms + opaque 96.84 ms + transparent/SAT 3.74 ms;
+    48 draws, 322.4 MB engine VRAM, 507.0 MB static peak).
+  - Close preset 100K full detail (all 100K still submitted): **1.69 FPS /
+    591.52 ms median** (depth 224.06 ms + opaque 365.13 ms + transparent/SAT
+    2.54 ms; 47 draws, 318.4 MB engine VRAM, 506.6 MB static peak).
+  - Reference: previous 10K flat prototype 92.2 FPS / 10.77 ms / 40 draws /
+    104.3 MB; previous 100K flat unshaded overview 18.25 FPS / 53.34 ms.
+    Full detail costs ~3.05x the flat 100K overview frame time and ~15.4x the
+    10K flat prototype at overview. GPU-bound in depth prepass + opaque pass.
+- Owner direction: do not pre-optimise before seeing the hit; no mesh
+  decimation (intermediate LODs should extend LOD levels, e.g. expanding the
+  planned LOD2 into LODs 2-3 and 4), and SAT-style billboarding is the final
+  LOD in a later milestone. Next step is to design/implement those extended
+  LOD levels after this baseline is reviewed.
+- `models` is forced to 4 above 30,000 avatars due to base terrain SAT
+  slot-state texture axis limit; sun changes use the base slow 100K SAT
+  scan/rebuild path; camera movement does not rebuild SAT. Pinned release and
+  production defaults unchanged; M9/M10 remain open.

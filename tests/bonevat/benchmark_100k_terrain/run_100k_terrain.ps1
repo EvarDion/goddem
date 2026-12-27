@@ -6,13 +6,12 @@
     [string]$Clip = "Walk",
     [int]$Models = 4,
     [string]$Preset = "",
-    [switch]$NoCull,
     [double]$SampleSeconds = 5.0,
     [switch]$AutoQuit,
     [switch]$NoHud,
     [string]$Shot = "",
     [string]$LogPath = "",
-    [string]$Arm = "vat_100k_terrain_manual"
+    [string]$Arm = "vat_100k_terrain_full_detail"
 )
 
 $ErrorActionPreference = "Stop"
@@ -42,9 +41,6 @@ $arguments = @(
 )
 if ($Preset -ne "") {
     $arguments += "--cam_preset=$Preset"
-}
-if ($NoCull) {
-    $arguments += "--render_cull=0"
 }
 if ($AutoQuit) {
     $arguments += "--quit=1"
