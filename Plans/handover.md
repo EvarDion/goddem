@@ -1,6 +1,6 @@
 ﻿# Goddem Handover (2026-12-27)
 
-> **Active experimental workstream (2026-12-27): `BoneVATAnimations` - Milestones 1-4 complete, awaiting review.**
+> **Active experimental workstream (2026-12-27): `BoneVATAnimations` - Milestones 1-5 complete, awaiting review.**
 > Branches `BoneVATAnimations` in `goddem` and `2dogMT` (from `SATShadows` HEAD
 > `b4bfdabf05b6bd` / `457a6c78`). M1 (`2dogMT/twodog.bonevat` + tests) added
 > separate animation/skeleton assets, RGBA16F DDS baker, compatibility
@@ -20,10 +20,18 @@
 > total animation asset 21,592 B vs 51,423 B (2.38x), 3.54 B/bone/frame; C#
 > quant-vs-baseline max vertex 3.39 mm / rotation 0.00239 rad; GPU compressed
 > decode vs stock Vulkan min silhouette IoU 0.994-0.996 all clips exit 0.
+> M5 added configurable phase quantisation (`harness_m5/`): continuous
+> stratified crowd phases, nearest 16/32/64 bucket centres, exact-time control,
+> exact-vs-quantised palette/silhouette validation and separated grouping/
+> assignment timings. 500-character runs: B 500 -> 48/96/192 unique poses
+> (10.42x/5.21x/2.60x), D 500 -> 64/128/256 (7.81x/3.91x/1.95x); pose upload
+> 8000 -> 768-4096 B; phase error max <= half bucket (~0.031/0.0156/0.0078
+> cycle); min silhouette IoU B 0.976/0.986/0.992 and D 0.995/0.998/0.999 at
+> 16/32/64; exact control identical; 13 Vulkan runs all assertions pass.
 > 12 C# tests pass/2 env-gated; SAT 21 pass. WebGPU runtime absent from current
 > native pin; engine C++/defaults unchanged. Authoritative spec/status:
-> `Plans/BoneVATAnimationSystem.MD` sections 16-19 (stop for review before
-> Milestone 5 phase quantisation).
+> `Plans/BoneVATAnimationSystem.MD` sections 16-20 (stop for review before
+> Milestone 6 SAT timeline integration).
 >
 > **Current state (2026-12-27): SATShadows workstream COMPLETE ? pinned release `2026-12-27.1`.**
 > Branch `SATShadows` is complete (no longer an active experiment). New pinned

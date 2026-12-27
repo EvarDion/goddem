@@ -17,7 +17,7 @@ compatibility.
 **Review gates:** Stop after every milestone below for owner review before
 starting the next milestone.
 
-**Milestones 1, 2, 3 and 4 complete -- awaiting owner review.**
+**Milestones 1, 2, 3, 4 and 5 complete -- awaiting owner review.**
 Milestone 1 delivered the Bone VAT asset format, C# baker, skeleton asset /
 compatibility signature, CPU reference validation, real-avatar bakes and
 retargeting CPU tests. Milestone 2 delivered an isolated GDScript/RenderingDevice
@@ -30,8 +30,11 @@ delivered the compact quantised `bvat_quantized_v1` bitstream format
 (smallest-three quaternion, range-quantised translation/scale, constant-track
 elimination, C# baker/decoder/tests, CPU and GPU decode validation) with
 measured storage and visual-error results (payload 4.52x / total animation
-asset 2.38x smaller than RGBA16F baseline). No engine C++ or production
-animation/render defaults were changed. See sections 16-19.
+asset 2.38x smaller than RGBA16F baseline). Milestone 5 delivered configurable
+phase quantisation for the shared-pose crowd path with exact-time control,
+16/32/64-bucket sweeps at 100/500 characters, unique-pose reduction,
+phase/palette/silhouette quality metrics and timing results. No engine C++ or
+production animation/render defaults were changed. See sections 16-20.
 
 ---
 
@@ -1827,3 +1830,173 @@ Artifacts:
 
 **Review gate:** Milestone 4 stops here. Awaiting owner review before
 Milestone 5 (phase quantisation).
+
+
+---
+
+# 20. Milestone 5 status and results
+
+**Status:** MILESTONE 5 IMPLEMENTED -- READY FOR OWNER REVIEW.
+Variant name: **configurable phase quantisation for shared-pose crowds**.
+Implemented in the isolated experimental harness
+`animation-bench-webgpu/bonevat/bonevat_phase.gd` + `.tscn` (committed snapshot
+`goddem/tests/bonevat/harness_m5/`), reusing the Milestone 3 compute/skin shaders
+and Milestone 1 RGBA16F assets. No engine C++ or production animation/render
+defaults were changed; no `2dogMT` files were modified in this milestone.
+Milestone 6 (SAT timeline integration) must wait for owner review.
+
+## 20.1 Delivered phase-quantisation path
+
+Live files: `W:\Work\Godot\animation-bench-webgpu\bonevat\`; committed
+snapshot: `W:\Work\Godot\goddem\tests\bonevat\harness_m5\`.
+
+- `bonevat_phase.gd` + `bonevat_phase.tscn` -- Milestone 5 crowd harness built
+  from the Milestone 3 shared-pose path:
+  - **Continuous phases per character** with deterministic stratified phase
+    distribution (`slot + hash jitter` divided by slot count), so exact phases
+    are unique within each clip/skeleton group while varying independently
+    across characters. Scenario A uses one clip and unique phases; B uses
+    Idle/Walk/Run with continuous phases; C keeps one shared phase; D mixes 4
+    skeleton reference-pose setups and 4 material variants with continuous
+    phases per skeleton.
+  - **Configurable phase quantisation:** `--buckets=N` (default 16; supports
+    `0` for exact time and `1..4096`). For looping clips, phase is mapped to the
+    nearest bucket centre `bucket = floor(phase * buckets + 0.5) % buckets`,
+    effective phase `bucket / buckets`, and effective clip time
+    `fposmod(effective_phase * duration, duration)`. Circular phase error is
+    recorded in cycles and seconds. Non-looping clips and `buckets=0` retain
+    exact time. Grouping key remains skeleton reference-pose identity, clip,
+    effective time tick (`round(time * 1e6)`), speed, blend state and
+    procedural flag; mesh/material remain excluded.
+  - Persistent pose/palette buffers and one batched compute dispatch per frame
+    (one workgroup per unique pose) are unchanged from Milestone 3. CPU
+    grouping/dispatch preparation time and mesh `pose_id` binding time are
+    measured separately for fair exact-vs-quantised comparison.
+  - Validation runs an **exact-time pass and a quantised pass** over the same
+    crowd state per sample, captures isolated images plus a hidden-crowd
+    background reference, reads back both GPU RGBA32F palettes, and reports:
+    unique-pose reduction and ratios, workgroups, pose upload bytes, grouping
+    and assignment timings, circular phase error, per-clip bucket population,
+    exact-vs-quantised skin-palette matrix/bone-position error, rendered
+    silhouette IoU/mask differences, palette finiteness, scenario D
+    material-sharing and distinct reference-pose palette checks, and all
+    assertion errors. `--buckets=0` is the exact-time control.
+- `bonevat_crowd_compute.glsl` / `bonevat_crowd_skin.gdshader` -- unchanged
+  Milestone 3 shared-palette compute and vertex-skinning shaders (copies
+  included in the `harness_m5/` snapshot).
+- `result_*.json` in the snapshot -- 13 recorded Vulkan runs: B and D at
+  100 characters (3 samples) and 500 characters (1 sample) for 16/32/64
+  buckets, plus B/100 buckets=0 exact control.
+
+## 20.2 Verification results (Vulkan Forward+, RTX 3060, 1280x720)
+
+All 13 runs exited 0 with `assertions_ok=true`, one compute dispatch per frame,
+workgroups = unique poses, zero non-finite palette values and no engine/RD/
+script errors logged.
+
+### Unique-pose reduction and performance
+
+| Scenario | Count | Buckets | Exact unique | Quantised unique (per sample) | Reduction ratio | Group ms exact/quant | Phase error max cycles / sec | Palette max elem | Min mask IoU | Max mask diff px |
+|---|---:|---:|---:|---|---:|---:|---:|---:|---:|---:|
+| B | 100 | 0 | 100 | 100 (control) | 1.00 | 1.316 / 1.105 | 0.000000 / 0.0000 | 0.000000 | 1.000000 | 0 |
+| B | 100 | 16 | 100 | 48, 48, 48 | 2.08 | 1.190 / 1.090 | 0.031117 / 0.0769 | 0.552156 | 0.976111 | 5922 |
+| B | 100 | 32 | 100 | 86, 85, 87 | 1.16 | 1.220 / 1.149 | 0.015496 / 0.0387 | 0.245822 | 0.985651 | 3542 |
+| B | 100 | 64 | 100 | 96, 96, 94 | 1.05 | 1.165 / 1.196 | 0.007783 / 0.0190 | 0.176049 | 0.992209 | 1917 |
+| B | 500 | 16 | 500 | 48 | 10.42 | 5.594 / 5.179 | 0.031176 / 0.0778 | 0.527409 | 0.979949 | 5087 |
+| B | 500 | 32 | 500 | 96 | 5.21 | 5.633 / 5.294 | 0.015619 / 0.0390 | 0.291574 | 0.989544 | 2639 |
+| B | 500 | 64 | 500 | 192 | 2.60 | 6.144 / 5.805 | 0.007792 / 0.0194 | 0.170634 | 0.994432 | 1402 |
+| D | 100 | 16 | 100 | 63, 63, 64 | 1.58 | 1.161 / 1.160 | 0.031196 / 0.0780 | 0.021121 | 0.995058 | 1189 |
+| D | 100 | 32 | 100 | 90, 90, 85 | 1.13 | 1.266 / 1.241 | 0.015610 / 0.0390 | 0.010715 | 0.997703 | 552 |
+| D | 100 | 64 | 100 | 99, 98, 98 | 1.02 | 1.220 / 1.283 | 0.007783 / 0.0195 | 0.006876 | 0.998934 | 256 |
+| D | 500 | 16 | 500 | 64 | 7.81 | 5.611 / 5.288 | 0.031045 / 0.0776 | 0.019903 | 0.996060 | 980 |
+| D | 500 | 32 | 500 | 128 | 3.91 | 6.236 / 5.672 | 0.015581 / 0.0390 | 0.010473 | 0.997948 | 510 |
+| D | 500 | 64 | 500 | 256 | 1.95 | 6.236 / 6.356 | 0.007802 / 0.0195 | 0.006786 | 0.998881 | 278 |
+
+Key findings:
+
+1. **Reduction scales with characters per clip/skeleton.** At 500 characters
+   the quantised pose count reaches the bucket limit: scenario B `3 x buckets`
+   (48/96/192), scenario D `4 x buckets` (64/128/256), reducing compute
+   workgroups and palette writes by 10.42x/5.21x/2.60x (B) and
+   7.81x/3.91x/1.95x (D). Pose upload drops from 8000 B to 768/1536/3072 B
+   (B) and 1024/2048/4096 B (D). At 100 characters, 64 buckets have more phase
+   slots than characters per clip/skeleton group, so reduction is modest
+   (B ~100 -> ~94, D ~100 -> ~98).
+2. **CPU grouping cost is roughly unchanged.** Quantisation adds a small
+   per-character mapping cost while reduced unique poses lower key insertion
+   and upload work; measured grouping time differences are within run noise.
+   Mesh pose-id binding time is unchanged because assignment changes are
+   inherent to alternating exact/quantised validation passes. GPU compute work
+   reduction is reflected directly in workgroups/palette writes; total frame
+   time is deferred to the benchmark workstream.
+3. **Phase error matches bucket geometry:** max circular error ~0.031 cycle
+   (16), ~0.0156 (32), ~0.0078 (64), i.e. half a bucket. Max time error is
+   clip-duration dependent (up to ~0.078 s on 2.5 s Idle at 16 buckets).
+4. **Quality trade-off is measurable and bucket-dependent.** Scenario D (Idle
+   only) stays visually close even at 16 buckets: min silhouette IoU 0.995,
+   palette max element error 0.021. Scenario B includes fast Walk/Run phases
+   and shows a clearer cost at 16 buckets: min IoU 0.976, palette max element
+   error 0.55 (max bone position difference ~0.40 m on fast limb bones); 32
+   buckets ~0.986 IoU, 64 buckets ~0.992+ IoU. Recommendation: 32 or 64
+   buckets for visible fast clips; 16 buckets only for distant crowds or
+   lower-motion clips; `buckets=0` exact-time mode remains available for
+   close-ups (per-character distance/importance policy is runtime integration
+   follow-up).
+5. **Scenario D sharing/skeleton separation intact:** cross-material shared
+   phase groups were found at every setting (`material_shared_groups`
+   34/10/1 at 100 chars and 64/128/207 at 500 chars for 16/32/64 buckets) and
+   distinct skeleton reference-pose identities always used distinct pose ids
+   (`distinct_skeleton_state_groups` checked with zero errors). Exact control
+   B/100/b0 produced identical palettes and images (`max_palette_err=0`,
+   `min_mask_iou=1.0`).
+
+Artifacts:
+- Snapshot/source/results: `goddem/tests/bonevat/harness_m5/`
+  (`bonevat_phase.gd/.tscn`, unchanged M3 shader copies, `README.md`, 13
+  `result_*.json`).
+- Live run outputs: `W:\temp\bonevat_m5_{b,d}_{100,500}_{0,16,32,64}\`
+  (exact/quant PNGs, background, report JSONs).
+- Log: `W:\Work\Godot\.tmp\bonevat-m5-runs.log`.
+
+## 20.3 Milestone 5 compliance checklist
+
+- [x] `tests/bonevat/harness_m5/bonevat_phase.gd` [compliant] -- `##` docs on
+  script and every function, guard clauses, explicit persistent resource
+  ownership/cleanup order, continuous stratified phase generation, configurable
+  nearest-bucket quantisation with exact control, separated grouping/assignment
+  timing, palette/readback/image/quality metrics and assertions; UTF-8 BOM.
+- [x] `tests/bonevat/harness_m5/bonevat_phase.tscn`, `README.md`,
+  `result_*.json` [compliant] -- runnable isolate scene snapshot, documented
+  options/measurements, recorded Vulkan results.
+- [x] `tests/bonevat/harness_m5/bonevat_crowd_compute.glsl`,
+  `bonevat_crowd_skin.gdshader` [compliant - unchanged M3 snapshot copies] --
+  byte-identical to live/Milestone 3; no shader changes required for phase
+  quantisation because effective time is quantised on CPU before pose upload.
+- [x] No engine C++/production animation/render defaults changed; Milestone 1
+  RGBA16F baseline and Milestone 3/4 snapshots/assets remain untouched;
+  `2dogMT` unchanged in this milestone.
+
+## 20.4 Known limitations / follow-ups for Milestone 5 review
+
+1. Phase quantisation is implemented in the isolated GDScript/RenderingDevice
+   crowd harness, not engine runtime. No per-character distance/importance
+   policy yet; global `--buckets=N` (or `0` exact) selects the optimisation.
+2. Crowd path uses the Milestone 1 RGBA16F animation asset (isolating phase
+   error from compression error). Decoding `bvat_quantized_v1` directly in the
+   shared-pose crowd harness is follow-up integration/benchmark work.
+3. Grouping still uses a per-frame GDScript string-key Dictionary (as M3);
+   integer-packed keys/sorting-free bucket tables remain a CPU optimisation
+   follow-up.
+4. Scenario B palette error at 16 buckets is dominated by fast Walk/Run limb
+   bones; 16 buckets may be too aggressive for close/visible fast clips. 32/64
+   buckets are the safer quality choices; exact mode remains for close-ups.
+5. Full frame-time/GPU timing benchmarks and 1000+ character runs remain in
+   the benchmark workstream; individual MeshInstance path still hits the engine
+   default 4096 shader instance-variable cap (MultiMesh/custom instance data
+   needed).
+6. Vulkan Forward+ verified; WebGPU runtime remains absent from the current
+   native pin; flat unshaded material, hidden non-skinned props, and no
+   lighting/shadow/culling integration remain as in M2-M4.
+
+**Review gate:** Milestone 5 stops here. Awaiting owner review before
+Milestone 6 (SAT timeline integration).

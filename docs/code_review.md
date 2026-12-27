@@ -405,6 +405,9 @@ Additional 2dogMT SAT files cleaned in this pass (beyond the original external l
 - [x] `W:/Work/Godot/2dogMT/twodog.bonevat.tests/BoneVatTests.cs` [compliant - new tests] - quantisation layout/roundtrip/constant toggle/bitwidth/sweep tests.
 - [x] `tests/bonevat/harness_m4/bonevat_quantized_compute.glsl` [compliant - new] - GPU bitstream decode/reconstruction to palette.
 - [x] `tests/bonevat/harness_m4/bonevat_quantized_validate.gd`, `.tscn`, `README.md`, `assets/*`, `result_*.json` [compliant - new] - compressed GPU A/B validation, compressed sample assets and recorded results.
+- [x] `tests/bonevat/harness_m5/bonevat_phase.gd` [compliant - new] - Milestone 5 continuous-phase crowd harness with configurable nearest-bucket quantisation, exact-time control, separated grouping/assignment timing, phase/palette/silhouette quality metrics and assertions.
+- [x] `tests/bonevat/harness_m5/bonevat_phase.tscn`, `README.md`, `result_*.json` [compliant - new] - runnable phase-quantisation scene snapshot, instructions and recorded Vulkan results (16/32/64 buckets at 100/500 characters plus exact control).
+- [x] `tests/bonevat/harness_m5/bonevat_crowd_compute.glsl`, `bonevat_crowd_skin.gdshader` [compliant - unchanged M3 snapshot copies] - byte-identical copies of the Milestone 3 shared-palette compute and skinning shaders.
 
 ---
 
@@ -1051,3 +1054,82 @@ validated in the single-character Vulkan harness (not yet in M3 crowd/shared
 pose path); WebGPU runtime absent from current pin; props hidden/flat material;
 no lighting/shadow/culling integration. Stopped for owner review before
 Milestone 5 (phase quantisation).
+
+---
+
+## 13. BoneVATAnimations business - Milestone 5 review (2026-12-27)
+
+Milestone 5 adds configurable phase quantisation to the isolated shared-pose
+crowd harness (`animation-bench-webgpu/bonevat/bonevat_phase.gd/.tscn`,
+snapshot `tests/bonevat/harness_m5/`). It reuses the Milestone 3 compute/skin
+shaders and Milestone 1 RGBA16F assets; no engine C++ or production animation/
+render defaults changed and `2dogMT` was unchanged in this milestone.
+
+### Per-file explanations
+
+- `bonevat_phase.gd`: `##`-documented script/functions; builds deterministic
+  stratified continuous per-character phases for scenarios A-D; maps looping
+  phases to nearest `bucket / buckets` centre with exact `buckets=0` control and
+  circular error recording; groups by skeleton reference-pose identity, clip,
+  effective time tick, speed, blend state and procedural flag; uploads unique
+  poses to persistent GPU buffers and dispatches one batched compute pass;
+  measures CPU grouping and mesh pose-id binding separately; runs exact and
+  quantised passes per sample, captures isolated images plus hidden-crowd
+  background, reads back both palettes, validates finite values/grouping
+  consistency/bucket bounds/scenario D material sharing and distinct skeleton
+  palettes, and writes per-sample/aggregate reports.
+- `bonevat_phase.tscn`: runnable isolated scene loading `bonevat_phase.gd`.
+- `bonevat_crowd_compute.glsl` / `bonevat_crowd_skin.gdshader`: unchanged
+  Milestone 3 shared-palette compute and vertex-skinning shaders (copies for a
+  self-contained snapshot; phase quantisation happens on effective time before
+  pose upload, so no shader changes are required).
+- `README.md` + `result_*.json`: running instructions, phase rules, measured
+  Vulkan quality/performance results and 13 recorded runs (B/D at 100/500
+  characters for 16/32/64 buckets, plus B/100 buckets=0 exact control).
+
+### Implementation facts
+
+- Phase rule: `bucket = floor(phase * buckets + 0.5) % buckets`, effective phase
+  `bucket / buckets`, effective time `fposmod(effective_phase * duration,
+  duration)`. Non-looping clips and `buckets=0` retain exact time.
+- Continuous phases use stratified slots with per-character hash jitter so
+  exact phases stay unique within each clip/skeleton group while varying
+  independently across characters; scenario B distributes over Idle/Walk/Run,
+  scenario D over 4 skeleton reference-pose setups and 4 material variants.
+- Grouping key excludes mesh/material so appearance variants still share a
+  palette; one compute dispatch covers `unique_pose_count` workgroups.
+
+### Verification
+
+- Vulkan Forward+ RTX 3060, 1280x720, 13 runs all exit 0 with
+  `assertions_ok=true`, zero non-finite palette values, one dispatch/frame,
+  workgroups = unique poses, no engine/RD/script errors logged.
+- 500-character scaling: B 500 -> 48/96/192 unique poses for 16/32/64 buckets
+  (10.42x/5.21x/2.60x reduction); D 500 -> 64/128/256
+  (7.81x/3.91x/1.95x); pose upload bytes 8000 -> 768/1536/3072 (B) and
+  1024/2048/4096 (D).
+- 100-character runs: B 100 -> 48/86/95 (samples around these means); D 100 ->
+  ~63/88/98; 64 buckets has more slots than characters per group so reduction
+  is modest. CPU grouping time roughly unchanged (~1.1-1.3 ms at 100, ~5.2-6.4
+  ms at 500) with separate assignment timing recorded.
+- Phase error max cycles 0.0312 / 0.0156 / 0.0078 at 16/32/64 buckets (half a
+  bucket); matching per-clip bucket populations reported.
+- Quality: scenario D (Idle) min IoU 0.9951/0.9977/0.9989 and palette max
+  element error 0.021/0.011/0.0069 at 16/32/64; scenario B (includes fast
+  Walk/Run) min IoU 0.9761/0.9857/0.9922 and palette max element error
+  0.552/0.246/0.176. Exact control buckets=0 gives zero palette difference
+  and IoU 1.0.
+- Scenario D mixed validation found cross-material shared phase groups at all
+  settings (34/10/1 at 100; 64/128/207 at 500 for 16/32/64) with zero
+  distinct-reference-pose sharing errors.
+
+### Limitations / next gate
+
+Phase quantisation is harness-level (no engine runtime/per-character
+distance policy yet); crowd path uses the RGBA16F asset so phase error is
+isolated from compression error (compressed crowd decode remains follow-up);
+grouping still uses string-key Dictionary; 16 buckets can visibly affect fast
+clips (32/64 safer); full frame-time/GPU benchmarks and 1000+ characters need
+the benchmark/MultiMesh path; WebGPU runtime absent from pin; flat material/
+hidden props/no lighting-shadow-culling integration. Stopped for owner review
+before Milestone 6 (SAT timeline integration).
