@@ -1,0 +1,121 @@
+{
+  "adapter": "NVIDIA GeForce RTX 3060",
+  "assertions_ok": true,
+  "count": 100,
+  "driver": "vulkan",
+  "errors": [],
+  "last_sample": {
+    "characters": 100,
+    "compute_dispatches": 1,
+    "compute_workgroups": 28,
+    "duplicate_pose_avoided": 72,
+    "grouping_time_ms": 0.74,
+    "max_share": 4,
+    "mesh_instances": 775,
+    "min_share": 1,
+    "palette_memory_bytes": 105600,
+    "pose_assignments_changed": 0,
+    "pose_capacity": 100,
+    "pose_upload_bytes": 448,
+    "unique_by_skeleton": {
+      "0": 7,
+      "1": 7,
+      "2": 7,
+      "3": 7
+    },
+    "unique_poses": 28
+  },
+  "material_variants": 4,
+  "method": "forward_plus",
+  "palette_capacity": 100,
+  "palette_memory_bytes": 105600,
+  "palette_readback": {
+    "active_poses": 28,
+    "max_abs_value": 1.42255985736847,
+    "mixed_reference_pose_diff": {
+      "max_matrix_diff": 0.440018534660339,
+      "pose_a": 0,
+      "pose_b": 2
+    },
+    "nonfinite_values": 0,
+    "ok": true,
+    "reason": ""
+  },
+  "phases": 8,
+  "samples": [
+    {
+      "characters": 100,
+      "compute_dispatches": 1,
+      "compute_workgroups": 28,
+      "duplicate_pose_avoided": 72,
+      "grouping_time_ms": 1.347,
+      "max_share": 4,
+      "mesh_instances": 775,
+      "min_share": 1,
+      "palette_memory_bytes": 105600,
+      "phase_offset": 0.0,
+      "png": "W:\\temp\\bonevat_m3_d/crowd_D_00.png",
+      "pose_assignments_changed": 100,
+      "pose_capacity": 100,
+      "pose_upload_bytes": 448,
+      "sample": 0,
+      "unique_by_skeleton": {
+        "0": 7,
+        "1": 7,
+        "2": 7,
+        "3": 7
+      },
+      "unique_poses": 28
+    },
+    {
+      "characters": 100,
+      "compute_dispatches": 1,
+      "compute_workgroups": 28,
+      "duplicate_pose_avoided": 72,
+      "grouping_time_ms": 0.918,
+      "max_share": 4,
+      "mesh_instances": 775,
+      "min_share": 1,
+      "palette_memory_bytes": 105600,
+      "phase_offset": 0.11,
+      "png": "W:\\temp\\bonevat_m3_d/crowd_D_01.png",
+      "pose_assignments_changed": 0,
+      "pose_capacity": 100,
+      "pose_upload_bytes": 448,
+      "sample": 1,
+      "unique_by_skeleton": {
+        "0": 7,
+        "1": 7,
+        "2": 7,
+        "3": 7
+      },
+      "unique_poses": 28
+    },
+    {
+      "characters": 100,
+      "compute_dispatches": 1,
+      "compute_workgroups": 28,
+      "duplicate_pose_avoided": 72,
+      "grouping_time_ms": 0.74,
+      "max_share": 4,
+      "mesh_instances": 775,
+      "min_share": 1,
+      "palette_memory_bytes": 105600,
+      "phase_offset": 0.22,
+      "png": "W:\\temp\\bonevat_m3_d/crowd_D_02.png",
+      "pose_assignments_changed": 0,
+      "pose_capacity": 100,
+      "pose_upload_bytes": 448,
+      "sample": 2,
+      "unique_by_skeleton": {
+        "0": 7,
+        "1": 7,
+        "2": 7,
+        "3": 7
+      },
+      "unique_poses": 28
+    }
+  ],
+  "scenario": "D",
+  "skeleton_setups": 4
+}

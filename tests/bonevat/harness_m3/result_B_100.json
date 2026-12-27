@@ -1,0 +1,105 @@
+{
+  "adapter": "NVIDIA GeForce RTX 3060",
+  "assertions_ok": true,
+  "count": 100,
+  "driver": "vulkan",
+  "errors": [],
+  "last_sample": {
+    "characters": 100,
+    "compute_dispatches": 1,
+    "compute_workgroups": 24,
+    "duplicate_pose_avoided": 76,
+    "grouping_time_ms": 0.81,
+    "max_share": 5,
+    "mesh_instances": 600,
+    "min_share": 4,
+    "palette_memory_bytes": 105600,
+    "pose_assignments_changed": 0,
+    "pose_capacity": 100,
+    "pose_upload_bytes": 384,
+    "unique_by_skeleton": {
+      "0": 24
+    },
+    "unique_poses": 24
+  },
+  "material_variants": 4,
+  "method": "forward_plus",
+  "palette_capacity": 100,
+  "palette_memory_bytes": 105600,
+  "palette_readback": {
+    "active_poses": 24,
+    "max_abs_value": 1.49226152896881,
+    "mixed_reference_pose_diff": {},
+    "nonfinite_values": 0,
+    "ok": true,
+    "reason": ""
+  },
+  "phases": 8,
+  "samples": [
+    {
+      "characters": 100,
+      "compute_dispatches": 1,
+      "compute_workgroups": 24,
+      "duplicate_pose_avoided": 76,
+      "grouping_time_ms": 1.165,
+      "max_share": 5,
+      "mesh_instances": 600,
+      "min_share": 4,
+      "palette_memory_bytes": 105600,
+      "phase_offset": 0.0,
+      "png": "W:\\temp\\bonevat_m3_b/crowd_B_00.png",
+      "pose_assignments_changed": 100,
+      "pose_capacity": 100,
+      "pose_upload_bytes": 384,
+      "sample": 0,
+      "unique_by_skeleton": {
+        "0": 24
+      },
+      "unique_poses": 24
+    },
+    {
+      "characters": 100,
+      "compute_dispatches": 1,
+      "compute_workgroups": 24,
+      "duplicate_pose_avoided": 76,
+      "grouping_time_ms": 0.736,
+      "max_share": 5,
+      "mesh_instances": 600,
+      "min_share": 4,
+      "palette_memory_bytes": 105600,
+      "phase_offset": 0.11,
+      "png": "W:\\temp\\bonevat_m3_b/crowd_B_01.png",
+      "pose_assignments_changed": 0,
+      "pose_capacity": 100,
+      "pose_upload_bytes": 384,
+      "sample": 1,
+      "unique_by_skeleton": {
+        "0": 24
+      },
+      "unique_poses": 24
+    },
+    {
+      "characters": 100,
+      "compute_dispatches": 1,
+      "compute_workgroups": 24,
+      "duplicate_pose_avoided": 76,
+      "grouping_time_ms": 0.81,
+      "max_share": 5,
+      "mesh_instances": 600,
+      "min_share": 4,
+      "palette_memory_bytes": 105600,
+      "phase_offset": 0.22,
+      "png": "W:\\temp\\bonevat_m3_b/crowd_B_02.png",
+      "pose_assignments_changed": 0,
+      "pose_capacity": 100,
+      "pose_upload_bytes": 384,
+      "sample": 2,
+      "unique_by_skeleton": {
+        "0": 24
+      },
+      "unique_poses": 24
+    }
+  ],
+  "scenario": "B",
+  "skeleton_setups": 4
+}

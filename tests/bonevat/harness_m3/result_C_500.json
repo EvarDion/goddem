@@ -1,0 +1,59 @@
+{
+  "adapter": "NVIDIA GeForce RTX 3060",
+  "assertions_ok": true,
+  "count": 500,
+  "driver": "vulkan",
+  "errors": [],
+  "last_sample": {
+    "characters": 500,
+    "compute_dispatches": 1,
+    "compute_workgroups": 1,
+    "duplicate_pose_avoided": 499,
+    "grouping_time_ms": 5.712,
+    "max_share": 500,
+    "mesh_instances": 3000,
+    "min_share": 500,
+    "palette_memory_bytes": 528000,
+    "pose_assignments_changed": 500,
+    "pose_capacity": 500,
+    "pose_upload_bytes": 16,
+    "unique_by_skeleton": {},
+    "unique_poses": 1
+  },
+  "material_variants": 4,
+  "method": "forward_plus",
+  "palette_capacity": 500,
+  "palette_memory_bytes": 528000,
+  "palette_readback": {
+    "active_poses": 1,
+    "max_abs_value": 1.35096883773804,
+    "mixed_reference_pose_diff": {},
+    "nonfinite_values": 0,
+    "ok": true,
+    "reason": ""
+  },
+  "phases": 8,
+  "samples": [
+    {
+      "characters": 500,
+      "compute_dispatches": 1,
+      "compute_workgroups": 1,
+      "duplicate_pose_avoided": 499,
+      "grouping_time_ms": 5.712,
+      "max_share": 500,
+      "mesh_instances": 3000,
+      "min_share": 500,
+      "palette_memory_bytes": 528000,
+      "phase_offset": 0.0,
+      "png": "W:\\temp\\bonevat_m3_scale_C_500/crowd_C_00.png",
+      "pose_assignments_changed": 500,
+      "pose_capacity": 500,
+      "pose_upload_bytes": 16,
+      "sample": 0,
+      "unique_by_skeleton": {},
+      "unique_poses": 1
+    }
+  ],
+  "scenario": "C",
+  "skeleton_setups": 4
+}

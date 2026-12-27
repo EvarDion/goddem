@@ -17,13 +17,16 @@ compatibility.
 **Review gates:** Stop after every milestone below for owner review before
 starting the next milestone.
 
-**Milestone 1 (complete) and Milestone 2 (complete) -- awaiting owner review.**
+**Milestones 1, 2 and 3 complete -- awaiting owner review.**
 Milestone 1 delivered the Bone VAT asset format, C# baker, skeleton asset /
 compatibility signature, CPU reference validation, real-avatar bakes and
 retargeting CPU tests. Milestone 2 delivered an isolated GDScript/RenderingDevice
 GPU compute reconstruction + vertex-shader skinning prototype with rendered A/B
-validation against stock AnimationPlayer on Vulkan. No engine C++ or production
-animation/render defaults were changed. See sections 16 and 17.
+validation against stock AnimationPlayer on Vulkan. Milestone 3 delivered the
+shared pose grouping/cache, per-pose batched multi-skeleton compute dispatch,
+persistent palette/pose buffers, multi-mesh/material sharing and scenarios A-D
+crowd validation (including synthetic reference-pose Model C). No engine C++ or
+production animation/render defaults were changed. See sections 16, 17 and 18.
 
 ---
 
@@ -1447,3 +1450,151 @@ Artifacts:
 **Review gate:** Milestone 2 stops here. Awaiting owner review before
 Milestone 3 (shared pose grouping/cache, multi-character crowd palettes,
 multi-mesh/material sharing and benchmarks).
+
+
+---
+
+# 18. Milestone 3 status and results
+
+**Status:** MILESTONE 3 IMPLEMENTED -- READY FOR OWNER REVIEW.
+Variant name: **shared pose grouping/cache + multi-mesh/material crowd**. The
+implementation is the isolated experimental harness path in
+`animation-bench-webgpu/bonevat/`; no engine C++ files, stock AnimationPlayer/GDR
+paths, production animation defaults or 2dogMT files were modified in this
+milestone. Milestone 4 (quantisation/compression) must wait for owner review.
+
+## 18.1 Delivered shared-pose path
+
+Live files: `W:\Work\Godot\animation-bench-webgpu\bonevat\`; committed
+snapshot: `W:\Work\Godot\goddem\tests\bonevat\harness_m3\`.
+
+- `bonevat_crowd_compute.glsl` -- extended compute pass for multiple skeleton
+  reference-pose setups in one dispatch:
+  - Unified storage buffers: `SkeletonInfo` (ref/parent/bind offsets + bone
+    count), `BoneRef` rest transforms, parent indices, inverse-bind matrices,
+    clip descriptors, and per-pose `PoseItem { clip_index, time, sample_rate,
+    skeleton_index }`.
+  - Workgroup x = unique pose id; one workgroup (64 invocations) reconstructs
+    one unique pose; shared memory FK + inverse-bind compose as in Milestone 2.
+  - Writes the skin palette to a persistent RGBA32F storage image sized to
+    `pose_capacity` (`width = max_bones * 3`, `height = max(count, 16)`).
+    `palette_memory_bytes = 66 * 100 * 16 = 105,600` for 100 characters.
+  - One `compute_list_dispatch(unique_pose_count, 1, 1)` per frame covers all
+    unique poses; there is no per-character dispatch.
+- `bonevat_crowd_skin.gdshader` -- vertex-shader skinning from the shared
+  palette with per-material `albedo_tex` / `tint`; four texture/tint appearance
+  variants exercise multi-material sharing. Pose id is an instance uniform;
+  each character's skinned meshes use the same pose id and palette row.
+- `bonevat_crowd.gd` + `.tscn` -- crowd validation harness:
+  - Pose grouping key includes skeleton reference-pose identity (distinct
+    skeleton setup index), clip index, time tick (`round(time * 1e6)`), playback
+    speed, blend-state id and procedural/override flag. Mesh/material/appearance
+    are deliberately excluded so different meshes/materials can share a
+    palette when the effective skeleton pose matches.
+  - Persistent pose buffer (`pose_capacity * 16` bytes) and persistent palette
+    texture are allocated once; each frame only the active pose bytes are
+    uploaded and the reused grouping dictionary/arrays are refilled. Pose-id
+    instance parameters are only written when a character's assigned pose
+    changes.
+  - Scenario A (worst case: unique state per character), B (common crowd:
+    3 clips x phase slots), C (highly shared: all characters one clip/time),
+    D (mixed models/materials: human-priest A, dwarf-knight B, synthetic
+    reference-pose variant C, elf-hunter D with four material/texture variants).
+  - Palette readback validates finite values; scenario D checks that different
+    materials of the same skeleton/state share a pose id and that different
+    skeleton reference poses use distinct palette rows whose matrices differ.
+  - JSON report includes characters, unique poses, max/min share, duplicates
+    avoided, dispatch/workgroup counts, mesh instances, grouping time, upload
+    bytes, palette memory, per-skeleton unique pose counts and readback checks.
+
+## 18.2 Verification results (Vulkan Forward+, RTX 3060)
+
+100-character runs at 1280x720, 3 sample phases (`--phases=8`), all exit 0
+with `assertions_ok=true` and no engine/RD errors:
+
+| Scenario | Characters | Unique poses | Workgroups | Max share | Min share | Duplicates avoided | Dispatches | Grouping ms |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| A worst case | 100 | 100 | 100 | 1 | 1 | 0 | 1 | ~0.5-0.9 |
+| B common crowd | 100 | 24 | 24 | 5 | 4 | 76 | 1 | ~0.5-0.8 |
+| C highly shared | 100 | 1 | 1 | 100 | 100 | 99 | 1 | ~0.5-0.7 |
+| D mixed models | 100 | 28 | 28 | 4 | 1 | 72 | 1 | ~0.5-0.7 |
+
+Scenario D detail:
+- 4 skeleton reference-pose setups (human-priest, dwarf-knight, synthetic
+  human reference-pose variant, elf-hunter) x 7 present phase slots = 28
+  unique poses; `unique_by_skeleton = {0:7, 1:7, 2:7, 3:7}`.
+- 4 material/texture variants; characters of the same skeleton/phase with
+  different materials shared one pose id (`max_share=4`), while different
+  skeleton reference-pose identities at the same clip/time produced distinct
+  pose ids. Readback comparison between human-priest and the synthetic
+  reference-pose variant gave `max_matrix_diff = 0.440`, confirming separate
+  palettes from one shared animation asset.
+- Palette readback: 0 non-finite values; max absolute palette value ~1.3-1.5
+  across scenarios.
+
+Scaling runs (1 sample, 960x540):
+- Scenario C, 500 characters: 1 unique pose, max share 500, duplicates avoided
+  499, one dispatch/workgroup, grouping ~5.7 ms, assertions true.
+- Scenario A, 500 characters: 500 unique poses, workgroups 500, one dispatch,
+  grouping ~6.6 ms, assertions true.
+- Scenario C, 1000 characters: individual-MeshInstance prototype hit the
+  engine default shader instance-variable buffer limit (4096 mesh instances;
+  1000 characters x ~6 meshes ~= 6000), so 1000+ runs are not claimed in this
+  milestone. Full 10K crowd benchmarking needs a MultiMesh/custom GPU
+  instance-data path or an increased instance-uniform buffer; tracked as a
+  follow-up (future benchmark/render-path milestone).
+
+Artifacts:
+- `W:\temp\bonevat_m3_a\`, `bonevat_m3_b\`, `bonevat_m3_c\`,
+  `bonevat_m3_d\`: `crowd_<Scenario>_00..02.png` and
+  `bonevat_m3_report_<Scenario>.json`.
+- `W:\temp\bonevat_m3_scale_A_500\`, `bonevat_m3_scale_C_500\`: scaling
+  reports/screenshots.
+- Logs: `W:\Work\Godot\.tmp\bonevat-m3-{a,b,c,d}.log`,
+  `bonevat-m3-scale-{A,C}-500.log`.
+- Snapshot/result copies: `goddem/tests/bonevat/harness_m3/`.
+
+## 18.3 Milestone 3 compliance checklist
+
+- [x] `tests/bonevat/harness_m3/bonevat_crowd_compute.glsl` [compliant] --
+  multi-skeleton unified buffers, one workgroup per unique pose, single batched
+  dispatch, persistent palette image addressing documented.
+- [x] `tests/bonevat/harness_m3/bonevat_crowd_skin.gdshader` [compliant] --
+  shared palette + material albedo texture/tint; vertex skinning documented.
+- [x] `tests/bonevat/harness_m3/bonevat_crowd.gd` [compliant] -- `##` docs,
+  explicit grouping key/cache, persistent buffers, assertions/readback/report,
+  ordered resource cleanup.
+- [x] `tests/bonevat/harness_m3/bonevat_crowd.tscn`, `README.md`,
+  `result_*.json` [compliant] -- runnable scene, run/result documentation and
+  recorded Vulkan results.
+- [x] No engine C++/production defaults/2dogMT changes; isolated harness path
+  only.
+
+## 18.4 Known limitations / follow-ups for Milestone 3 review
+
+1. Grouping uses exact time ticks (`round(time*1e6)`); scenario B/D use
+   discrete phase slots to exercise sharing. Configurable continuous phase
+   quantisation (16/32/64 buckets) and visual quality assessment are Milestone 5.
+2. `instance uniform int pose_id` plus individual MeshInstance3D meshes hits
+   the engine's default global shader instance-variable buffer at >4096 mesh
+   instances (~682 characters). 100/500-character validation passes; full
+   100..10K benchmarks require MultiMesh / custom instance-data or a raised
+   project instance-uniform buffer, and are deferred with the performance
+   benchmark workstream.
+3. Pose grouping uses a GDScript Dictionary with per-character string key
+   allocation each frame (reused across frames, `clear()` each frame); a
+   persistent integer-packed key / sorting-free bucket cache would reduce CPU
+   overhead in a later optimisation pass.
+4. Material variation uses simple generated textures/colors; full GLB
+   material/texture preservation is not yet part of the Bone VAT shader path.
+5. Non-skinned BoneAttachment props remain hidden; lighting/shadows, skinned
+   AABBs/culling and motion vectors remain outside this M3 harness path.
+6. WebGPU execution remains unavailable with the current native pin (same as
+   Milestone 2); Vulkan Forward+ is verified.
+7. Retargeting translation adaptation parameters remain future work; direct
+   translation-delta application and the synthetic Model C reference-pose
+   variant are validated. Full FPS/frame-time/GPU-time benchmarks against stock
+   AnimationPlayer and GDR at 100..10K are not yet recorded.
+
+**Review gate:** Milestone 3 stops here. Awaiting owner review before
+Milestone 4 (quantisation and compression).

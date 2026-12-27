@@ -392,6 +392,10 @@ Additional 2dogMT SAT files cleaned in this pass (beyond the original external l
 - [x] `tests/bonevat/harness_m2/bonevat_vertex_skin.gdshader` [compliant - new] - Milestone 2 spatial vertex-shader skinning from the compute palette using BONE_INDICES/BONE_WEIGHTS.
 - [x] `tests/bonevat/harness_m2/bonevat_validate.gd` [compliant - new] - Milestone 2 A/B harness (RD resources/dispatch, stock vs VAT captures, palette readback, silhouette/pixel metrics, ordered cleanup).
 - [x] `tests/bonevat/harness_m2/bonevat_validate.tscn`, `README.md`, `result_*.json` [compliant - new] - runnable scene snapshot, run instructions and recorded Vulkan results.
+- [x] `tests/bonevat/harness_m3/bonevat_crowd_compute.glsl` [compliant - new] - Milestone 3 batched multi-skeleton compute palette reconstruction (one workgroup per unique pose, persisting pose capacity).
+- [x] `tests/bonevat/harness_m3/bonevat_crowd_skin.gdshader` [compliant - new] - Milestone 3 shared-palette vertex skinning with material texture/tint variation.
+- [x] `tests/bonevat/harness_m3/bonevat_crowd.gd` [compliant - new] - Milestone 3 pose grouping/cache, persistent pose/palette resources, single batched dispatch, scenarios A-D and readback assertions.
+- [x] `tests/bonevat/harness_m3/bonevat_crowd.tscn`, `README.md`, `result_*.json` [compliant - new] - runnable crowd scene snapshot, instructions and recorded Vulkan results.
 
 ---
 
@@ -918,3 +922,56 @@ Non-skinned BoneAttachment props are hidden in both arms; flat unshaded material
 is used to isolate silhouette/shape; one pose per dispatch (shared pose cache is
 Milestone 3); WebGPU needs a capable build; performance benchmarks follow shared
 pose reconstruction. Stopped for owner review before Milestone 3.
+
+---
+
+## 11. BoneVATAnimations business - Milestone 3 review (2026-12-27)
+
+Milestone 3 adds shared pose grouping/cache and batched multi-skeleton compute
+in the isolated harness path; no engine C++ or production animation/render
+defaults changed. Live files: `W:\Work\Godot\animation-bench-webgpu\bonevat\`;
+committed snapshot: `goddem/tests/bonevat/harness_m3/`.
+
+### Per-file explanations
+
+- `bonevat_crowd_compute.glsl`: unified SkeletonInfo/BoneRef/parents/
+  inverse-bind buffers with per-pose skeleton_index; one workgroup per unique
+  pose reconstructs the palette row into a persistent RGBA32F image
+  (`width = max_bones*3`, `height = pose_capacity`); one dispatch batches all
+  unique poses.
+- `bonevat_crowd_skin.gdshader`: shared-palette vertex skinning plus per-material
+  albedo texture/tint; different materials/meshes reuse the same palette row.
+- `bonevat_crowd.gd` / `.tscn`: effective-state grouping key includes skeleton
+  reference-pose identity, clip, time tick, speed, blend state and procedural
+  flag; excludes mesh/material; persistent pose buffer + palette texture; only
+  uploads active pose bytes and updates changed instance pose ids; scenarios
+  A-D, mixed-model/material/Model-C reference-pose checks, palette readback
+  finite/distinct checks, reports and ordered cleanup.
+- `README.md` + `result_*.json`: run commands, scenario descriptions, 100/500
+  character Vulkan results and documented 1000+ instance-uniform limitation.
+
+### Verification
+
+- Vulkan Forward+ RTX 3060, 100 characters, 3 samples, exit 0, assertions true:
+  - A: 100 unique poses / 100 workgroups / max share 1 / 0 duplicates avoided / 1 dispatch.
+  - B: 24 unique poses / 24 workgroups / max share 5 / 76 duplicates avoided / 1 dispatch.
+  - C: 1 unique pose / 1 workgroup / max share 100 / 99 duplicates avoided / 1 dispatch.
+  - D: 28 unique poses (4 skeleton setup x 7 phase slots) / 28 workgroups /
+    max share 4 / 72 duplicates avoided / 1 dispatch; different skeleton
+    reference poses had distinct palettes (readback max matrix diff 0.440),
+    different materials of same skeleton/state shared a pose id; 0 non-finite
+    palette values.
+- 500-character scaling: C -> 1 pose/max share 500/grouping 5.7 ms; A -> 500
+  poses/workgroups 500/grouping 6.6 ms; both assertions true, one dispatch.
+- 1000-character attempt hit the engine's default shader instance-variable
+  buffer (4096 mesh instances) in this individual-MeshInstance prototype;
+  documented, requires MultiMesh/custom instance data or project buffer raise.
+- Headless GDScript parse check passed. No engine C++/2dogMT changes; M1/M2
+  suites unchanged.
+
+### Limitations / next gate
+
+Exact time-tick grouping (phase quantisation is Milestone 5); GDScript
+dictionary/string-key grouping overhead; generated material textures/tints;
+props hidden; Vulkan only (WebGPU runtime absent from pin); full 10K benchmark
+requires scalable instance path. Stopped for owner review before Milestone 4.

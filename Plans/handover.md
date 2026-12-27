@@ -1,21 +1,26 @@
 ﻿# Goddem Handover (2026-12-27)
 
-> **Active experimental workstream (2026-12-27): `BoneVATAnimations` - Milestones 1 and 2 complete, awaiting review.**
+> **Active experimental workstream (2026-12-27): `BoneVATAnimations` - Milestones 1, 2 and 3 complete, awaiting review.**
 > Branches `BoneVATAnimations` in `goddem` and `2dogMT` (from `SATShadows` HEAD
 > `b4bfdabf05b6bd` / `457a6c78`). M1 (`2dogMT/twodog.bonevat` + `twodog.bonevat.tests`)
-> added separate animation/skeleton assets (`bvat_animation_v1`, `bvat_skeleton_v1`),
-> RGBA16F DDS baker, skeleton compatibility signature, CPU validation and A/B/C
-> retargeting tests (8 passed/1 env-gated; real bake + 15/30/60/120 Hz sweep passed;
-> SAT regression 21 passed). M2 added an isolated GDScript/RenderingDevice + spatial
-> shader harness (`animation-bench-webgpu/bonevat/`, snapshot
-> `goddem/tests/bonevat/harness_m2/`): compute pose reconstruction into an RGBA32F
-> palette (one workgroup per unique pose), vertex-shader skinning via
-> `BONE_INDICES`/`BONE_WEIGHTS`, and Vulkan A/B validation vs stock AnimationPlayer
-> (Walk/Idle/Run: palette max position error 0.00037/0.00299/0.00090 m, min silhouette
-> IoU 0.9998/0.9977/0.9990; exit 0 no engine errors). WebGPU runtime is absent from
-> the current native pin; engine C++/defaults unchanged. Authoritative spec/status:
-> `Plans/BoneVATAnimationSystem.MD` sections 16-17 (stop for review before Milestone 3
-> shared pose grouping/cache, multi-mesh crowd and benchmarks).
+> added separate animation/skeleton assets, RGBA16F DDS baker, skeleton
+> compatibility signature, CPU validation and A/B/C retargeting tests. M2 added
+> isolated GDScript/RenderingDevice + spatial shader validation
+> (`goddem/tests/bonevat/harness_m2/`): compute palette reconstruction,
+> vertex-shader skinning, Vulkan A/B equivalence (palette max error
+> 0.00037-0.00299 m, min silhouette IoU 0.9998/0.9977/0.9990 for Walk/Idle/Run).
+> M3 added shared pose grouping/cache and per-pose batched multi-skeleton
+> compute (`goddem/tests/bonevat/harness_m3/`): 100-character scenarios A/B/C/D
+> gave 100/24/1/28 unique poses with one compute dispatch and 0/76/99/72
+> duplicates avoided; scenario D mixed 4 skeleton reference poses (human,
+> dwarf-knight, synthetic Model-C variant, elf-hunter) + 4 material/texture
+> variants (same skeleton/material groups share pose;
+> different reference poses have distinct palettes, readback diff 0.440);
+> 500-char A/C PASS; 1000+ individual-MeshInstance runs hit the 4096 shader
+> instance-uniform cap (MultiMesh/custom instance path needed for 10K).
+> WebGPU runtime absent from current native pin; engine C++/defaults unchanged.
+> Authoritative spec/status: `Plans/BoneVATAnimationSystem.MD` sections 16-18
+> (stop for review before Milestone 4 quantisation/compression).
 >
 > **Current state (2026-12-27): SATShadows workstream COMPLETE ? pinned release `2026-12-27.1`.**
 > Branch `SATShadows` is complete (no longer an active experiment). New pinned
