@@ -2300,6 +2300,63 @@ void Skeleton3D::_gdr_collect_attachment_props(RenderingServer *p_rs, RID p_skel
 }
 
 /**
+ * Returns true when GPU-owned BoneAttachment prop transforms can actually be
+ * applied by the renderer.
+ *
+ * Purpose: VAT animation can run independently of GDR stages, but the only
+ * renderer path that applies GPU attachment transforms lives in the GDR
+ * anim-AABB pass. Keep VAT attachments on CPU unless every required GDR stage
+ * and the renderer readiness handshake are active.
+ * Parameters: None.
+ * Returns: true for legacy GPU animation (queued only when ready), or for VAT
+ * when the GDR anim-AABB attachment path is active; false otherwise.
+ * Side effects: None.
+ * Thread safety: Main thread only; reads atomic GDR state.
+ * Performance: O(1) stage mask and readiness checks.
+ * Limitations: Readiness can flip between frames; callers re-sync the mask.
+ */
+bool Skeleton3D::_gdr_gpu_attachment_transform_ready() const {
+	if (!gdr_anim_setup_is_vat) {
+		return true;
+	}
+	return GDR::is_stage_enabled(GDR::STAGE_GPU_ANIMATION) &&
+			GDR::is_stage_enabled(GDR::STAGE_GPU_SPATIAL_PROCESSING) &&
+			GDR::is_stage_enabled(GDR::STAGE_GPU_CULLING) &&
+			GDR::is_stage_enabled(GDR::STAGE_GPU_INDIRECT_DRAW) &&
+			GDR::is_stage_enabled(GDR::STAGE_GPU_INSTANCE_PREP) &&
+			GDR::is_gpu_animation_ready();
+}
+
+/**
+ * Rebuilds the CPU attachment-chain mask when GPU attachment availability flips.
+ *
+ * Purpose: Prevents VAT BoneAttachment props from staying GPU-owned after the
+ * GDR anim-AABB path becomes unavailable (GDR disabled or not ready), and moves
+ * them back to GPU ownership when the path becomes ready.
+ * Parameters: None.
+ * Returns: Nothing.
+ * Side effects: Unregisters existing GPU attachment props on transition,
+ * updates the cached readiness flag and invalidates the CPU bone mask.
+ * Thread safety: Main thread only.
+ * Performance: O(1) common path; O(registered props + attachments) on flip.
+ * Limitations: VAT-only; legacy GPU animation already gates on readiness.
+ */
+void Skeleton3D::_gdr_sync_attachment_gpu_readiness() {
+	if (!gdr_anim_setup_is_vat) {
+		return;
+	}
+	const bool ready_now = _gdr_gpu_attachment_transform_ready();
+	if (ready_now == gdr_attachment_gpu_transform_ready) {
+		return;
+	}
+	if (gdr_attachment_props_gpu_registered) {
+		_gdr_unregister_attachment_props();
+	}
+	gdr_attachment_gpu_transform_ready = ready_now;
+	gdr_cpu_mask_valid = false;
+}
+
+/**
  * Registers this skeleton's GPU-eligible BoneAttachment props.
  *
  * Purpose: Sends the skeleton renderer RID/bone/static transform mapping for
@@ -2322,6 +2379,13 @@ void Skeleton3D::_gdr_collect_attachment_props(RenderingServer *p_rs, RID p_skel
 void Skeleton3D::_gdr_register_attachment_props() {
 	if (gdr_attachment_props_gpu_registered || !gdr_attachment_props_gpu_eligible ||
 			!gdr_anim_binding_skeleton.is_valid() || !is_inside_tree()) {
+		return;
+	}
+	if (gdr_anim_setup_is_vat && !_gdr_gpu_attachment_transform_ready()) {
+		// VAT animation is independent of GDR stages; if the GDR anim-AABB
+		// pass cannot update prop transforms this frame, keep BoneAttachment
+		// props on the exact CPU path instead of freezing them GPU-owned.
+		gdr_cpu_mask_valid = false;
 		return;
 	}
 	RenderingServer *rs = RenderingServer::get_singleton();
@@ -2476,6 +2540,8 @@ void Skeleton3D::_gdr_build_cpu_bone_mask() {
 	if (bone_count == 0) {
 		return;
 	}
+	const bool allow_gpu_attachments = _gdr_gpu_attachment_transform_ready();
+	gdr_attachment_gpu_transform_ready = allow_gpu_attachments;
 	memset(gdr_cpu_bone_mask.ptr(), 0, bone_count);
 	for (uint32_t i = 0; i < bone_attachments.size(); i++) {
 		BoneAttachment3D *attachment = bone_attachments[i];
@@ -2484,14 +2550,15 @@ void Skeleton3D::_gdr_build_cpu_bone_mask() {
 		}
 		GdrAttachmentEligibility eligibility;
 		_gdr_classify_attachment(attachment, eligibility);
-		if (eligibility.has_gpu_prop) {
+		if (eligibility.has_gpu_prop && allow_gpu_attachments) {
 			gdr_attachment_props_gpu_eligible = true;
 		}
 		// Attachments that still contain a CPU-required leaf (or have no
-		// eligible GPU props at all) keep their bone chain on CPU. Mixed
-		// attachments therefore update their CPU leaf through exact propagation
-		// while eligible siblings are registered on the GPU path.
-		const bool attachment_fully_gpu = eligibility.has_gpu_prop && !eligibility.has_cpu_prop && !eligibility.structural_cpu;
+		// eligible GPU props at all, or the renderer attachment transform pass
+		// is unavailable) keep their bone chain on CPU. Mixed attachments
+		// update their CPU leaf through exact propagation while eligible
+		// siblings are registered on the GPU path when it is active.
+		const bool attachment_fully_gpu = allow_gpu_attachments && eligibility.has_gpu_prop && !eligibility.has_cpu_prop && !eligibility.structural_cpu;
 		if (attachment_fully_gpu) {
 			continue;
 		}
@@ -3253,6 +3320,7 @@ bool Skeleton3D::bonevat_queue_gpu_animation(const StringName &p_clip_name, doub
 		bonevat_last_status = "setup_failed";
 		return false;
 	}
+	_gdr_sync_attachment_gpu_readiness();
 	if (!gdr_cpu_mask_valid) {
 		_gdr_build_cpu_bone_mask();
 	}

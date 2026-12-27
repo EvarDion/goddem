@@ -219,6 +219,7 @@ private:
 	bool gdr_attachment_props_gpu_eligible = false; ///< True when at least one attachment prop is GPU eligible.
 	bool gdr_attachment_props_gpu_registered = false; ///< True when renderer attachment metadata is enabled.
 	bool gdr_attachment_all_props_gpu_owned = false; ///< True when every attachment subtree is fully GPU-owned.
+	bool gdr_attachment_gpu_transform_ready = false; ///< Cached availability of the renderer GPU attachment transform pass (VAT path).
 	LocalVector<GdrAttachmentProp> gdr_attachment_props; ///< Registered prop nodes for refresh/disable.
 	Transform3D gdr_attachment_prop_skeleton_world; ///< Last skeleton world transform sent to the renderer.
 	double update_delta = 0.0;
@@ -854,6 +855,17 @@ public:
 	 * pending.
 	 */
 	static void flush_pending_pose_updates();
+
+	/**
+	 * Returns true when GPU-owned BoneAttachment prop transforms can actually
+	 * be applied by the renderer. VAT animation can run without GDR stages,
+	 * but its GPU prop transform path lives in the GDR anim-AABB pass, so VAT
+	 * attachments must stay on CPU unless that pass is active.
+	 */
+	bool _gdr_gpu_attachment_transform_ready() const;
+
+	/** Rebuilds the CPU attachment-chain mask when GPU attachment availability flips. */
+	void _gdr_sync_attachment_gpu_readiness();
 
 	// Rebuilds the per-bone CPU mask/order used when GPU animation owns the
 	// skeleton but BoneAttachment chains still need exact CPU global poses.

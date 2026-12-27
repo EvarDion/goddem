@@ -32,6 +32,11 @@ var _m10_step_checks: Dictionary = {}
 var _m10_step_failures: Dictionary = {}
 var _m10_step_max_error: Dictionary = {}
 var _m10_failure_logged := 0
+var _prop_check_enabled := false
+var _prop_node: Node3D = null
+var _prop_initial_transform := Transform3D.IDENTITY
+var _prop_initial_valid := false
+var _prop_name := ""
 
 func _parse_options() -> void:
 	super._parse_options()
@@ -45,6 +50,8 @@ func _parse_options() -> void:
 		_m10_enabled = true
 	if str(params.get("m10_negative", "0")) == "1":
 		_m10_negative = true
+	if str(params.get("prop_check", "0")) == "1":
+		_prop_check_enabled = true
 
 func _spawn_avatars(p_scenes: Array[PackedScene], p_model_slots: int) -> void:
 	super._spawn_avatars(p_scenes, p_model_slots)
@@ -63,6 +70,18 @@ func _spawn_avatars(p_scenes: Array[PackedScene], p_model_slots: int) -> void:
 		else:
 			_engine_vat_failed += 1
 	print("ENGINE_VAT bound=%d failed=%d backend=%s" % [_engine_vat_bound, _engine_vat_failed, Engine.get_animation_backend()])
+	if _prop_check_enabled and not _avatars.is_empty():
+		var attachment := _find_first_bone_attachment(_avatars[0])
+		if attachment != null:
+			_prop_name = str(attachment.name)
+			for child in attachment.get_children():
+				if child is Node3D:
+					_prop_node = child as Node3D
+					break
+			if _prop_node != null:
+				_prop_initial_transform = _prop_node.global_transform
+				_prop_initial_valid = true
+				print("ENGINE_PROP_CHECK_START avatar=0 attachment=%s prop=%s gpu_attach=%s" % [_prop_name, str(_prop_node.name), str(_find_skeleton(_avatars[0]).call("bonevat_get_attachments_gpu_owned"))])
 	if _m10_enabled:
 		_m10_bind_assets()
 
@@ -135,6 +154,15 @@ func _m10_bind_assets() -> void:
 				and int(temporal_info.get("frames", 0)) == 16:
 			_m10_temporal_bound += 1
 	print("ENGINE_M10_BIND avatars=%d sat_bound=%d temporal_bound=%d" % [_avatars.size(), _m10_sat_bound, _m10_temporal_bound])
+
+func _find_first_bone_attachment(node: Node) -> BoneAttachment3D:
+	if node is BoneAttachment3D:
+		return node as BoneAttachment3D
+	for child in node.get_children():
+		var found := _find_first_bone_attachment(child)
+		if found != null:
+			return found
+	return null
 
 func _find_skeleton(node: Node) -> Skeleton3D:
 	if node is Skeleton3D:
@@ -342,6 +370,24 @@ func _print_result_report(p_metrics: Dictionary, p_gpi: Dictionary, p_mem_deltas
 			var sk := _find_skeleton(_avatars[i])
 			if sk != null:
 				print("ENGINE_VAT_DIAG i=%d queues=%d status=%s resolver=%s cpu_bones=%d gpu_attach=%s batched=%s batch_status=%s" % [i, int(sk.call("bonevat_get_queue_count")), str(sk.call("bonevat_get_last_status")), str(sk.call("bonevat_get_effective_resolver")), int(sk.call("bonevat_get_cpu_bone_count")), str(sk.call("bonevat_get_attachments_gpu_owned")), str(sk.call("bonevat_is_batched")), str(sk.call("bonevat_get_batch_status"))])
+	if _prop_check_enabled and _prop_initial_valid and _prop_node != null:
+		var moved := _prop_node.global_transform.origin.distance_to(_prop_initial_transform.origin)
+		var moved_basis := 0.0
+		var b0 := _prop_initial_transform.basis
+		var b1 := _prop_node.global_transform.basis
+		for row in 3:
+			for col in 3:
+				moved_basis = maxf(moved_basis, absf(b0[row][col] - b1[row][col]))
+		var sk := _find_skeleton(_avatars[0])
+		var gpu_owned := bool(sk.call("bonevat_get_attachments_gpu_owned"))
+		var gdr_anim := bool(Engine.call("is_gdr_stage_enabled", "gpu_animation"))
+		var gdr_spatial := bool(Engine.call("is_gdr_stage_enabled", "gpu_spatial_processing"))
+		var prop_ok := moved > 0.001 or moved_basis > 0.001
+		if not gdr_anim or not gdr_spatial:
+			prop_ok = prop_ok and not gpu_owned
+		print("ENGINE_PROP_CHECK ok=%d attachment=%s prop=%s moved_origin=%.5f moved_basis=%.5f gpu_owned=%s cpu_bones=%d gdr_anim=%s gdr_spatial=%s" % [
+			1 if prop_ok else 0, _prop_name, str(_prop_node.name), moved, moved_basis, str(gpu_owned),
+			int(sk.call("bonevat_get_cpu_bone_count")), str(gdr_anim), str(gdr_spatial)])
 	if _m10_enabled:
 		var ok := _m10_validation_ok and _m10_failures == 0 and _m10_checks > 30 \
 			and _m10_sat_bound == _avatars.size() and _m10_temporal_bound == _avatars.size()
