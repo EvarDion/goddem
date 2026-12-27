@@ -1,0 +1,44 @@
+{
+  "storage": {
+    "baseline_texture_bytes": 50336,
+    "baseline_metadata_bytes": 1087,
+    "skeleton_metadata_bytes": 12484,
+    "baseline_total_bytes": 51423,
+    "quantized_payload_bytes": 11125,
+    "quantized_metadata_bytes": 10467,
+    "quantized_total_bytes": 21592,
+    "payload_compression_ratio": 4.524584269662921,
+    "total_compression_ratio": 2.3815765098184514,
+    "total_tracks": 66,
+    "constant_rotation_tracks": 9,
+    "constant_translation_tracks": 63,
+    "constant_scale_tracks": 66,
+    "fully_constant_tracks": 9,
+    "translation_bits": 10,
+    "scale_bits": 8
+  },
+  "errors": {
+    "quantized_vs_baseline": {
+      "sample_count": 54,
+      "max_bone_position_error": 0.003157735802233219,
+      "mean_bone_position_error": 0.0007392881371472742,
+      "max_rotation_error_rad": 0.002394416369497776,
+      "max_scale_error": 0,
+      "max_vertex_position_error": 0.003393324324861169,
+      "mean_vertex_position_error": 0.0006993420036920145,
+      "max_vertex_normal_error_rad": 0.006748193937504907,
+      "vertex_count": 1045710
+    },
+    "quantized_vs_source": {
+      "sample_count": 54,
+      "max_bone_position_error": 0.013189206831157207,
+      "mean_bone_position_error": 0.0011836437399764888,
+      "max_rotation_error_rad": 0.06874573975801468,
+      "max_scale_error": 0,
+      "max_vertex_position_error": 0.015567553229629993,
+      "mean_vertex_position_error": 0.0009912798498988126,
+      "max_vertex_normal_error_rad": 0.03561295356479122,
+      "vertex_count": 1045710
+    }
+  }
+}

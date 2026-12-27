@@ -17,7 +17,7 @@ compatibility.
 **Review gates:** Stop after every milestone below for owner review before
 starting the next milestone.
 
-**Milestones 1, 2 and 3 complete -- awaiting owner review.**
+**Milestones 1, 2, 3 and 4 complete -- awaiting owner review.**
 Milestone 1 delivered the Bone VAT asset format, C# baker, skeleton asset /
 compatibility signature, CPU reference validation, real-avatar bakes and
 retargeting CPU tests. Milestone 2 delivered an isolated GDScript/RenderingDevice
@@ -25,8 +25,13 @@ GPU compute reconstruction + vertex-shader skinning prototype with rendered A/B
 validation against stock AnimationPlayer on Vulkan. Milestone 3 delivered the
 shared pose grouping/cache, per-pose batched multi-skeleton compute dispatch,
 persistent palette/pose buffers, multi-mesh/material sharing and scenarios A-D
-crowd validation (including synthetic reference-pose Model C). No engine C++ or
-production animation/render defaults were changed. See sections 16, 17 and 18.
+crowd validation (including synthetic reference-pose Model C). Milestone 4
+delivered the compact quantised `bvat_quantized_v1` bitstream format
+(smallest-three quaternion, range-quantised translation/scale, constant-track
+elimination, C# baker/decoder/tests, CPU and GPU decode validation) with
+measured storage and visual-error results (payload 4.52x / total animation
+asset 2.38x smaller than RGBA16F baseline). No engine C++ or production
+animation/render defaults were changed. See sections 16-19.
 
 ---
 
@@ -1598,3 +1603,227 @@ Artifacts:
 
 **Review gate:** Milestone 3 stops here. Awaiting owner review before
 Milestone 4 (quantisation and compression).
+
+
+---
+
+# 19. Milestone 4 status and results
+
+**Status:** MILESTONE 4 IMPLEMENTED -- READY FOR OWNER REVIEW.
+Variant name: **compact quantised Bone VAT (`bvat_quantized_v1`) + compression
+measurements**. The RGBA16F baseline remains the correctness reference and is
+unchanged. No engine C++ or production animation/render defaults were changed;
+the compressed format is implemented in `2dogMT/twodog.bonevat` and validated
+on CPU (C#) and GPU (isolated harness). Milestone 5 (phase quantisation) must
+wait for owner review.
+
+## 19.1 Compressed representation
+
+Format `bvat_quantized_v1` (metadata `.bvatq.json` + raw payload `.bvatq`):
+
+1. **Rotation delta: 32-bit smallest-three quaternion.**
+   - Normalize quaternion delta, choose largest absolute component, canonicalize
+     its sign positive.
+   - Store 2-bit largest-component index + three 10-bit unsigned codes.
+   - The remaining components are bounded by `1/sqrt(2)`; they are quantized
+     over `[-1/sqrt(2), +1/sqrt(2)]` (better accuracy than mapping [-1,1]).
+   - Dropped component reconstructed as positive `sqrt(max(0, 1 - sum_others^2))`,
+     then quaternion normalized.
+2. **Translation delta: per-clip, per-bone, per-component min/max range.**
+   - Configurable `translation_bits` (default 10; supported 4..16; sweep
+     6/8/10/12/16 measured).
+   - `translation_min[3]`/`translation_max[3]` stored once per track in metadata;
+     each frame stores 3 unsigned codes.
+3. **Scale delta: per-clip, per-bone range quantisation** (`scale_bits`, default
+   8). Current avatar assets are constant scale 1.0 and are eliminated to 0 bits.
+4. **Constant-track elimination:** per bone/clip, rotation/translation/scale
+   tracks constant within configured tolerances (0.0005 rad / 1e-5 / 1e-6) are
+   stored once in metadata (`rotation_const`/`translation_const`/`scale_const`)
+   and consume 0 bits per frame. A fully constant bone consumes 0 bits.
+   `ConstantTrackElimination=false` keeps fixed-width active fields for A/B
+   measurement (chosen translation/scale bits; rotation always 32 bits).
+5. **Bitstream layout:** clips byte-aligned in payload; per clip
+   `data_byte_offset`, `frame_bits`, frame count; per bone `bit_offset` and
+   active field order rotation -> translation -> scale; LSB-first packing across
+   bytes. Frame bit base = `data_byte_offset * 8 + frame * frame_bits`; bone
+   field base = frame base + `bit_offset`. Direct-indexed, no per-vertex search.
+6. **Compact metadata:** metadata JSON uses compact encoding (no indentation,
+   nullable unused fields omitted, default false/zero flags omitted) so the
+   per-bone ranges/layout do not dominate asset size (10,467 bytes for 3 clips
+   / 66 tracks; measured in total compression ratio).
+
+### C# implementation (`2dogMT/twodog.bonevat`)
+
+- `BoneVatQuantizationOptions`: translation/scale bit widths, constant-track
+  tolerances/toggle, clip/sample-rate/loop options, output name.
+- `BoneVatQuantizedModels.cs`: `bvat_quantized_v1` metadata, per-bone track
+  layout/ranges/constants, storage stats, quantisation error report, result
+  write/load helpers.
+- `BoneVatQuantizedCodec.cs`: LSB-first bit writer/reader, smallest-three
+  encoder/decoder, unsigned range quantise/dequantise, payload bounds checking.
+- `BoneVatQuantizedBaker.cs`: samples glTF clips with the same frame rule as
+  baseline, computes deltas using shared `BoneVatBaker.ComputeDeltas`, analyzes
+  constant tracks/ranges, packs clips, computes storage stats and validation.
+- `BoneVatQuantizedDecoder.cs`: CPU bitstream decoder with same direct frame
+  addressing/interpolation as baseline CPU reference.
+- `BoneVatQuantizedValidator.cs`: validation against RGBA16F baseline
+  (quantisation-only error) and direct glTF sampling/skinning (end-to-end error).
+- Shared helpers in `BoneVatCpuReference.cs` / `BoneVatSkeleton.ToJson()` for
+  reusable local-bone reconstruction and skeleton metadata sizing.
+- Tests in `twodog.bonevat.tests/BoneVatTests.cs`: 4 new regular quantisation
+  tests + 1 env-gated real-asset bake/sweep test (total suite 12 passed,
+  2 env-gated skipped). Coverage: smallest-three/range decode roundtrip,
+  constant elimination on/off layout/size, invalid bit widths/tolerances,
+  real avatar bit-rate sweep, env-gated `.bvatq`/JSON write/reload/bake.
+
+### GPU decode harness (`animation-bench-webgpu/bonevat/`, snapshot `harness_m4/`)
+
+- `bonevat_quantized_compute.glsl`: decodes the compressed bitstream directly in
+  the compute shader (bit reader over uint payload buffer, QClip/QTrack
+  metadata storage buffers, smallest-three/range decode, constant metadata),
+  reconstructs reference-relative local transforms/FK/inverse-bind palette into
+  the same RGBA32F palette layout as M2. One workgroup per pose.
+- `bonevat_quantized_validate.gd` + `.tscn`: loads `.bvatq`/`.bvatq.json`/
+  skeleton, uploads payload/clip/track/skeleton buffers, renders with the
+  reusable M2 vertex skin shader, compares isolated A/B captures and GPU palette
+  readback against stock AnimationPlayer.
+- Snapshot: `goddem/tests/bonevat/harness_m4/` includes source, sample compressed
+  assets (`assets/human-priest_all_q10.*`), Walk bit-rate sweep, README and
+  `result_{Idle,Walk,Run}_q10.json`.
+
+## 19.2 Measured results (human-priest Idle/Walk/Run, 30 Hz, q10 default)
+
+### Storage / compression
+
+Generated asset `human-priest_all_q10` (all 3 clips, 66 tracks total):
+
+| Measure | RGBA16F baseline | Quantised q10 | Ratio |
+|---|---:|---:|---:|
+| Texture/bitstream payload | 50,336 B | 11,125 B | **4.52x smaller** |
+| Animation metadata | 1,087 B | 10,467 B | 0.10x (metadata grows) |
+| Total animation asset (payload + metadata) | 51,423 B | 21,592 B | **2.38x smaller** |
+| Per bone per keyframe (payload) | 16.00 B | **3.54 B** | 4.52x |
+
+Skeleton metadata (12,484 B) is shared between representations and excluded
+from the animation-asset total. Track elimination counts (66 clip-bone tracks):
+rotation constant **9**, translation constant **63**, scale constant **66**,
+fully constant bones **9**. Constant-track elimination is a major contributor
+for this rig (most bone translations/scales are static; only Hips translation
+and rotations are animated).
+
+RGBA16F baseline validation (M1) remains max vertex error 0.01434 m / max
+rotation 0.06747 rad vs direct source; the compressed format adds a small
+quantisation-only error on top.
+
+### CPU quantisation quality (C# validation, 54 sample times, 1,045,710 vertices)
+
+Quantised vs RGBA16F baseline (isolates quantisation):
+
+| Metric | Value |
+|---|---:|
+| max bone position error | 0.003158 m |
+| mean bone position error | 0.000739 m |
+| max rotation error | 0.002394 rad (0.137 deg) |
+| max scale error | 0 |
+| max vertex position error | 0.003393 m |
+| mean vertex position error | 0.000699 m |
+| max vertex normal error | 0.006748 rad (0.387 deg) |
+
+Quantised vs direct glTF source (end-to-end): max vertex position 0.015568 m,
+mean 0.000991 m, max rotation 0.068746 rad, max normal 0.035613 rad. These are
+close to the RGBA16F baseline (0.014339 m / 0.067466 rad), confirming the
+compressed format does not compromise correctness materially.
+
+### Walk translation-bit sweep (30 Hz, scale bits 8, constant elimination on)
+
+| Translation bits | Payload B | Metadata B | Total B | Quant-vs-baseline max vertex | Max rotation | Quant-vs-source max vertex |
+|---:|---:|---:|---:|---:|---:|---:|
+| 6 | 3,450 | 3,896 | 7,346 | 0.003148 m | 0.002394 rad | 0.004244 m |
+| 8 | 3,480 | 3,896 | 7,376 | 0.003448 m | 0.002394 rad | 0.004173 m |
+| 10 | 3,510 | 3,898 | 7,408 | 0.003393 m | 0.002394 rad | 0.004210 m |
+| 12 | 3,540 | 3,899 | 7,439 | 0.003405 m | 0.002394 rad | 0.004208 m |
+| 16 | 3,600 | 3,899 | 7,499 | 0.003403 m | 0.002394 rad | 0.004210 m |
+
+Rotation quantisation (fixed 32-bit smallest-three) dominates residual error;
+translation bits have only a small effect on this rig because constant-track
+elimination removes almost all translation tracks except Hips. 6 bits is
+already sufficient for Walk within ~0.25 mm; default 10 bits leaves margin for
+future assets with larger translation deltas. Metadata is ~3.9 KB for the
+single-clip test and dominates small single-clip total size, while for
+multi-clip/multi-clip production assets the payload saving dominates
+(4.52x payload, 2.38x total on all three clips).
+
+### GPU compressed-decode visual validation (Vulkan Forward+, RTX 3060, 960x540)
+
+Compressed q10 asset decoded in `bonevat_quantized_compute.glsl` and compared to
+stock AnimationPlayer (same mesh/camera/clip/time/flat material; 6 samples/clip):
+
+| Clip | Max GPU palette pos error | Max palette basis error | Min silhouette IoU | Max mask diff px |
+|---|---:|---:|---:|---:|
+| Idle | 0.008519 m | 0.006476 | 0.995923 | 148 |
+| Walk | 0.005903 m | 0.005008 | 0.995577 | 151 |
+| Run | 0.005925 m | 0.004615 | 0.994415 | 177 |
+
+All runs exit 0 with no engine/RD errors; GPU palette readback matches stock
+within the compressed-format error envelope. For comparison, M2 uncompressed
+GPU validation gave min IoU 0.9998/0.9977/0.9990 (Walk/Idle/Run); compression
+reduces IoU slightly (still ~0.994-0.996) while cutting payload 4.52x. Headless
+GDScript parse check passed. RGBA16F baseline M1 tests/SAT regression still pass;
+2dogMT SAT suite 21 passed / 2 env-gated skipped.
+
+Artifacts:
+- Compressed assets: `W:\Work\Godot\animation-bench-webgpu\bonevat\human-priest_all_q10.*`
+  and `human-priest_Walk_quant_sweep.json`.
+- GPU A/B captures/reports: `W:\temp\bonevat_m4_{idle,walk,run}\`
+  (`bonevat_m4_report_<Clip>.json`, `stock_*`, `vat_q_*`, side-by-side PNGs).
+- Logs: `W:\Work\Godot\.tmp\bonevat-m4-*.log`, `bonevat-m4-bake.log`.
+- Snapshot incl. assets/results: `goddem/tests/bonevat/harness_m4/`.
+
+## 19.3 Milestone 4 compliance checklist
+
+- [x] `twodog.bonevat/BoneVatQuantizationOptions` / `BoneVatQuantizedModels.cs`
+  [compliant] -- metadata DTOs/compact JSON, nullable unused constants omitted,
+  storage/error reports and write/load; XML docs; UTF-8 BOM.
+- [x] `twodog.bonevat/BoneVatQuantizedCodec.cs` [compliant] -- bit pack/unpack,
+  bounds checks, smallest-three/range quantisation pure helpers.
+- [x] `twodog.bonevat/BoneVatQuantizedBaker.cs` [compliant] -- configurable
+  quantisation, constant-track analysis, deterministic bitstream packing,
+  validation/storage reporting; guard clauses/option validation.
+- [x] `twodog.bonevat/BoneVatQuantizedDecoder.cs` [compliant] -- CPU decoder
+  sharing frame addressing/reconstruction helpers; validates missing metadata.
+- [x] `twodog.bonevat/BoneVatQuantizedValidator.cs` [compliant] -- quant-vs-
+  baseline and quant-vs-source local/world/vertex/normal reports.
+- [x] `twodog.bonevat.tests/BoneVatTests.cs` [compliant - new tests] -- 4 new
+  regular tests + env-gated bake/sweep; failure conditions covered.
+- [x] `tests/bonevat/harness_m4/bonevat_quantized_compute.glsl` [compliant] --
+  GPU decode of bvat_quantized_v1 with documented structs/bit layout; one
+  workgroup per pose; UTF-8 BOM.
+- [x] `tests/bonevat/harness_m4/bonevat_quantized_validate.gd` / `.tscn`,
+  `README.md`, `assets/*`, `result_*.json` [compliant] -- A/B GPU validation,
+  bitstream metadata upload, capture/readback assertions, snapshot/results.
+- [x] No engine C++ or production defaults changed; RGBA16F baseline preserved.
+
+## 19.4 Known limitations / follow-ups for Milestone 4 review
+
+1. Rotation is still fixed 32-bit smallest-three (10 bits/component); no
+   per-bone adaptive rotation bit rate yet. Translation/scale bit widths and
+   constant elimination are configurable. Future work: per-track error-driven
+   variable bit rate / separate constant-track table binary packing.
+2. Metadata JSON is compact but still ~10.5 KB for 3 clips (mostly per-track
+   ranges/flags). A binary track table could reduce total size further; measured
+   total is already 2.38x smaller than baseline. GPU harness keeps both JSON
+   (tooling) and payload; runtime could ship only binary metadata.
+3. Translation sweep shows rotation quantisation dominates this rig; larger
+   translation assets should re-run the sweep and may prefer 12 bits.
+4. Compressed GPU decode is validated on Vulkan only; WebGPU runtime remains
+   absent from the current native pin (same as M2/M3).
+5. GPU compressed validation uses the single-human-priest M2 harness path; M3
+   shared-pose crowd currently uses the RGBA16F path. Extending crowd/shared
+   pose and phase quantisation to the compressed format is follow-up work
+   (M5+ / benchmark integration).
+6. Non-skinned props hidden; flat unshaded material; no lighting/shadow/
+   culling/motion-vector integration yet; RGBA16F baseline retained for
+   correctness and fallback.
+
+**Review gate:** Milestone 4 stops here. Awaiting owner review before
+Milestone 5 (phase quantisation).
