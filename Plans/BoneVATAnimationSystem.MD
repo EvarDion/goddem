@@ -2912,14 +2912,119 @@ Validation summary:
 - SAT shared timeline: existing SAT shadow path remains driven by the same
   `AnimationPlayer` clock; no engine SAT/temporal asset runtime yet (M10 partial).
 
-Remaining follow-ups before calling M9/M10 complete:
+### 24.6.1 Remaining gaps (detailed handoff list)
 
-1. Engine-native MultiMesh/instancing batch renderer for VAT-driven
-   `MeshInstance3D` surfaces preserving materials/props/attachments (M9) and
-   re-run 10K/crossover.
-2. Fix/move GPU-ineligible attachment props to GPU path or otherwise remove
-   the human-priest CPU attachment fallback cost.
-3. Engine-side SAT/temporal SDF asset resource/API and optional engine-managed
-   living-creature shadow path (M10).
-4. SurvivorDemo integration/validation/release pin (M11) remains for the other
-   agent.
+**A. M9 -- engine-managed VAT batch/instancing renderer (largest gap).**
+- Current engine path reuses the stock skeleton-atlas/GDR GPU animation and
+  standard per-node `MeshInstance3D` draw submission. It preserves materials,
+  normals, props, shadows, culling and bones, but it does **not** batch draws.
+- At 10K this leaves 100,009 draws and ~4,056 MB engine VRAM; measured engine
+  VAT is 19.2 FPS / 51.47 ms median / 53.35 ms profiler frame (27.34 ms render
+  GPU, 18.63 ms animation mixer, 36.82 ms scene-tree process) versus ~33.5 FPS
+  optimized legacy and ~90 FPS prototype MultiMesh at 10K.
+- Required work: transparent engine-side instancing/batching of VAT-driven
+  skinned `MeshInstance3D` surfaces while preserving per-surface materials,
+  props/attachments, moving roots/rotation, terrain placement, visibility
+  ranges/LOD/culling, dynamic bounds and shadows; suppress duplicate per-node
+  draws while keeping original nodes/bones intact for logic/IK/ragdoll; restore
+  normal node drawing on per-entity legacy escalation.
+- Must integrate with GDR render-list/instance/culling/animation-LOD/shadow
+  bounds rather than creating a second disconnected renderer; VAT entities must
+  opt out of conflicting GDR GPU-animation stage work. Re-run 1K/2.5K/5K/10K
+  and 100-10K crossover through the engine switch and compare with prototype
+  MultiMesh numbers; optional M7 shared skinned geometry can be evaluated here.
+- Root cause to preserve in design: benchmark prototype's speed came from
+  33 MultiMesh draws + ~270 KB palette + reduced scene VRAM (~104 MB), not from
+  animation evaluation alone (attribution section 23: built-in active animation
+  ~15.1 ms/frame; material/prop parity ~5.8 ms GPU; VAT palette/skin ~1.7 ms GPU;
+  active VAT motion ~0.39 ms). The engine path currently gets the animation GPU
+  win but not the batching/memory win.
+
+**B. CPU attachment fallback cost (blocks clean 10K engine scaling).**
+- `human-priest` has two attachments under `BoneAttachment3D` whose props are
+  `Node3D` wrappers (`attach-held-prayer-bead-strand`,
+  `attach-held-swinging-censer`) containing MeshInstance children. Engine GDR
+  attachment classification treats them as CPU-required; diagnostics show
+  `cpu_bones=8`, `gpu_attach=false` for those skeletons (other three models:
+  `cpu_bones=0`, `gpu_attach=true`).
+- This adds CPU attachment-bone sampling/FK for 2,500 avatars at 10K and
+  partially explains why engine VAT is slower than legacy at that scale.
+  Options: extend `_gdr_check_attachment_prop_gpu_eligible`/collector to wrapper
+  subtrees; let VAT engine handle attachment transforms from the skeleton
+  global-pose mirror/palette; or, when attachment props remain CPU-owned,
+  preserve an exact lightweight CPU path without dragging the whole skeleton
+  into the generic CPU blend path. Add tests for wrapper/child prop structures.
+
+**C. M10 -- engine SAT/temporal asset runtime (partial).**
+- The engine currently only provides SAT shadow LOD configuration
+  (`core/goddem/sat/sat_shadow_config.*`, `Engine.get/set_sat_shadow_lod_*`);
+  SAT atlases/quads are still consumer-side (`LivingShadowField` in SurvivorDemo
+  / harness shader). There is no engine SAT asset resource/loader/manager or
+  engine-managed living-creature SAT shadow rendering, and temporal SDF
+  (`bvat_temporal_sdf_v1`) is C#/prototype-only (`2dogMT/twodog.bonevat` +
+  `harness_m6`).
+- What works now: VAT preserves the normal `AnimationPlayer` playback clock and
+  clip state, so existing SAT phase consumers driven by that clock remain
+  synchronized; SAT-shadow harness runs with engine VAT exit 0 `counter_ok`.
+- Remaining work: engine-side external SAT atlas/metadata resource/API;
+  optional temporal SDF asset loading/interpolation; shared VAT/SAT timeline
+  API (phase/clip/pause/speed/fallback transitions); optional engine-managed
+  living-creature SAT shadow path or documented minimal state query API for
+  consumer shadow fields; sync/quality/perf validation on moving roots, terrain,
+  camera cuts, clip switches, pause/speed and VAT-to-legacy transitions.
+
+**D. Animator/feature fallbacks not yet native VAT.**
+- `AnimationTree`/blend trees and true multi-clip VAT blending (current blends
+  fall back to legacy via generic mixer path); one-shots/clip switching work
+  through normal `AnimationPlayer` lifecycle but VAT only resolves the current
+  single clip.
+- Runtime-modified tracks, procedural pose overrides/IK, morph/blend shapes,
+  non-uniform animated scale and physics/ragdoll-driven bones: automatic legacy
+  fallback via modifier/override/rest/signal checks; verify each explicitly in
+  SurvivorDemo (BowDraw, Kneel, aim, ragdoll start/stop, attachment props).
+- Quantised `bvat_quantized_v1` engine decode is not implemented (RGBA16F
+  baseline only); coefficient/quantisation quality stays M4-validated in C#/GPU
+  harness only.
+- WebGPU/mobile/other backends fall back legacy; only Vulkan Forward+ desktop
+  was validated. No in-engine/import-plugin baking; external C# baker required.
+- No typed GodotSharp/C# methods were added; C# calls existing `Engine.Call`/
+  `GodotObject.Call`; asset binding is currently explicit per `Skeleton3D`
+  (`bonevat_set_asset_path`). A project-level asset manifest/auto-discovery and
+  prototype-level binding convenience are not implemented.
+- Diagnostic `ObjectDB`/RID leak warnings from early builds were fixed
+  (`BoneVAT::clear_asset_cache` in `Main::cleanup`; shared renderer asset RID
+  refcount released in `~Skeleton3D`); keep leak checks in future runs.
+
+**E. M11 -- SurvivorDemo integration/validation/release pin (next workflow).**
+- Add opt-in VAT selection to SurvivorDemo's existing animation switch
+  (`AnimatorMethod`/`AnimationBackend`), bind external baked assets per
+  prototype/model, preserve default legacy; validate workers/animals, clips,
+  overrides/ragdolls/moving roots/terrain/SAT/attachments/perf, run C# test suite,
+  then build/tag/pin a new engine release. Do not overwrite pinned `2026-12-27.1`.
+- Current engine API and C# sketch are documented in
+  `docs/bonevat_engine_integration.md`.
+
+### 24.7 Suggested benchmarking before continuing M9/M10
+
+Owner intends to run additional benchmarking before resuming milestones. Useful
+measurements on the new engine binary (Vulkan Forward+, RTX 3060, exclusive GPU
+lock, same SAT/workload as M6/10K benchmarks):
+
+1. Engine VAT vs legacy at 100/500/1K/2.5K/5K/10K with the stock-scene engine
+   harness (`bonevat_engine_harness.tscn`), capturing FPS, median frame,
+   RuntimeProfiler frame/CPU/GPU/submit, animation mixer/scene-tree breakdown,
+   draws, engine VRAM, actual GPU peak/util and `counter_ok`.
+2. Repeat with `models=1` per model (elf-hunter, dwarf-knight, dwarf-berserker,
+   human-priest) to isolate the human-priest CPU attachment fallback cost and
+   per-model scaling.
+3. Compare engine VAT vs prototype MultiMesh (`bonevat_bench_10k.tscn`) at the
+   same counts to quantify the remaining batching/VRAM gap and establish M9
+   acceptance targets.
+4. Enable SAT shadows and run moving-root/spin/terrain variants once harness
+   support is added; measure mesh/material parity and SAT phase sync.
+5. Only after these numbers are recorded should M9 batching design (and M10
+   SAT/temporal engine runtime) be prioritized/scoped.
+
+**Benchmarking stop point:** implementation is paused at M8 complete + partial
+M9/M10 so benchmarking can proceed before the next milestone. No production
+defaults changed; pinned release untouched.

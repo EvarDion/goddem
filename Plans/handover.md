@@ -126,8 +126,70 @@
 > existing pin untouched. Engine commits: `ecc3cac2112004` (plan), `b4a5d0a9507acb`
 > (engine runtime+harness), `4d1331c898a953`/`a2c6c1147b2cde` (cleanup fixes);
 > engine binary rebuilt at `goddem/bin/godot.windows.editor.x86_64.mono*.exe`.
-> See Plan section 24.6.
-
+> See Plan section 24.6 (24.6.1 detailed gaps, 24.7 benchmarking priorities).
+>
+> **CURRENT ENGINE VAT HANDOFF (2026-12-28, new context start here):**
+> - Branch/commits: `goddem` `BoneVATAnimations` HEAD `491b2e491fbef8`
+>   (`b4a5d0a9507acb` engine runtime+harness, `4d1331c898a953` asset-cache
+>   cleanup, `a2c6c1147b2cde` shared renderer asset refcount). Working tree
+>   clean. `2dogMT` `BoneVATAnimations` HEAD `2a3d9f85` with pre-existing
+>   uncommitted `AGENTS.md`/`demos/mtdemo/AGENTS.md` only; do not touch.
+> - Engine build: rebuilt native editor release at
+>   `W:\Work\Godot\goddem\bin\godot.windows.editor.x86_64.mono.exe` (+
+>   `.console.exe`). Rebuild command (from `goddem`, restore
+>   `build_number.txt` after): `scons platform=windows target=editor
+>   arch=x86_64 module_mono_enabled=yes accesskit=no d3d12=no -j24
+>   c_compiler_launcher=ccache import_env_vars=LOCALAPPDATA,APPDATA`.
+> - Implemented M8 foundation: `core/goddem/bonevat/bonevat.{h,cpp}` external
+>   `.bvat.json`+RGBA16F DDS loader, skeleton signature validation, shared asset
+>   cache/float texel payload; project setting `goddem/animation/backend`
+>   (default 0 legacy, 1 VAT) + `Engine.set_animation_backend("default"|"vat")`
+>   / `get_animation_backend()`; `Skeleton3D.bonevat_set_asset_path(path)`,
+>   `bonevat_set_resolver_mode("inherit"|"legacy"|"vat")` + diagnostics
+>   (`bonevat_get_effective_resolver`, `bonevat_get_queue_count`,
+>   `bonevat_get_last_status`, `bonevat_get_cpu_bone_count`,
+>   `bonevat_get_attachments_gpu_owned`); `AnimationMixer`/`AnimationPlayer` VAT
+>   fast path preserving playback clock/clip/signals and legacy fallback for
+>   blends/overrides/modifiers/unsupported states; `gdr_animation.glsl` VAT
+>   branch reconstructs baked deltas/FK/bind pose into skeleton atlas; stock
+>   `MeshInstance3D`/materials/props/shadows/bones stay unchanged.
+> - Validation/results: 4-avatar stock-scene Walk legacy vs VAT screenshots
+>   near-match (mean abs diff 1.54/255, max 247); Idle/Walk, mixed per-entity
+>   override, SAT-shadow runner exit 0 `counter_ok=true`, no script/engine
+>   errors/leak warnings after cleanup fixes. 1K engine VAT 249.2 FPS / 4.07 ms
+>   median / 10,010 draws / 489.5 MB engine VRAM; 10K engine VAT 19.2 FPS /
+>   51.47 ms median / 53.35 ms profiler frame / 100,009 draws / 4,056 MB engine
+>   VRAM (slower than ~33.5 FPS optimized legacy).
+> - Artifacts/docs: durable harness `animation-bench-webgpu/bonevat/
+>   bonevat_engine_harness.gd/.tscn`; snapshot `goddem/tests/bonevat/engine_vat/`
+>   (`README.md`, `results_engine_vat.json`, harness copies); raw logs/VRAM JSON
+>   in `W:\Work\Godot\.tmp\bonevat-attrib\` (`engine_final_smoke*.log`,
+>   `engine_idle.log`, `engine_mix.log`, `engine_1k.log`, `engine_10k.log`,
+>   `shot_{legacy,vat}.log`); screenshots
+>   `W:\temp\engine_vat_{legacy,vat}_test.png`; integration guide
+>   `goddem/docs/bonevat_engine_integration.md`; spec Plan section 24/24.6/24.7.
+> - Known remaining gaps (full detail Plan 24.6.1): (1) M9 dedicated engine
+>   MultiMesh/instancing batching preserving materials/props/attachments not
+>   implemented -- stock per-node 100k draws/~4 GB VRAM remain and 10K engine
+>   VAT is slower than legacy; prototype MultiMesh remains 90+ FPS target;
+>   (2) human-priest wrapper attachments force CPU attachment-bone fallback
+>   (8 bones/avatar, 2,500 avatars) and add CPU cost; (3) M10 engine SAT/temporal
+>   asset runtime/API not implemented -- shared SAT timeline only via existing
+>   AnimationPlayer clock; existing SAT runs with VAT but consumer-side
+>   `LivingShadowField`/harness shader still owns SAT meshes; (4) AnimationTree,
+>   true multi-clip VAT blends, morph/blend shapes, non-uniform scale, quantised
+>   `bvat_quantized_v1` engine decode, WebGPU/mobile, in-engine baking and
+>   auto asset discovery not implemented; (5) M11 SurvivorDemo integration/parity
+>   validation/release pin remains.
+> - Immediate next action per owner: do more benchmarking before continuing
+>   milestones. Use exclusive GPU lock and new engine binary; benchmark engine
+>   VAT vs legacy across 100/500/1K/2.5K/5K/10K with SAT/shadow parity, per-model
+>   (`models=1`) runs to isolate human-priest fallback, and engine VAT vs
+>   prototype MultiMesh to size M9 batching gap. See Plan 24.7. Do not change
+>   production defaults or pin a release without owner request; existing pinned
+>   release `2026-12-27.1` remains untouched. Tests: `twodog.bonevat.tests`
+>   17 pass/3 env-gated, `twodog.sat.tests` 21 pass (from pre-engine M6 baseline).
+>
 > **Current state (2026-12-27): SATShadows workstream COMPLETE - pinned release `2026-12-27.1`.**
 > Branch `SATShadows` is complete (no longer an active experiment). New pinned
 > release: `W:\Work\Godot\pinned\goddem-gdr\2026-12-27.1\` (tag
