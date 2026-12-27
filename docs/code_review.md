@@ -419,6 +419,9 @@ Additional 2dogMT SAT files cleaned in this pass (beyond the original external l
 - [x] `tests/bonevat/benchmark_10k/bonevat_bench_10k.gd` [compliant - new] - experimental 10K MultiMesh VAT benchmark mode extending the existing benchmark with shared palettes, phase buckets, shared SAT timeline and reused RuntimeProfiler/memory reporting.
 - [x] `tests/bonevat/benchmark_10k/bonevat_bench_10k.tscn`, `bonevat_multimesh_skin.gdshader`, unchanged `bonevat_crowd_compute.glsl` copy [compliant - new] - runnable bench scene, MultiMesh VAT skinning shader with per-instance phase custom data and shared palette lookup.
 - [x] `tests/bonevat/benchmark_10k/run_bench_vram.ps1`, `results_summary.json`, `README.md` [compliant - new] - fixed-argument 10K SAT benchmark runner with nvidia-smi VRAM/utilization polling, per-run/median results and documentation.
+- [x] `tests/bonevat/benchmark_attrib/bonevat_builtin_flat.gd`, `bonevat_builtin_flat.tscn`, `bonevat_flat_parity.gdshader` [compliant - new] - opt-in attribution controls: stock built-in scene tree with VAT-parity flat unshaded tints and hidden non-skinned props, plus shared flat parity shader.
+- [x] `tests/bonevat/benchmark_attrib/bonevat_bench_10k.gd`, `bonevat_bench_10k.tscn`, `bonevat_multimesh_skin.gdshader`, `bonevat_crowd_compute.glsl` [compliant - updated snapshot] - backward-compatible opt-in `--vat_plain_mm=1` static MultiMesh rendering-floor control; default VAT behaviour preserved.
+- [x] `tests/bonevat/benchmark_attrib/run_bench_vram.ps1`, `run_attribution.ps1`, `run_crossover.ps1`, `results_attribution.json`, `results_crossover.json`, `README.md` [compliant - new] - configurable runner switches, reproducible 3-repetition attribution/crossover orchestration, per-run/median results and caveat documentation.
 
 ---
 
@@ -1273,3 +1276,71 @@ animation; VAT uses 64 phase buckets vs baseline exact phases; static
 camera/sun/move=0 path only; M7 shared-skinned-geometry not separately
 measured; no engine C++ integration; WebGPU absent from current pin. See
 section 22 of `Plans/BoneVATAnimationSystem.MD`.
+
+
+---
+
+## 16. BoneVATAnimations business - post-M6 attribution controls and crowd-size crossover (2026-12-28)
+
+Follow-up to section 15 to separate built-in animation cost, material/prop
+parity and MultiMesh batching, and measure the 100-10K crossover. Controls are
+opt-in benchmark fixtures; `main.gd` and engine C++/production defaults are
+unchanged.
+
+### Per-file explanations
+
+- `benchmark_attrib/bonevat_flat_parity.gdshader`: flat unshaded per-model tint
+  material matching the VAT shader output without palette lookup or Compute.
+- `benchmark_attrib/bonevat_builtin_flat.gd`: extends `res://main.gd`; after
+  normal stock spawning, applies the flat parity material to skinned
+  `MeshInstance3D` nodes and hides non-skinned mesh props, printing
+  `ANIM_BENCH_BUILTIN_FLAT` counts. Attribute control only, not production
+  rendering.
+- `benchmark_attrib/bonevat_builtin_flat.tscn`: runnable scene for the built-in
+  flat-parity arm.
+- `benchmark_attrib/bonevat_bench_10k.gd`: updated with opt-in
+  `--vat_plain_mm=1` (plain flat-shader MultiMeshes, no VAT assets/RD/Compute/
+  palette vertex skinning) and appended `dispatch_per_frame=` / `plain_mm=`
+  reporting; default path unchanged.
+- `benchmark_attrib/run_bench_vram.ps1`: added `-Anim`, `-Clip`, `-Models`,
+  `-VatPlainMm` switches with original defaults.
+- `benchmark_attrib/run_attribution.ps1`, `run_crossover.ps1`: reproducible
+  orchestration scripts for the 21-run attribution matrix and 36-run sweep.
+- `benchmark_attrib/results_attribution.json`, `results_crossover.json`,
+  `README.md`: per-run/median results, derived attribution, crossover table,
+  caveats and reproduction instructions.
+
+### Verification
+
+- Workload: RTX 3060 12 GB, Vulkan Forward+, 1280x720 uncapped, pinned native
+  `4.8.stable.mono.2dog.b52.9965507f5`, 4 models, Walk, SAT single96 SDF
+  pure-atlas shadows, GDR enabled balanced phase-buckets=4, 5 s sample,
+  3 alternating repetitions; all 57 runs exit 0 with `counter_ok=true`.
+  Original stock arms log the known engine shutdown error; new control/VAT arms
+  log none.
+- 10K attribution medians: `original_opt` 33.50 FPS / 27.083 ms profiler frame /
+  17.384 ms render GPU / 100,009 draws / 4,135.6 MB engine VRAM; `original_frozen`
+  79.50 FPS / 11.994 ms; `builtin_flat` 31.57 FPS / 27.058 ms / 11.568 ms GPU /
+  82,507 draws; `builtin_flat_frozen` 97.16 FPS / 10.107 ms / 7.290 ms GPU;
+  `vat_b64` 90.48 FPS / 11.124 ms / 11.080 ms GPU / 40 draws / 104.3 MB;
+  `vat_b64_frozen` 90.47 FPS / 10.730 ms / 10.708 ms GPU; `vat_plain_mm`
+  111.86 FPS / 9.051 ms / 9.018 ms GPU. Derived: built-in active animation
+  ~15.1 ms/frame; material/prop parity ~-5.8 ms GPU but CPU still ~27 ms; VAT
+  active animation +0.39 ms; VAT palette/skin path ~1.7 ms GPU over plain
+  MultiMesh floor.
+- Crossover medians (original -> VAT avg FPS): 100: 1,119.76 -> 1,242.54
+  (+11.0%); 500: 530.04 -> 474.44 (-10.5%); 1,000: 338.28 -> 319.40 (-5.6%);
+  2,500: 161.09 -> 230.87 (+43.3%); 5,000: 74.54 -> 138.56 (+85.9%);
+  10,000: 31.59 -> 90.88 (+187.7%). VAT engine VRAM 92.2-104.3 MB across sizes
+  vs stock up to 4,135.6 MB.
+
+### Limitations
+
+Opt-in attribution controls intentionally change appearance/hide props and are
+not production rendering modes; `vat_plain_mm` is a static floor; engine
+MultiMesh primitive reporting is not directly comparable to per-instance mesh
+counts; small-count actual GPU VRAM deltas are noisy; VAT still uses 64 phase
+buckets, static camera/sun/move=0 and baked human-priest clips. Full Scenario
+A-D matrix, M7 shared skinned geometry, WebGPU validation and engine-native
+integration remain follow-ups. See section 23 of
+`Plans/BoneVATAnimationSystem.MD`.

@@ -1,6 +1,6 @@
 ﻿# Goddem Handover (2026-12-27)
 
-> **Active experimental workstream (2026-12-27): `BoneVATAnimations` - Milestones 1-6 complete + 10K benchmark prototype.**
+> **Active experimental workstream (2026-12-27): `BoneVATAnimations` - Milestones 1-6 complete + 10K benchmark prototype + attribution/crossover.**
 > Branches `BoneVATAnimations` in `goddem` and `2dogMT` (from `SATShadows` HEAD
 > `b4bfdabf05b6bd` / `457a6c78`). M1 (`2dogMT/twodog.bonevat` + tests) added
 > separate animation/skeleton assets, RGBA16F DDS baker, compatibility
@@ -44,7 +44,7 @@
 > (delta 432 vs 4107); sysRAM delta 0.21 vs 2.24 GB; draws 40 vs 100,009.
 > C# tests 17 pass/3 env-gated; SAT 21 pass. WebGPU runtime absent from current
 > native pin; engine C++/defaults unchanged. Authoritative spec/status:
-> `Plans/BoneVATAnimationSystem.MD` sections 16-22.
+> `Plans/BoneVATAnimationSystem.MD` sections 16-23.
 >
 > **Commits (BoneVATAnimations):** `2dogMT` M1 `24e59da6`, M4 `3eaf87e3`,
 > M6 `2a3d9f85`; `goddem` M1 `d30510552861d3`, M2 `2261deb9bb3a82`,
@@ -53,10 +53,12 @@
 >
 > **Snapshots / artifacts:** `goddem/tests/bonevat/harness_m2/`,
 > `harness_m3/`, `harness_m4/`, `harness_m5/`, `harness_m6/`,
-> `benchmark_10k/` (benchmark snapshot + `results_summary.json` + README);
+> `benchmark_10k/` (original 10K snapshot + results_summary.json + README),
+> `benchmark_attrib/` (attribution controls + crossover results/README);
 > live benchmark runner `animation-bench-webgpu/bonevat/run_bench_vram.ps1`;
-> raw 10K logs/VRAM JSON in `W:\Work\Godot\.tmponevat-10k-bench\`;
-> screenshots `W:	emponevat_10k_{orig,vat}_p{1,2,3}.png`.
+> raw 10K logs/VRAM JSON in `W:\Work\Godot\.tmp\bonevat-10k-bench\`;
+> raw attribution/crossover logs/VRAM JSON in `W:\Work\Godot\.tmp\bonevat-attrib\{attrib,crossover}\`;
+> screenshots `W:\temp\bonevat_10k_{orig,vat}_p{1,2,3}.png`.
 >
 > **Caveats / next steps:** the 10K result is an upper-bound working-prototype
 > indication (VAT arm also uses MultiMesh batching/instancing, 64 phase buckets,
@@ -69,10 +71,29 @@
 > from MultiMesh batching (optional M7 shared skinned geometry), material/prop
 > parity, profile GPU-bound VAT opaque/depth (~10.7 ms), move-root/terrain/clip
 > switching, WebGPU validation, engine-native integration only after measurable
-> justification. Full 100/500/1K/2.5K/5K/10K Scenario A-D benchmark matrix not
-> run. Pushing branches/tags remains blocked on GitHub credentials.
+> justification. Crossover 100/500/1K/2.5K/5K/10K was run for original vs VAT only;
+> full Scenario A-D benchmark matrix not run. Pushing branches/tags remains
+> blocked on GitHub credentials.
 >
-> **Current state (2026-12-27): SATShadows workstream COMPLETE ? pinned release `2026-12-27.1`.**
+> **Follow-up attribution/crossover (2026-12-28):** added opt-in controls
+> `bonevat_flat_parity.gdshader`, `bonevat_builtin_flat.gd/.tscn` (stock
+> built-in scene tree with VAT-parity flat materials/hidden props) and
+> `--vat_plain_mm=1` static MultiMesh floor in `bonevat_bench_10k.gd`, plus
+> `-Anim/-Clip/-Models/-VatPlainMm` runner switches. 10K 3x7-arm attribution
+> medians: built-in active animation costs ~15.1 ms/frame (original 27.08 ->
+> frozen 11.99 ms; flat parity 27.06 -> 10.11 ms); material/prop parity saves
+> ~5.8 ms render GPU but CPU stays ~27 ms; VAT active animation adds only
+> ~0.39 ms over VAT frozen; VAT palette/vertex-skin path adds ~1.7 ms render
+> GPU over plain MultiMesh floor (9.02 -> 10.71 ms). Crossover 100..10K
+> medians: VAT vs optimized built-in +11.0% FPS at 100, -10.5% at 500, -5.6%
+> at 1,000, +43.3% at 2,500, +85.9% at 5,000, +187.7% at 10,000; engine VRAM
+> 92.2-104.3 MB vs up to 4,135.6 MB. All 57 runs exit 0 counter_ok=true;
+> original stock arms log the known shutdown error only. Snapshot/results:
+> `goddem/tests/bonevat/benchmark_attrib/` (`results_attribution.json`,
+> `results_crossover.json`, README, live scripts mirror); raw logs/VRAM JSON:
+> `W:\Work\Godot\.tmp\bonevat-attrib\{attrib,crossover}\`; spec section 23.
+>
+> **Current state (2026-12-27): SATShadows workstream COMPLETE - pinned release `2026-12-27.1`.**
 > Branch `SATShadows` is complete (no longer an active experiment). New pinned
 > release: `W:\Work\Godot\pinned\goddem-gdr\2026-12-27.1\` (tag
 > `goddem-sat-2026-12-27`, commit `9965507f58c885`, version

@@ -17,8 +17,8 @@ compatibility.
 **Review gates:** Stop after every milestone below for owner review before
 starting the next milestone.
 
-**Milestones 1-6 complete and post-M6 10K benchmark prototype run (owner
-authorized continuing past milestone gates for a 10K indication).**
+**Milestones 1-6 complete, post-M6 10K benchmark prototype run, and
+follow-up 10K attribution controls + 100-10K crossover sweep complete.**
 Milestone 1 delivered the Bone VAT asset format, C# baker, skeleton asset /
 compatibility signature, CPU reference validation, real-avatar bakes and
 retargeting CPU tests. Milestone 2 delivered an isolated GDScript/RenderingDevice
@@ -42,8 +42,9 @@ linearly interpolated temporal SAT shadow from the same shared state. After
 owner authorization to continue beyond milestone gates for an indication, a
 10K MultiMesh VAT benchmark mode was added to the existing benchmark scene and
 compared with the optimized built-in animation arm with SAT shadows (section
-22). No engine C++ or production animation/render defaults were changed. See
-sections 16-22.
+22). Follow-up attribution controls and a 100-10K crossover sweep were then
+added and measured (section 23). No engine C++ or production animation/render
+defaults were changed. See sections 16-23.
 
 ---
 
@@ -1086,11 +1087,15 @@ Each milestone ends here for owner review before the next starts.
 - [ ] **Milestone 7 -- Optional shared skinned geometry (Stage 6).** Measure
   shared skinning vs ordinary GPU skinning; keep only if beneficial. Not started
   (optional follow-up).
+- [x] **Post-M6 attribution controls + crowd-size crossover (2026-12-28).**
+  Completed: 10K 7-arm attribution matrix (original/frozen/flat parity/VAT
+  frozen/plain MultiMesh floor) and 100-10K original vs VAT crossover, 3
+  repetitions each; results in `tests/bonevat/benchmark_attrib/` and section 23.
 - [ ] **Benchmark validation (across Milestones 3-7):** 100/500/1K/2.5K/5K/10K
   scenes, Scenario A-D, all metrics in section 8.3, compared against
   AnimationPlayer and GDR GPU animation; GPU lock always exclusive. Partial:
-  only the requested 10K Walk + SAT-shadow indication was measured; full size
-  sweep and Scenario A-D matrix remain open.
+  10K Walk + SAT-shadow indication and 100-10K crossover for original vs VAT
+  measured; Scenario A-D and remaining full-matrix arms remain open.
 
 ---
 
@@ -2376,3 +2381,133 @@ Artifacts:
 
 **Current stopping point:** 10K indication delivered per owner request; no
 further milestone/optimisation work started pending owner direction.
+
+
+---
+
+# 23. Post-M6 attribution controls and crowd-size crossover (2026-12-28)
+
+**Status:** ATTRIBUTION CONTROLS AND 100-10K CROSSOVER SWEEP COMPLETE.
+
+Follow-up to section 22 to separate built-in animation cost, material/prop
+parity and MultiMesh batching, and to find the crowd-size crossover point.
+All controls are opt-in benchmark fixtures; `main.gd` and engine C++/production
+defaults remain unchanged.
+
+## 23.1 Delivered controls
+
+Live files: `W:\Work\Godot\animation-bench-webgpu\bonevat\`;
+
+committed snapshot: `goddem/tests/bonevat/benchmark_attrib/` (scripts, shaders,
+`results_attribution.json`, `results_crossover.json`, `README.md`).
+
+- `bonevat_flat_parity.gdshader`: flat unshaded per-model tint matching the VAT
+  arm output without palette lookup or Compute.
+- `bonevat_builtin_flat.gd` + `.tscn`: stock built-in optimized scene tree
+  (`AnimationPlayer`/`Skeleton3D`/per-avatar skinned `MeshInstance3D`) with
+  VAT-parity rendering: skinned meshes use the flat unshaded per-model tint and
+  non-skinned attachment props are hidden (`ANIM_BENCH_BUILTIN_FLAT` reports
+  `flat_meshes=82500 hidden_props=20000` at 4 models/10K). This is an
+  attribution control, not a production rendering mode.
+- `bonevat_bench_10k.gd` updated backward-compatibly with opt-in
+  `--vat_plain_mm=1`: same 33 MultiMeshes/source meshes/flat tints but a plain
+  flat shader, no VAT assets/Compute pipeline/palette dispatch/palette vertex
+  skinning (**static rendering floor**). Default `--vat_plain_mm=0` preserves
+  the original VAT prototype; READY/RESULT lines append `dispatch_per_frame=`
+  and `plain_mm=`.
+- `run_bench_vram.ps1`: added `-Anim`, `-Clip`, `-Models`, `-VatPlainMm`
+  switches; defaults preserve the previous fixed 10K workload.
+- `run_attribution.ps1` / `run_crossover.ps1`: reproducible 3-repetition
+  matrix/sweep orchestration (run under exclusive GPU lock).
+
+## 23.2 10K attribution results (median of 3 repetitions, 21 runs)
+
+| Arm | Avg FPS | Median wall ms | Profiler frame ms | CPU ms | Render GPU ms | Render CPU submit ms | Draws | Engine VRAM MB | Actual GPU peak/delta MiB | Mean GPU util |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `original_opt` | 33.50 | 26.23 | 27.083 | 27.054 | 17.384 | 9.180 | 100,009 | 4,135.6 | 5,172 / 4,108 | 19.7% |
+| `original_frozen` (`anim=0`) | 79.50 | 12.01 | 11.994 | 11.991 | 11.937 | 7.983 | 100,009 | 4,028.3 | 5,172 / 4,108 | 30.0% |
+| `builtin_flat` | 31.57 | 27.71 | 27.058 | 27.026 | 11.568 | 12.345 | 82,507 | 4,135.0 | 5,172 / 4,108 | 15.8% |
+| `builtin_flat_frozen` | 97.16 | 9.84 | 10.107 | 10.091 | 7.290 | 8.264 | 82,507 | 4,027.5 | 5,172 / 4,108 | 23.9% |
+| `vat_b64` | 90.48 | 10.87 | 11.124 | 11.114 | 11.080 | 0.201 | 40 | 104.3 | 1,497 / 433 | 77.3% |
+| `vat_b64_frozen` (`anim=0`) | 90.47 | 10.82 | 10.730 | 10.698 | 10.708 | 0.248 | 40 | 104.3 | 1,463 / 432 | 76.1% |
+| `vat_plain_mm` (static floor) | 111.86 | 8.72 | 9.051 | 9.035 | 9.018 | 0.160 | 40 | 104.0 | 1,463 / 263 | 78.0% |
+
+Attribution findings:
+
+- **Built-in active animation is the dominant original-arm cost.** Freezing the
+  stock arm (`anim=1 -> 0`) gives 33.50 -> 79.50 FPS and 27.083 -> 11.994 ms
+  profiler frame (~15.1 ms/frame active animation cost; mixer ~7.15 ms,
+  scene-tree process 15.5 -> 2.8 ms, render GPU 17.4 -> 11.9 ms). Flat parity
+  shows the same pattern: 27.058 -> 10.107 ms (~17.0 ms/frame) and GPU
+  11.6 -> 7.3 ms.
+- **Material/prop parity is GPU-only at 10K.** `original_opt -> builtin_flat`
+  cuts draws 100,009 -> 82,507, primitives ~22.03M -> ~18.17M and render GPU
+  17.384 -> 11.568 ms (~5.8 ms), while CPU/frame stays ~27 ms (still
+  animation-bound). Engine/actual VRAM stays ~4.1 GB because full GLB resources
+  are still instantiated; this control isolates rendering workload, not memory.
+- **VAT removes the built-in animation/submission bottleneck.** `vat_b64` vs
+  `original_opt`: 33.50 -> 90.48 FPS (+170.1%), profiler frame 27.083 ->
+  11.124 ms, CPU submit 9.180 -> 0.201 ms, draws 100,009 -> 40, engine VRAM
+  4,135.6 -> 104.3 MB, actual GPU VRAM delta 4,108 -> 433 MiB. Against
+  `builtin_flat`: 31.57 -> 90.48 FPS (+186.6%), render GPU 11.568 -> 11.080 ms.
+- **Active VAT animation is cheap at 10K.** `vat_b64` vs `vat_b64_frozen`
+  changes profiler frame by only ~0.39 ms (11.124 vs 10.730 ms; GPU +0.37 ms;
+  ~90.5 FPS both); earlier palette dispatch CPU record was ~3-9 us.
+- **VAT palette/skin path costs ~1.7 ms GPU over the plain MultiMesh floor.**
+  `vat_b64_frozen` vs `vat_plain_mm` (same 33 MultiMeshes/draws/flat tints, no
+  palette compute/palette vertex skinning) is 10.708 vs 9.018 ms render GPU
+  and 10.730 vs 9.051 ms profiler frame. At 10K roughly ~9.0 ms is the
+  instanced rendering floor and ~1.7 ms is the VAT palette/vertex-skin path,
+  plus ~0.4 ms active phase motion.
+
+## 23.3 Crowd-size crossover (median of 3 repetitions per size, 36 runs)
+
+| Count | Arm | Avg FPS | Median wall ms | Profiler frame ms | Render GPU ms | Draws | Engine VRAM MB | Actual GPU peak/delta MiB | VAT vs original |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 100 | original | 1,119.76 | 0.86 | 0.851 | 0.784 | 1,011 | 131.7 | 1,417 / 357* | - |
+| 100 | vat_b64 | 1,242.54 | 0.78 | 0.750 | 0.706 | 42 | 92.2 | 1,493 / 433* | **+11.0%** |
+| 500 | original | 530.04 | 1.86 | 1.907 | 1.775 | 5,011 | 291.2 | 1,873 / 779* | - |
+| 500 | vat_b64 | 474.44 | 2.05 | 2.052 | 1.987 | 42 | 92.7 | 1,493 / 433* | **-10.5%** |
+| 1,000 | original | 338.28 | 2.95 | 2.755 | 2.758 | 10,010 | 492.0 | 1,846 / 582* | - |
+| 1,000 | vat_b64 | 319.40 | 3.05 | 3.053 | 2.996 | 41 | 93.2 | 1,493 / 433* | **-5.6%** |
+| 2,500 | original | 161.09 | 6.06 | 5.834 | 5.480 | 25,009 | 1,106.7 | 2,423 / 1,126 | - |
+| 2,500 | vat_b64 | 230.87 | 4.24 | 4.227 | 4.164 | 40 | 95.2 | 1,493 / 433 | **+43.3%** |
+| 5,000 | original | 74.54 | 12.42 | 12.186 | 9.537 | 50,009 | 2,131.6 | 3,379 / 2,319 | - |
+| 5,000 | vat_b64 | 138.56 | 7.07 | 7.059 | 6.994 | 40 | 98.2 | 1,493 / 433 | **+85.9%** |
+| 10,000 | original | 31.59 | 28.53 | 30.785 | 17.484 | 100,009 | 4,135.6 | 5,168 / 4,104 | - |
+| 10,000 | vat_b64 | 90.88 | 10.80 | 10.863 | 10.823 | 40 | 104.3 | 1,493 / 433 | **+187.7%** |
+
+`*` Small-count actual GPU VRAM delta is noisy due to process-start snapshot
+and driver allocation reuse; use engine VRAM peak for small-count comparisons.
+
+- VAT is **slower at 500 / 1,000** (-10.5% / -5.6% FPS) and slightly faster at
+  100 (+11.0%, lower draws/engine VRAM); it becomes clearly faster by **2,500**
+  (+43.3%) and scales strongly at **5,000** (+85.9%) and **10,000** (+187.7%).
+- VAT engine VRAM stays ~92-104 MB at all sizes; stock grows to ~4.14 GB at 10K.
+- 10K values differ slightly from section 22 (original ~31.6 vs 33.75 FPS, VAT
+  ~90.9 vs 92.2 FPS), reflecting normal run-to-run variance; compare medians
+  within a dataset.
+
+## 23.4 Compliance / caveats / follow-ups
+
+- [x] New files use UTF-8 BOM; controls are opt-in benchmark fixtures with
+  `main.gd` and engine C++/defaults unchanged.
+- [x] All 57 runs (21 attribution + 36 crossover) exit 0 with `counter_ok=true`;
+  original stock arms log only the known shutdown error; new/VAT arms log none.
+- [x] Results captured in `benchmark_attrib/results_attribution.json` and
+  `results_crossover.json` with per-run/median data, README and reproducible
+  orchestration scripts; raw logs/VRAM JSON in
+  `W:\Work\Godot\.tmp\bonevat-attrib\{attrib,crossover}\`.
+- Caveats: flat-parity controls intentionally change appearance/hide props;
+  `vat_plain_mm` is a static rendering floor; engine `TOTAL_PRIMITIVES_IN_FRAME`
+  for MultiMesh instancing is not directly comparable to per-instance mesh
+  primitive counts; VAT still uses 64 phase buckets, static camera/sun/move=0
+  path and baked human-priest clips; small-count actual GPU VRAM deltas noisy.
+- Follow-ups: profile/optimise VAT opaque/depth GPU-bound ~10.7 ms (roughly
+  ~9.0 ms instanced floor + ~1.7 ms VAT palette/vertex-skin path), full
+  Scenario A-D / remaining matrix arms, M7 shared skinned geometry if useful,
+  move-root/terrain/clip switching, WebGPU validation, engine-native
+  integration only after measurable justification.
+
+**Current stopping point:** attribution controls and 100-10K crossover complete;
+no further optimisation/engine integration started pending owner direction.

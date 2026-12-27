@@ -118,6 +118,10 @@ rendering the 10K instances + shadow quads, not VAT palette reconstruction
   isolated from native-vs-atlas shadow selection.
 - WebGPU unavailable in current pin; all measurements are Vulkan Forward+ on
   RTX 3060. No engine C++ or production defaults were changed.
+- Engine `TOTAL_PRIMITIVES_IN_FRAME` for MultiMesh instancing is not directly
+  comparable to per-instance mesh primitive counts; draw-call reduction
+  (100,009 -> 40) is a directly reported draw count. Follow-up attribution and
+  crossover results are in `tests/bonevat/benchmark_attrib/`.
 
 ## Reproduce
 
