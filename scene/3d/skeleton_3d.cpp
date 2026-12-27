@@ -31,7 +31,11 @@
 #include "skeleton_3d.h"
 
 namespace {
-HashMap<String, RID> g_bonevat_renderer_assets;
+struct BoneVatRendererAssetRef {
+	RID rid;
+	int refs = 0;
+};
+HashMap<String, BoneVatRendererAssetRef> g_bonevat_renderer_assets;
 }
 #include "skeleton_3d.compat.inc"
 
@@ -2716,6 +2720,17 @@ bool Skeleton3D::_gdr_ensure_gpu_animation_setup(RID p_clip, uint64_t p_clip_rev
 }
 
 void Skeleton3D::_bonevat_clear_asset() {
+	if (!bonevat_asset_path.is_empty() && g_bonevat_renderer_assets.has(bonevat_asset_path)) {
+		BoneVatRendererAssetRef &entry = g_bonevat_renderer_assets[bonevat_asset_path];
+		entry.refs--;
+		if (entry.refs <= 0) {
+			RenderingServer *rs = RenderingServer::get_singleton();
+			if (rs != nullptr && entry.rid.is_valid()) {
+				rs->free_rid(entry.rid);
+			}
+			g_bonevat_renderer_assets.erase(bonevat_asset_path);
+		}
+	}
 	bonevat_asset_rid = RID();
 	bonevat_asset = Ref<BoneVAT::BoneVatAsset>();
 	bonevat_asset_path = String();
@@ -2758,7 +2773,9 @@ void Skeleton3D::bonevat_set_asset_path(const String &p_path) {
 	}
 	RID asset_rid;
 	if (g_bonevat_renderer_assets.has(p_path)) {
-		asset_rid = g_bonevat_renderer_assets[p_path];
+		BoneVatRendererAssetRef &entry = g_bonevat_renderer_assets[p_path];
+		entry.refs++;
+		asset_rid = entry.rid;
 	} else {
 		asset_rid = rs->bonevat_asset_create();
 		if (!asset_rid.is_valid()) {
@@ -2781,7 +2798,10 @@ void Skeleton3D::bonevat_set_asset_path(const String &p_path) {
 			looping.set(i, clip.looping ? 1 : 0);
 		}
 		rs->bonevat_asset_update(asset_rid, asset->width, asset->height, asset->texels, row_offsets, frame_counts, sample_rates, looping);
-		g_bonevat_renderer_assets[p_path] = asset_rid;
+		BoneVatRendererAssetRef entry;
+		entry.rid = asset_rid;
+		entry.refs = 1;
+		g_bonevat_renderer_assets[p_path] = entry;
 	}
 	bonevat_asset_path = p_path;
 	bonevat_asset = asset;
@@ -3930,6 +3950,7 @@ Skeleton3D::Skeleton3D() {
 }
 
 Skeleton3D::~Skeleton3D() {
+	_bonevat_clear_asset();
 	RenderingServer *rs = RenderingServer::get_singleton();
 	GDR::animation_skip_skeleton_token_release(uint64_t(get_instance_id()));
 	if (rs != nullptr && gdr_attachment_props_gpu_registered) {
