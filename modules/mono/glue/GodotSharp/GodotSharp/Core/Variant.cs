@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Runtime.CompilerServices;
 using Godot.NativeInterop;
 
@@ -101,19 +101,40 @@ public partial struct Variant : IDisposable
         return ret;
     }
 
+    /// <summary>
+    /// Inline stack buffer capacity for Variant vararg owner tracking; arguments
+    /// at or below this count avoid a heap allocation.
+    /// </summary>
     internal const int VarArgsSpanThreshold = 10;
 
+    /// <summary>
+    /// Inline-array buffer used to stack-allocate <see cref="VarArgsSpanThreshold"/>
+    /// object references for vararg keep-alive tracking.
+    /// </summary>
     [InlineArray(VarArgsSpanThreshold)]
     internal struct DisposerBuffer
     {
         private object? _element0;
     }
 
+    /// <summary>
+    /// The managed owner whose lifetime backs the native storage borrowed by this
+    /// Variant (for example a StringName/Array disposer). The generated bindings
+    /// hand this to GC.KeepAlive after a native call.
+    /// </summary>
     internal readonly object? DisposerOwner => _disposer;
 
+    /// <summary>
+    /// Extends the lifetime of the managed disposer that owns this Variant's
+    /// native storage until after the current native call completes.
+    /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal readonly void KeepAlive() => GC.KeepAlive(_disposer);
 
+    /// <summary>
+    /// Extends the lifetime of a set of managed disposers passed as varargs until
+    /// after the native call returns (no-op entries are ignored by GC.KeepAlive).
+    /// </summary>
     internal static void KeepAlive(scoped ReadOnlySpan<object?> disposers)
     {
         foreach (object? disposer in disposers)

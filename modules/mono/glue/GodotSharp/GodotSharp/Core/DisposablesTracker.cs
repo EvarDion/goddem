@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using Godot.NativeInterop;
@@ -9,6 +9,15 @@ namespace Godot
 {
     internal static class DisposablesTracker
     {
+        /// <summary>
+        /// Disposes all tracked managed wrappers when the engine shuts down.
+        /// </summary>
+        /// <param name="preserveStringNames">
+        /// When true (libgodot engine re-initialization), StringName wrappers are
+        /// kept alive because their interned native names outlive the engine
+        /// lifetime. Unclaimed registrations are cleared so wrappers cannot free
+        /// a stopped engine's memory.
+        /// </param>
         [UnmanagedCallersOnly]
         internal static void OnGodotShuttingDown(godot_bool preserveStringNames)
         {

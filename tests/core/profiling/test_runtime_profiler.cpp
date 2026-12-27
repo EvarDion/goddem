@@ -1,3 +1,7 @@
+﻿// Tests for the always-on-capable RuntimeProfiler: scope accounting, epoch
+// publishing, node registration/release, frame counters and snapshot output.
+// Kept file-local under RUNTIME_PROFILER_ENABLED so profiler-disabled builds
+// compile to an empty translation unit.
 #include "tests/test_macros.h"
 
 TEST_FORCE_LINK(test_runtime_profiler)

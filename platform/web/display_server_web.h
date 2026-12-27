@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  display_server_web.h                                                  */
 /**************************************************************************/
 /*                         This file is part of:                          */
@@ -68,6 +68,8 @@ private:
 	EMSCRIPTEN_WEBGL_CONTEXT_HANDLE webgl_ctx = 0;
 #endif
 #ifdef WEBGPU_ENABLED
+	// Owned by DisplayServerWeb; only non-null when the "webgpu" driver was selected.
+	// The JS shell supplies the pre-initialized WGPUDevice imported by the context driver.
 	RenderingContextDriver *rendering_context = nullptr;
 	RenderingDevice *rendering_device = nullptr;
 #endif
@@ -116,6 +118,8 @@ private:
 	int key_event_pos = 0;
 
 	bool swap_cancel_ok = false;
+	// True when the canvas/surface size must be re-applied on the next frame check
+	// (set by window_set_size and by JS canvas resize notifications).
 	bool pending_size_sync = true;
 	NativeMenu *native_menu = nullptr;
 
@@ -180,6 +184,9 @@ public:
 	static DisplayServerWeb *get_singleton();
 
 	// utilities
+	// Polls the canvas for size changes and applies pending resizes to the
+	// DisplayServer callback and (WebGPU) swapchain or WebGL canvas. Returns
+	// true when the caller must force a redraw this frame.
 	bool check_size_force_redraw();
 
 	// from DisplayServer

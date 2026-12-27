@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  os.h                                                                  */
 /**************************************************************************/
 /*                         This file is part of:                          */
@@ -96,8 +96,10 @@ private:
 	bool _writing_movie = false;
 	bool _in_editor = false;
 	bool _embedded_in_editor = false;
-	bool _hidden_window = false; // 2dog: --hidden-window, the host composites the viewport itself.
-	bool _no_taskbar = false; // 2dog: --no-taskbar omits windows from the OS taskbar / Dock.
+	/** True when --hidden-window was passed; the host composites the viewport itself. */
+	bool _hidden_window = false;
+	/** True when --no-taskbar was passed; windows are omitted from the OS taskbar / Dock. */
+	bool _no_taskbar = false;
 
 	CompositeLogger *_logger = nullptr;
 
@@ -252,8 +254,34 @@ public:
 
 	bool is_layered_allowed() const { return _allow_layered; }
 	bool is_hidpi_allowed() const { return _allow_hidpi; }
-	bool is_hidden_window() const { return _hidden_window; } // 2dog:
-	bool is_no_taskbar() const { return _no_taskbar; } // 2dog: true when --no-taskbar was passed.
+
+	/**
+	 * Returns whether the hidden-window mode was requested.
+	 * Purpose: Lets the host/display server skip showing the engine-created
+	 * window when an external compositor presents the viewport.
+	 * Parameters: None.
+	 * Returns: true when --hidden-window was passed.
+	 * Side effects: None.
+	 * Thread safety: Set once during command-line parsing; safe to read after
+	 * startup.
+	 * Performance: O(1).
+	 * Limitations: Only affects display-server window creation; it does not
+	 * disable rendering.
+	 */
+	bool is_hidden_window() const { return _hidden_window; }
+
+	/**
+	 * Returns whether windows should be omitted from the OS taskbar/Dock.
+	 * Purpose: Supports host/compositor embedding without taskbar clutter.
+	 * Parameters: None.
+	 * Returns: true when --no-taskbar was passed.
+	 * Side effects: None.
+	 * Thread safety: Set once during command-line parsing; safe to read after
+	 * startup.
+	 * Performance: O(1).
+	 * Limitations: Best-effort; platform support varies.
+	 */
+	bool is_no_taskbar() const { return _no_taskbar; }
 
 	Vector<String> get_debug_build_id(const String &p_path) const;
 
@@ -286,8 +314,21 @@ public:
 
 	virtual void delay_usec(uint32_t p_usec) const = 0;
 	virtual void add_frame_delay(bool p_can_draw, bool p_wake_for_events);
-	// 2dog: polls OS-owned joypads between physics steps when agile event flushing is enabled.
+
+	/**
+	 * Polls OS-owned joypads for input events.
+	 * Purpose: Lets platforms without a native event pump (Web) flush joypad
+	 * state between physics steps when agile event flushing is enabled.
+	 * Parameters: None.
+	 * Returns: Nothing.
+	 * Side effects: Platform-specific; may dispatch InputEvents.
+	 * Thread safety: Main thread only.
+	 * Performance: Platform-specific; default implementation is a no-op.
+	 * Limitations: Desktop platforms rely on their native event loop and keep
+	 * the no-op default.
+	 */
 	virtual void process_joypads() {}
+
 	virtual uint64_t get_frame_delay(bool p_can_draw) const;
 
 	virtual uint64_t get_ticks_usec() const = 0;

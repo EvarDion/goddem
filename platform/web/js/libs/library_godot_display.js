@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  library_godot_display.js                                              */
 /**************************************************************************/
 /*                         This file is part of:                          */
@@ -523,6 +523,12 @@ const GodotDisplay = {
 		GodotRuntime.setHeapValue(p_height, size.height, 'i32');
 	},
 
+	/*
+	 * Returns 1 and writes the CSS-independent pixel size of the canvas matching
+	 * p_selector into p_width/p_height, or 0 if no such canvas exists.
+	 * For a WebGPU OffscreenCanvas transferred out of the page, the size comes
+	 * from Module['godotWebGPUSize'].
+	 */
 	godot_js_display_canvas_size_get__proxy: 'sync',
 	godot_js_display_canvas_size_get__deps: ['$findCanvasEventTarget'],
 	godot_js_display_canvas_size_get__sig: 'iiii',

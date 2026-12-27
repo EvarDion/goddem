@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  gdextension_manager.h                                                 */
 /**************************************************************************/
 /*                         This file is part of:                          */
@@ -90,6 +90,21 @@ public:
 
 	static GDExtensionManager *get_singleton();
 
+	/**
+	 * Loads the extension function supplied by the libgodot host as the
+	 * embedded "libgodot://main" extension.
+	 *
+	 * Purpose: Registers the host application's GDExtension in-process without
+	 * a file on disk and records the result in CoreGlobals for
+	 * GodotInstance::initialize().
+	 * Side effects: Clears host project-settings/world-init function hooks,
+	 * loads the extension and stores the resulting LoadStatus in
+	 * CoreGlobals::global_load_status_libgodot.
+	 * Thread safety: Main thread only, during engine setup.
+	 * Limitations: Reports LOAD_STATUS_FAILED when no host init function was
+	 * provided, so the previous host's extension is never reused across engine
+	 * re-initialization.
+	 */
 	void load_embedded_extension();
 	void load_extensions();
 	void reload_extensions();

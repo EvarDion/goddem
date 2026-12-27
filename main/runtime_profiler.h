@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 #include "core/object/object.h"
 #include "core/os/mutex.h"
@@ -237,8 +237,11 @@ private:
 	static ThreadState &_get_thread_state();
 	int32_t _assign_thread_slot();
 
+	// Snapshot helpers (main thread, may allocate; never called from hot paths).
 	Dictionary _make_node_dict(int32_t p_id, bool p_include_path, const LocalVector<uint64_t> *p_subtree_process, const LocalVector<uint64_t> *p_subtree_physics) const;
 	void _compute_subtree_rollups(LocalVector<uint64_t> &r_subtree_process, LocalVector<uint64_t> &r_subtree_physics) const;
+	void _collect_node_snapshots(int64_t p_max_nodes, uint64_t p_min_total, bool p_include_path, const LocalVector<uint64_t> &p_subtree_process, const LocalVector<uint64_t> &p_subtree_physics, Array &r_nodes, Dictionary &r_by_class) const;
+	void _append_gpu_profile(Dictionary &r_blob) const;
 	int32_t _resolve_parent_id(int32_t p_id) const;
 	uint64_t _channel_value(int32_t p_id, int32_t p_channel, bool p_last) const;
 
@@ -252,6 +255,10 @@ public:
 		return false;
 #endif
 	}
+	/// Enables or disables recording and syncs RenderingServer frame profiling
+	/// timestamps so GPU-phase data is captured only while enabled.
+	/// Side effects: Sets _enabled, updates RenderingServer when available.
+	/// Thread safety: Main thread only.
 	void set_enabled(bool p_enabled);
 
 	// Hot path. Return false when the scope must not be recorded
@@ -276,12 +283,21 @@ public:
 
 	// Snapshot API (allocates; intended to be called on demand, e.g. once
 	// per second for logging). Must be called from the main thread.
+	/// Builds the full last-frame snapshot dictionary (see implementation for
+	/// field layout). Allocates; main thread only.
 	Dictionary get_frame_profile_blob(double p_min_total_us = 0.0, int64_t p_max_nodes = 0, bool p_include_path = false);
+	/// Returns timing/statistics for one node (or an empty record for null/unregistered nodes).
 	Dictionary get_node_stats(Node *p_node);
+	/// Returns direct children statistics for p_node.
 	Array get_children_stats(Node *p_node);
+	/// Returns node statistics plus descendant count.
 	Dictionary get_subtree_stats(Node *p_node);
+	/// Returns up to p_count nodes ordered by total time in p_channel ("all",
+	/// "process", "physics_process", "internal_process", "internal_physics_process").
 	Array get_top_nodes(int64_t p_count = 20, const String &p_channel = StringName("all"));
+	/// Returns one row per (thread slot, subsystem) with inclusive/exclusive time and invocations.
 	Array get_subsystem_stats();
+	/// Returns one row per registered thread slot with busy time and invocation totals.
 	Array get_thread_stats();
 
 #ifdef GPU_TRANSACTION_PROFILER_ENABLED
@@ -355,6 +371,7 @@ public:
 #endif
 	}
 
+	/// Starts the first sequential zone, ending any previously active one.
 	_FORCE_INLINE_ void begin_subsystem(RuntimeProfiler::Subsystem p_subsystem) {
 #ifdef RUNTIME_PROFILER_ENABLED
 		end_now();
@@ -365,6 +382,7 @@ public:
 #endif
 	}
 
+	/// Ends the current zone and starts p_subsystem in one step.
 	_FORCE_INLINE_ void switch_to(RuntimeProfiler::Subsystem p_subsystem) {
 		begin_subsystem(p_subsystem);
 	}

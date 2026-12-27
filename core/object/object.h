@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  object.h                                                              */
 /**************************************************************************/
 /*                         This file is part of:                          */
@@ -794,6 +794,21 @@ public:
 	DEBUG_VIRTUAL void disconnect(const StringName &p_signal, const Callable &p_callable);
 	DEBUG_VIRTUAL bool is_connected(const StringName &p_signal, const Callable &p_callable) const;
 	DEBUG_VIRTUAL bool has_connections(const StringName &p_signal) const;
+	/**
+	 * Returns whether p_signal has connected slots without validating the signal
+	 * name against class/script metadata.
+	 *
+	 * Purpose: Fast query for engine hot paths where the signal is known to
+	 * exist and only connected slots matter.
+	 * Parameters: p_signal - known signal name to test.
+	 * Returns: true when the signal has at least one connected slot.
+	 * Side effects: None.
+	 * Thread safety: Uses the object's signal mutex when present (Nodes do not
+	 * allocate one).
+	 * Performance: One hash lookup; early-out when no signals are connected.
+	 * Limitations: Unlike has_connections(), does not report an error for an
+	 * unknown signal name.
+	 */
 	bool has_connections_fast(const StringName &p_signal) const;
 
 	void call_deferredp(const StringName &p_method, const Variant **p_args, int p_argcount, bool p_show_error = false);

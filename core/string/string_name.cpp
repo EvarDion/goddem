@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  string_name.cpp                                                       */
 /**************************************************************************/
 /*                         This file is part of:                          */
@@ -38,6 +38,21 @@
 
 const StringName StringName::EMPTY;
 
+/**
+ * Process-lifetime hash table for interned StringNames.
+ *
+ * Purpose: Stores the global StringName buckets and owns the lock/allocator
+ * used to mutate them. The lock and allocator are intentionally leaked so
+ * they remain valid across libgodot engine restarts and static destruction.
+ * Parameters: N/A (static-only struct).
+ * Returns: N/A.
+ * Side effects: Interned names persist until cleanup() unless reinit mode is
+ * enabled.
+ * Thread safety: All table mutations must hold mutex().
+ * Performance: Fixed-size bucket array with paged node allocation.
+ * Limitations: The table can only be configured once per process unless
+ * CoreGlobals::engine_reinit_enabled is set.
+ */
 struct StringName::Table {
 	constexpr static uint32_t TABLE_BITS = 16;
 	constexpr static uint32_t TABLE_LEN = 1 << TABLE_BITS;
@@ -46,11 +61,34 @@ struct StringName::Table {
 	static _Data *table[TABLE_LEN];
 	static bool configured;
 
-	// 2dog: retain the StringName lock and allocator across restarts and static destruction.
+	/**
+	 * Returns the process-lifetime lock protecting the StringName table.
+	 * Purpose: Keeps the mutex alive across engine restarts and static
+	 * destruction, avoiding use-after-free when reinit preserves statics.
+	 * Parameters: None.
+	 * Returns: Reference to the leaked BinaryMutex.
+	 * Side effects: Allocates the mutex once on first call.
+	 * Thread safety: C++11 magic static initialisation is thread-safe.
+	 * Performance: O(1) after first call.
+	 * Limitations: Never destroyed; intended to live for the process lifetime.
+	 */
 	static BinaryMutex &mutex() {
 		static BinaryMutex *m = memnew(BinaryMutex);
 		return *m;
 	}
+
+	/**
+	 * Returns the process-lifetime allocator for StringName data nodes.
+	 * Purpose: Keeps the paged allocator alive across engine restarts and
+	 * static destruction.
+	 * Parameters: None.
+	 * Returns: Reference to the leaked PagedAllocator.
+	 * Side effects: Allocates the allocator once on first call.
+	 * Thread safety: C++11 magic static initialisation is thread-safe; callers
+	 * must still hold mutex() when allocating or freeing nodes.
+	 * Performance: O(1) after first call; subsequent allocations are paged.
+	 * Limitations: Never destroyed; intended to live for the process lifetime.
+	 */
 	static PagedAllocator<_Data> &allocator() {
 		static PagedAllocator<_Data> *a = memnew(PagedAllocator<_Data>);
 		return *a;

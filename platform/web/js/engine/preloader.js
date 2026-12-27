@@ -1,4 +1,4 @@
-const Preloader = /** @constructor */ function () { // eslint-disable-line no-unused-vars
+﻿const Preloader = /** @constructor */ function () { // eslint-disable-line no-unused-vars
 	function getTrackedResponse(response, load_status, onBytes) {
 		function onloadprogress(reader, controller) {
 			return reader.read().then(function (result) {
@@ -31,6 +31,15 @@ const Preloader = /** @constructor */ function () { // eslint-disable-line no-un
 		}), { headers: response.headers });
 	}
 
+	/**
+	 * Fetches one file while tracking progress in `tracker`.
+	 * When compressedSuffix is set and DecompressionStream exists, tries the
+	 * precompressed sibling first (e.g. "file.wasm.gz"), falling back to the plain
+	 * file if it is missing, HTML (SPA fallback), already Content-Encoded, or
+	 * (for buffered loads) fails to inflate.
+	 * raw=true resolves to a tracked Response, otherwise to an ArrayBuffer.
+	 * onBytes receives inflated bytes as chunks arrive.
+	 */
 	function loadFetch(file, tracker, fileSize, raw, compressedSuffix, onBytes) {
 		tracker[file] = {
 			total: fileSize || 0,

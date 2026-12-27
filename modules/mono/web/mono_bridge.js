@@ -1,7 +1,9 @@
-// SPDX-License-Identifier: MIT
+﻿// SPDX-License-Identifier: MIT
 // 2dog: this file is part of https://2dog.dev
 
 // 2dog: escape URL delimiters such as # in .NET resource names before fetch interprets them.
+// Preserves the scheme/host/prefix of defaultUri and encodes each path segment of name.
+// Returns defaultUri unchanged if name is not part of it.
 const encodeDotnetResourceUrl = (defaultUri, name) => {
 	const uriName = encodeURI(name);
 	const matchedName = defaultUri.includes(name) ? name : uriName;
@@ -14,6 +16,9 @@ const encodeDotnetResourceUrl = (defaultUri, name) => {
 };
 
 // 2dog: wrap the .NET runtime module as Godot's Emscripten module.
+// moduleConfig is Godot's getModuleConfig() result; returns the .NET `Module` after
+// download/create, with callMain and getGodotSharpExports installed for the engine.
+// Throws if the .NET runtime scripts or wasm cannot be loaded.
 const Godot = async (moduleConfig) => {
 	// 2dog: let .NET configure wasm instantiation for JS imports, exports, and threads.
 	delete moduleConfig['instantiateWasm'];
@@ -117,6 +122,12 @@ const Godot = async (moduleConfig) => {
 	return Module;
 };
 
+// 2dog: creates the WebGPU device inside the .NET rendering worker thread and
+// transfers `canvas` to it as an OffscreenCanvas. The device is created there
+// because emdawnwebgpu requires device creation on the thread that owns it.
+// Returns a cleanup function that detaches the pagehide listener; throws if the
+// worker/OffscreenCanvas is unavailable or the worker rejects or errors during
+// device creation or canvas attachment.
 Godot['prepareWorkerWebGPU'] = async (module, canvas) => {
 	const worker = Object.values(module['PThread']['pthreads']).find((thread) => thread['info']?.['isDeputy']);
 	if (!worker || !canvas.transferControlToOffscreen) {

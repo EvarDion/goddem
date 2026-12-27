@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  animation_mixer.h                                                     */
 /**************************************************************************/
 /*                         This file is part of:                          */
@@ -313,11 +313,18 @@ protected:
 	// Dense iteration order over track_cache for the per-frame blend passes. Rebuilt
 	// only when the cache changes (not per frame).
 	LocalVector<TrackCache *> track_cache_list;
+	// Rebuilds the dense iteration order over track_cache after cache mutations.
 	void _rebuild_track_cache_list();
 	// Dense per-animation track cache view. all_transform is true when every
 	// track is a 3D transform track, enabling the compact single-animation
 	// blend fast path in _blend_process().
 	using FastTransformEntry = GDR::AnimationBoneTrack;
+	/**
+	 * Per-animation cached view used by the compact single-animation fast path
+	 * and GDR GPU animation clip sharing. Rebuilt only in _update_caches().
+	 * Thread safety: Main thread only; borrowed pointers require validating
+	 * animation_track_cache_generation before use.
+	 */
 	struct AnimationTrackCache {
 		LocalVector<TrackCache *> track_num_to_track_cache;
 		bool all_transform = false;
@@ -559,8 +566,14 @@ protected:
 	 * when it reported a completed skip.
 	 */
 	void _process_animation_after_precheck(double p_delta, bool p_update_only);
+	// Returns true when the current animation set can use the compact
+	// single-animation blend fast path; writes its track cache view.
 	bool _can_fast_single_animation_blend(AnimationTrackCache *&r_t_cache);
+	// Runs the compact single-animation sample/apply path (CPU or GPU-driven).
+	// Returns false to continue with the generic blend pipeline.
 	bool _try_fast_single_animation(AnimationTrackCache *p_t_cache, double p_delta, bool p_allow_animation_lod);
+	// Generic blend pass; p_fast_single_animation skips redundant per-track
+	// accumulation when the single-animation fast path already computed weights.
 	void _blend_process(double p_delta, bool p_update_only = false, bool p_fast_single_animation = false);
 	void _blend_apply();
 	virtual void _blend_post_process();

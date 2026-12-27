@@ -1,3 +1,12 @@
+﻿// 2dog: shared WebGPU device bootstrap used by the engine shell, Blazor hosts and
+// the rendering worker (via patches/webgpu_worker.js).
+//
+// godotRequestWebGPUDevice() requests an adapter/device, enables every optional
+// feature and limit the adapter supports (matching the native backend), logs
+// adapter info, destroys the device on pagehide, and optionally runs the
+// double-precision self-test. It is loaded before engine.js so both the page
+// and worker globals can call it.
+
 // Two-sum as in scene_forward_*.glsl with DOUBLE_PRECISION_OPAQUE; keep in sync with the native check in
 // rendering_device_driver_webgpu.cpp. Inputs are read at runtime so no compiler can fold them as constants.
 const GODOT_DOUBLE_PRECISION_TEST_WGSL = `
@@ -26,6 +35,13 @@ const GODOT_DOUBLE_PRECISION_TEST_INPUT = [1e7, 0.25, 0.3, 0.0078125, 0];
 const GODOT_DOUBLE_PRECISION_TEST_ERROR = 'WebGPU on this adapter failed the double-precision self-test (its shader '
 	+ 'compiler drops two-sum error terms). Use another rendering driver or a single-precision runtime.';
 
+/**
+ * Runs a one-dispatch compute shader on device to verify the browser's shader
+ * compiler preserves two-sum error terms. Destroys its temporary buffers and
+ * rejects with GODOT_DOUBLE_PRECISION_TEST_ERROR if the sum loses precision.
+ * @param {!GPUDevice} device
+ * @return {!Promise<void>}
+ */
 function godotCheckDoublePrecision(device) {
 	const input = new Float32Array(GODOT_DOUBLE_PRECISION_TEST_INPUT.concat([0, 0]));
 	const storage = device.createBuffer({ size: input.byteLength, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
@@ -56,6 +72,17 @@ function godotCheckDoublePrecision(device) {
 	});
 }
 
+/**
+ * Requests a WebGPU adapter and device from the browser.
+ * Merges caller feature/limit overrides with every optional feature/limit the
+ * adapter supports. Registers pagehide cleanup, logs device loss/validation
+ * errors, and on doublePrecision runs godotCheckDoublePrecision() before
+ * resolving (destroying the device if the self-test fails).
+ * @param {!GPURequestAdapterOptions=} adapterOptions
+ * @param {!GPUDeviceDescriptor=} deviceDescriptor
+ * @param {boolean=} doublePrecision
+ * @return {!Promise<!GPUDevice>}
+ */
 function godotRequestWebGPUDevice(adapterOptions, deviceDescriptor, doublePrecision) { // eslint-disable-line no-unused-vars
 	if (typeof navigator === 'undefined' || !navigator.gpu) {
 		return Promise.reject(new Error(

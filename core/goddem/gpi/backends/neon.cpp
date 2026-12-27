@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  neon.cpp                                                              */
 /**************************************************************************/
 /* Project Goddem - GPI (Goddem Platform Intrinsics).                     */
@@ -13,9 +13,35 @@
 
 #include <arm_neon.h>
 
+/**
+ * @file neon.cpp
+ * AArch64 NEON 4-wide kernels for GPI.
+ *
+ * Purpose: Implements all GPI batch operations with 4-lane NEON vectors,
+ * falling back to the scalar kernels for tails. Selected automatically on
+ * AArch64 builds when NEON is enabled.
+ * Thread safety: Reentrant for disjoint buffers; callers must not overlap
+ * input and output views.
+ * Performance: 4 elements per vector iteration; contiguous views use direct
+ * loads/stores, strided views assemble lanes individually.
+ * Limitations: Compiled only when GPI_ENABLE_ARM_NEON is enabled; not yet
+ * hardware-validated in this workspace; results match scalar operation order.
+ */
+
 namespace GPI {
 namespace Internal {
 
+/**
+ * Loads four consecutive logical floats into a NEON vector.
+ * Purpose: Abstracts contiguous vs strided gather for NEON kernels.
+ * Parameters: p_view - source view; p_index - first logical element index.
+ * Returns: float32x4_t with lanes 0..3 holding elements p_index..p_index+3.
+ * Side effects: None.
+ * Thread safety: Pure read; caller must keep storage alive.
+ * Performance: One vector load when contiguous; four scalar loads when
+ * strided.
+ * Limitations: No bounds checking; requires four elements from p_index.
+ */
 static inline float32x4_t _load4(const FloatArrayView &p_view, uint32_t p_index) {
 	if (p_view.stride == 1) {
 		return vld1q_f32(p_view.data + p_index);
@@ -30,6 +56,18 @@ static inline float32x4_t _load4(const FloatArrayView &p_view, uint32_t p_index)
 	return vld1q_f32(values);
 }
 
+/**
+ * Stores four logical floats from a NEON vector.
+ * Purpose: Abstracts contiguous vs strided scatter for NEON kernels.
+ * Parameters: p_view - destination writer; p_index - first logical index;
+ * p_value - vector whose lanes 0..3 are stored at p_index..p_index+3.
+ * Returns: Nothing.
+ * Side effects: Writes four elements.
+ * Thread safety: Safe for disjoint output ranges.
+ * Performance: One vector store when contiguous; four scalar stores when
+ * strided.
+ * Limitations: No bounds checking.
+ */
 static inline void _store4(const FloatArrayWriter &p_view, uint32_t p_index, float32x4_t p_value) {
 	if (p_view.stride == 1) {
 		vst1q_f32(p_view.data + p_index, p_value);
@@ -44,6 +82,18 @@ static inline void _store4(const FloatArrayWriter &p_view, uint32_t p_index, flo
 	p[3 * p_view.stride] = values[3];
 }
 
+/**
+ * See gpi_internal.h: NEON point transform with scalar tail.
+ * Purpose: Processes 4 points per iteration and hands leftovers to the scalar
+ * reference.
+ * Parameters: p_in - input points; p_transform - per-element affines;
+ * r_out - output points; p_count - element count.
+ * Returns: Nothing.
+ * Side effects: Writes r_out[0..p_count).
+ * Thread safety: Safe for disjoint buffers.
+ * Performance: O(p_count), 4 lanes per iteration.
+ * Limitations: No aliasing checks; operation order matches scalar.
+ */
 void transform_positions_neon(const PositionBatchView &p_in, const TransformBatchView &p_transform, const PositionBatchWriter &r_out, uint32_t p_count) {
 	uint32_t i = 0;
 	for (; i + 4 <= p_count; i += 4) {
@@ -64,6 +114,20 @@ void transform_positions_neon(const PositionBatchView &p_in, const TransformBatc
 	}
 }
 
+/**
+ * Accumulates one AABB output axis across the three transform basis columns.
+ * Purpose: Shared helper for NEON AABB transform reproducing Godot's min/max
+ * product ordering.
+ * Parameters: r_tmin - in/out minimum accumulator; r_tmax - in/out maximum
+ * accumulator; p_m0/p_m1/p_m2 - basis column streams for the axis; p_min/p_max
+ * - input bounds per component; p_index - first logical element.
+ * Returns: Nothing.
+ * Side effects: Adds the per-axis contributions into r_tmin and r_tmax.
+ * Thread safety: Safe for disjoint buffers.
+ * Performance: Three iterations of vector multiply/compare/select/add.
+ * Limitations: Comparison semantics match scalar `e < f` (false selects f for
+ * tmin and e for tmax; NaN behaviour preserved).
+ */
 static inline void _accumulate_aabb_axis(float32x4_t &r_tmin, float32x4_t &r_tmax, const FloatArrayView &p_m0, const FloatArrayView &p_m1, const FloatArrayView &p_m2, const float32x4_t p_min[3], const float32x4_t p_max[3], uint32_t p_index) {
 	const FloatArrayView *rows[3] = { &p_m0, &p_m1, &p_m2 };
 	for (int j = 0; j < 3; j++) {
@@ -77,6 +141,18 @@ static inline void _accumulate_aabb_axis(float32x4_t &r_tmin, float32x4_t &r_tma
 	}
 }
 
+/**
+ * See gpi_internal.h: NEON AABB transform with scalar tail.
+ * Purpose: Processes 4 AABBs per iteration and hands leftovers to the scalar
+ * reference.
+ * Parameters: p_in - input bounds; p_transform - per-element affines;
+ * r_out - output bounds; p_count - element count.
+ * Returns: Nothing.
+ * Side effects: Writes r_out[0..p_count).
+ * Thread safety: Safe for disjoint buffers.
+ * Performance: O(p_count), 4 lanes per iteration.
+ * Limitations: No aliasing checks; min/max ordering matches scalar.
+ */
 void transform_aabbs_neon(const AabbBatchView &p_in, const TransformBatchView &p_transform, const AabbBatchWriter &r_out, uint32_t p_count) {
 	uint32_t i = 0;
 	for (; i + 4 <= p_count; i += 4) {
@@ -106,6 +182,19 @@ void transform_aabbs_neon(const AabbBatchView &p_in, const TransformBatchView &p
 	}
 }
 
+/**
+ * See gpi_internal.h: NEON affine composition with scalar tail.
+ * Purpose: Processes 4 transform pairs per iteration matching
+ * Transform3D::operator* operation order.
+ * Parameters: p_a - left transforms; p_b - right transforms; r_out - output
+ * transforms; p_count - element count.
+ * Returns: Nothing.
+ * Side effects: Writes r_out[0..p_count).
+ * Thread safety: Safe for disjoint buffers.
+ * Performance: O(p_count), 4 lanes per iteration.
+ * Limitations: No aliasing checks; no FMA fusion so results stay
+ * bit-identical to scalar.
+ */
 void compose_affines_neon(const TransformBatchView &p_a, const TransformBatchView &p_b, const TransformBatchWriter &r_out, uint32_t p_count) {
 	uint32_t i = 0;
 	for (; i + 4 <= p_count; i += 4) {
@@ -142,6 +231,19 @@ void compose_affines_neon(const TransformBatchView &p_a, const TransformBatchVie
 	}
 }
 
+/**
+ * See gpi_internal.h: NEON frustum classification with scalar tail.
+ * Purpose: Rejects 4 AABBs per iteration against up to six planes, then hands
+ * leftovers to the scalar reference.
+ * Parameters: p_in - input bounds; p_frustum - plane set; r_visible - output
+ * flags; p_count - element count.
+ * Returns: Nothing.
+ * Side effects: Writes r_visible[0..p_count).
+ * Thread safety: Safe for disjoint buffers.
+ * Performance: O(p_count * plane_count), 4 lanes per iteration.
+ * Limitations: Plane-count zero is short-circuited by the frontend; dist == 0
+ * is treated as outside matching scalar.
+ */
 void classify_aabbs_frustum_neon(const AabbBatchView &p_in, const FrustumPlanes &p_frustum, uint8_t *r_visible, uint32_t p_count) {
 	const float32x4_t zero = vdupq_n_f32(0.0f);
 	uint32_t i = 0;

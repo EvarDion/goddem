@@ -1,91 +1,90 @@
+﻿## Avatar animation benchmark: stock Godot scene tree + AnimationPlayer only.
+## No C#/.NET runtime, no custom multithreaded animator.
+##
+## Query switches (web location.search / native `--key=value` user args):
+##   clip=Walk|Idle|Run   (default Walk)
+##   anim=1|0             (default 1; 0 pauses at first pose)
+##   shadows=0|1          (default 0)
+##   sun-elevation=<deg>  (default -50; directional sun pitch. Small negative
+##                         values (e.g. -5..-12) give long sunrise/sunset shadows
+##                         for RTS/city-builder style coverage)
+##   sun-azimuth=<deg>    (default -30; directional sun yaw)
+##   sun_orbit_deg_s=<deg/s> (default 0 = off; rotates sun azimuth steadily during the
+##                         run so moving-light shadow following can be verified)
+##   sun_tilt_deg_s=<deg/s>  (default 0 = off; sweeps sun pitch between -88 and -5
+##                         and bounces at the limits)
+##   cam_orbit_deg_s=<deg/s> (default 0 = off; orbits the demo camera around its
+##                         focus during the run; also exercises camera-driven SAT
+##                         LOD switches)
+##   input_selftest=1     (default 0; injects a scripted key/mouse sequence
+##                         through Input.parse_input_event to verify the
+##                         interactive camera/sun handlers)
+##   anim_phase=<0..1>    (optional normalized clip phase offset; with anim=0 pauses
+##                         at that phase instead of the first frame)
+##   anim_speed=<scale>   (default 1; AnimationPlayer speed_scale for all avatars)
+##   anim_change_test=1   (scripted runtime animation test: pause/hold, 2x speed,
+##                         normalized seek, 1x, then clip switches Idle -> Run ->
+##                         Walk with SAT phase-sync checks; sample >= 4 s, needs
+##                         baked Walk/Idle/Run atlases; prefers DDS)
+##   clip_change_test=<clip> (switch all avatars to <clip> once during sample)
+##   clip_change_time=<s> (default 0.5; sample-relative clip_change_test time)
+##   Interactive controls (window focus only; automated runs send no input so the
+##   default camera, sun and workload are byte-for-byte unchanged):
+##     Camera: LMB/RMB drag orbit, MMB or Shift+RMB pan, wheel zoom,
+##             W/A/S/D move horizontally, Q/E rotate around focus,
+##             R/F raise/lower elevation, Shift fast, Home reset.
+##     Sun:    Left/Right rotate azimuth, Up/Down raise/lower sun,
+##             L toggle auto-orbit, G reset sun.
+##   lights=N             (default 0; N shadow-casting OmniLight3D ring lights,
+##                         casting only when shadows=1)
+##   move=0|1             (default 0; advance/rotate every avatar root each
+##                         frame, reproducing moving-root render-list/AABB churn)
+##   avatar_yaw=<deg>     (default 0; initial yaw applied to every avatar root
+##                         before SAT setup, for shadow-orientation checks)
+##   avatar_yaw_step=<deg> (default 0; additional yaw per avatar index so a
+##                         crowd can show many baked shadow orientations at once)
+##   avatar_spin_deg_s=<deg/s> (default 0; continuously rotate every avatar root
+##                         in place; SAT refreshes its cached transforms and
+##                         rebuilds rotated shadow quads at scan cadence)
+##   count=100            (default 100)
+##   models=1|4           (default 4; 1 = elf-hunter only, 4 = round-robin)
+##   profile=1|0          (default 0; emit RuntimeProfiler frame blob)
+##   profile_nodes=250     (node rows kept in the profiler blob)
+##   profile_min_us=0      (omit node rows below this total time)
+##   gpu_txn=1|0           (default 0; emit GpuTransactionProfiler frame summary)
+##   gpu_txn_detail=1|0    (default 1; detail ring recording; 0 = aggregates only)
+##   gpu_txn_events=N      (default 0; include up to N sampled detail events)
+##   gpu_txn_resources=1|0 (default 0; resolve top buffer uploads via registry)
+##   quit=1               (quit after printing result)
+##   fpscap=N             (default 0 = uncapped; N > 0 caps Engine.max_fps at N fps at runtime)
+##   shot=<path>          (save the last rendered frame as PNG)
+##   hud=0|1              (default 1; 0 hides the HUD for pixel comparisons)
+##   trace_wait=<seconds> (default 0; pause after warmup before sample so an
+##                         external profiler can attach to the sample window)
+##   flyby=1|0             (default 0; deterministic cinematic fly-by during the
+##                         sample window: hold at top facing the crowd center,
+##                         slowly descend, hold close-up for detail, then zoom
+##                         back out with accelerating speed; default camera and
+##                         workload unchanged when off)
+##   flyby_record=<dir>    (optional visual-only PNG sequence recorder during flyby;
+##                         not for timing measurements because readback slows frames)
+##   sample_seconds=N      (default 5.0, or 50.0 when flyby=1; flyby total window =
+##                         settle + descent + close-up hold + ascent)
+##   flyby_timeline=1|0    (default 1; 0 suppresses the per-0.25s JSON timeline
+##                         during timing runs and samples compact stats ~1/s and
+##                         at phase changes instead)
+##   flyby_frame_trace=<path> (optional per-frame JSONL trace written at the end;
+##                         off by default, adds a stats query per frame)
+##   gdr_anim_lod_profile=balanced|aggressive (optional runtime profile override)
+##   gdr_anim_scheduler=phase_buckets|disabled
+##   gdr_anim_lod_buckets=auto|1|2|4|8|16
+##   gdr_anim_lod_lod0=bucket|preserve
+##   gdr_anim_lod_budget_ms=<positive ms> (adaptive controller budget)
+##   gdr_anim_lod_min_pose_hz=<non-negative Hz> (Auto minimum pose refresh guard)
+##   gdr_anim_lod_diagnostics=1|0 (enable diagnostic counters)
+## Avatars are laid out in a square-ish grid. The camera and ground scale with
+## the grid so every avatar stays in view at larger counts.
 extends Node3D
-
-# Avatar animation benchmark: stock Godot scene tree + AnimationPlayer only.
-# No C#/.NET runtime, no custom multithreaded animator.
-#
-# Query switches (web location.search / native `--key=value` user args):
-#   clip=Walk|Idle|Run   (default Walk)
-#   anim=1|0             (default 1; 0 pauses at first pose)
-#   shadows=0|1          (default 0)
-#   sun-elevation=<deg>  (default -50; directional sun pitch. Small negative
-#                         values (e.g. -5..-12) give long sunrise/sunset shadows
-#                         for RTS/city-builder style coverage)
-#   sun-azimuth=<deg>    (default -30; directional sun yaw)
-#   sun_orbit_deg_s=<deg/s> (default 0 = off; rotates sun azimuth steadily during the
-#                         run so moving-light shadow following can be verified)
-#   sun_tilt_deg_s=<deg/s>  (default 0 = off; sweeps sun pitch between -88 and -5
-#                         and bounces at the limits)
-#   cam_orbit_deg_s=<deg/s> (default 0 = off; orbits the demo camera around its
-#                         focus during the run; also exercises camera-driven SAT
-#                         LOD switches)
-#   input_selftest=1     (default 0; injects a scripted key/mouse sequence
-#                         through Input.parse_input_event to verify the
-#                         interactive camera/sun handlers)
-#   anim_phase=<0..1>    (optional normalized clip phase offset; with anim=0 pauses
-#                         at that phase instead of the first frame)
-#   anim_speed=<scale>   (default 1; AnimationPlayer speed_scale for all avatars)
-#   anim_change_test=1   (scripted runtime animation test: pause/hold, 2x speed,
-#                         normalized seek, 1x, then clip switches Idle -> Run ->
-#                         Walk with SAT phase-sync checks; sample >= 4 s, needs
-#                         baked Walk/Idle/Run atlases; prefers DDS)
-#   clip_change_test=<clip> (switch all avatars to <clip> once during sample)
-#   clip_change_time=<s> (default 0.5; sample-relative clip_change_test time)
-#   Interactive controls (window focus only; automated runs send no input so the
-#   default camera, sun and workload are byte-for-byte unchanged):
-#     Camera: LMB/RMB drag orbit, MMB or Shift+RMB pan, wheel zoom,
-#             W/A/S/D move horizontally, Q/E rotate around focus,
-#             R/F raise/lower elevation, Shift fast, Home reset.
-#     Sun:    Left/Right rotate azimuth, Up/Down raise/lower sun,
-#             L toggle auto-orbit, G reset sun.
-#   lights=N             (default 0; N shadow-casting OmniLight3D ring lights,
-#                         casting only when shadows=1)
-#   move=0|1             (default 0; advance/rotate every avatar root each
-#                         frame, reproducing moving-root render-list/AABB churn)
-#   avatar_yaw=<deg>     (default 0; initial yaw applied to every avatar root
-#                         before SAT setup, for shadow-orientation checks)
-#   avatar_yaw_step=<deg> (default 0; additional yaw per avatar index so a
-#                         crowd can show many baked shadow orientations at once)
-#   avatar_spin_deg_s=<deg/s> (default 0; continuously rotate every avatar root
-#                         in place; SAT refreshes its cached transforms and
-#                         rebuilds rotated shadow quads at scan cadence)
-#   count=100            (default 100)
-#   models=1|4           (default 4; 1 = elf-hunter only, 4 = round-robin)
-#   profile=1|0          (default 0; emit RuntimeProfiler frame blob)
-#   profile_nodes=250     (node rows kept in the profiler blob)
-#   profile_min_us=0      (omit node rows below this total time)
-#   gpu_txn=1|0           (default 0; emit GpuTransactionProfiler frame summary)
-#   gpu_txn_detail=1|0    (default 1; detail ring recording; 0 = aggregates only)
-#   gpu_txn_events=N      (default 0; include up to N sampled detail events)
-#   gpu_txn_resources=1|0 (default 0; resolve top buffer uploads via registry)
-#   quit=1               (quit after printing result)
-#   fpscap=N             (default 0 = uncapped; N > 0 caps Engine.max_fps at N fps at runtime)
-#   shot=<path>          (save the last rendered frame as PNG)
-#   hud=0|1              (default 1; 0 hides the HUD for pixel comparisons)
-#   trace_wait=<seconds> (default 0; pause after warmup before sample so an
-#                         external profiler can attach to the sample window)
-#   flyby=1|0             (default 0; deterministic cinematic fly-by during the
-#                         sample window: hold at top facing the crowd center,
-#                         slowly descend, hold close-up for detail, then zoom
-#                         back out with accelerating speed; default camera and
-#                         workload unchanged when off)
-#   flyby_record=<dir>    (optional visual-only PNG sequence recorder during flyby;
-#                         not for timing measurements because readback slows frames)
-#   sample_seconds=N      (default 5.0, or 50.0 when flyby=1; flyby total window =
-#                         settle + descent + close-up hold + ascent)
-#   flyby_timeline=1|0    (default 1; 0 suppresses the per-0.25s JSON timeline
-#                         during timing runs and samples compact stats ~1/s and
-#                         at phase changes instead)
-#   flyby_frame_trace=<path> (optional per-frame JSONL trace written at the end;
-#                         off by default, adds a stats query per frame)
-#   gdr_anim_lod_profile=balanced|aggressive (optional runtime profile override)
-#   gdr_anim_scheduler=phase_buckets|disabled
-#   gdr_anim_lod_buckets=auto|1|2|4|8|16
-#   gdr_anim_lod_lod0=bucket|preserve
-#   gdr_anim_lod_budget_ms=<positive ms> (adaptive controller budget)
-#   gdr_anim_lod_min_pose_hz=<non-negative Hz> (Auto minimum pose refresh guard)
-#   gdr_anim_lod_diagnostics=1|0 (enable diagnostic counters)
-# Avatars are laid out in a square-ish grid. The camera and ground scale with
-# the grid so every avatar stays in view at larger counts.
 
 const MODEL_PATHS := [
 	"res://assets/avatars/elf-hunter.glb",
@@ -408,6 +407,7 @@ var _clips_found: Array[String] = []
 var _label: Label
 
 
+## Entry point: parses options, builds the environment and avatar grid, wires profilers/HUD/SAT, and emits the ready summary.
 func _ready() -> void:
 	# Uncapped by default; the template registers a timer-paced loop so iteration is
 	# production-bound (presentation stays display-bound), and the engine enforces
@@ -415,53 +415,86 @@ func _ready() -> void:
 	Engine.max_fps = 0
 	_trace("ready_begin")
 	_parse_options()
-	get_window().title = "Avatar Animation Benchmark - Godot %s" % _godot_version_string()
-	if Engine.has_method("reset_gpi_dispatch_stats"):
-		Engine.call("reset_gpi_dispatch_stats")
+	_setup_window_title_and_gpi()
 	_trace("options_parsed")
 	_compute_grid()
-	var profiler = Engine.get_singleton("RuntimeProfiler") if Engine.has_singleton("RuntimeProfiler") else null
-	if profiler != null:
-		profiler.set_enabled(_profile_enabled)
-	if Engine.has_singleton("GpuTransactionProfiler"):
-		_gpu_txn_profiler = Engine.get_singleton("GpuTransactionProfiler")
-		if _gpu_txn_profiler == null:
-			print("ANIM_BENCH_GPU_TXN_READY available=0 reason=null_singleton")
-		else:
-			# The profiler defaults to enabled in the instrumented build; always
-			# set the requested state so gpu_txn=0 is a true profiler-off arm.
-			_gpu_txn_profiler.call("set_detail_enabled", _gpu_txn_detail)
-			_gpu_txn_profiler.call("set_enabled", _gpu_txn_enabled)
-			if _gpu_txn_enabled:
-				var build_kind := "template_debug" if OS.is_debug_build() else "template_release"
-				_gpu_txn_profiler.call("set_config_label", "mt-gdscript-bench-%s" % build_kind)
-				print("ANIM_BENCH_GPU_TXN_READY available=1 enabled=%s detail=%d build=%s" % [
-					str(_gpu_txn_profiler.call("is_enabled")),
-					1 if _gpu_txn_detail else 0,
-					build_kind,
-				])
-	elif _gpu_txn_enabled:
-		print("ANIM_BENCH_GPU_TXN_READY available=0 reason=not_compiled_in")
+	_configure_profilers()
 	_mem_capture_start()
 	_build_environment()
 	_trace("environment_built")
+	var scenes := _load_avatar_scenes()
+	var model_slots := _effective_model_slots()
+	_trace("scenes_loaded")
+	_trace("begin count=%d thread_model=%s workers=%d" % [_count, _thread_model_name(), _worker_count()])
+	_spawn_avatars(scenes, model_slots)
+	_mem_sample(true)
+	_trace("hud_begin")
+	_create_hud_label()
+	_sat_setup()
+	_disable_avatar_shadow_casting_if_requested()
+	_print_ready_summary(model_slots)
+	_print_anim_lod_ready()
 
+
+## Sets the window title and resets GPI dispatch statistics for this run.
+func _setup_window_title_and_gpi() -> void:
+	get_window().title = "Avatar Animation Benchmark - Godot %s" % _godot_version_string()
+	if Engine.has_method("reset_gpi_dispatch_stats"):
+		Engine.call("reset_gpi_dispatch_stats")
+
+
+## Enables the RuntimeProfiler and configures the optional GpuTransactionProfiler, printing its readiness line.
+func _configure_profilers() -> void:
+	var profiler = Engine.get_singleton("RuntimeProfiler") if Engine.has_singleton("RuntimeProfiler") else null
+	if profiler != null:
+		profiler.set_enabled(_profile_enabled)
+	if not Engine.has_singleton("GpuTransactionProfiler"):
+		if _gpu_txn_enabled:
+			print("ANIM_BENCH_GPU_TXN_READY available=0 reason=not_compiled_in")
+		return
+	_gpu_txn_profiler = Engine.get_singleton("GpuTransactionProfiler")
+	if _gpu_txn_profiler == null:
+		print("ANIM_BENCH_GPU_TXN_READY available=0 reason=null_singleton")
+		return
+	# The profiler defaults to enabled in the instrumented build; always
+	# set the requested state so gpu_txn=0 is a true profiler-off arm.
+	_gpu_txn_profiler.call("set_detail_enabled", _gpu_txn_detail)
+	_gpu_txn_profiler.call("set_enabled", _gpu_txn_enabled)
+	if not _gpu_txn_enabled:
+		return
+	var build_kind := "template_debug" if OS.is_debug_build() else "template_release"
+	_gpu_txn_profiler.call("set_config_label", "mt-gdscript-bench-%s" % build_kind)
+	print("ANIM_BENCH_GPU_TXN_READY available=1 enabled=%s detail=%d build=%s" % [
+		str(_gpu_txn_profiler.call("is_enabled")),
+		1 if _gpu_txn_detail else 0,
+		build_kind,
+	])
+
+
+## Loads every avatar scene listed in MODEL_PATHS, reporting load failures, and returns them in model order.
+func _load_avatar_scenes() -> Array[PackedScene]:
 	var scenes: Array[PackedScene] = []
 	for path in MODEL_PATHS:
 		var scene := load(path) as PackedScene
 		if scene == null:
 			push_error("Failed to load avatar scene: %s" % path)
 		scenes.append(scene)
+	return scenes
 
+
+## Returns the number of avatar models to cycle through, clamped to at least one and at most MODEL_PATHS.size().
+func _effective_model_slots() -> int:
 	var model_slots := mini(_use_models, MODEL_PATHS.size())
 	if model_slots < 1:
-		model_slots = 1
+		return 1
+	return model_slots
 
-	_trace("scenes_loaded")
-	_trace("begin count=%d thread_model=%s workers=%d" % [_count, _thread_model_name(), _worker_count()])
+
+## Instantiates the grid of avatars using p_scenes/p_model_slots, adds them to the tree and configures their animation players.
+func _spawn_avatars(p_scenes: Array[PackedScene], p_model_slots: int) -> void:
 	for i in _count:
-		var model_index := 0 if model_slots == 1 else i % model_slots
-		var scene := scenes[model_index]
+		var model_index := 0 if p_model_slots == 1 else i % p_model_slots
+		var scene := p_scenes[model_index]
 		if scene == null:
 			continue
 		var avatar := scene.instantiate() as Node3D
@@ -486,8 +519,9 @@ func _ready() -> void:
 		_configure_avatar(avatar, i)
 		_trace("configured i=%d" % i)
 
-	_mem_sample(true)
-	_trace("hud_begin")
+
+## Creates the on-screen HUD label and refreshes its initial text.
+func _create_hud_label() -> void:
 	var layer := CanvasLayer.new()
 	add_child(layer)
 	_label = Label.new()
@@ -496,12 +530,18 @@ func _ready() -> void:
 	layer.add_child(_label)
 	_label.visible = _hud_visible
 	_refresh_label()
-	_sat_setup()
+
+
+## Disables conventional shadow casting on avatar geometry when requested and prints the cast-shadow count.
+func _disable_avatar_shadow_casting_if_requested() -> void:
 	if _disable_cast_shadow:
 		for av in _avatars:
 			_sat_disable_avatar_shadows(av)
 	print("ANIM_BENCH_CAST_SHADOW disabled_geometries=%d" % _cast_shadow_disabled_count)
 
+
+## Prints the ANIM_BENCH_READY environment and workload summary line.
+func _print_ready_summary(p_model_slots: int) -> void:
 	print("ANIM_BENCH_READY method=%s driver=%s adapter=%s threads=%s arm=%s thread_model=%s workers=%d modules=%s atlas=%d bone_batch=%s gpi_simd=%s gdr=%s profiler=%s instances=%d animated=%d skeletons=%d skinned_meshes=%d meshes=%d clip=%s anim=%d shadows=%d lights=%d move=%d models=%d profile=%d profile_nodes=%d" % [
 		RenderingServer.get_current_rendering_method(),
 		RenderingServer.get_current_rendering_driver_name(),
@@ -526,222 +566,260 @@ func _ready() -> void:
 		1 if _shadows else 0,
 		_lights,
 		1 if _move else 0,
-		model_slots,
+		p_model_slots,
 		1 if _profile_enabled else 0,
 		_profile_max_nodes,
 	])
-	if Engine.has_method("get_gdr_animation_lod_profile"):
-		var lod_enabled := false
-		if Engine.has_method("is_gdr_stage_enabled"):
-			lod_enabled = bool(Engine.call("is_gdr_stage_enabled", "gpu_animation_lod"))
-		print("ANIM_BENCH_ANIM_LOD_READY profile=%s stage_enabled=%s scheduler=%s buckets=%s lod0=%s budget_ms=%.3f min_pose_hz=%.3f flyby=%s sample_seconds=%.3f" % [
-			str(Engine.call("get_gdr_animation_lod_profile")),
-			str(lod_enabled).to_lower(),
-			str(Engine.call("get_gdr_animation_scheduler_mode")) if Engine.has_method("get_gdr_animation_scheduler_mode") else "n/a",
-			str(Engine.call("get_gdr_animation_lod_buckets")) if Engine.has_method("get_gdr_animation_lod_buckets") else "n/a",
-			str(Engine.call("get_gdr_animation_lod0_policy")) if Engine.has_method("get_gdr_animation_lod0_policy") else "n/a",
-			float(Engine.call("get_gdr_animation_lod_budget_ms")) if Engine.has_method("get_gdr_animation_lod_budget_ms") else 0.0,
-			float(Engine.call("get_gdr_animation_lod_min_pose_hz")) if Engine.has_method("get_gdr_animation_lod_min_pose_hz") else 0.0,
-			str(_flyby).to_lower(),
-			_sample_seconds,
-		])
 
 
+## Prints the ANIM_BENCH_ANIM_LOD_READY summary when the engine exposes GDR animation LOD controls.
+func _print_anim_lod_ready() -> void:
+	if not Engine.has_method("get_gdr_animation_lod_profile"):
+		return
+	var lod_enabled := false
+	if Engine.has_method("is_gdr_stage_enabled"):
+		lod_enabled = bool(Engine.call("is_gdr_stage_enabled", "gpu_animation_lod"))
+	print("ANIM_BENCH_ANIM_LOD_READY profile=%s stage_enabled=%s scheduler=%s buckets=%s lod0=%s budget_ms=%.3f min_pose_hz=%.3f flyby=%s sample_seconds=%.3f" % [
+		str(Engine.call("get_gdr_animation_lod_profile")),
+		str(lod_enabled).to_lower(),
+		str(Engine.call("get_gdr_animation_scheduler_mode")) if Engine.has_method("get_gdr_animation_scheduler_mode") else "n/a",
+		str(Engine.call("get_gdr_animation_lod_buckets")) if Engine.has_method("get_gdr_animation_lod_buckets") else "n/a",
+		str(Engine.call("get_gdr_animation_lod0_policy")) if Engine.has_method("get_gdr_animation_lod0_policy") else "n/a",
+		float(Engine.call("get_gdr_animation_lod_budget_ms")) if Engine.has_method("get_gdr_animation_lod_budget_ms") else 0.0,
+		float(Engine.call("get_gdr_animation_lod_min_pose_hz")) if Engine.has_method("get_gdr_animation_lod_min_pose_hz") else 0.0,
+		str(_flyby).to_lower(),
+		_sample_seconds,
+	])
+
+
+## Parses web query and native --key=value options into the harness run configuration.
 func _parse_options() -> void:
 	var params := _collect_options()
-	if params.has("clip"):
-		_clip = str(params["clip"])
-	if params.has("anim"):
-		_animate = str(params["anim"]) != "0"
-	if params.has("anim_phase"):
-		_anim_phase = fposmod(float(str(params["anim_phase"])), 1.0)
-	if params.has("anim_speed"):
-		_anim_speed = maxf(0.0, float(str(params["anim_speed"])))
-	if params.has("anim_change_test"):
-		_anim_change_test = str(params["anim_change_test"]) == "1"
-	if params.has("clip_change_test"):
-		_clip_change_target = str(params["clip_change_test"])
-	if params.has("clip_change_time"):
-		_clip_change_time = maxf(0.0, float(str(params["clip_change_time"])))
-	if params.has("shadows"):
-		_shadows = str(params["shadows"]) == "1"
-	if params.has("lights"):
-		_lights = maxi(0, int(str(params["lights"])))
-	if params.has("sun-elevation"):
-		_sun_elevation = float(str(params["sun-elevation"]))
-	if params.has("sun-azimuth"):
-		_sun_azimuth = float(str(params["sun-azimuth"]))
-	if params.has("sun_orbit_deg_s"):
-		_sun_auto_orbit_speed = float(str(params["sun_orbit_deg_s"]))
+	_parse_animation_options(params)
+	_parse_profiler_options(params)
+	_parse_sample_and_flyby_options(params)
+	_parse_gdr_animation_options(params)
+	_parse_sat_options(params)
+
+
+## Applies animation, clip, sun, camera, crowd and avatar-count options from p_params.
+func _parse_animation_options(p_params: Dictionary) -> void:
+	if p_params.has("clip"):
+		_clip = str(p_params["clip"])
+	if p_params.has("anim"):
+		_animate = str(p_params["anim"]) != "0"
+	if p_params.has("anim_phase"):
+		_anim_phase = fposmod(float(str(p_params["anim_phase"])), 1.0)
+	if p_params.has("anim_speed"):
+		_anim_speed = maxf(0.0, float(str(p_params["anim_speed"])))
+	if p_params.has("anim_change_test"):
+		_anim_change_test = str(p_params["anim_change_test"]) == "1"
+	if p_params.has("clip_change_test"):
+		_clip_change_target = str(p_params["clip_change_test"])
+	if p_params.has("clip_change_time"):
+		_clip_change_time = maxf(0.0, float(str(p_params["clip_change_time"])))
+	if p_params.has("shadows"):
+		_shadows = str(p_params["shadows"]) == "1"
+	if p_params.has("lights"):
+		_lights = maxi(0, int(str(p_params["lights"])))
+	if p_params.has("sun-elevation"):
+		_sun_elevation = float(str(p_params["sun-elevation"]))
+	if p_params.has("sun-azimuth"):
+		_sun_azimuth = float(str(p_params["sun-azimuth"]))
+	if p_params.has("sun_orbit_deg_s"):
+		_sun_auto_orbit_speed = float(str(p_params["sun_orbit_deg_s"]))
 		_sun_auto_orbit = absf(_sun_auto_orbit_speed) > 0.0001
-	if params.has("sun_tilt_deg_s"):
-		_sun_tilt_speed = float(str(params["sun_tilt_deg_s"]))
-	if params.has("cam_orbit_deg_s"):
-		_cam_auto_orbit_speed = float(str(params["cam_orbit_deg_s"]))
-	if params.has("input_selftest"):
-		_input_selftest = str(params["input_selftest"]) == "1"
-	if params.has("cam_scale"):
-		_cam_scale = maxf(0.001, float(str(params["cam_scale"])))
-	if params.has("move"):
-		_move = str(params["move"]) == "1"
-	if params.has("avatar_yaw"):
-		_avatar_yaw_deg = float(str(params["avatar_yaw"]))
-	if params.has("avatar_yaw_step"):
-		_avatar_yaw_step_deg = float(str(params["avatar_yaw_step"]))
-	if params.has("avatar_spin_deg_s"):
-		_avatar_spin_deg_s = float(str(params["avatar_spin_deg_s"]))
-	if params.has("count"):
-		_count = maxi(1, int(str(params["count"])))
-	if params.has("models"):
-		_use_models = maxi(1, int(str(params["models"])))
-	if params.has("profile"):
-		_profile_enabled = str(params["profile"]) != "0"
-	if params.has("profile_nodes"):
-		_profile_max_nodes = maxi(1, int(str(params["profile_nodes"])))
-	if params.has("profile_min_us"):
-		_profile_min_total_us = maxf(0.0, float(str(params["profile_min_us"])))
-	if params.has("gpu_txn"):
-		_gpu_txn_enabled = str(params["gpu_txn"]) != "0"
-	if params.has("gpu_txn_detail"):
-		_gpu_txn_detail = str(params["gpu_txn_detail"]) != "0"
-	if params.has("gpu_txn_events"):
-		_gpu_txn_events = maxi(0, int(str(params["gpu_txn_events"])))
-	if params.has("gpu_txn_resources"):
-		_gpu_txn_resources = str(params["gpu_txn_resources"]) != "0"
-	if params.has("quit"):
-		_auto_quit = str(params["quit"]) == "1"
-	if params.has("fpscap"):
-		Engine.max_fps = maxi(0, int(str(params["fpscap"])))
-	if params.has("shot"):
-		_shot_path = str(params["shot"])
-	if params.has("hud"):
-		_hud_visible = str(params["hud"]) != "0"
-	if params.has("arm"):
-		_arm_label = str(params["arm"])
-	if params.has("trace"):
-		_trace_setup = str(params["trace"]) != "0"
-	if params.has("trace_wait"):
-		_trace_wait = maxf(0.0, float(str(params["trace_wait"])))
-	if params.has("sample_seconds"):
-		_sample_seconds = maxf(0.25, float(str(params["sample_seconds"])))
+	if p_params.has("sun_tilt_deg_s"):
+		_sun_tilt_speed = float(str(p_params["sun_tilt_deg_s"]))
+	if p_params.has("cam_orbit_deg_s"):
+		_cam_auto_orbit_speed = float(str(p_params["cam_orbit_deg_s"]))
+	if p_params.has("input_selftest"):
+		_input_selftest = str(p_params["input_selftest"]) == "1"
+	if p_params.has("cam_scale"):
+		_cam_scale = maxf(0.001, float(str(p_params["cam_scale"])))
+	if p_params.has("move"):
+		_move = str(p_params["move"]) == "1"
+	if p_params.has("avatar_yaw"):
+		_avatar_yaw_deg = float(str(p_params["avatar_yaw"]))
+	if p_params.has("avatar_yaw_step"):
+		_avatar_yaw_step_deg = float(str(p_params["avatar_yaw_step"]))
+	if p_params.has("avatar_spin_deg_s"):
+		_avatar_spin_deg_s = float(str(p_params["avatar_spin_deg_s"]))
+	if p_params.has("count"):
+		_count = maxi(1, int(str(p_params["count"])))
+	if p_params.has("models"):
+		_use_models = maxi(1, int(str(p_params["models"])))
+
+
+## Applies profiling, GPU-transaction, capture, HUD and quit options from p_params.
+func _parse_profiler_options(p_params: Dictionary) -> void:
+	if p_params.has("profile"):
+		_profile_enabled = str(p_params["profile"]) != "0"
+	if p_params.has("profile_nodes"):
+		_profile_max_nodes = maxi(1, int(str(p_params["profile_nodes"])))
+	if p_params.has("profile_min_us"):
+		_profile_min_total_us = maxf(0.0, float(str(p_params["profile_min_us"])))
+	if p_params.has("gpu_txn"):
+		_gpu_txn_enabled = str(p_params["gpu_txn"]) != "0"
+	if p_params.has("gpu_txn_detail"):
+		_gpu_txn_detail = str(p_params["gpu_txn_detail"]) != "0"
+	if p_params.has("gpu_txn_events"):
+		_gpu_txn_events = maxi(0, int(str(p_params["gpu_txn_events"])))
+	if p_params.has("gpu_txn_resources"):
+		_gpu_txn_resources = str(p_params["gpu_txn_resources"]) != "0"
+	if p_params.has("quit"):
+		_auto_quit = str(p_params["quit"]) == "1"
+	if p_params.has("fpscap"):
+		Engine.max_fps = maxi(0, int(str(p_params["fpscap"])))
+	if p_params.has("shot"):
+		_shot_path = str(p_params["shot"])
+	if p_params.has("hud"):
+		_hud_visible = str(p_params["hud"]) != "0"
+	if p_params.has("arm"):
+		_arm_label = str(p_params["arm"])
+	if p_params.has("trace"):
+		_trace_setup = str(p_params["trace"]) != "0"
+	if p_params.has("trace_wait"):
+		_trace_wait = maxf(0.0, float(str(p_params["trace_wait"])))
+
+
+## Applies sample-window, fly-by and trace options from p_params, including fly-by timing setup.
+func _parse_sample_and_flyby_options(p_params: Dictionary) -> void:
+	if p_params.has("sample_seconds"):
+		_sample_seconds = maxf(0.25, float(str(p_params["sample_seconds"])))
 		_sample_seconds_explicit = true
-	if params.has("flyby"):
-		_flyby = str(params["flyby"]) != "0"
+	if p_params.has("flyby"):
+		_flyby = str(p_params["flyby"]) != "0"
 	if _flyby and not _sample_seconds_explicit:
 		_sample_seconds = FLYBY_DEFAULT_SAMPLE_SECONDS
 	_configure_flyby_timing()
-	if params.has("flyby_record"):
-		_flyby_record_dir = str(params["flyby_record"])
-	if params.has("flyby_timeline"):
-		_flyby_timeline_enabled = str(params["flyby_timeline"]) != "0"
-	if params.has("flyby_frame_trace"):
-		_flyby_frame_trace_path = str(params["flyby_frame_trace"])
-	if params.has("gdr_anim_lod_profile"):
-		if Engine.has_method("set_gdr_animation_lod_profile"):
-			Engine.call("set_gdr_animation_lod_profile", str(params["gdr_anim_lod_profile"]))
-	if params.has("gdr_anim_scheduler"):
-		if Engine.has_method("set_gdr_animation_scheduler_mode"):
-			Engine.call("set_gdr_animation_scheduler_mode", str(params["gdr_anim_scheduler"]))
-	if params.has("gdr_anim_lod_buckets"):
-		if Engine.has_method("set_gdr_animation_lod_buckets"):
-			Engine.call("set_gdr_animation_lod_buckets", str(params["gdr_anim_lod_buckets"]))
-	if params.has("gdr_anim_lod_lod0"):
-		if Engine.has_method("set_gdr_animation_lod0_policy"):
-			Engine.call("set_gdr_animation_lod0_policy", str(params["gdr_anim_lod_lod0"]))
-	if params.has("gdr_anim_lod_budget_ms"):
-		if Engine.has_method("set_gdr_animation_lod_budget_ms"):
-			Engine.call("set_gdr_animation_lod_budget_ms", float(str(params["gdr_anim_lod_budget_ms"])))
-	if params.has("gdr_anim_lod_min_pose_hz"):
-		if Engine.has_method("set_gdr_animation_lod_min_pose_hz"):
-			Engine.call("set_gdr_animation_lod_min_pose_hz", float(str(params["gdr_anim_lod_min_pose_hz"])))
-	if params.has("gdr_anim_lod_diagnostics"):
-		if Engine.has_method("set_gdr_animation_lod_diagnostics_enabled"):
-			Engine.call("set_gdr_animation_lod_diagnostics_enabled", str(params["gdr_anim_lod_diagnostics"]) != "0")
-	if params.has("gdr_anim_lod_budget_switch_frame"):
-		_gdr_budget_switch_at_frame = maxi(0, int(str(params["gdr_anim_lod_budget_switch_frame"])))
-	if params.has("gdr_anim_lod_budget_switch_ms"):
-		_gdr_budget_switch_ms = maxf(0.0, float(str(params["gdr_anim_lod_budget_switch_ms"])))
-	if params.has("simd"):
-		_gpi_simd = str(params["simd"]) != "0"
+	if p_params.has("flyby_record"):
+		_flyby_record_dir = str(p_params["flyby_record"])
+	if p_params.has("flyby_timeline"):
+		_flyby_timeline_enabled = str(p_params["flyby_timeline"]) != "0"
+	if p_params.has("flyby_frame_trace"):
+		_flyby_frame_trace_path = str(p_params["flyby_frame_trace"])
+
+
+## Applies GDR animation LOD, scheduler, SIMD and directional-shadow engine overrides from p_params.
+func _parse_gdr_animation_options(p_params: Dictionary) -> void:
+	if p_params.has("gdr_anim_lod_profile") and Engine.has_method("set_gdr_animation_lod_profile"):
+		Engine.call("set_gdr_animation_lod_profile", str(p_params["gdr_anim_lod_profile"]))
+	if p_params.has("gdr_anim_scheduler") and Engine.has_method("set_gdr_animation_scheduler_mode"):
+		Engine.call("set_gdr_animation_scheduler_mode", str(p_params["gdr_anim_scheduler"]))
+	if p_params.has("gdr_anim_lod_buckets") and Engine.has_method("set_gdr_animation_lod_buckets"):
+		Engine.call("set_gdr_animation_lod_buckets", str(p_params["gdr_anim_lod_buckets"]))
+	if p_params.has("gdr_anim_lod_lod0") and Engine.has_method("set_gdr_animation_lod0_policy"):
+		Engine.call("set_gdr_animation_lod0_policy", str(p_params["gdr_anim_lod_lod0"]))
+	if p_params.has("gdr_anim_lod_budget_ms") and Engine.has_method("set_gdr_animation_lod_budget_ms"):
+		Engine.call("set_gdr_animation_lod_budget_ms", float(str(p_params["gdr_anim_lod_budget_ms"])))
+	if p_params.has("gdr_anim_lod_min_pose_hz") and Engine.has_method("set_gdr_animation_lod_min_pose_hz"):
+		Engine.call("set_gdr_animation_lod_min_pose_hz", float(str(p_params["gdr_anim_lod_min_pose_hz"])))
+	if p_params.has("gdr_anim_lod_diagnostics") and Engine.has_method("set_gdr_animation_lod_diagnostics_enabled"):
+		Engine.call("set_gdr_animation_lod_diagnostics_enabled", str(p_params["gdr_anim_lod_diagnostics"]) != "0")
+	if p_params.has("gdr_anim_lod_budget_switch_frame"):
+		_gdr_budget_switch_at_frame = maxi(0, int(str(p_params["gdr_anim_lod_budget_switch_frame"])))
+	if p_params.has("gdr_anim_lod_budget_switch_ms"):
+		_gdr_budget_switch_ms = maxf(0.0, float(str(p_params["gdr_anim_lod_budget_switch_ms"])))
+	if p_params.has("simd"):
+		_gpi_simd = str(p_params["simd"]) != "0"
 		if Engine.has_method("set_gpi_simd_enabled"):
 			Engine.call("set_gpi_simd_enabled", _gpi_simd)
-	if params.has("gdr"):
-		if Engine.has_method("set_gdr_mode"):
-			Engine.call("set_gdr_mode", str(params["gdr"]))
-	if params.has("gdr_stage"):
-		if Engine.has_method("set_gdr_stage_override"):
-			var spec := str(params["gdr_stage"])
-			var eq := spec.find("=")
-			if eq > 0:
-				Engine.call("set_gdr_stage_override", spec.substr(0, eq), spec.substr(eq + 1))
-	if params.has("dir_shadow"):
-		if Engine.has_method("set_gdr_directional_shadow_update"):
-			Engine.call("set_gdr_directional_shadow_update", str(params["dir_shadow"]) != "0")
-	if params.has("dir_shadow_interval"):
-		if Engine.has_method("set_gdr_directional_shadow_update_interval"):
-			Engine.call("set_gdr_directional_shadow_update_interval", int(str(params["dir_shadow_interval"])))
-	if params.has("sat"):
-		_sat = str(params["sat"]) == "1"
-	if params.has("sat_dir"):
-		_sat_dir = str(params["sat_dir"])
-	if params.has("sat_opacity"):
-		_sat_opacity_arg = clampf(float(str(params["sat_opacity"])), 0.0, 1.0)
-	if params.has("sat_lods"):
-		_sat_lods = str(params["sat_lods"]) == "1"
-	if params.has("sat_lod_tiles"):
+	if p_params.has("gdr") and Engine.has_method("set_gdr_mode"):
+		Engine.call("set_gdr_mode", str(p_params["gdr"]))
+	if p_params.has("gdr_stage"):
+		_apply_gdr_stage_override(str(p_params["gdr_stage"]))
+	if p_params.has("dir_shadow") and Engine.has_method("set_gdr_directional_shadow_update"):
+		Engine.call("set_gdr_directional_shadow_update", str(p_params["dir_shadow"]) != "0")
+	if p_params.has("dir_shadow_interval") and Engine.has_method("set_gdr_directional_shadow_update_interval"):
+		Engine.call("set_gdr_directional_shadow_update_interval", int(str(p_params["dir_shadow_interval"])))
+
+
+## Parses a stage=value GDR stage override and forwards it to the engine when supported.
+func _apply_gdr_stage_override(p_spec: String) -> void:
+	if not Engine.has_method("set_gdr_stage_override"):
+		return
+	var eq := p_spec.find("=")
+	if eq <= 0:
+		return
+	Engine.call("set_gdr_stage_override", p_spec.substr(0, eq), p_spec.substr(eq + 1))
+
+
+## Applies the core and shadow-LOD SAT prototype options from p_params.
+func _parse_sat_options(p_params: Dictionary) -> void:
+	_parse_sat_core_options(p_params)
+	_parse_sat_lod_options(p_params)
+
+
+## Applies the core SAT switches (enable, asset directory, opacity, LOD enable and tile sizes) from p_params.
+func _parse_sat_core_options(p_params: Dictionary) -> void:
+	if p_params.has("sat"):
+		_sat = str(p_params["sat"]) == "1"
+	if p_params.has("sat_dir"):
+		_sat_dir = str(p_params["sat_dir"])
+	if p_params.has("sat_opacity"):
+		_sat_opacity_arg = clampf(float(str(p_params["sat_opacity"])), 0.0, 1.0)
+	if p_params.has("sat_lods"):
+		_sat_lods = str(p_params["sat_lods"]) == "1"
+	if p_params.has("sat_lod_tiles"):
 		var tiles: Array[int] = []
-		for tok in str(params["sat_lod_tiles"]).split(","):
+		for tok in str(p_params["sat_lod_tiles"]).split(","):
 			tiles.append(int(tok.strip_edges()))
 		if not tiles.is_empty():
 			_sat_lod_tiles = tiles
-	if params.has("sat_lod_distances"):
-		_sat_lod_distances_arg = _parse_sat_distance_tokens(str(params["sat_lod_distances"]))
+
+
+## Applies SAT shadow LOD map, boundary, tint, hybrid, update and prewarm options from p_params.
+func _parse_sat_lod_options(p_params: Dictionary) -> void:
+	if p_params.has("sat_lod_distances"):
+		_sat_lod_distances_arg = _parse_sat_distance_tokens(str(p_params["sat_lod_distances"]))
 		if _sat_lod_distances_arg.is_empty():
-			push_error("Invalid --sat_lod_distances: %s" % str(params["sat_lod_distances"]))
-	if params.has("sat_shadow_map") or params.has("sat_lod_atlas_map"):
-		var map_text := str(params["sat_shadow_map"]) if params.has("sat_shadow_map") else str(params["sat_lod_atlas_map"])
+			push_error("Invalid --sat_lod_distances: %s" % str(p_params["sat_lod_distances"]))
+	if p_params.has("sat_shadow_map") or p_params.has("sat_lod_atlas_map"):
+		var map_text := str(p_params["sat_shadow_map"]) if p_params.has("sat_shadow_map") else str(p_params["sat_lod_atlas_map"])
 		var parsed_map := _parse_sat_map_tokens(map_text)
 		if parsed_map.is_empty():
 			push_error("Invalid --sat_shadow_map: %s" % map_text)
 		else:
 			_sat_shadow_map_arg = parsed_map
 			_sat_shadow_map_given = true
-	if params.has("sat_lod_tints"):
-		var parsed_tints := _parse_sat_tint_tokens(str(params["sat_lod_tints"]))
+	if p_params.has("sat_lod_tints"):
+		var parsed_tints := _parse_sat_tint_tokens(str(p_params["sat_lod_tints"]))
 		if parsed_tints.is_empty():
-			push_error("Invalid --sat_lod_tints: %s" % str(params["sat_lod_tints"]))
+			push_error("Invalid --sat_lod_tints: %s" % str(p_params["sat_lod_tints"]))
 		else:
 			_sat_lod_tints_arg = parsed_tints
 			_sat_lod_tints_given = true
-	if params.has("sat_lod_tint_enabled") or params.has("sat_debug_tint"):
-		var tint_text := str(params["sat_lod_tint_enabled"]) if params.has("sat_lod_tint_enabled") else str(params["sat_debug_tint"])
+	if p_params.has("sat_lod_tint_enabled") or p_params.has("sat_debug_tint"):
+		var tint_text := str(p_params["sat_lod_tint_enabled"]) if p_params.has("sat_lod_tint_enabled") else str(p_params["sat_debug_tint"])
 		_sat_lod_tint_enabled_arg = 1 if (tint_text == "1" or tint_text.to_lower() == "true") else 0
-	if params.has("sat_hysteresis"):
-		_sat_hysteresis_arg = clampf(float(str(params["sat_hysteresis"])), 0.0, 0.5)
-	if params.has("sat_use_rects"):
-		_sat_use_rects = str(params["sat_use_rects"]) != "0"
-	if params.has("sat_cpu_update"):
-		_sat_cpu_update = str(params["sat_cpu_update"]) == "1"
-	if params.has("disable_avatar_cast_shadow"):
-		_disable_cast_shadow = str(params["disable_avatar_cast_shadow"]) == "1"
-	if params.has("sat_draw"):
-		_sat_draw = str(params["sat_draw"]) != "0"
-	if params.has("sat_freeze"):
-		_sat_freeze = str(params["sat_freeze"]) == "1"
-	if params.has("sat_limit"):
-		_sat_limit = int(str(params["sat_limit"]))
-	if params.has("sat_plain"):
-		_sat_plain = str(params["sat_plain"]) == "1"
-	if params.has("sat_prewarm"):
-		_sat_prewarm = str(params["sat_prewarm"]) != "0"
-	if params.has("sat_dds"):
-		_sat_use_dds = str(params["sat_dds"]) != "0"
-	if params.has("sat_hybrid"):
-		_sat_hybrid = str(params["sat_hybrid"]) == "1"
-	if params.has("sat_hybrid_hysteresis"):
-		_sat_hybrid_hysteresis_arg = clampf(float(str(params["sat_hybrid_hysteresis"])), 0.0, 0.5)
+	if p_params.has("sat_hysteresis"):
+		_sat_hysteresis_arg = clampf(float(str(p_params["sat_hysteresis"])), 0.0, 0.5)
+	if p_params.has("sat_use_rects"):
+		_sat_use_rects = str(p_params["sat_use_rects"]) != "0"
+	if p_params.has("sat_cpu_update"):
+		_sat_cpu_update = str(p_params["sat_cpu_update"]) == "1"
+	if p_params.has("disable_avatar_cast_shadow"):
+		_disable_cast_shadow = str(p_params["disable_avatar_cast_shadow"]) == "1"
+	if p_params.has("sat_draw"):
+		_sat_draw = str(p_params["sat_draw"]) != "0"
+	if p_params.has("sat_freeze"):
+		_sat_freeze = str(p_params["sat_freeze"]) == "1"
+	if p_params.has("sat_limit"):
+		_sat_limit = int(str(p_params["sat_limit"]))
+	if p_params.has("sat_plain"):
+		_sat_plain = str(p_params["sat_plain"]) == "1"
+	if p_params.has("sat_prewarm"):
+		_sat_prewarm = str(p_params["sat_prewarm"]) != "0"
+	if p_params.has("sat_dds"):
+		_sat_use_dds = str(p_params["sat_dds"]) != "0"
+	if p_params.has("sat_hybrid"):
+		_sat_hybrid = str(p_params["sat_hybrid"]) == "1"
+	if p_params.has("sat_hybrid_hysteresis"):
+		_sat_hybrid_hysteresis_arg = clampf(float(str(p_params["sat_hybrid_hysteresis"])), 0.0, 0.5)
 
 
+## Parses comma-separated positive distance boundaries in metres, returning an empty array on invalid input.
 func _parse_sat_distance_tokens(p_text: String) -> PackedFloat32Array:
 	# Parses comma-separated positive distance boundaries in metres. Returns an
 	# empty array on any invalid token so callers can report a single error.
@@ -757,6 +835,7 @@ func _parse_sat_distance_tokens(p_text: String) -> PackedFloat32Array:
 	return result
 
 
+## Parses comma-separated shadow LOD mappings (native/engine/-1 or non-negative atlas LOD index), returning an empty array on invalid input.
 func _parse_sat_map_tokens(p_text: String) -> PackedInt32Array:
 	# Parses comma-separated shadow LOD mappings: native/-1 for engine shadows,
 	# or a non-negative atlas LOD index.
@@ -772,6 +851,7 @@ func _parse_sat_map_tokens(p_text: String) -> PackedInt32Array:
 	return result
 
 
+## Parses comma-separated hex colours (RRGGBB/RRGGBBAA, optional #), returning an empty array on invalid input.
 func _parse_sat_tint_tokens(p_text: String) -> PackedColorArray:
 	# Parses comma-separated hex colours (RRGGBB / RRGGBBAA, optional '#').
 	var result := PackedColorArray()
@@ -787,6 +867,7 @@ func _parse_sat_tint_tokens(p_text: String) -> PackedColorArray:
 	return result
 
 
+## Computes grid columns, rows and maximum extent for the requested avatar count.
 func _compute_grid() -> void:
 	_grid_cols = int(ceil(sqrt(float(_count))))
 	if _grid_cols < 1:
@@ -795,6 +876,7 @@ func _compute_grid() -> void:
 	_grid_max_dim = maxf(float(_grid_cols), float(_grid_rows)) * GRID_SPACING
 
 
+## Collects option key/value pairs from the browser location query and native --key=value user arguments.
 func _collect_options() -> Dictionary:
 	var params := {}
 	var query := ""
@@ -818,7 +900,17 @@ func _collect_options() -> Dictionary:
 	return params
 
 
+## Builds the world environment, camera, sun, ground and optional ring lights.
 func _build_environment() -> void:
+	_build_world_environment()
+	_build_camera()
+	_build_sun()
+	_build_ground()
+	_build_lights()
+
+
+## Adds the WorldEnvironment with the benchmark's fixed background, ambient and tonemap settings.
+func _build_world_environment() -> void:
 	var world_env := WorldEnvironment.new()
 	var env := Environment.new()
 	env.background_mode = Environment.BG_COLOR
@@ -830,6 +922,9 @@ func _build_environment() -> void:
 	world_env.environment = env
 	add_child(world_env)
 
+
+## Creates the main camera framed to the grid scale and initialises the fly-by/camera home state.
+func _build_camera() -> void:
 	# Scale the framing with the grid. The constants reproduce the original
 	# 100-avatar camera exactly (max_dim = 18 -> y = 11.5, z = 17.5).
 	var camera := Camera3D.new()
@@ -855,6 +950,9 @@ func _build_environment() -> void:
 	_flyby_angular_speed = 0.0
 	_flyby_spiral_s = 0.0
 
+
+## Creates the directional sun with the configured pitch/azimuth and records its home orientation.
+func _build_sun() -> void:
 	var sun := DirectionalLight3D.new()
 	sun.rotation_degrees = Vector3(_sun_elevation, _sun_azimuth, 0.0)
 	sun.light_energy = 1.3
@@ -864,6 +962,9 @@ func _build_environment() -> void:
 	_sun_home_pitch = _sun_elevation
 	_sun_home_azimuth = _sun_azimuth
 
+
+## Adds the ground plane sized to the avatar grid.
+func _build_ground() -> void:
 	var ground_size := maxf(40.0, _grid_max_dim * 2.2)
 	var ground := MeshInstance3D.new()
 	var plane := PlaneMesh.new()
@@ -875,9 +976,9 @@ func _build_environment() -> void:
 	ground_material.roughness = 0.85
 	ground.material_override = ground_material
 	add_child(ground)
-	_build_lights()
 
 
+## Builds the optional ring of shadow-casting OmniLight3D lights (--lights=N).
 func _build_lights() -> void:
 	# Optional shadow-casting omni lights around the crowd (lights=N, default 0).
 	# With shadows=1 each light adds a light's shadow passes, so clustered
@@ -899,6 +1000,7 @@ func _build_lights() -> void:
 		_shadow_lights.append(light)
 
 
+## Applies optional per-frame crowd motion or in-place avatar spin for moving-root/transform benchmarking.
 func _update_moving_crowd(p_dt: float) -> void:
 	# Optional moving-root crowd (move=1, default 0). Every avatar root gets a
 	# position + rotation write every frame to reproduce the moving-instance
@@ -935,11 +1037,13 @@ func _update_moving_crowd(p_dt: float) -> void:
 # No code here runs any work unless a key/mouse button is held or a scripted
 # sun-orbit/tilt option is active, so benchmark runs are unaffected.
 
+## Clears held input state when the window or application loses focus.
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_WM_WINDOW_FOCUS_OUT or what == NOTIFICATION_APPLICATION_FOCUS_OUT:
 		_clear_input_state()
 
 
+## Waits for outstanding SAT prewarm worker tasks so WorkerThreadPool is left clean on quit.
 func _exit_tree() -> void:
 	# Wait for outstanding atlas prewarm tasks so WorkerThreadPool is left
 	# clean when the demo quits (native only; the harness is Forward+ only).
@@ -951,6 +1055,7 @@ func _exit_tree() -> void:
 				(entry as Dictionary)["task_id"] = -1
 
 
+## Resets all held camera/sun key and drag state.
 func _clear_input_state() -> void:
 	# Drops held keys/drags after focus loss so a missed key-up cannot stick.
 	_cam_drag_left = false
@@ -971,6 +1076,7 @@ func _clear_input_state() -> void:
 	_sun_key_down = false
 
 
+## Updates a camera movement/yaw/elevation key state; returns whether the key code was consumed.
 func _set_move_key(p_code: int, p_pressed: bool) -> bool:
 	match p_code:
 		KEY_W: _cam_key_forward = p_pressed
@@ -985,6 +1091,7 @@ func _set_move_key(p_code: int, p_pressed: bool) -> bool:
 	return true
 
 
+## Updates a sun azimuth/elevation key state; returns whether the key code was consumed.
 func _set_sun_key(p_code: int, p_pressed: bool) -> bool:
 	match p_code:
 		KEY_LEFT: _sun_key_left = p_pressed
@@ -995,6 +1102,7 @@ func _set_sun_key(p_code: int, p_pressed: bool) -> bool:
 	return true
 
 
+## Maps key press/release events to camera/sun controls; returns whether the event was consumed.
 func _handle_key_event(p_key: InputEventKey) -> bool:
 	# Maps key press/release to camera/sun state; returns true when consumed.
 	var code := p_key.keycode
@@ -1032,6 +1140,7 @@ func _handle_key_event(p_key: InputEventKey) -> bool:
 	return handled
 
 
+## Returns true when p_code is a camera/sun control key tracked during key echo.
 func _cam_key_is_control(p_code: int) -> bool:
 	match p_code:
 		KEY_W, KEY_S, KEY_A, KEY_D, KEY_Q, KEY_E, KEY_R, KEY_F, KEY_LEFT, KEY_RIGHT, KEY_UP, KEY_DOWN:
@@ -1040,6 +1149,7 @@ func _cam_key_is_control(p_code: int) -> bool:
 			return false
 
 
+## Routes mouse-button, mouse-motion and key input to the interactive camera/sun controls.
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
@@ -1072,6 +1182,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			get_viewport().set_input_as_handled()
 
 
+## Initialises the scripted input-self-test timeline and home-state snapshots.
 func _selftest_init() -> void:
 	# Builds the scripted input sequence: sun orbit toggle, held arrow keys,
 	# Q/E yaw, R/F elevation, right-drag orbit, wheel zoom, held W move, then
@@ -1111,6 +1222,7 @@ func _selftest_init() -> void:
 	]
 
 
+## Dispatches one scripted input-self-test action through Input.parse_input_event and flushes events.
 func _selftest_dispatch(p_action: Dictionary) -> void:
 	var kind := str(p_action["kind"])
 	if kind == "key":
@@ -1133,6 +1245,7 @@ func _selftest_dispatch(p_action: Dictionary) -> void:
 	Input.flush_buffered_events()
 
 
+## Prints the current camera/sun state for one input-self-test action.
 func _selftest_log(p_label: String) -> void:
 	var cam_pos := _flyby_camera.global_position if _flyby_camera != null else Vector3.ZERO
 	print("ANIM_BENCH_INPUT_SELFTEST action=%s pitch=%.3f azimuth=%.3f orbit=%s cam=(%.3f,%.3f,%.3f) focus=(%.3f,%.3f,%.3f)" % [
@@ -1141,6 +1254,7 @@ func _selftest_log(p_label: String) -> void:
 	])
 
 
+## Advances the scripted input self-test, dispatching due actions and reporting reset results.
 func _run_input_selftest() -> void:
 	if not _input_selftest:
 		return
@@ -1168,10 +1282,21 @@ func _run_input_selftest() -> void:
 				_selftest_log(str(action["label"]))
 
 
+## Applies scripted sun motion and held-key camera/sun motion for one frame.
 func _update_interactive(p_dt: float) -> void:
 	# Applies scripted sun motion and held-key camera/sun motion each frame.
 	if _sun_light == null:
 		return
+	_update_sun_motion(p_dt)
+	if _flyby or _flyby_camera == null:
+		return
+	_update_camera_auto_orbit(p_dt)
+	_update_camera_key_orbit(p_dt)
+	_update_camera_key_move(p_dt)
+
+
+## Advances scripted sun orbit/tilt and held-key sun changes, then updates the sun light rotation.
+func _update_sun_motion(p_dt: float) -> void:
 	var sun_changed := _sun_auto_orbit or _sun_tilt_speed != 0.0 or _sun_key_left or _sun_key_right or _sun_key_up or _sun_key_down
 	if _sun_auto_orbit:
 		_sun_azimuth += _sun_auto_orbit_speed * p_dt
@@ -1192,28 +1317,41 @@ func _update_interactive(p_dt: float) -> void:
 		_sun_elevation = clampf(_sun_elevation - sun_step, SUN_PITCH_HIGH, SUN_PITCH_LOW)
 	if _sun_key_down:
 		_sun_elevation = clampf(_sun_elevation + sun_step, SUN_PITCH_HIGH, SUN_PITCH_LOW)
-	if sun_changed:
-		_sun_azimuth = fposmod(_sun_azimuth + 180.0, 360.0) - 180.0
-		_sun_light.rotation_degrees = Vector3(_sun_elevation, _sun_azimuth, 0.0)
-	if _flyby or _flyby_camera == null:
+	if not sun_changed:
 		return
-	if _cam_auto_orbit_speed != 0.0:
-		# Scripted turntable around the current focus; reuses the same orbit
-		# math as the interactive drag control.
-		_cam_orbit(deg_to_rad(_cam_auto_orbit_speed) * p_dt / CAM_LOOK_SENS, 0.0)
+	_sun_azimuth = fposmod(_sun_azimuth + 180.0, 360.0) - 180.0
+	_sun_light.rotation_degrees = Vector3(_sun_elevation, _sun_azimuth, 0.0)
+
+
+## Applies the optional scripted camera turntable orbit around the current focus.
+func _update_camera_auto_orbit(p_dt: float) -> void:
+	if _cam_auto_orbit_speed == 0.0:
+		return
+	# Scripted turntable around the current focus; reuses the same orbit
+	# math as the interactive drag control.
+	_cam_orbit(deg_to_rad(_cam_auto_orbit_speed) * p_dt / CAM_LOOK_SENS, 0.0)
+
+
+## Applies Q/E yaw and R/F elevation key orbits around the camera focus.
+func _update_camera_key_orbit(p_dt: float) -> void:
 	# Q/E yaw and R/F elevation orbit the camera around the focus.
-	if _cam_key_yaw_left or _cam_key_yaw_right or _cam_key_elev_up or _cam_key_elev_down:
-		var orbit_dx := 0.0
-		var orbit_dy := 0.0
-		if _cam_key_yaw_left:
-			orbit_dx -= deg_to_rad(90.0) * p_dt / CAM_LOOK_SENS
-		if _cam_key_yaw_right:
-			orbit_dx += deg_to_rad(90.0) * p_dt / CAM_LOOK_SENS
-		if _cam_key_elev_up:
-			orbit_dy += deg_to_rad(60.0) * p_dt / CAM_LOOK_SENS
-		if _cam_key_elev_down:
-			orbit_dy -= deg_to_rad(60.0) * p_dt / CAM_LOOK_SENS
-		_cam_orbit(orbit_dx, orbit_dy)
+	if not (_cam_key_yaw_left or _cam_key_yaw_right or _cam_key_elev_up or _cam_key_elev_down):
+		return
+	var orbit_dx := 0.0
+	var orbit_dy := 0.0
+	if _cam_key_yaw_left:
+		orbit_dx -= deg_to_rad(90.0) * p_dt / CAM_LOOK_SENS
+	if _cam_key_yaw_right:
+		orbit_dx += deg_to_rad(90.0) * p_dt / CAM_LOOK_SENS
+	if _cam_key_elev_up:
+		orbit_dy += deg_to_rad(60.0) * p_dt / CAM_LOOK_SENS
+	if _cam_key_elev_down:
+		orbit_dy -= deg_to_rad(60.0) * p_dt / CAM_LOOK_SENS
+	_cam_orbit(orbit_dx, orbit_dy)
+
+
+## Applies WASD horizontal camera and focus movement in the camera's view plane.
+func _update_camera_key_move(p_dt: float) -> void:
 	if not (_cam_key_forward or _cam_key_back or _cam_key_left or _cam_key_right):
 		return
 	var cam := _flyby_camera
@@ -1248,6 +1386,7 @@ func _update_interactive(p_dt: float) -> void:
 	cam.global_position += delta
 
 
+## Orbits the camera around _cam_focus by drag deltas while keeping it above the ground.
 func _cam_orbit(p_dx: float, p_dy: float) -> void:
 	# Orbits the camera around _cam_focus (drag right grabs the world right,
 	# drag down moves the camera up), keeping it above the ground.
@@ -1274,6 +1413,7 @@ func _cam_orbit(p_dx: float, p_dy: float) -> void:
 	cam.look_at(_cam_focus, Vector3.UP)
 
 
+## Slides camera and focus together in the view plane by drag deltas.
 func _cam_pan(p_dx: float, p_dy: float) -> void:
 	# Slides focus and camera together in the view plane (drag moves the scene
 	# with the cursor).
@@ -1288,6 +1428,7 @@ func _cam_pan(p_dx: float, p_dy: float) -> void:
 	cam.global_position += delta
 
 
+## Dollies the camera toward/away from _cam_focus by p_factor within distance limits.
 func _cam_zoom(p_factor: float) -> void:
 	# Dollies toward/away from _cam_focus without changing orientation.
 	var cam := _flyby_camera
@@ -1301,6 +1442,7 @@ func _cam_zoom(p_factor: float) -> void:
 	cam.global_position = _cam_focus + offset * (new_dist / dist)
 
 
+## Restores the camera transform and focus to the recorded home state.
 func _cam_reset() -> void:
 	if _flyby_camera == null:
 		return
@@ -1308,6 +1450,7 @@ func _cam_reset() -> void:
 	_cam_focus = _cam_home_focus
 
 
+## Restores the sun pitch/azimuth home values and disables automatic orbit/tilt.
 func _sun_reset() -> void:
 	_sun_elevation = _sun_home_pitch
 	_sun_azimuth = _sun_home_azimuth
@@ -1317,6 +1460,7 @@ func _sun_reset() -> void:
 		_sun_light.rotation_degrees = Vector3(_sun_elevation, _sun_azimuth, 0.0)
 
 
+## Selects p_clip_name on one AnimationPlayer, loops it and seeks to the deterministic per-avatar phase; returns false when the clip is missing.
 func _setup_player_clip(player: AnimationPlayer, p_avatar_index: int, p_clip_name: String) -> bool:
 	# Selects one clip on one avatar AnimationPlayer and seeks it to the same
 	# deterministic per-avatar initial phase used by the SAT phase model.
@@ -1337,6 +1481,7 @@ func _setup_player_clip(player: AnimationPlayer, p_avatar_index: int, p_clip_nam
 	return true
 
 
+## Walks an avatar for AnimationPlayers, sets up the selected clip and records the avatar's configured players.
 func _configure_avatar(avatar: Node3D, index: int) -> void:
 	var players: Array[AnimationPlayer] = []
 	_collect_nodes(avatar, players)
@@ -1355,6 +1500,7 @@ func _configure_avatar(avatar: Node3D, index: int) -> void:
 	_avatar_players[index] = configured
 
 
+## Restarts every configured avatar AnimationPlayer with the currently selected clip.
 func _reconfigure_all_avatar_animations() -> void:
 	# Runtime clip switch: restarts every avatar's AnimationPlayer on the clip
 	# selected by _clip, preserving deterministic per-avatar phase offsets.
@@ -1370,6 +1516,7 @@ func _reconfigure_all_avatar_animations() -> void:
 			_setup_player_clip(player, i, clip_name)
 
 
+## Chooses the best matching animation clip name for _clip, falling back to the first non-RESET clip.
 func _pick_clip(player: AnimationPlayer) -> String:
 	var names := player.get_animation_list()
 	for requested in [_clip, _clip.capitalize(), _clip.to_lower()]:
@@ -1382,6 +1529,7 @@ func _pick_clip(player: AnimationPlayer) -> String:
 	return ""
 
 
+## Recursively collects AnimationPlayers and counts skeletons and (skinned) meshes under node.
 func _collect_nodes(node: Node, players: Array[AnimationPlayer]) -> void:
 	if node is AnimationPlayer:
 		players.append(node)
@@ -1396,12 +1544,14 @@ func _collect_nodes(node: Node, players: Array[AnimationPlayer]) -> void:
 		_collect_nodes(child, players)
 
 
+## Prints a setup trace line to stderr when --trace is enabled.
 func _trace(message: String) -> void:
 	if _trace_setup:
 		# stderr is unbuffered, so the last line survives a hang.
 		printerr("SETUP_TRACE ", message)
 
 
+## Returns a readable name for the configured rendering thread model.
 func _thread_model_name() -> String:
 	var tm := int(ProjectSettings.get_setting("rendering/driver/threads/thread_model", 1))
 	match tm:
@@ -1413,6 +1563,7 @@ func _thread_model_name() -> String:
 			return str(tm)
 
 
+## Returns the comma-separated list of enabled rendering threading modules, or n/a/none.
 func _threading_modules_string() -> String:
 	if not RenderingServer.has_method("get_threading_modules"):
 		return "n/a"
@@ -1423,18 +1574,21 @@ func _threading_modules_string() -> String:
 	return ",".join(modules) if not modules.is_empty() else "none"
 
 
+## Returns the rendering worker thread count when the API is available.
 func _worker_count() -> int:
 	if RenderingServer.has_method("get_worker_thread_count"):
 		return int(RenderingServer.call("get_worker_thread_count"))
 	return 0
 
 
+## Returns the engine GPI SIMD enabled state as a string, or n/a.
 func _gpi_simd_state() -> String:
 	if Engine.has_method("is_gpi_simd_enabled"):
 		return str(Engine.call("is_gpi_simd_enabled"))
 	return "n/a"
 
 
+## Returns the GDR mode and enabled stage names as a compact string, or n/a.
 func _gdr_state_string() -> String:
 	if not Engine.has_method("get_gdr_effective_stages"):
 		return "n/a"
@@ -1448,6 +1602,7 @@ func _gdr_state_string() -> String:
 	return "%s:%s" % [mode, ",".join(enabled) if not enabled.is_empty() else "none"]
 
 
+## Returns the engine version string with an abbreviated git hash when present.
 func _godot_version_string() -> String:
 	var info := Engine.get_version_info()
 	var text := str(info.get("string", "unknown"))
@@ -1459,6 +1614,7 @@ func _godot_version_string() -> String:
 	return text
 
 
+## Returns physical RAM in use in bytes, or -1 when unavailable.
 func _mem_sys_used_bytes() -> int:
 	var info := OS.get_memory_info()
 	var physical := int(info.get("physical", -1))
@@ -1468,18 +1624,22 @@ func _mem_sys_used_bytes() -> int:
 	return physical - free
 
 
+## Returns engine video memory usage in bytes.
 func _mem_vram_used_bytes() -> int:
 	return int(RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_VIDEO_MEM_USED))
 
 
+## Returns engine texture memory usage in bytes.
 func _mem_texture_used_bytes() -> int:
 	return int(RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TEXTURE_MEM_USED))
 
 
+## Returns engine buffer memory usage in bytes.
 func _mem_buffer_used_bytes() -> int:
 	return int(RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_BUFFER_MEM_USED))
 
 
+## Captures baseline memory counters and initialises peak tracking.
 func _mem_capture_start() -> void:
 	var sys_used := _mem_sys_used_bytes()
 	var vram := _mem_vram_used_bytes()
@@ -1498,6 +1658,7 @@ func _mem_capture_start() -> void:
 	_mem_samples = 1
 
 
+## Samples memory counters and updates peaks, throttled to 10 Hz unless force is true.
 func _mem_sample(force := false) -> void:
 	var now := Time.get_ticks_usec()
 	if not force and now - _mem_last_sample_usec < 100000:
@@ -1521,10 +1682,12 @@ func _mem_sample(force := false) -> void:
 	_mem_samples += 1
 
 
+## Converts a byte count to MiB.
 func _mb(bytes: int) -> float:
 	return float(bytes) / (1024.0 * 1024.0)
 
 
+## Returns the RuntimeProfiler enabled state as on/off, or n/a.
 func _profiler_state() -> String:
 	if not Engine.has_singleton("RuntimeProfiler"):
 		return "n/a"
@@ -1534,6 +1697,7 @@ func _profiler_state() -> String:
 	return "on" if bool(profiler.call("is_enabled")) else "off"
 
 
+## Returns a one-line summary of thread model, workers, modules, atlas, bone-batch and profiler state.
 func _threading_summary() -> String:
 	return "thread_model=%s workers=%d modules=[%s] atlas=%d bone_batch=%s profiler=%s" % [
 		_thread_model_name(),
@@ -1545,6 +1709,7 @@ func _threading_summary() -> String:
 	]
 
 
+## Rebuilds the HUD label text from current benchmark, memory, SAT and sun state.
 func _refresh_label() -> void:
 	if _label == null:
 		return
@@ -1583,6 +1748,7 @@ func _refresh_label() -> void:
 	_label.text = "\n".join(lines)
 
 
+## Scales the fly-by phase durations to the configured sample window, or sets a minimal timeline when fly-by is off.
 func _configure_flyby_timing() -> void:
 	if not _flyby:
 		_flyby_settle_seconds = 0.0
@@ -1603,17 +1769,20 @@ func _configure_flyby_timing() -> void:
 	_flyby_motion_seconds = _flyby_descent_seconds + _flyby_closeup_seconds + _flyby_ascent_seconds
 
 
+## Smoothstep easing over clamped unit progress.
 func _flyby_smooth(p_t: float) -> float:
 	var t := clampf(p_t, 0.0, 1.0)
 	return t * t * (3.0 - 2.0 * t)
 
 
+## Derivative of the smoothstep easing over clamped unit progress.
 func _flyby_smooth_speed(p_t: float) -> float:
 	# Derivative of _flyby_smooth over unit progress.
 	var t := clampf(p_t, 0.0, 1.0)
 	return 6.0 * t * (1.0 - t)
 
 
+## Returns top/bottom height and radius bounds for the fly-by spiral scaled to the grid.
 func _flyby_spiral_dimensions() -> Dictionary:
 	var d := maxf(_grid_max_dim, 1.0)
 	return {
@@ -1624,6 +1793,7 @@ func _flyby_spiral_dimensions() -> Dictionary:
 	}
 
 
+## Resets fly-by per-phase frame/sample tracking and trace records.
 func _flyby_reset_tracking() -> void:
 	_flyby_phase_frames = {
 		"top_settle": [],
@@ -1641,6 +1811,7 @@ func _flyby_reset_tracking() -> void:
 	_flyby_trace_records.clear()
 
 
+## Appends one engine LOD stats sample for the current fly-by phase.
 func _record_flyby_phase_sample(p_elapsed: float, p_stats: Dictionary) -> void:
 	if not _flyby_phase_samples.has(_flyby_phase):
 		return
@@ -1664,6 +1835,7 @@ func _record_flyby_phase_sample(p_elapsed: float, p_stats: Dictionary) -> void:
 	})
 
 
+## Evaluates the timed fly-by spiral and positions the camera for the given sample elapsed time.
 func _update_flyby_camera(p_elapsed: float) -> void:
 	if not _flyby or _flyby_camera == null:
 		return
@@ -1672,53 +1844,59 @@ func _update_flyby_camera(p_elapsed: float) -> void:
 	var closeup_seconds := maxf(0.001, _flyby_closeup_seconds)
 	var ascent_seconds := maxf(0.001, _flyby_ascent_seconds)
 	var t := clampf(p_elapsed, 0.0, maxf(0.001, _sample_seconds))
+	_advance_flyby_phase(t, settle_seconds, descent_seconds, closeup_seconds, ascent_seconds)
 	var dims := _flyby_spiral_dimensions()
 	var top_h: float = float(dims["top_height"])
 	var top_r: float = float(dims["top_radius"])
 	var bottom_h: float = float(dims["bottom_height"])
 	var bottom_r: float = float(dims["bottom_radius"])
-	var descent_angle := TAU * FLYBY_DESCENT_TURNS
-	var closeup_angle := TAU * FLYBY_CLOSEUP_TURNS
-	var ascent_angle := TAU * FLYBY_ASCENT_TURNS
-	var height_s := 0.0
-	var angle := 0.0
-	var angular_speed := 0.0
-	var phase := "top_settle"
-	if t < settle_seconds:
-		phase = "top_settle"
-	elif t < settle_seconds + descent_seconds:
-		phase = "spiral_down"
-		var u := (t - settle_seconds) / descent_seconds
-		height_s = _flyby_smooth(u)
-		angle = descent_angle * height_s
-		angular_speed = descent_angle * _flyby_smooth_speed(u) / descent_seconds
-	elif t < settle_seconds + descent_seconds + closeup_seconds:
-		phase = "closeup_hold"
-		var u := (t - settle_seconds - descent_seconds) / closeup_seconds
-		height_s = 1.0
-		angle = descent_angle + closeup_angle * _flyby_smooth(u)
-		angular_speed = closeup_angle * _flyby_smooth_speed(u) / closeup_seconds
-	else:
-		phase = "spiral_up"
-		var u := clampf((t - settle_seconds - descent_seconds - closeup_seconds) / ascent_seconds, 0.0, 1.0)
-		# Accelerate out of the close-up: slow at first, then a fast zoom-out.
-		height_s = 1.0 - u * u
-		angle = descent_angle + closeup_angle + ascent_angle * u * u
-		angular_speed = ascent_angle * 2.0 * u / ascent_seconds
+	var height_s := _flyby_spiral_s
+	var angle := _flyby_azimuth
 	var height := lerpf(top_h, bottom_h, height_s)
 	var radius := lerpf(top_r, bottom_r, height_s)
 	var pos := _flyby_center + Vector3(sin(angle) * radius, height, cos(angle) * radius)
 	_flyby_camera.look_at_from_position(pos, _flyby_center, Vector3.UP)
 	_flyby_progress = clampf(t / maxf(0.001, _sample_seconds), 0.0, 1.0)
-	_flyby_phase = phase
 	_flyby_zoom = height / maxf(0.001, top_h)
-	_flyby_azimuth = angle
 	_flyby_radius = radius
 	_flyby_height = height
-	_flyby_angular_speed = angular_speed
-	_flyby_spiral_s = height_s
 
 
+## Computes the fly-by phase, spiral progress, azimuth and angular speed for elapsed time and writes them to the fly-by state.
+func _advance_flyby_phase(p_t: float, p_settle_seconds: float, p_descent_seconds: float, p_closeup_seconds: float, p_ascent_seconds: float) -> void:
+	var descent_angle := TAU * FLYBY_DESCENT_TURNS
+	var closeup_angle := TAU * FLYBY_CLOSEUP_TURNS
+	var ascent_angle := TAU * FLYBY_ASCENT_TURNS
+	if p_t < p_settle_seconds:
+		_flyby_phase = "top_settle"
+		_flyby_spiral_s = 0.0
+		_flyby_azimuth = 0.0
+		_flyby_angular_speed = 0.0
+		return
+	if p_t < p_settle_seconds + p_descent_seconds:
+		_flyby_phase = "spiral_down"
+		var u := (p_t - p_settle_seconds) / p_descent_seconds
+		var height_s := _flyby_smooth(u)
+		_flyby_spiral_s = height_s
+		_flyby_azimuth = descent_angle * height_s
+		_flyby_angular_speed = descent_angle * _flyby_smooth_speed(u) / p_descent_seconds
+		return
+	if p_t < p_settle_seconds + p_descent_seconds + p_closeup_seconds:
+		_flyby_phase = "closeup_hold"
+		var u := (p_t - p_settle_seconds - p_descent_seconds) / p_closeup_seconds
+		_flyby_spiral_s = 1.0
+		_flyby_azimuth = descent_angle + closeup_angle * _flyby_smooth(u)
+		_flyby_angular_speed = closeup_angle * _flyby_smooth_speed(u) / p_closeup_seconds
+		return
+	_flyby_phase = "spiral_up"
+	var u := clampf((p_t - p_settle_seconds - p_descent_seconds - p_closeup_seconds) / p_ascent_seconds, 0.0, 1.0)
+	# Accelerate out of the close-up: slow at first, then a fast zoom-out.
+	_flyby_spiral_s = 1.0 - u * u
+	_flyby_azimuth = descent_angle + closeup_angle + ascent_angle * u * u
+	_flyby_angular_speed = ascent_angle * 2.0 * u / p_ascent_seconds
+
+
+## Emits the throttled fly-by JSON timeline line, or samples quiet-mode stats only.
 func _emit_flyby_timeline(p_elapsed: float, p_force_end := false) -> void:
 	if not _flyby:
 		return
@@ -1763,6 +1941,7 @@ func _emit_flyby_timeline(p_elapsed: float, p_force_end := false) -> void:
 	print("ANIM_BENCH_FLYBY_LINE %s" % JSON.stringify(payload))
 
 
+## Appends one per-frame JSONL trace record when a fly-by frame trace path is configured.
 func _record_flyby_trace_frame(p_elapsed: float, p_frame_dt: float) -> void:
 	if _flyby_frame_trace_path.is_empty():
 		return
@@ -1801,6 +1980,7 @@ func _record_flyby_trace_frame(p_elapsed: float, p_frame_dt: float) -> void:
 	})
 
 
+## Writes accumulated fly-by trace records to the configured JSONL file.
 func _write_flyby_trace() -> void:
 	if _flyby_frame_trace_path.is_empty():
 		return
@@ -1817,6 +1997,7 @@ func _write_flyby_trace() -> void:
 	print("ANIM_BENCH_FLYBY_TRACE path=%s frames=%d" % [_flyby_frame_trace_path, _flyby_trace_records.size()])
 
 
+## Saves the current viewport image as the next fly-by PNG sequence frame when recording is enabled.
 func _flyby_record_frame() -> void:
 	if _flyby_record_dir.is_empty():
 		return
@@ -1831,125 +2012,201 @@ func _flyby_record_frame() -> void:
 		push_error("Failed to save flyby record frame: %s err=%d" % [path, err])
 
 
+## Main frame loop: updates timing, input, SAT and animations, runs warmup/sample windows and reports when done.
 func _process(_delta: float) -> void:
-	if not _gdr_budget_switched and _sampling and _gdr_budget_switch_at_frame > 0 and _gdr_budget_switch_ms > 0.0:
-		if int(Engine.get_process_frames()) - _sample_start_process_frames >= _gdr_budget_switch_at_frame:
-			_gdr_budget_switched = true
-			if Engine.has_method("set_gdr_animation_lod_budget_ms"):
-				Engine.call("set_gdr_animation_lod_budget_ms", _gdr_budget_switch_ms)
-				print("ANIM_BENCH_ANIM_LOD_BUDGET_SWITCH sample_frame=%d budget_ms=%.3f" % [int(Engine.get_process_frames()) - _sample_start_process_frames, _gdr_budget_switch_ms])
+	_maybe_switch_gdr_budget()
 	# Use wall-clock time, not engine delta: at very low FPS the engine's
 	# process delta is clamped/smoothed and does not match real elapsed time.
 	# Warmup also waits for a minimum frame count so a long first-frame
 	# pipeline-compilation stall cannot consume the sample window.
 	var now_usec := Time.get_ticks_usec()
-	if _first_process_usec == 0:
-		_first_process_usec = now_usec
-		_last_frame_usec = now_usec
-		_hud_window_start_usec = now_usec
-	var frame_dt := float(now_usec - _last_frame_usec) / 1000000.0
-	_last_frame_usec = now_usec
-	_process_frames += 1
-	_hud_total_frames += 1
-	_hud_window_frames += 1
+	var frame_dt := _advance_frame_clock(now_usec)
 	_mem_sample()
 	_run_input_selftest()
 	_update_interactive(frame_dt)
 	if not _reported:
 		_update_moving_crowd(frame_dt)
-	var sat_update_t0 := Time.get_ticks_usec()
-	_sat_update(frame_dt)
-	_sat_last_update_ms = float(Time.get_ticks_usec() - sat_update_t0) / 1000.0
+	_update_sat_timing(frame_dt)
 	_run_anim_change_test(now_usec)
-	if _clip_change_target != "" and _sampling and not _reported and not _clip_change_done:
-		var elapsed_clip := float(now_usec - _sample_start_usec) / 1000000.0
-		if elapsed_clip >= _clip_change_time:
-			_clip_change_done = true
-			_sat_switch_clip(_clip_change_target)
-
-	var hud_elapsed := float(now_usec - _hud_window_start_usec) / 1000000.0
-	if hud_elapsed >= LIVE_HUD_WINDOW_SECONDS:
-		_hud_fps = float(_hud_window_frames) / maxf(0.001, hud_elapsed)
-		_hud_frame_ms = (hud_elapsed / maxf(1.0, float(_hud_window_frames))) * 1000.0
-		_hud_window_start_usec = now_usec
-		_hud_window_frames = 0
-		_refresh_label()
-
+	_maybe_switch_clip_from_option(now_usec)
+	_refresh_live_hud(now_usec)
 	if _reported:
 		return
 	if not _sampling:
-		var since_first := float(now_usec - _first_process_usec) / 1000000.0
-		_warmup_frame_times.append(frame_dt)
-		if _warmup_frame_times.size() > WARMUP_HISTORY_SIZE:
-			_warmup_frame_times.pop_front()
-		var frame_is_stable := false
-		if _warmup_frame_times.size() >= 3:
-			var warm_sorted := _warmup_frame_times.duplicate()
-			warm_sorted.sort()
-			var warm_median: float = warm_sorted[warm_sorted.size() / 2]
-			if warm_median > 0.0:
-				frame_is_stable = absf(frame_dt - warm_median) / warm_median <= WARMUP_STABLE_TOLERANCE
-		if frame_is_stable:
-			_warmup_stable_frames += 1
-		else:
-			_warmup_stable_frames = 0
-		_warmup_frames_used = _process_frames
-		_warmup_seconds_used = since_first
-		if _process_frames >= MIN_WARMUP_FRAMES and since_first >= WARMUP_SECONDS and _warmup_stable_frames >= WARMUP_STABLE_FRAMES:
-			print("ANIM_BENCH_PROFILE_READY warmup_frames=%d warmup_s=%.3f" % [_warmup_frames_used, _warmup_seconds_used])
-			if _trace_wait > 0.0:
-				OS.delay_msec(int(_trace_wait * 1000.0))
-			var sample_start := Time.get_ticks_usec()
-			_last_frame_usec = sample_start
-			_hud_window_start_usec = sample_start
-			_sampling = true
-			_sample_start_usec = sample_start
-			_sample_start_process_frames = int(Engine.get_process_frames())
-			_sample_start_drawn_frames = int(Engine.get_frames_drawn())
-			if Engine.has_method("reset_gdr_animation_lod_stats"):
-				Engine.call("reset_gdr_animation_lod_stats")
-			if _flyby:
-				_flyby_next_log_time = 0.0
-				_flyby_reset_tracking()
-				if not _flyby_record_dir.is_empty():
-					DirAccess.make_dir_recursive_absolute(_flyby_record_dir)
-					_flyby_record_frames = 0
-					_flyby_record_start_usec = sample_start
-				_update_flyby_camera(0.0)
-				print("ANIM_BENCH_FLYBY_START sample_seconds=%.3f settle_seconds=%.3f descent_seconds=%.3f closeup_seconds=%.3f ascent_seconds=%.3f motion_seconds=%.3f descent_turns=%.2f closeup_turns=%.2f ascent_turns=%.2f timeline_interval=%.3f record=%s" % [_sample_seconds, _flyby_settle_seconds, _flyby_descent_seconds, _flyby_closeup_seconds, _flyby_ascent_seconds, _flyby_motion_seconds, FLYBY_DESCENT_TURNS, FLYBY_CLOSEUP_TURNS, FLYBY_ASCENT_TURNS, FLYBY_TIMELINE_INTERVAL, _flyby_record_dir])
-				print("ANIM_BENCH_FLYBY_LOGGING timeline=%s stats_interval=%.3f trace=%s" % [str(_flyby_timeline_enabled).to_lower(), FLYBY_TIMELINE_INTERVAL if _flyby_timeline_enabled else FLYBY_QUIET_SAMPLE_INTERVAL, _flyby_frame_trace_path])
-			print("ANIM_BENCH_SAMPLE_START usec=%d" % sample_start)
+		_update_warmup(now_usec, frame_dt)
 		return
-	_sample_end_usec = now_usec
-	var sample_elapsed := float(now_usec - _sample_start_usec) / 1000000.0
+	_update_sampling(now_usec, frame_dt)
+
+
+## Applies the optional mid-sample GDR animation LOD budget switch when its scheduled sample frame is reached.
+func _maybe_switch_gdr_budget() -> void:
+	if _gdr_budget_switched or not _sampling or _gdr_budget_switch_at_frame <= 0 or _gdr_budget_switch_ms <= 0.0:
+		return
+	var sample_frame := int(Engine.get_process_frames()) - _sample_start_process_frames
+	if sample_frame < _gdr_budget_switch_at_frame:
+		return
+	_gdr_budget_switched = true
+	if not Engine.has_method("set_gdr_animation_lod_budget_ms"):
+		return
+	Engine.call("set_gdr_animation_lod_budget_ms", _gdr_budget_switch_ms)
+	print("ANIM_BENCH_ANIM_LOD_BUDGET_SWITCH sample_frame=%d budget_ms=%.3f" % [sample_frame, _gdr_budget_switch_ms])
+
+
+## Initialises first-frame timestamps, updates frame counters and returns the wall-clock frame delta.
+func _advance_frame_clock(p_now_usec: int) -> float:
+	if _first_process_usec == 0:
+		_first_process_usec = p_now_usec
+		_last_frame_usec = p_now_usec
+		_hud_window_start_usec = p_now_usec
+	var frame_dt := float(p_now_usec - _last_frame_usec) / 1000000.0
+	_last_frame_usec = p_now_usec
+	_process_frames += 1
+	_hud_total_frames += 1
+	_hud_window_frames += 1
+	return frame_dt
+
+
+## Runs the SAT update for one frame and records its elapsed time.
+func _update_sat_timing(p_frame_dt: float) -> void:
+	var sat_update_t0 := Time.get_ticks_usec()
+	_sat_update(p_frame_dt)
+	_sat_last_update_ms = float(Time.get_ticks_usec() - sat_update_t0) / 1000.0
+
+
+## Switches all avatars to the clip_change_test clip once the sample-relative change time is reached.
+func _maybe_switch_clip_from_option(p_now_usec: int) -> void:
+	if _clip_change_target == "" or not _sampling or _reported or _clip_change_done:
+		return
+	var elapsed_clip := float(p_now_usec - _sample_start_usec) / 1000000.0
+	if elapsed_clip < _clip_change_time:
+		return
+	_clip_change_done = true
+	_sat_switch_clip(_clip_change_target)
+
+
+## Recomputes live HUD FPS/frame time at the end of each HUD window and refreshes the label.
+func _refresh_live_hud(p_now_usec: int) -> void:
+	var hud_elapsed := float(p_now_usec - _hud_window_start_usec) / 1000000.0
+	if hud_elapsed < LIVE_HUD_WINDOW_SECONDS:
+		return
+	_hud_fps = float(_hud_window_frames) / maxf(0.001, hud_elapsed)
+	_hud_frame_ms = (hud_elapsed / maxf(1.0, float(_hud_window_frames))) * 1000.0
+	_hud_window_start_usec = p_now_usec
+	_hud_window_frames = 0
+	_refresh_label()
+
+
+## Tracks warmup frame stability and starts the sample window once warmup requirements are met.
+func _update_warmup(p_now_usec: int, p_frame_dt: float) -> void:
+	var since_first := float(p_now_usec - _first_process_usec) / 1000000.0
+	_warmup_frame_times.append(p_frame_dt)
+	if _warmup_frame_times.size() > WARMUP_HISTORY_SIZE:
+		_warmup_frame_times.pop_front()
+	if _is_warmup_frame_stable(p_frame_dt):
+		_warmup_stable_frames += 1
+	else:
+		_warmup_stable_frames = 0
+	_warmup_frames_used = _process_frames
+	_warmup_seconds_used = since_first
+	if _process_frames < MIN_WARMUP_FRAMES or since_first < WARMUP_SECONDS or _warmup_stable_frames < WARMUP_STABLE_FRAMES:
+		return
+	_begin_sample_window()
+
+
+## Returns true when the frame time is within tolerance of the recent warmup median.
+func _is_warmup_frame_stable(p_frame_dt: float) -> bool:
+	if _warmup_frame_times.size() < 3:
+		return false
+	var warm_sorted := _warmup_frame_times.duplicate()
+	warm_sorted.sort()
+	var warm_median: float = warm_sorted[warm_sorted.size() / 2]
+	if warm_median <= 0.0:
+		return false
+	return absf(p_frame_dt - warm_median) / warm_median <= WARMUP_STABLE_TOLERANCE
+
+
+## Marks the start of the measured sample window, resets per-sample engine stats and emits sample-start lines.
+func _begin_sample_window() -> void:
+	print("ANIM_BENCH_PROFILE_READY warmup_frames=%d warmup_s=%.3f" % [_warmup_frames_used, _warmup_seconds_used])
+	if _trace_wait > 0.0:
+		OS.delay_msec(int(_trace_wait * 1000.0))
+	var sample_start := Time.get_ticks_usec()
+	_last_frame_usec = sample_start
+	_hud_window_start_usec = sample_start
+	_sampling = true
+	_sample_start_usec = sample_start
+	_sample_start_process_frames = int(Engine.get_process_frames())
+	_sample_start_drawn_frames = int(Engine.get_frames_drawn())
+	if Engine.has_method("reset_gdr_animation_lod_stats"):
+		Engine.call("reset_gdr_animation_lod_stats")
 	if _flyby:
-		# Capture the previously rendered frame before moving the camera for this
-		# frame so the recorded view reflects the camera actually used.
-		if not _flyby_record_dir.is_empty():
-			_flyby_record_frame()
-		_update_flyby_camera(sample_elapsed)
-		if _flyby_phase_frames.has(_flyby_phase):
-			_flyby_phase_frames[_flyby_phase].append(frame_dt)
-		_record_flyby_trace_frame(sample_elapsed, frame_dt)
-		_emit_flyby_timeline(sample_elapsed)
-	_perf_frames.append(frame_dt)
+		_start_flyby_sampling(sample_start)
+	print("ANIM_BENCH_SAMPLE_START usec=%d" % sample_start)
+
+
+## Resets fly-by tracking/recording at sample start, positions the camera at t=0 and prints fly-by start lines.
+func _start_flyby_sampling(p_sample_start: int) -> void:
+	_flyby_next_log_time = 0.0
+	_flyby_reset_tracking()
+	if not _flyby_record_dir.is_empty():
+		DirAccess.make_dir_recursive_absolute(_flyby_record_dir)
+		_flyby_record_frames = 0
+		_flyby_record_start_usec = p_sample_start
+	_update_flyby_camera(0.0)
+	print("ANIM_BENCH_FLYBY_START sample_seconds=%.3f settle_seconds=%.3f descent_seconds=%.3f closeup_seconds=%.3f ascent_seconds=%.3f motion_seconds=%.3f descent_turns=%.2f closeup_turns=%.2f ascent_turns=%.2f timeline_interval=%.3f record=%s" % [_sample_seconds, _flyby_settle_seconds, _flyby_descent_seconds, _flyby_closeup_seconds, _flyby_ascent_seconds, _flyby_motion_seconds, FLYBY_DESCENT_TURNS, FLYBY_CLOSEUP_TURNS, FLYBY_ASCENT_TURNS, FLYBY_TIMELINE_INTERVAL, _flyby_record_dir])
+	print("ANIM_BENCH_FLYBY_LOGGING timeline=%s stats_interval=%.3f trace=%s" % [str(_flyby_timeline_enabled).to_lower(), FLYBY_TIMELINE_INTERVAL if _flyby_timeline_enabled else FLYBY_QUIET_SAMPLE_INTERVAL, _flyby_frame_trace_path])
+
+
+## Processes one frame inside the sample window: fly-by capture, frame-time recording and end-of-sample report.
+func _update_sampling(p_now_usec: int, p_frame_dt: float) -> void:
+	_sample_end_usec = p_now_usec
+	var sample_elapsed := float(p_now_usec - _sample_start_usec) / 1000000.0
+	if _flyby:
+		_update_flyby_sample_frame(sample_elapsed, p_frame_dt)
+	_perf_frames.append(p_frame_dt)
 	_process_times_ms.append(Performance.get_monitor(Performance.TIME_PROCESS) * 1000.0)
-	if sample_elapsed >= _sample_seconds and _perf_frames.size() >= MIN_SAMPLE_FRAMES:
-		_reported = true
-		if _flyby:
-			_update_flyby_camera(sample_elapsed)
-			_emit_flyby_timeline(sample_elapsed, true)
-			if not _flyby_record_dir.is_empty():
-				_flyby_record_frame()
-				var record_elapsed := float(now_usec - _flyby_record_start_usec) / 1000000.0
-				print("ANIM_BENCH_FLYBY_RECORD path=%s frames=%d elapsed_s=%.3f fps=%.3f" % [
-					_flyby_record_dir, _flyby_record_frames, record_elapsed,
-					float(_flyby_record_frames) / maxf(0.001, record_elapsed),
-				])
-		print("ANIM_BENCH_SAMPLE_END usec=%d" % now_usec)
-		_report()
+	_finish_sample_if_due(p_now_usec, sample_elapsed)
 
 
+## Records the previous frame, advances the fly-by camera and logs fly-by frame/timeline data.
+func _update_flyby_sample_frame(p_sample_elapsed: float, p_frame_dt: float) -> void:
+	# Capture the previously rendered frame before moving the camera for this
+	# frame so the recorded view reflects the camera actually used.
+	if not _flyby_record_dir.is_empty():
+		_flyby_record_frame()
+	_update_flyby_camera(p_sample_elapsed)
+	if _flyby_phase_frames.has(_flyby_phase):
+		_flyby_phase_frames[_flyby_phase].append(p_frame_dt)
+	_record_flyby_trace_frame(p_sample_elapsed, p_frame_dt)
+	_emit_flyby_timeline(p_sample_elapsed)
+
+
+## Marks the sample complete and emits the end-of-sample report once the duration and frame minimum are met.
+func _finish_sample_if_due(p_now_usec: int, p_sample_elapsed: float) -> void:
+	if p_sample_elapsed < _sample_seconds or _perf_frames.size() < MIN_SAMPLE_FRAMES:
+		return
+	_reported = true
+	if _flyby:
+		_finish_flyby_sampling(p_now_usec, p_sample_elapsed)
+	print("ANIM_BENCH_SAMPLE_END usec=%d" % p_now_usec)
+	_report()
+
+
+## Finalises the fly-by camera/timeline, records the last frame and prints the fly-by recording summary.
+func _finish_flyby_sampling(p_now_usec: int, p_sample_elapsed: float) -> void:
+	_update_flyby_camera(p_sample_elapsed)
+	_emit_flyby_timeline(p_sample_elapsed, true)
+	if _flyby_record_dir.is_empty():
+		return
+	_flyby_record_frame()
+	var record_elapsed := float(p_now_usec - _flyby_record_start_usec) / 1000000.0
+	print("ANIM_BENCH_FLYBY_RECORD path=%s frames=%d elapsed_s=%.3f fps=%.3f" % [
+		_flyby_record_dir, _flyby_record_frames, record_elapsed,
+		float(_flyby_record_frames) / maxf(0.001, record_elapsed),
+	])
+
+
+## Returns count/last/avg/min/max/median statistics for one numeric key across sample dictionaries.
 func _summarize_numeric_samples(p_samples: Array, p_key: String) -> Dictionary:
 	var values: Array[float] = []
 	for entry in p_samples:
@@ -1974,6 +2231,7 @@ func _summarize_numeric_samples(p_samples: Array, p_key: String) -> Dictionary:
 	}
 
 
+## Summarizes every tracked fly-by animation metric across phase samples.
 func _summarize_phase_samples(p_samples: Array) -> Dictionary:
 	return {
 		"animation_cost_last_ms": _summarize_numeric_samples(p_samples, "anim_cost_last_ms"),
@@ -1993,6 +2251,7 @@ func _summarize_phase_samples(p_samples: Array) -> Dictionary:
 	}
 
 
+## Computes frame-time/FPS distribution and spike statistics from frame durations in seconds.
 func _summarize_frame_times(p_frames: Array) -> Dictionary:
 	var n := p_frames.size()
 	if n == 0:
@@ -2072,7 +2331,40 @@ func _summarize_frame_times(p_frames: Array) -> Dictionary:
 	}
 
 
+## Emits the end-of-sample memory, result, sun, shot, fly-by stability and animation-LOD reports and optionally quits.
 func _report() -> void:
+	var metrics := _compute_report_metrics()
+	_emit_gpu_txn()
+	_emit_profile()
+	_mem_sample(true)
+	var mem_deltas := _compute_memory_deltas()
+	var gpi := _collect_gpi_report_stats()
+	var avg_fps: float = float(metrics["avg_fps"])
+	var avg_frame_ms: float = float(metrics["avg_frame_ms"])
+	var wall_seconds: float = float(metrics["wall_seconds"])
+	var frames: int = int(metrics["frames"])
+	var process_frames_delta: int = int(metrics["process_frames_delta"])
+	var drawn_frames_delta: int = int(metrics["drawn_frames_delta"])
+	var counter_ok: bool = bool(metrics["counter_ok"])
+	_result_summary = "verified sample: %.2f FPS / %.2f ms over %.3f s | frames=%d process_delta=%d drawn_delta=%d counter_ok=%s" % [
+		avg_fps, avg_frame_ms, wall_seconds, frames, process_frames_delta, drawn_frames_delta, str(counter_ok).to_lower(),
+	]
+	_refresh_label()
+	_print_mem_report(mem_deltas)
+	_print_result_report(metrics, gpi, mem_deltas)
+	_print_sun_report()
+	_save_shot_report()
+	if _flyby:
+		_report_flyby_stability()
+	_report_anim_lod_final()
+	if _flyby:
+		_write_flyby_trace()
+	if _auto_quit:
+		get_tree().quit()
+
+
+## Computes all frame-time, FPS, counter and process-time metrics used by the result report.
+func _compute_report_metrics() -> Dictionary:
 	var sorted_frames := _perf_frames.duplicate()
 	sorted_frames.sort()
 	var frame_summary := _summarize_frame_times(_perf_frames)
@@ -2103,7 +2395,6 @@ func _report() -> void:
 	var process_frames_delta := int(Engine.get_process_frames()) - _sample_start_process_frames
 	var drawn_frames_delta := int(Engine.get_frames_drawn()) - _sample_start_drawn_frames
 	var counter_ok := process_frames_delta == frames and drawn_frames_delta == frames
-
 	var process_sorted := _process_times_ms.duplicate()
 	process_sorted.sort()
 	var process_total := 0.0
@@ -2112,28 +2403,65 @@ func _report() -> void:
 	var process_avg_ms := process_total / maxf(1.0, float(_process_times_ms.size()))
 	var process_p95_index := clampi(int(ceil(process_sorted.size() * 0.95)) - 1, 0, maxi(0, process_sorted.size() - 1))
 	var process_p95_ms: float = float(process_sorted[process_p95_index] if not process_sorted.is_empty() else 0.0)
+	return {
+		"frames": frames,
+		"wall_seconds": wall_seconds,
+		"avg_frame_ms": avg_frame_ms,
+		"p95_frame_ms": p95_frame_ms,
+		"max_frame_ms": max_frame_ms,
+		"median_frame_ms": median_frame_ms,
+		"min_frame_ms": min_frame_ms,
+		"p99_frame_ms": p99_frame_ms,
+		"p999_frame_ms": p999_frame_ms,
+		"over_16_7ms": over_16_7ms,
+		"over_33_3ms": over_33_3ms,
+		"over_50ms": over_50ms,
+		"fastest_fps": fastest_fps,
+		"slowest_fps": slowest_fps,
+		"low_1pct_fps": low_1pct_fps,
+		"low_0_1pct_fps": low_0_1pct_fps,
+		"stddev_frame_ms": stddev_frame_ms,
+		"interval_fps": interval_fps,
+		"wall_fps": wall_fps,
+		"avg_fps": avg_fps,
+		"process_frames_delta": process_frames_delta,
+		"drawn_frames_delta": drawn_frames_delta,
+		"counter_ok": counter_ok,
+		"process_avg_ms": process_avg_ms,
+		"process_p95_ms": process_p95_ms,
+	}
 
-	_emit_gpu_txn()
-	_emit_profile()
-	_mem_sample(true)
-	var sys_ram_delta := _mem_peak_sys_ram_used - _mem_start_sys_ram_used
-	var vram_delta := _mem_peak_vram_used - _mem_start_vram_used
-	var static_delta := _mem_peak_static_used - _mem_start_static_used
+
+## Returns peak-minus-start deltas for system RAM, VRAM and static memory.
+func _compute_memory_deltas() -> Dictionary:
+	return {
+		"sys_ram_delta": _mem_peak_sys_ram_used - _mem_start_sys_ram_used,
+		"vram_delta": _mem_peak_vram_used - _mem_start_vram_used,
+		"static_delta": _mem_peak_static_used - _mem_start_static_used,
+	}
+
+
+## Collects GPI backend name and SIMD/scalar dispatch counters for the result report.
+func _collect_gpi_report_stats() -> Dictionary:
 	var gpi_stats: Dictionary = {}
 	var gpi_backend: String = "n/a"
 	if Engine.has_method("get_gpi_dispatch_stats"):
 		gpi_stats = Engine.call("get_gpi_dispatch_stats")
 	if Engine.has_method("get_gpi_active_backend"):
 		gpi_backend = str(Engine.call("get_gpi_active_backend"))
-	var gpi_simd_calls: int = int(gpi_stats.get("simd_calls", 0))
-	var gpi_scalar_calls: int = int(gpi_stats.get("scalar_calls", 0))
-	var gpi_simd_elements: int = int(gpi_stats.get("simd_elements", 0))
+	return {
+		"backend": gpi_backend,
+		"simd_calls": int(gpi_stats.get("simd_calls", 0)),
+		"scalar_calls": int(gpi_stats.get("scalar_calls", 0)),
+		"simd_elements": int(gpi_stats.get("simd_elements", 0)),
+	}
 
-	_result_summary = "verified sample: %.2f FPS / %.2f ms over %.3f s | frames=%d process_delta=%d drawn_delta=%d counter_ok=%s" % [
-		avg_fps, avg_frame_ms, wall_seconds, frames, process_frames_delta, drawn_frames_delta, str(counter_ok).to_lower(),
-	]
-	_refresh_label()
 
+## Prints the ANIM_BENCH_MEM summary line.
+func _print_mem_report(p_mem_deltas: Dictionary) -> void:
+	var sys_ram_delta: int = int(p_mem_deltas["sys_ram_delta"])
+	var vram_delta: int = int(p_mem_deltas["vram_delta"])
+	var static_delta: int = int(p_mem_deltas["static_delta"])
 	print("ANIM_BENCH_MEM sys_ram_start_bytes=%d sys_ram_peak_bytes=%d sys_ram_delta_bytes=%d vram_start_bytes=%d vram_peak_bytes=%d vram_delta_bytes=%d texture_peak_bytes=%d buffer_peak_bytes=%d static_start_bytes=%d static_peak_bytes=%d static_delta_bytes=%d mem_samples=%d" % [
 		_mem_start_sys_ram_used, _mem_peak_sys_ram_used, sys_ram_delta,
 		_mem_start_vram_used, _mem_peak_vram_used, vram_delta,
@@ -2142,6 +2470,9 @@ func _report() -> void:
 		_mem_samples,
 	])
 
+
+## Prints the ANIM_BENCH_RESULT summary line.
+func _print_result_report(p_metrics: Dictionary, p_gpi: Dictionary, p_mem_deltas: Dictionary) -> void:
 	print("ANIM_BENCH_RESULT method=%s driver=%s adapter=%s threads=%s arm=%s thread_model=%s workers=%d modules=%s atlas=%d bone_batch=%s gpi_simd=%s gpi_backend=%s gpi_simd_calls=%d gpi_scalar_calls=%d gpi_simd_elements=%d gdr=%s profiler=%s instances=%d animated=%d skeletons=%d skinned_meshes=%d meshes=%d clip=%s shadows=%d lights=%d move=%d models=%d warmup_frames=%d warmup_s=%.3f frames=%d avg_fps=%.2f wall_fps=%.2f interval_fps=%.2f avg_frame_ms=%.2f median_frame_ms=%.2f p95_frame_ms=%.2f p99_frame_ms=%.2f p999_frame_ms=%.2f over16_7ms=%d over33_3ms=%d over50ms=%d min_frame_ms=%.2f max_frame_ms=%.2f fastest_fps=%.2f slowest_fps=%.2f low_1pct_fps=%.2f low_0_1pct_fps=%.2f stddev_frame_ms=%.2f sample_wall_s=%.3f process_frames_delta=%d drawn_frames_delta=%d counter_ok=%s time_process_avg_ms=%.3f time_process_p95_ms=%.3f draws=%d primitives=%d sys_ram_start_mb=%.1f sys_ram_peak_mb=%.1f sys_ram_delta_mb=%.1f vram_start_mb=%.1f vram_peak_mb=%.1f vram_delta_mb=%.1f tex_peak_mb=%.1f buf_peak_mb=%.1f static_start_mb=%.1f static_peak_mb=%.1f static_delta_mb=%.1f" % [
 		RenderingServer.get_current_rendering_method(),
 		RenderingServer.get_current_rendering_driver_name(),
@@ -2154,10 +2485,10 @@ func _report() -> void:
 		int(ProjectSettings.get_setting("rendering/skinning/skeleton_atlas_mode", 2)),
 		str(bool(ProjectSettings.get_setting("rendering/skinning/bone_batch_upload", true))),
 		_gpi_simd_state(),
-		gpi_backend,
-		gpi_simd_calls,
-		gpi_scalar_calls,
-		gpi_simd_elements,
+		str(p_gpi["backend"]),
+		int(p_gpi["simd_calls"]),
+		int(p_gpi["scalar_calls"]),
+		int(p_gpi["simd_elements"]),
 		_gdr_state_string(),
 		_profiler_state(),
 		_instances,
@@ -2172,92 +2503,108 @@ func _report() -> void:
 		_use_models,
 		_warmup_frames_used,
 		_warmup_seconds_used,
-		frames,
-		avg_fps,
-		wall_fps,
-		interval_fps,
-		avg_frame_ms,
-		median_frame_ms,
-		p95_frame_ms,
-		p99_frame_ms,
-		p999_frame_ms,
-		over_16_7ms,
-		over_33_3ms,
-		over_50ms,
-		min_frame_ms,
-		max_frame_ms,
-		fastest_fps,
-		slowest_fps,
-		low_1pct_fps,
-		low_0_1pct_fps,
-		stddev_frame_ms,
-		wall_seconds,
-		process_frames_delta,
-		drawn_frames_delta,
-		str(counter_ok).to_lower(),
-		process_avg_ms,
-		process_p95_ms,
+		int(p_metrics["frames"]),
+		float(p_metrics["avg_fps"]),
+		float(p_metrics["wall_fps"]),
+		float(p_metrics["interval_fps"]),
+		float(p_metrics["avg_frame_ms"]),
+		float(p_metrics["median_frame_ms"]),
+		float(p_metrics["p95_frame_ms"]),
+		float(p_metrics["p99_frame_ms"]),
+		float(p_metrics["p999_frame_ms"]),
+		int(p_metrics["over_16_7ms"]),
+		int(p_metrics["over_33_3ms"]),
+		int(p_metrics["over_50ms"]),
+		float(p_metrics["min_frame_ms"]),
+		float(p_metrics["max_frame_ms"]),
+		float(p_metrics["fastest_fps"]),
+		float(p_metrics["slowest_fps"]),
+		float(p_metrics["low_1pct_fps"]),
+		float(p_metrics["low_0_1pct_fps"]),
+		float(p_metrics["stddev_frame_ms"]),
+		float(p_metrics["wall_seconds"]),
+		int(p_metrics["process_frames_delta"]),
+		int(p_metrics["drawn_frames_delta"]),
+		str(bool(p_metrics["counter_ok"])).to_lower(),
+		float(p_metrics["process_avg_ms"]),
+		float(p_metrics["process_p95_ms"]),
 		RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_DRAW_CALLS_IN_FRAME),
 		RenderingServer.get_rendering_info(RenderingServer.RENDERING_INFO_TOTAL_PRIMITIVES_IN_FRAME),
-		_mb(_mem_start_sys_ram_used), _mb(_mem_peak_sys_ram_used), _mb(sys_ram_delta),
-		_mb(_mem_start_vram_used), _mb(_mem_peak_vram_used), _mb(vram_delta),
+		_mb(_mem_start_sys_ram_used), _mb(_mem_peak_sys_ram_used), _mb(int(p_mem_deltas["sys_ram_delta"])),
+		_mb(_mem_start_vram_used), _mb(_mem_peak_vram_used), _mb(int(p_mem_deltas["vram_delta"])),
 		_mb(_mem_peak_texture_used), _mb(_mem_peak_buffer_used),
-		_mb(_mem_start_static_used), _mb(_mem_peak_static_used), _mb(static_delta),
+		_mb(_mem_start_static_used), _mb(_mem_peak_static_used), _mb(int(p_mem_deltas["static_delta"])),
 	])
-	if _sun_light != null:
-		var sun_dir := -_sun_light.global_transform.basis.z.normalized()
-		var cam_pos := _flyby_camera.global_position if _flyby_camera != null else Vector3.ZERO
-		print("ANIM_BENCH_SUN pitch=%.3f azimuth=%.3f dir=(%.4f,%.4f,%.4f) camera=(%.3f,%.3f,%.3f) focus=(%.3f,%.3f,%.3f)" % [
-			_sun_elevation, _sun_azimuth, sun_dir.x, sun_dir.y, sun_dir.z,
-			cam_pos.x, cam_pos.y, cam_pos.z, _cam_focus.x, _cam_focus.y, _cam_focus.z,
-		])
-	if _shot_path != "":
-		var image := get_viewport().get_texture().get_image()
-		if image != null:
-			var shot_err := image.save_png(_shot_path)
-			print("ANIM_BENCH_SHOT path=%s size=%dx%d err=%d" % [_shot_path, image.get_width(), image.get_height(), shot_err])
-	if _flyby:
-		var phase_summaries := {}
-		var motion_frames: Array = []
-		for phase_key in ["top_settle", "spiral_down", "closeup_hold", "spiral_up"]:
-			var phase_frames: Array = _flyby_phase_frames.get(phase_key, [])
-			phase_summaries[phase_key] = _summarize_frame_times(phase_frames)
-			if phase_key != "top_settle":
-				motion_frames.append_array(phase_frames)
-		phase_summaries["motion"] = _summarize_frame_times(motion_frames)
-		var sample_summaries := {}
-		for phase_key in ["top_settle", "spiral_down", "closeup_hold", "spiral_up"]:
-			sample_summaries[phase_key] = _summarize_phase_samples(_flyby_phase_samples.get(phase_key, []))
-		var stability := {
-			"settle_seconds": _flyby_settle_seconds,
-			"descent_seconds": _flyby_descent_seconds,
-			"closeup_seconds": _flyby_closeup_seconds,
-			"ascent_seconds": _flyby_ascent_seconds,
-			"motion_seconds": _flyby_motion_seconds,
-			"descent_turns": FLYBY_DESCENT_TURNS,
-			"closeup_turns": FLYBY_CLOSEUP_TURNS,
-			"ascent_turns": FLYBY_ASCENT_TURNS,
-			"settle_excluded_from_motion": true,
-			"phases": phase_summaries,
-			"samples": sample_summaries,
-		}
-		print("ANIM_BENCH_FLYBY_STABILITY %s" % JSON.stringify(stability))
-	if Engine.has_method("get_gdr_animation_lod_stats"):
-		var final_stats: Dictionary = Engine.call("get_gdr_animation_lod_stats")
-		var payload := {
-			"profile": str(Engine.call("get_gdr_animation_lod_profile")) if Engine.has_method("get_gdr_animation_lod_profile") else "n/a",
-			"stage_enabled": bool(Engine.call("is_gdr_stage_enabled", "gpu_animation_lod")) if Engine.has_method("is_gdr_stage_enabled") else false,
-			"flyby": _flyby,
-			"sample_seconds": _sample_seconds,
-			"stats": final_stats,
-		}
-		print("ANIM_BENCH_ANIM_LOD_FINAL %s" % JSON.stringify(payload))
-	if _flyby:
-		_write_flyby_trace()
-	if _auto_quit:
-		get_tree().quit()
 
 
+## Prints the final sun/camera diagnostic line when a sun exists.
+func _print_sun_report() -> void:
+	if _sun_light == null:
+		return
+	var sun_dir := -_sun_light.global_transform.basis.z.normalized()
+	var cam_pos := _flyby_camera.global_position if _flyby_camera != null else Vector3.ZERO
+	print("ANIM_BENCH_SUN pitch=%.3f azimuth=%.3f dir=(%.4f,%.4f,%.4f) camera=(%.3f,%.3f,%.3f) focus=(%.3f,%.3f,%.3f)" % [
+		_sun_elevation, _sun_azimuth, sun_dir.x, sun_dir.y, sun_dir.z,
+		cam_pos.x, cam_pos.y, cam_pos.z, _cam_focus.x, _cam_focus.y, _cam_focus.z,
+	])
+
+
+## Saves the final viewport frame to --shot and prints the ANIM_BENCH_SHOT line.
+func _save_shot_report() -> void:
+	if _shot_path == "":
+		return
+	var image := get_viewport().get_texture().get_image()
+	if image == null:
+		return
+	var shot_err := image.save_png(_shot_path)
+	print("ANIM_BENCH_SHOT path=%s size=%dx%d err=%d" % [_shot_path, image.get_width(), image.get_height(), shot_err])
+
+
+## Prints the ANIM_BENCH_FLYBY_STABILITY JSON summary of per-phase frame and engine stat results.
+func _report_flyby_stability() -> void:
+	var phase_summaries := {}
+	var motion_frames: Array = []
+	for phase_key in ["top_settle", "spiral_down", "closeup_hold", "spiral_up"]:
+		var phase_frames: Array = _flyby_phase_frames.get(phase_key, [])
+		phase_summaries[phase_key] = _summarize_frame_times(phase_frames)
+		if phase_key != "top_settle":
+			motion_frames.append_array(phase_frames)
+	phase_summaries["motion"] = _summarize_frame_times(motion_frames)
+	var sample_summaries := {}
+	for phase_key in ["top_settle", "spiral_down", "closeup_hold", "spiral_up"]:
+		sample_summaries[phase_key] = _summarize_phase_samples(_flyby_phase_samples.get(phase_key, []))
+	var stability := {
+		"settle_seconds": _flyby_settle_seconds,
+		"descent_seconds": _flyby_descent_seconds,
+		"closeup_seconds": _flyby_closeup_seconds,
+		"ascent_seconds": _flyby_ascent_seconds,
+		"motion_seconds": _flyby_motion_seconds,
+		"descent_turns": FLYBY_DESCENT_TURNS,
+		"closeup_turns": FLYBY_CLOSEUP_TURNS,
+		"ascent_turns": FLYBY_ASCENT_TURNS,
+		"settle_excluded_from_motion": true,
+		"phases": phase_summaries,
+		"samples": sample_summaries,
+	}
+	print("ANIM_BENCH_FLYBY_STABILITY %s" % JSON.stringify(stability))
+
+
+## Prints the ANIM_BENCH_ANIM_LOD_FINAL JSON summary when the engine exposes animation LOD stats.
+func _report_anim_lod_final() -> void:
+	if not Engine.has_method("get_gdr_animation_lod_stats"):
+		return
+	var final_stats: Dictionary = Engine.call("get_gdr_animation_lod_stats")
+	var payload := {
+		"profile": str(Engine.call("get_gdr_animation_lod_profile")) if Engine.has_method("get_gdr_animation_lod_profile") else "n/a",
+		"stage_enabled": bool(Engine.call("is_gdr_stage_enabled", "gpu_animation_lod")) if Engine.has_method("is_gdr_stage_enabled") else false,
+		"flyby": _flyby,
+		"sample_seconds": _sample_seconds,
+		"stats": final_stats,
+	}
+	print("ANIM_BENCH_ANIM_LOD_FINAL %s" % JSON.stringify(payload))
+
+
+## Prints GPU transaction profiler summary/resource/event lines when gpu_txn is enabled.
 func _emit_gpu_txn() -> void:
 	if not _gpu_txn_enabled:
 		return
@@ -2312,6 +2659,7 @@ func _emit_gpu_txn() -> void:
 	print("ANIM_BENCH_GPU_TXN %s" % JSON.stringify(summary))
 
 
+## Prints the RuntimeProfiler frame blob and top-node payload when profiling is enabled.
 func _emit_profile() -> void:
 	if not _profile_enabled:
 		return
@@ -2333,6 +2681,7 @@ func _emit_profile() -> void:
 
 # --- SAT shadow prototype (opt-in --sat=1) ---------------------------------
 
+## Recursively disables conventional shadow casting on GeometryInstance3D nodes under node and counts them.
 func _sat_disable_avatar_shadows(node: Node) -> void:
 	# Conventional shadow casting is replaced by the SAT quads in this arm.
 	if node is GeometryInstance3D:
@@ -2342,6 +2691,7 @@ func _sat_disable_avatar_shadows(node: Node) -> void:
 		_sat_disable_avatar_shadows(child)
 
 
+## Recursively caches GeometryInstance3D descendants under node into out.
 func _collect_geometry_instances(node: Node, out: Array) -> void:
 	# Caches GeometryInstance3D descendants for one avatar so SAT native/atlas
 	# shadow tier switches do not recursively walk the node tree per toggle.
@@ -2351,6 +2701,7 @@ func _collect_geometry_instances(node: Node, out: Array) -> void:
 		_collect_geometry_instances(child, out)
 
 
+## Switches one avatar between conventional casters and SAT atlas quads when its state changes.
 func _sat_apply_avatar_real_state(p_index: int, p_real: bool) -> void:
 	# Toggles one avatar between conventional casters (true) and SAT atlas
 	# quads (false) only when its state actually changes, using the cached
@@ -2366,6 +2717,7 @@ func _sat_apply_avatar_real_state(p_index: int, p_real: bool) -> void:
 		(node_variant as GeometryInstance3D).cast_shadow = setting
 
 
+## Returns the current directional shadow travel direction, defaulting to straight down.
 func _sat_sun_light_dir() -> Vector3:
 	# Current directional shadow travel direction (points from sun to ground).
 	if _sun_light == null:
@@ -2373,6 +2725,7 @@ func _sat_sun_light_dir() -> Vector3:
 	return (-_sun_light.global_transform.basis.z).normalized()
 
 
+## Disables SAT, waits for pending tasks, hides SAT nodes and logs a warning with p_reason.
 func _sat_disable(p_reason: String) -> void:
 	# Hides baked SAT nodes and turns off further SAT updates after a failure.
 	_sat = false
@@ -2389,6 +2742,7 @@ func _sat_disable(p_reason: String) -> void:
 	push_warning(p_reason)
 
 
+## Classifies a light direction into the avatar's local atlas tile row and region radius.
 func _sat_classify(p_inv_basis: Basis, meta: Dictionary, p_light_dir: Vector3) -> Vector2:
 	# Returns (tile_row, region_radius) from the light direction in the
 	# avatar's local frame (same local frame the atlas was baked in).
@@ -2407,6 +2761,7 @@ func _sat_classify(p_inv_basis: Basis, meta: Dictionary, p_light_dir: Vector3) -
 	return Vector2(float(row), float((bands[bi] as Dictionary)["radius"]))
 
 
+## Resolves shadow LOD tiers for all avatars through one engine batch call and records elapsed time.
 func _sat_resolve_tiers_batch(p_cam_pos: Vector3) -> PackedInt32Array:
 	# Classifies every avatar's shadow LOD level through one engine batch call
 	# (same hysteresis semantics as resolve_sat_shadow_lod). Distances are
@@ -2423,6 +2778,7 @@ func _sat_resolve_tiers_batch(p_cam_pos: Vector3) -> PackedInt32Array:
 	return result
 
 
+## Mirrors the engine shadow LOD configuration and derived per-atlas tint mapping into local caches.
 func _sat_refresh_config_cache() -> void:
 	# Mirrors the engine shadow LOD config into local caches for cheap HUD/log
 	# formatting. Classification and tint colours still query the engine so
@@ -2441,6 +2797,7 @@ func _sat_refresh_config_cache() -> void:
 			_sat_tint_tier_by_atlas[ai] = t
 
 
+## Returns true when any shadow LOD level maps to p_atlas_lod.
 func _sat_atlas_lod_referenced(p_atlas_lod: int) -> bool:
 	# True when any shadow LOD level maps to this atlas LOD index; unreferenced
 	# atlas entries are never prewarmed.
@@ -2450,11 +2807,13 @@ func _sat_atlas_lod_referenced(p_atlas_lod: int) -> bool:
 	return false
 
 
+## Returns true when shadow LOD level p_tier maps to engine directional shadows.
 func _sat_level_has_native(p_tier: int) -> bool:
 	# True when the given shadow LOD level maps to engine directional shadows.
 	return p_tier >= 0 and p_tier < _sat_atlas_map.size() and int(_sat_atlas_map[p_tier]) < 0
 
 
+## Returns the readable mapping label (native, atlasN or ?) for a shadow LOD level.
 func _sat_level_label(p_tier: int) -> String:
 	# Human-readable mapping for a shadow LOD level ("native" or "atlasN").
 	if p_tier < 0 or p_tier >= _sat_atlas_map.size():
@@ -2463,6 +2822,7 @@ func _sat_level_label(p_tier: int) -> String:
 	return "native" if ai < 0 else "atlas%d" % ai
 
 
+## Returns true when the shadow LOD map mixes native-shadow levels with atlas levels.
 func _sat_has_mixed_native_atlas() -> bool:
 	# Trace/diagnostic flag kept as sat_hybrid for log compatibility: true when
 	# the map mixes native-shadow levels with atlas levels.
@@ -2473,6 +2833,7 @@ func _sat_has_mixed_native_atlas() -> bool:
 	return native_count > 0 and native_count < _sat_atlas_map.size()
 
 
+## Returns the effective debug tint colour for an atlas LOD entry, or black when disabled or unreferenced.
 func _sat_entry_tint(p_atlas_lod: int) -> Color:
 	# Effective display tint for one atlas entry, taken from the first shadow
 	# LOD level mapped to that atlas LOD. Black when tinting is disabled or the
@@ -2485,6 +2846,7 @@ func _sat_entry_tint(p_atlas_lod: int) -> Color:
 	return Engine.call("get_sat_shadow_lod_shadow_color", tier)
 
 
+## Pushes current LOD tint colours into existing SAT materials (and the experimental tint palette where applicable).
 func _sat_refresh_entry_tints() -> void:
 	# Pushes the current engine LOD tint colours into every existing SAT
 	# material (no geometry rebuild needed; runs on debug-tint toggle).
@@ -2494,6 +2856,7 @@ func _sat_refresh_entry_tints() -> void:
 			(mat as ShaderMaterial).set_shader_parameter("lod_tint", _sat_entry_tint(int((entry as Dictionary)["lod"])))
 
 
+## Toggles engine debug LOD tinting, refreshes materials/HUD and logs the change.
 func _sat_set_tint_enabled(p_enabled: bool) -> void:
 	# Debug tint toggle: engine owns the state; materials refresh immediately.
 	Engine.call("set_sat_shadow_lod_tint_enabled", p_enabled)
@@ -2506,6 +2869,7 @@ func _sat_set_tint_enabled(p_enabled: bool) -> void:
 		_refresh_label()
 
 
+## Returns the compact HUD/log summary of shadow LOD mapping, bounds, hysteresis and tint state.
 func _sat_config_summary() -> String:
 	# Compact HUD/log summary of engine shadow LOD mapping, bounds and tint.
 	if _sat_atlas_map.is_empty():
@@ -2521,6 +2885,7 @@ func _sat_config_summary() -> String:
 	]
 
 
+## Returns the atlas LOD map as a comma-separated string.
 func _sat_map_csv() -> String:
 	# Compact machine-readable atlas map (e.g. "-1,-1,0,1") for logs.
 	var parts: Array[String] = []
@@ -2529,6 +2894,7 @@ func _sat_map_csv() -> String:
 	return ",".join(parts)
 
 
+## Returns the shadow LOD distance boundaries as a comma-separated string.
 func _sat_bounds_csv() -> String:
 	# Compact machine-readable boundary list (metres) for logs.
 	var parts: Array[String] = []
@@ -2537,6 +2903,7 @@ func _sat_bounds_csv() -> String:
 	return ",".join(parts)
 
 
+## Returns the cached normalized band rect for row, or the full-unit rect when rects are unavailable or disabled.
 func _sat_rect_for(meta: Dictionary, row: int, has_rects: bool) -> Vector4:
 	if not has_rects or not _sat_use_rects:
 		return Vector4(0.0, 0.0, 1.0, 1.0)
@@ -2547,6 +2914,7 @@ func _sat_rect_for(meta: Dictionary, row: int, has_rects: bool) -> Vector4:
 	return Vector4(float(a[0]), float(a[1]), float(a[2]), float(a[3]))
 
 
+## Applies a shadow opacity change to the engine setting and all SAT materials.
 func _sat_opacity_changed(p_value: float) -> void:
 	_sat_opacity = clampf(p_value, 0.0, 1.0)
 	Engine.call("set_sat_shadow_opacity", _sat_opacity)
@@ -2554,6 +2922,7 @@ func _sat_opacity_changed(p_value: float) -> void:
 		mat.set_shader_parameter("opacity", _sat_opacity)
 
 
+## Builds the RGBAF atlas cell-rect map texture from metadata rows.
 func _sat_make_rect_map(meta: Dictionary) -> ImageTexture:
 	# Packed atlas cell rect map: one RGBAF texel per logical row holding the
 	# frame-0 cell pixel rect [x, y, width, height]; frame f starts at x + f*w.
@@ -2569,6 +2938,7 @@ func _sat_make_rect_map(meta: Dictionary) -> ImageTexture:
 	return ImageTexture.create_from_image(img)
 
 
+## Loads and validates one atlas entry's metadata without loading pixel payload and returns its entry dictionary.
 func _sat_load_entry(base: String, stem: String, clip: String, lod: int, suffix: String) -> Dictionary:
 	# Metadata only; atlas payloads are loaded lazily/prewarmed for entries
 	# that actually have avatars assigned after LOD classification.
@@ -2598,6 +2968,7 @@ func _sat_load_entry(base: String, stem: String, clip: String, lod: int, suffix:
 	}
 
 
+## Reads/decodes one atlas image from explicit DDS/PNG paths, preferring BC4 DDS, and returns [image, format, bytes].
 func _sat_read_atlas_image(p_dds_path: String, p_png_path: String) -> Array:
 	# Reads/decodes one atlas on the calling thread from explicit paths (no
 	# shared Dictionary access, so it is safe on WorkerThreadPool tasks).
@@ -2615,6 +2986,7 @@ func _sat_read_atlas_image(p_dds_path: String, p_png_path: String) -> Array:
 	return [null, "", 0]
 
 
+## Background worker that decodes one atlas image and publishes it in the prewarm result map under the mutex.
 func _sat_prewarm_worker(p_entry_id: int, p_dds_path: String, p_png_path: String) -> void:
 	# Background task: read/decode one atlas image only. Publishes the result
 	# under the prewarm mutex for the main thread to upload at most one per frame.
@@ -2624,6 +2996,7 @@ func _sat_prewarm_worker(p_entry_id: int, p_dds_path: String, p_png_path: String
 	_sat_prewarm_mutex.unlock()
 
 
+## Creates the GPU texture for a ready entry image, accounts VRAM, logs the load and returns success.
 func _sat_upload_entry_atlas(p_entry_id: int, p_prewarmed: bool) -> bool:
 	# Creates the GPU texture for an entry whose decoded Image is ready and
 	# accounts its VRAM footprint. Main thread only.
@@ -2655,6 +3028,7 @@ func _sat_upload_entry_atlas(p_entry_id: int, p_prewarmed: bool) -> bool:
 	return true
 
 
+## Ensures an entry has a GPU atlas texture, consuming preload/prewarm results or loading synchronously as fallback.
 func _sat_acquire_entry_texture(p_entry_id: int) -> bool:
 	# Makes sure an entry has a GPU atlas texture. Uses a ready/pending prewarm
 	# result when available; otherwise loads synchronously (small BC4 payload).
@@ -2702,6 +3076,7 @@ func _sat_acquire_entry_texture(p_entry_id: int) -> bool:
 	return _sat_upload_entry_atlas(p_entry_id, false)
 
 
+## Starts background decoding of a clip's referenced atlas images for all model slots without creating GPU textures.
 func _sat_preload_clip_async(p_clip: String) -> void:
 	# Starts background read/decode of one clip's referenced atlases (all
 	# model slots × referenced atlas LODs) without touching current entries.
@@ -2745,6 +3120,7 @@ func _sat_preload_clip_async(p_clip: String) -> void:
 	print("ANIM_BENCH_SAT_STREAM_REQUEST clip=%s queued=%d total=%d" % [p_clip, queued, int(info["total"])])
 
 
+## Background worker that decodes one atlas for clip preload and publishes it in the stream cache.
 func _sat_preload_worker(p_key: String, p_dds_path: String, p_png_path: String) -> void:
 	# Background worker for clip preload: decode one atlas image and publish
 	# it in the stream cache under its clip|stem|lod key.
@@ -2754,6 +3130,7 @@ func _sat_preload_worker(p_key: String, p_dds_path: String, p_png_path: String) 
 	_sat_prewarm_mutex.unlock()
 
 
+## Harvests completed clip preload tasks, publishes per-clip ready summaries and keeps decoded images cached.
 func _sat_poll_stream_preload() -> void:
 	# Main-thread pump for clip preload tasks: harvest completions, publish
 	# per-clip streaming-ready summaries and leave decoded images cached for
@@ -2793,6 +3170,7 @@ func _sat_poll_stream_preload() -> void:
 			])
 
 
+## Harvests completed prewarm tasks, queues decoded images and uploads at most one atlas per frame.
 func _sat_poll_prewarm() -> void:
 	# Main-thread prewarm pump: harvest completed worker tasks, queue their
 	# images, and upload at most one decoded atlas per frame.
@@ -2835,6 +3213,7 @@ func _sat_poll_prewarm() -> void:
 		])
 
 
+## Lazily acquires/creates an entry's texture, shader material and MeshInstance3D and assigns its override material.
 func _sat_ensure_entry_ready(p_entry_id: int) -> bool:
 	# Lazily acquires an entry's atlas texture, ShaderMaterial and MeshInstance3D
 	# once; reused across later light/LOD rebuilds.
@@ -2875,6 +3254,7 @@ func _sat_ensure_entry_ready(p_entry_id: int) -> bool:
 	return true
 
 
+## Preallocates an entry's node and ArrayMesh surface without loading its atlas texture or material.
 func _sat_prebuild_entry_surface(p_entry_id: int) -> void:
 	# Preallocates the node + ArrayMesh surface for an entry without loading
 	# its atlas texture/material. Moves fixed-slot buffer surface creation out
@@ -2893,12 +3273,14 @@ func _sat_prebuild_entry_surface(p_entry_id: int) -> void:
 	_sat_ensure_entry_surface(entry)
 
 
+## Returns true when two normalized band rects differ beyond the comparison epsilon.
 func _sat_rect_differs(p_a: Vector4, p_b: Vector4) -> bool:
 	# Exact-enough compare for cached normalized band rects (four quarter-pixel
 	# quantized values derived from integer tile pixels).
 	return absf(p_a.x - p_b.x) > 0.00001 or absf(p_a.y - p_b.y) > 0.00001 or absf(p_a.z - p_b.z) > 0.00001 or absf(p_a.w - p_b.w) > 0.00001
 
 
+## Refreshes cached avatar world transforms and returns true when any basis or origin changed.
 func _sat_refresh_avatar_transforms() -> bool:
 	# Refreshes cached avatar world transforms for rotating/moving roots.
 	# Returns true when any cached basis/origin changed so atlas rows and ground
@@ -2918,6 +3300,7 @@ func _sat_refresh_avatar_transforms() -> bool:
 	return changed
 
 
+## Caches per-avatar transforms, geometry nodes, animation phases and the reference player/phase.
 func _sat_compute_avatar_phases() -> void:
 	# Captures each avatar's current animation phase and static transform once
 	# (later light/camera rebuilds reuse these caches instead of querying the
@@ -2964,6 +3347,7 @@ func _sat_compute_avatar_phases() -> void:
 			_sat_ref_phase0 = phase
 
 
+## Resolves, validates and pushes the shadow LOD configuration (settings plus CLI overrides) to the engine.
 func _sat_apply_engine_config() -> bool:
 	# Resolves the effective shadow LOD config: engine project settings first,
 	# then harness CLI overrides, then atlas-map validation against the loaded
@@ -3052,11 +3436,13 @@ func _sat_apply_engine_config() -> bool:
 	return true
 
 
+## Checkbox callback forwarding debug tint toggle state.
 func _sat_tint_toggled(p_pressed: bool) -> void:
 	# Checkbox callback for debug LOD tinting.
 	_sat_set_tint_enabled(p_pressed)
 
 
+## Applies a live shadow LOD boundary slider change through the engine config and refreshes the HUD.
 func _sat_boundary_changed(p_value: float, p_index: int) -> void:
 	# Applies a live boundary change through the engine config; the next
 	# camera-LOD rescan picks up new avatar levels without rebuilding surfaces
@@ -3075,6 +3461,7 @@ func _sat_boundary_changed(p_value: float, p_index: int) -> void:
 		_refresh_label()
 
 
+## Syncs boundary slider ranges, values and labels with the current engine LOD boundaries.
 func _sat_sync_boundary_sliders() -> void:
 	# Keeps boundary sliders/labels consistent with the engine config. Slider
 	# ranges are clamped between neighbouring boundaries so values stay valid.
@@ -3101,6 +3488,7 @@ func _sat_sync_boundary_sliders() -> void:
 		lbl.text = "LOD%d(%s) > LOD%d(%s): %.1f m" % [i, _sat_level_label(i), i + 1, _sat_level_label(i + 1), float(_sat_tier_distances[i])]
 
 
+## Builds the bottom-left SAT debug panel (opacity/blur sliders, tint toggle, boundary sliders) once.
 func _sat_build_hud() -> void:
 	# Bottom-left SAT debug panel: opacity slider, debug tint toggle (also F1)
 	# and one live slider per shadow LOD boundary. Only created with --hud=1.
@@ -3160,6 +3548,7 @@ func _sat_build_hud() -> void:
 	_sat_hud_built = true
 
 
+## Unloads current clip SAT textures, materials and stats while reusing nodes and surfaces for the next clip.
 func _sat_cleanup_for_clip_reload() -> void:
 	# Unloads the current clip's SAT content while REUSING existing
 	# MeshInstance3D nodes and ArrayMesh surfaces to avoid node-tree churn.
@@ -3221,6 +3610,7 @@ func _sat_cleanup_for_clip_reload() -> void:
 		_sat_avatar_real_state[i] = -1
 
 
+## Drops unused decoded preload images and ready flags for the active clip from the stream cache.
 func _sat_drop_stream_cache_for_clip(p_clip: String) -> void:
 	# After consuming active entries for the newly active clip, any remaining
 	# preloaded LOD images for that same clip are unused (the per-entry prewarm
@@ -3242,6 +3632,7 @@ func _sat_drop_stream_cache_for_clip(p_clip: String) -> void:
 		print("ANIM_BENCH_SAT_STREAM_DROP clip=%s unused_decoded=%d" % [p_clip, dropped])
 
 
+## Queues background atlas prewarm tasks (or consumes stream-cached images) for the current clip.
 func _sat_queue_prewarm_tasks() -> void:
 	# Queues background decode/prewarm for the current clip's referenced atlas
 	# entries that are not yet uploaded. Used at startup and after clip switch.
@@ -3284,6 +3675,7 @@ func _sat_queue_prewarm_tasks() -> void:
 			_sat_prewarm_tasks.append(entry_id)
 
 
+## Switches the active animation clip at runtime, reloading SAT atlases, retargeting players and rebuilding quads.
 func _sat_switch_clip(p_clip: String) -> bool:
 	# Runtime clip switch: validates the new clip's atlases, retargets every
 	# AnimationPlayer, unloads old clip textures/material while reusing nodes
@@ -3345,6 +3737,7 @@ func _sat_switch_clip(p_clip: String) -> bool:
 	return _sat
 
 
+## Verifies SAT and avatar animation phase state for one animation-change test step and logs the check.
 func _anim_change_verify(p_step: String) -> void:
 	# Verifies SAT shadow phase state against the reference AnimationPlayer
 	# and every avatar AnimationPlayer at the current instant. Logs one
@@ -3393,6 +3786,7 @@ func _anim_change_verify(p_step: String) -> void:
 	])
 
 
+## Sets playback speed scale on every configured avatar AnimationPlayer.
 func _set_all_players_speed_scale(p_scale: float) -> void:
 	# Sets playback speed on every configured avatar AnimationPlayer (runtime
 	# animation-change test; anim_speed applies the same value at startup).
@@ -3404,6 +3798,7 @@ func _set_all_players_speed_scale(p_scale: float) -> void:
 				player.speed_scale = p_scale
 
 
+## Advances every avatar AnimationPlayer by a normalized clip phase offset while preserving relative phases.
 func _seek_all_players_normalized_offset(p_delta: float) -> void:
 	# Advances every avatar AnimationPlayer by the same normalized clip phase,
 	# preserving relative per-avatar phase offsets.
@@ -3418,6 +3813,7 @@ func _seek_all_players_normalized_offset(p_delta: float) -> void:
 			player.seek(phase * length, true)
 
 
+## Drives the scripted runtime animation-change test schedule, clip switches and phase checks.
 func _run_anim_change_test(p_now_usec: int) -> void:
 	# Scripted runtime animation-change test (--anim_change_test=1): pause,
 	# verify hold, speed 2x, normalized seek, normal speed, then switch clips
@@ -3483,6 +3879,7 @@ func _run_anim_change_test(p_now_usec: int) -> void:
 				])
 
 
+## Initialises the SAT shadow prototype: loads shader/metadata, applies engine config, prebuilds surfaces and starts prewarm.
 func _sat_setup() -> void:
 	if not _sat:
 		return
@@ -3567,6 +3964,7 @@ func _sat_setup() -> void:
 	])
 
 
+## Preallocates one entry's fixed-slot ArrayMesh surface, layout strides and CPU vertex/attribute mirrors.
 func _sat_ensure_entry_surface(p_entry: Dictionary) -> void:
 	# Preallocates one entry's persistent ArrayMesh surface (4 vertices per
 	# fixed avatar slot, fixed index buffer, zero/degenerate initial data).
@@ -3624,6 +4022,7 @@ func _sat_ensure_entry_surface(p_entry: Dictionary) -> void:
 	p_entry["surface_built"] = true
 
 
+## Uploads merged contiguous dirty slot runs to an entry's mesh surface, falling back to a full upload when fragmented.
 func _sat_upload_entry_slots(p_entry: Dictionary, p_slots: Array) -> void:
 	# Uploads sorted dirty local slots as merged contiguous runs using region
 	# buffer updates (byte offsets, not full-buffer uploads) unless the number
@@ -3666,6 +4065,7 @@ func _sat_upload_entry_slots(p_entry: Dictionary, p_slots: Array) -> void:
 		_sat_upload_regions += 1
 
 
+## Clears and writes fixed-slot quads in one entry's CPU mirrors and uploads changed slot runs.
 func _sat_apply_entry_slot_changes(p_entry: Dictionary, p_writes: Array, p_clears: Array) -> void:
 	# Applies fixed-slot quad clears/writes to one entry's preallocated surface.
 	# Avatar index i owns local slot i / _sat_model_slots in every entry of its
@@ -3766,6 +4166,7 @@ func _sat_apply_entry_slot_changes(p_entry: Dictionary, p_writes: Array, p_clear
 	_sat_upload_entry_slots(p_entry, changed_slots)
 
 
+## Rebuilds SAT classification/entry assignments and incrementally updates only changed fixed avatar slots.
 func _sat_rebuild(p_initial: bool, p_light_dir: Vector3, p_light_changed: bool = true, p_preclassified: bool = false, p_transforms_changed: bool = false, p_tiers: PackedInt32Array = PackedInt32Array()) -> bool:
 	# Rebuilds SAT classification (or reuses cached rows when light/transforms
 	# did not change) and then only the fixed avatar slots whose entry,
@@ -3903,6 +4304,7 @@ func _sat_rebuild(p_initial: bool, p_light_dir: Vector3, p_light_changed: bool =
 	return true
 
 
+## Ensures used entries are ready, applies slot clears/writes, hides empty entries and refreshes the active entry list.
 func _sat_apply_entry_updates(p_write_by_entry: Array, p_clear_by_entry: Array, p_counts: Array[int], p_dirty: PackedByteArray) -> bool:
 	# Shared surface phase for full and incremental rebuilds: ensures used
 	# entries are ready, applies fixed-slot clears/writes, hides empty entries
@@ -3940,6 +4342,7 @@ func _sat_apply_entry_updates(p_write_by_entry: Array, p_clear_by_entry: Array, 
 	return true
 
 
+## Records rebuild timestamps/flags and emits the throttled SAT rebuild and rotation diagnostics.
 func _sat_finish_rebuild(p_initial: bool, p_light_dir: Vector3, p_dirty: PackedByteArray, p_t0: int) -> void:
 	# Common rebuild completion: timestamps, pending flags, rotation log and
 	# throttled ANIM_BENCH_SAT_REBUILD timing summary.
@@ -3982,6 +4385,7 @@ func _sat_finish_rebuild(p_initial: bool, p_light_dir: Vector3, p_dirty: PackedB
 		])
 
 
+## Fast LOD-only rebuild that reassigns only avatars whose shadow tier changed.
 func _sat_rebuild_tier_changes(p_light_dir: Vector3, p_tiers: PackedInt32Array, p_changed_indices: PackedInt32Array) -> bool:
 	# Fast camera/config LOD rebuild: only avatars whose tier changed are
 	# reassigned. Row/radius/rect and transforms are unchanged on this path, so
@@ -4050,6 +4454,7 @@ func _sat_rebuild_tier_changes(p_light_dir: Vector3, p_tiers: PackedInt32Array, 
 	return true
 
 
+## Returns the number of entries marked dirty in a rebuild dirty map.
 func _dirty_count(p_dirty: PackedByteArray) -> int:
 	# Counts entries marked dirty in this rebuild (diagnostic only; avoids the
 	# log line overflowing with per-entry flags).
@@ -4059,6 +4464,7 @@ func _dirty_count(p_dirty: PackedByteArray) -> int:
 	return total
 
 
+## Scans sun, transform, camera and config changes and triggers a full or tier-only SAT rebuild when needed.
 func _sat_maybe_rebuild() -> void:
 	# Rebuilds only when a sun-direction, avatar-transform, or camera-LOD
 	# change actually alters some avatar's tile row/rect/radius/LOD or quad
@@ -4167,6 +4573,7 @@ func _sat_maybe_rebuild() -> void:
 		_sat_rebuild_tier_changes(dir, tiers, changed_tiers)
 
 
+## Polls SAT preload/prewarm, updates shader phase offsets and triggers SAT rebuild checks.
 func _sat_update(p_dt: float) -> void:
 	if not _sat:
 		return

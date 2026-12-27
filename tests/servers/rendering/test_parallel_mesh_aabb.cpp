@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  test_parallel_mesh_aabb.cpp                                           */
 /**************************************************************************/
 /*                         This file is part of:                          */
@@ -35,6 +35,9 @@ TEST_FORCE_LINK(test_parallel_mesh_aabb)
 #include "servers/rendering/parallel_execution.h"
 #include "servers/rendering/parallel_mesh_aabb.h"
 
+// Parity tests for ParallelMeshAABB: compact active-bone and legacy bone AABB
+// paths, 2D/3D skeleton layouts, precomputed transforms, shortcuts and the
+// serial vs worker-pool compute_batch() results.
 namespace TestParallelMeshAABB {
 
 static bool _aabb_exact_equal(const AABB &p_a, const AABB &p_b) {

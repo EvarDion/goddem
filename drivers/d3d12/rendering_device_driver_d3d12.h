@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  rendering_device_driver_d3d12.h                                       */
 /**************************************************************************/
 /*                         This file is part of:                          */
@@ -536,8 +536,12 @@ private:
 		CPUDescriptorHeapPool::Allocation dsv_alloc;
 	};
 
+	// True when the driver advertises API_TRAIT_CAN_USE_SECONDARY_COMMAND_BUFFERS.
+	// Computed once in initialize() for vendors known to support secondary command
+	// buffers safely (D3D12 bundles require enhanced barriers for thread safety).
 	bool secondary_command_buffers_enabled = false;
 
+	// Sets secondary_command_buffers_enabled from the device vendor and barrier capabilities.
 	void _check_secondary_command_buffer_support();
 
 public:

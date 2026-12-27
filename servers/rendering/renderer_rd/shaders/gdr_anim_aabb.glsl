@@ -1,8 +1,24 @@
-#[compute]
+﻿#[compute]
 
 #version 450
 
 #VERSION_DEFINES
+
+// GPU-side skinned AABB and BoneAttachment transform update pass.
+//
+// Purpose: Computes world-space bounds for GDR-skinned instances and attached
+// props from the GPU-written skeleton atlas so shadow/secondary caster culling
+// can stay on the CPU without reading back full skin matrices.
+// Bindings: set 0 bindings 0..6 are read buffers (skeleton atlas, instance
+// meta, AABB info, surface profiles, bone entries, attachments, global poses);
+// binding 7 is the write-only shadow-bounds mirror.
+// Workgroup: one invocation per instance (local_size_x = 64), with each
+// invocation owning its own instance meta and shadow-bounds slots. No
+// inter-invocation synchronization is required.
+// Performance: O(instances * (surface_count + bone_count)) buffer reads, no
+// atomics. Paths with no bound data return early.
+// Limitations: Mirrors the CPU mesh_get_aabb()/attachment math; layout changes
+// must be kept in sync with render_forward_clustered.h.
 
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
@@ -190,59 +206,67 @@ void compose_affine_rows(const float p_a[12], const float p_b[12], out float r_o
 	r_out[11] = ((p_a[8] * p_b[3] + p_a[9] * p_b[7]) + p_a[10] * p_b[11]) + p_a[11];
 }
 
-void main() {
-	uint idx = gl_GlobalInvocationID.x;
-	if (idx >= params.count) {
+/**
+ * Updates io_im with the GPU-attached prop transform when the instance has an
+ * active attachment override.
+ *
+ * Purpose: Derives skeleton_world * bone_global_pose * mesh_local from the
+ * GPU-written global-pose mirror for visual-only attached props.
+ * Parameters: p_instance_idx - GDR instance index; io_im - instance meta
+ * updated in place when an attachment is active.
+ * Returns: Nothing; leaves io_im untouched when no attachment applies.
+ * Side effects: Reads the attachment and skeleton-global buffers; mutates io_im.
+ * Thread safety: Invocation-local; reads only buffers not written by this pass.
+ * Performance: 24 affine multiplies plus 12 buffer reads when active.
+ * Limitations: Assumes io_im has not yet been stored back to instance_meta.
+ */
+void apply_attachment_override(uint p_instance_idx, inout InstanceMeta io_im) {
+	AttachmentInfo att = instance_attachment.data[p_instance_idx];
+	if ((att.flags & 1u) == 0u || att.bone_index < 0) {
 		return;
 	}
-	// Mark this instance's shadow-bounds slot invalid until world bounds are
-	// produced below; the CPU mirror treats the sentinel as "no override".
-	uint sb = idx * 6u;
-	shadow_bounds.data[sb + 0u] = 1.0e30;
-	shadow_bounds.data[sb + 1u] = 1.0e30;
-	shadow_bounds.data[sb + 2u] = 1.0e30;
-	shadow_bounds.data[sb + 3u] = -1.0e30;
-	shadow_bounds.data[sb + 4u] = -1.0e30;
-	shadow_bounds.data[sb + 5u] = -1.0e30;
-	InstanceAabbInfo info = instance_aabb_info.data[idx];
-	if ((info.flags & 3u) == 0u || info.surface_count == 0u) {
-		return;
+	float global_pose[12];
+	uint global_base = att.atlas_offset * 4u + uint(att.bone_index) * 12u;
+	for (uint k = 0u; k < 12u; k++) {
+		global_pose[k] = skeleton_global.data[global_base + k];
 	}
-	InstanceMeta im = instance_meta.data[idx];
-	if ((info.flags & 2u) != 0u) {
-		AttachmentInfo att = instance_attachment.data[idx];
-		if ((att.flags & 1u) != 0u && att.bone_index >= 0) {
-			// Derive skeleton_world * bone_global_pose * mesh_local from the
-			// GPU-written global-pose mirror for visual-only attached props.
-			float global_pose[12];
-			uint global_base = att.atlas_offset * 4u + uint(att.bone_index) * 12u;
-			for (uint k = 0u; k < 12u; k++) {
-				global_pose[k] = skeleton_global.data[global_base + k];
-			}
-			float world_pose[12];
-			compose_affine_rows(att.skeleton_world, global_pose, world_pose);
-			float final_transform[12];
-			compose_affine_rows(world_pose, att.mesh_local, final_transform);
-			for (uint k = 0u; k < 12u; k++) {
-				im.prev_transform[k] = im.transform[k];
-				im.transform[k] = final_transform[k];
-			}
-			im.store_transform_cache = 1u;
-			// Match RenderGeometryInstanceBase::set_transform()'s model scale.
-			vec3 col0 = vec3(final_transform[0], final_transform[4], final_transform[8]);
-			vec3 col1 = vec3(final_transform[1], final_transform[5], final_transform[9]);
-			vec3 col2 = vec3(final_transform[2], final_transform[6], final_transform[10]);
-			float max_scale = max(length(col0), max(length(col1), length(col2)));
-			im.lod_model_scale = max_scale * att.lod_bias;
-		}
+	float world_pose[12];
+	compose_affine_rows(att.skeleton_world, global_pose, world_pose);
+	float final_transform[12];
+	compose_affine_rows(world_pose, att.mesh_local, final_transform);
+	for (uint k = 0u; k < 12u; k++) {
+		io_im.prev_transform[k] = io_im.transform[k];
+		io_im.transform[k] = final_transform[k];
 	}
+	io_im.store_transform_cache = 1u;
+	// Match RenderGeometryInstanceBase::set_transform()'s model scale.
+	vec3 col0 = vec3(final_transform[0], final_transform[4], final_transform[8]);
+	vec3 col1 = vec3(final_transform[1], final_transform[5], final_transform[9]);
+	vec3 col2 = vec3(final_transform[2], final_transform[6], final_transform[10]);
+	float max_scale = max(length(col0), max(length(col1), length(col2)));
+	io_im.lod_model_scale = max_scale * att.lod_bias;
+}
 
+/**
+ * Computes an instance's local-space AABB from its surface profiles.
+ *
+ * Purpose: Unions either static surface bounds or skinned per-bone bounds
+ * transformed by the skeleton atlas, then applies the configured margin.
+ * Parameters: p_info - per-instance AABB descriptor; r_local_min / r_local_max
+ * - local bounds excluding the instance transform.
+ * Returns: True when at least one surface produced bounds; false otherwise.
+ * Side effects: None.
+ * Thread safety: Invocation-local; read-only buffer access.
+ * Performance: Linear over surfaces and active bones; no allocations.
+ * Limitations: Returns false when all surfaces are unsupported/empty, matching
+ * the CPU fallback path.
+ */
+bool compute_local_bounds(InstanceAabbInfo p_info, out vec3 r_local_min, out vec3 r_local_max) {
 	vec3 local_min = vec3(1.0e30);
 	vec3 local_max = vec3(-1.0e30);
 	bool found = false;
-
-	for (uint s = 0; s < info.surface_count; s++) {
-		SurfaceAabbProfile prof = surface_profiles.data[info.surface_offset + s];
+	for (uint s = 0; s < p_info.surface_count; s++) {
+		SurfaceAabbProfile prof = surface_profiles.data[p_info.surface_offset + s];
 		vec3 surface_min;
 		vec3 surface_max;
 		bool surface_valid = false;
@@ -255,7 +279,7 @@ void main() {
 			vec3 bone_max = vec3(-1.0e30);
 			for (uint b = 0; b < prof.bone_count; b++) {
 				BoneAabbEntry entry = bone_entries.data[prof.bone_offset + b];
-				uint base = info.atlas_offset * 4u + uint(entry.bone_index) * 12u;
+				uint base = p_info.atlas_offset * 4u + uint(entry.bone_index) * 12u;
 				float skin_transform[12];
 				for (uint k = 0; k < 12u; k++) {
 					skin_transform[k] = skeleton_atlas.data[base + k];
@@ -287,13 +311,61 @@ void main() {
 	}
 
 	if (!found) {
-		return;
+		return false;
 	}
-
-	if (info.extra_margin != 0.0f) {
-		vec3 margin = vec3(info.extra_margin);
+	if (p_info.extra_margin != 0.0f) {
+		vec3 margin = vec3(p_info.extra_margin);
 		local_min -= margin;
 		local_max += margin;
+	}
+	r_local_min = local_min;
+	r_local_max = local_max;
+	return true;
+}
+
+/**
+ * Entry point: updates one instance's local/world AABBs and publishes shadow
+ * bounds.
+ *
+ * Purpose: Uses an early-out per instance; writes the sentinel bounds first so
+ * skipped or invalid instances are treated as "no override" by the CPU mirror.
+ * Parameters: None (uses gl_GlobalInvocationID.x and push constants).
+ * Returns: Nothing.
+ * Side effects: May mutate instance_meta and always writes shadow_bounds for
+ * covered instance slots.
+ * Thread safety: Each invocation owns disjoint output elements; no barriers.
+ * Performance: One instance per invocation; early-outs avoid unnecessary
+ * buffer reads.
+ * Limitations: Instances with info.flags low bits unset or no surfaces only
+ * publish the invalid sentinel.
+ */
+void main() {
+	uint idx = gl_GlobalInvocationID.x;
+	if (idx >= params.count) {
+		return;
+	}
+	// Mark this instance's shadow-bounds slot invalid until world bounds are
+	// produced below; the CPU mirror treats the sentinel as "no override".
+	uint sb = idx * 6u;
+	shadow_bounds.data[sb + 0u] = 1.0e30;
+	shadow_bounds.data[sb + 1u] = 1.0e30;
+	shadow_bounds.data[sb + 2u] = 1.0e30;
+	shadow_bounds.data[sb + 3u] = -1.0e30;
+	shadow_bounds.data[sb + 4u] = -1.0e30;
+	shadow_bounds.data[sb + 5u] = -1.0e30;
+	InstanceAabbInfo info = instance_aabb_info.data[idx];
+	if ((info.flags & 3u) == 0u || info.surface_count == 0u) {
+		return;
+	}
+	InstanceMeta im = instance_meta.data[idx];
+	if ((info.flags & 2u) != 0u) {
+		apply_attachment_override(idx, im);
+	}
+
+	vec3 local_min;
+	vec3 local_max;
+	if (!compute_local_bounds(info, local_min, local_max)) {
+		return;
 	}
 
 	im.aabb_min[0] = local_min.x;

@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  bone_attachment_3d.h                                                  */
 /**************************************************************************/
 /*                         This file is part of:                          */
@@ -126,6 +126,8 @@ public:
 	NodePath get_external_skeleton() const;
 
 	virtual void on_skeleton_update();
+	/// Clears the cached skeleton binding when the bound Skeleton3D is
+	/// destroyed (notified directly by Skeleton3D before it frees its list).
 	void _on_skeleton_destroyed(Skeleton3D *p_skeleton);
 
 #ifdef TOOLS_ENABLED

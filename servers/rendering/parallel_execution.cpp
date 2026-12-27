@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  parallel_execution.cpp                                                */
 /**************************************************************************/
 /*                         This file is part of:                          */
@@ -36,6 +36,8 @@
 
 namespace ParallelExecution {
 
+// Immutable mapping between an enum entry, its script-visible id and its
+// project setting path. Indexed by Module.
 struct ModuleInfo {
 	const char *id;
 	const char *setting;
@@ -56,7 +58,10 @@ static std::atomic<bool> module_enabled[MODULE_MAX] = { true, true, true, true }
 int get_worker_thread_count() {
 #ifdef THREADS_ENABLED
 	WorkerThreadPool *pool = WorkerThreadPool::get_singleton();
-	return pool != nullptr ? pool->get_thread_count() : 0;
+	if (pool == nullptr) {
+		return 0;
+	}
+	return pool->get_thread_count();
 #else
 	return 0;
 #endif
@@ -65,7 +70,10 @@ int get_worker_thread_count() {
 bool is_threading_available() {
 #ifdef THREADS_ENABLED
 	WorkerThreadPool *pool = WorkerThreadPool::get_singleton();
-	return pool != nullptr && pool->get_thread_count() > 1;
+	if (pool == nullptr) {
+		return false;
+	}
+	return pool->get_thread_count() > 1;
 #else
 	return false;
 #endif
@@ -80,7 +88,10 @@ void initialize() {
 
 bool is_enabled(Module p_module) {
 	ERR_FAIL_INDEX_V(p_module, MODULE_MAX, false);
-	return is_threading_available() && module_enabled[p_module].load(std::memory_order_relaxed);
+	if (!is_threading_available()) {
+		return false;
+	}
+	return module_enabled[p_module].load(std::memory_order_relaxed);
 }
 
 void set_enabled(Module p_module, bool p_enabled) {

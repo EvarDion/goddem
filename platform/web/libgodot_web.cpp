@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+﻿// SPDX-License-Identifier: MIT
 // 2dog: this file is part of https://2dog.dev
 
 #include "display_server_web.h"
@@ -25,18 +25,33 @@
 
 #include <cstdlib>
 
+// Web implementation of the libgodot host API.
+//
+// A single engine lifetime is represented by `instance`/`os`. Hosts drive the
+// engine either by polling libgodot_web_iteration* or by registering a callback
+// with libgodot_web_start_main_loop, which is then driven by the low-latency JS
+// message-pump scheduler (platform/web/js/libs/library_godot_web_loop.js).
+//
+// Thread safety: all entry points must be called on the thread that owns the
+// engine instance (normally the main browser/worker thread); no locking is
+// performed. The message-pump scheduler runs on that same thread's event loop.
+
 static OS_Web *os = nullptr;
 
 static GodotInstance *instance = nullptr;
 static GpuFramePacing pacing;
+// Timestamp of the previous iterated frame, used only for verbose slow-frame diagnostics.
 static uint64_t last_frame_usec = 0;
+// Next scheduled frame time in microseconds when Engine.max_fps > 0; 0 = uncapped/uninitialized.
 uint64_t target_ticks = 0;
 static bool main_loop_active = false;
+// True while this host holds an Emscripten runtime keepalive for the main loop.
 static bool main_loop_keepalive = false;
 
 extern "C" LIBGODOT_API void libgodot_web_start_main_loop(void (*p_callback)());
 extern "C" LIBGODOT_API void libgodot_web_cancel_main_loop();
 
+// Prints the runtime build configuration banner to the JavaScript console.
 static void print_web_header() {
 	char *emscripten_version_char = godot_js_emscripten_get_version();
 	String emscripten_version = vformat("Emscripten %s", emscripten_version_char);
@@ -54,6 +69,10 @@ static void print_web_header() {
 	print_line(vformat("Build configuration: %s.", String(", ").join(build_configuration)));
 }
 
+// Creates and initializes the single web engine instance.
+// p_argv[0] must be the program name; p_init_func is retained across engine
+// restarts as the host's libgodot initialization callback.
+// Returns the new instance or nullptr on failure (no instance stays alive).
 GDExtensionObjectPtr libgodot_create_godot_instance(int p_argc, char *p_argv[], GDExtensionInitializationFunction p_init_func) {
 	ERR_FAIL_COND_V_MSG(instance != nullptr, nullptr, "Only one Godot instance may be created at a time.");
 	ERR_FAIL_COND_V_MSG(p_argc < 1 || p_argv == nullptr || p_argv[0] == nullptr, nullptr, "libgodot_create_godot_instance needs at least the program name in argv.");
@@ -95,6 +114,9 @@ GDExtensionObjectPtr libgodot_create_godot_instance(int p_argc, char *p_argv[], 
 	return nullptr;
 }
 
+// Stops and destroys the instance returned by libgodot_create_godot_instance.
+// Cancels any active web main loop first so a stale wake cannot reach freed
+// memory. Rejects bogus handles without touching the live instance.
 void libgodot_destroy_godot_instance(GDExtensionObjectPtr p_godot_instance) {
 	ERR_FAIL_COND_MSG(instance == nullptr || instance != static_cast<GodotInstance *>(p_godot_instance),
 			"libgodot_destroy_godot_instance needs the instance returned by libgodot_create_godot_instance.");
@@ -115,6 +137,13 @@ void libgodot_destroy_godot_instance(GDExtensionObjectPtr p_godot_instance) {
 #endif
 }
 
+// Runs one engine frame.
+// p_delta_seconds < 0 selects automatic (scheduler-driven) pacing: runtime
+// Engine.max_fps is enforced here for every web template, including
+// proxy-to-pthread builds where Godot's own guard is compiled out, and frame
+// pacing may skip frames while pipelines compile or the GPU queue is full.
+// A non-negative delta is host-driven and bypasses fps/pacing skips.
+// Returns true when the engine requested shutdown.
 static GDExtensionBool web_iteration(double p_delta_seconds) {
 	ERR_FAIL_NULL_V(instance, true);
 	ERR_FAIL_NULL_V(os, true);
@@ -195,10 +224,13 @@ static GDExtensionBool web_iteration(double p_delta_seconds) {
 	return exit;
 }
 
+// Automatic frame tick; returns true when the engine requested shutdown.
 extern "C" LIBGODOT_API GDExtensionBool libgodot_web_iteration() {
 	return web_iteration(-1.0);
 }
 
+// Host-driven frame tick with an explicit non-negative delta.
+// Invalid deltas (negative, NaN, infinite) are logged and ignored (returns false).
 extern "C" LIBGODOT_API GDExtensionBool libgodot_web_iteration_with_delta(double p_delta_seconds) {
 	ERR_FAIL_COND_V_MSG(!Math::is_finite(p_delta_seconds) || p_delta_seconds < 0.0, false, "Iteration delta must be finite and nonnegative.");
 	return web_iteration(p_delta_seconds);
@@ -208,6 +240,9 @@ extern "C" LIBGODOT_API GDExtensionBool libgodot_web_iteration_with_delta(double
 // (library_godot_web_loop.js). The callback runs one host frame (which calls
 // libgodot_web_iteration to iterate) and the automatic iteration below arms the
 // next wake, enforcing Engine.MaxFps live without the browser timer clamp.
+// Registers p_callback as the repeating web main-loop callback and arms it.
+// The Emscripten runtime keepalive is pushed once and released by
+// libgodot_web_cancel_main_loop (or the host lifetime teardown).
 extern "C" LIBGODOT_API void libgodot_web_start_main_loop(void (*p_callback)()) {
 	if (p_callback == nullptr || os == nullptr) {
 		return;
@@ -220,6 +255,7 @@ extern "C" LIBGODOT_API void libgodot_web_start_main_loop(void (*p_callback)()) 
 	godot_js_web_loop_start(p_callback);
 }
 
+// Stops scheduler callbacks and releases the keepalive taken by start_main_loop.
 extern "C" LIBGODOT_API void libgodot_web_cancel_main_loop() {
 	main_loop_active = false;
 	godot_js_web_loop_stop();

@@ -1,10 +1,25 @@
+﻿## Hidden-window foreground and pointer regression test for libgodot host.
+##
+## On X11, spawns the observer helper passed as the first command-line user
+## argument, verifies it attaches to the engine's native window, requests the
+## foreground through `DisplayServer.window_move_to_foreground()`, and checks
+## that the resulting window state matches the second user argument
+## ("hidden" vs. mapped). On macOS, verifies that hidden mouse modes preserve
+## the logical pointer position and that changing window modes followed by a
+## foreground request neither shows the hidden window nor steals focus.
+##
+## Prints `HIDDEN_WINDOW_TEST_PASSED` and exits with code 0 on success; reports
+## an error and exits with code 1 on any failure.
 extends Node
 
 
+## Starts the asynchronous test run once the node is ready.
 func _ready() -> void:
 	_run.call_deferred()
 
 
+## Runs the platform-specific hidden-window foreground checks and quits the
+## scene tree with the appropriate exit code.
 func _run() -> void:
 	if DisplayServer.get_name() == "X11":
 		var hidden := OS.get_cmdline_user_args()[1] == "hidden"

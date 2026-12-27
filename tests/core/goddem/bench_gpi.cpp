@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  bench_gpi.cpp                                                         */
 /**************************************************************************/
 /* Project Goddem - GPI bulk-operation benchmark (CPU only).              */
@@ -18,6 +18,15 @@ TEST_FORCE_LINK(bench_gpi)
 
 namespace {
 
+/**
+ * Reusable benchmark buffers for all GPI batch operations.
+ *
+ * Purpose: Preallocates maximum-size SoA/AoS inputs and outputs so timing
+ * loops measure kernel work rather than allocation.
+ * Thread safety: Benchmark-thread only.
+ * Performance: Allocates once in init(); not for production use.
+ * Limitations: Views are valid until the next init()/resize.
+ */
 struct Views {
 	uint32_t max_count = 0;
 	std::vector<float> min_x, min_y, min_z, max_x, max_y, max_z;
@@ -29,6 +38,17 @@ struct Views {
 	std::vector<float> aos_transforms;
 	std::vector<uint8_t> visible;
 
+	/**
+	 * Allocates and fills all benchmark buffers up to p_max_count elements.
+	 * Purpose: Prepares deterministic data for every benchmark size.
+	 * Parameters: p_max_count - largest batch count measured.
+	 * Returns: Nothing.
+	 * Side effects: Resizes vectors and fills pseudo-random inputs with a
+	 * fixed LCG seed.
+	 * Thread safety: Benchmark-thread only.
+	 * Performance: One-time test setup.
+	 * Limitations: Fixed seed means benchmarks are reproducible but not random.
+	 */
 	void init(uint32_t p_max_count) {
 		max_count = p_max_count;
 		min_x.resize(max_count);
@@ -121,40 +141,132 @@ struct Views {
 		}
 	}
 
+	/**
+	 * Returns contiguous point input views.
+	 * Purpose: Feeds transform_positions timing loops.
+	 * Parameters: None.
+	 * Returns: Three stride-1 position views.
+	 * Side effects: None.
+	 * Thread safety: Benchmark-thread only.
+	 * Performance: O(1).
+	 * Limitations: Views expire if the instance is re-initialised.
+	 */
 	GPI::PositionBatchView pos_in() const {
 		return { { pos_x.data(), 1 }, { pos_y.data(), 1 }, { pos_z.data(), 1 } };
 	}
 
+	/**
+	 * Returns contiguous point output writers.
+	 * Purpose: Provides transform_positions output storage.
+	 * Parameters: None.
+	 * Returns: Three stride-1 position writers.
+	 * Side effects: None.
+	 * Thread safety: Benchmark-thread only.
+	 * Performance: O(1).
+	 * Limitations: Output buffers alias out_a/out_b/out_c.
+	 */
 	GPI::PositionBatchWriter pos_out() {
 		return { { out_a.data(), 1 }, { out_b.data(), 1 }, { out_c.data(), 1 } };
 	}
 
+	/**
+	 * Returns contiguous SoA affine transform views.
+	 * Purpose: Feeds benchmark loops with the contiguous transform layout.
+	 * Parameters: None.
+	 * Returns: Twelve stride-1 transform views.
+	 * Side effects: None.
+	 * Thread safety: Benchmark-thread only.
+	 * Performance: O(1).
+	 * Limitations: View expires if the instance is re-initialised.
+	 */
 	GPI::TransformBatchView trans_soa() const {
 		return { { m00.data(), 1 }, { m01.data(), 1 }, { m02.data(), 1 }, { tx.data(), 1 }, { m10.data(), 1 }, { m11.data(), 1 }, { m12.data(), 1 }, { ty.data(), 1 }, { m20.data(), 1 }, { m21.data(), 1 }, { m22.data(), 1 }, { tz.data(), 1 } };
 	}
 
+	/**
+	 * Returns contiguous SoA AABB input views.
+	 * Purpose: Feeds SoA transform and frustum benchmark cases.
+	 * Parameters: None.
+	 * Returns: Six stride-1 AABB views.
+	 * Side effects: None.
+	 * Thread safety: Benchmark-thread only.
+	 * Performance: O(1).
+	 * Limitations: View expires if the instance is re-initialised.
+	 */
 	GPI::AabbBatchView bounds_soa() const {
 		return { { min_x.data(), 1 }, { min_y.data(), 1 }, { min_z.data(), 1 }, { max_x.data(), 1 }, { max_y.data(), 1 }, { max_z.data(), 1 } };
 	}
 
+	/**
+	 * Returns contiguous SoA AABB output writers.
+	 * Purpose: Provides transform_aabbs output storage.
+	 * Parameters: None.
+	 * Returns: Six stride-1 AABB writers.
+	 * Side effects: None.
+	 * Thread safety: Benchmark-thread only.
+	 * Performance: O(1).
+	 * Limitations: Writers alias out_a..out_f.
+	 */
 	GPI::AabbBatchWriter bounds_soa_out() {
 		return { { out_a.data(), 1 }, { out_b.data(), 1 }, { out_c.data(), 1 }, { out_d.data(), 1 }, { out_e.data(), 1 }, { out_f.data(), 1 } };
 	}
 
+	/**
+	 * Returns AoS-strided AABB input views.
+	 * Purpose: Benchmarks the stride-6 gather path.
+	 * Parameters: None.
+	 * Returns: Six AABB views with stride 6.
+	 * Side effects: None.
+	 * Thread safety: Benchmark-thread only.
+	 * Performance: O(1).
+	 * Limitations: View expires if the instance is re-initialised.
+	 */
 	GPI::AabbBatchView bounds_aos() const {
 		return { { aos_bounds_in.data() + 0, 6 }, { aos_bounds_in.data() + 1, 6 }, { aos_bounds_in.data() + 2, 6 }, { aos_bounds_in.data() + 3, 6 }, { aos_bounds_in.data() + 4, 6 }, { aos_bounds_in.data() + 5, 6 } };
 	}
 
+	/**
+	 * Returns AoS-strided affine transform views.
+	 * Purpose: Benchmarks the stride-12 gather path.
+	 * Parameters: None.
+	 * Returns: Twelve transform views with stride 12.
+	 * Side effects: None.
+	 * Thread safety: Benchmark-thread only.
+	 * Performance: O(1).
+	 * Limitations: View expires if the instance is re-initialised.
+	 */
 	GPI::TransformBatchView trans_aos() const {
 		return { { aos_transforms.data() + 0, 12 }, { aos_transforms.data() + 1, 12 }, { aos_transforms.data() + 2, 12 }, { aos_transforms.data() + 3, 12 }, { aos_transforms.data() + 4, 12 }, { aos_transforms.data() + 5, 12 }, { aos_transforms.data() + 6, 12 }, { aos_transforms.data() + 7, 12 }, { aos_transforms.data() + 8, 12 }, { aos_transforms.data() + 9, 12 }, { aos_transforms.data() + 10, 12 }, { aos_transforms.data() + 11, 12 } };
 	}
 
+	/**
+	 * Returns AoS-strided AABB output writers.
+	 * Purpose: Benchmarks the stride-6 scatter output path.
+	 * Parameters: None.
+	 * Returns: Six AABB writers with stride 6.
+	 * Side effects: None.
+	 * Thread safety: Benchmark-thread only.
+	 * Performance: O(1).
+	 * Limitations: Writers alias aos_bounds_out.
+	 */
 	GPI::AabbBatchWriter bounds_aos_out() {
 		return { { aos_bounds_out.data() + 0, 6 }, { aos_bounds_out.data() + 1, 6 }, { aos_bounds_out.data() + 2, 6 }, { aos_bounds_out.data() + 3, 6 }, { aos_bounds_out.data() + 4, 6 }, { aos_bounds_out.data() + 5, 6 } };
 	}
 };
 
 template <typename F>
+/**
+ * Measures the median nanoseconds per element of a benchmark callable.
+ * Purpose: Warms up then takes five samples and reports the median to reduce
+ * noise from scheduler/clock jitter.
+ * Parameters: p_fn - callable taking a repetition count; p_count - elements
+ * processed per repetition.
+ * Returns: Median nanoseconds per element.
+ * Side effects: Invokes p_fn repeatedly; benchmark-only.
+ * Thread safety: Benchmark-thread only; uses steady_clock.
+ * Performance: Scales repetition count to roughly 2M elements per sample.
+ * Limitations: No statistical significance testing; intended for A/B runs.
+ */
 double measure_ns_per_element(F &&p_fn, uint32_t p_count) {
 	uint64_t reps = (2000000ull + p_count - 1) / p_count;
 	reps = std::clamp<uint64_t>(reps, 1, 1000000);
@@ -173,6 +285,16 @@ double measure_ns_per_element(F &&p_fn, uint32_t p_count) {
 	return samples[2];
 }
 
+/**
+ * Builds the symmetric six-plane benchmark frustum.
+ * Purpose: Gives classification benchmarks a fixed workload.
+ * Parameters: None.
+ * Returns: FrustumPlanes with +/-100 bounds on all axes.
+ * Side effects: None.
+ * Thread safety: Pure function.
+ * Performance: O(1).
+ * Limitations: Axis-aligned planes only.
+ */
 static GPI::FrustumPlanes make_bench_frustum() {
 	GPI::FrustumPlanes frustum;
 	frustum.set_plane(0, 1.0f, 0.0f, 0.0f, 100.0f);
@@ -184,6 +306,18 @@ static GPI::FrustumPlanes make_bench_frustum() {
 	return frustum;
 }
 
+/**
+ * Runs the GPI benchmark matrix and prints machine-readable result lines.
+ * Purpose: Measures every operation/layout/backend/count combination and
+ * prints ns_per_elem for benchmark capture.
+ * Parameters: None.
+ * Returns: Process exit code (0 on success).
+ * Side effects: Temporarily overrides the GPI backend and writes stdout;
+ * restores AUTO dispatch before returning.
+ * Thread safety: Benchmark-thread only.
+ * Performance: Intentionally CPU-heavy; run single-threaded under gpu-lock.
+ * Limitations: Timing only; no correctness assertions (covered by tests).
+ */
 int run_gpi_bench() {
 	Views views;
 	views.init(100000);

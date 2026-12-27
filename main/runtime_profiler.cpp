@@ -1,4 +1,4 @@
-#include "runtime_profiler.h"
+﻿#include "runtime_profiler.h"
 
 #ifdef GPU_TRANSACTION_PROFILER_ENABLED
 #include "gpu_transaction_profiler.h"
@@ -617,6 +617,141 @@ Dictionary RuntimeProfiler::_make_node_dict(int32_t p_id, bool p_include_path, c
 	return dict;
 }
 
+// Appends GPU/render frame profile data to r_blob.
+//
+// Source: the engine's RENDER_TIMESTAMP capture (RSG::utilities->
+// capturing_timestamps, enabled together with this profiler). Areas are
+// cumulative points; rows report the delta to the NEXT point, i.e.
+// cpu_us = CPU submission time spent after this marker, gpu_us = GPU time from
+// this marker to the next (execution + starvation). Results lag the CPU blob
+// frame by the renderer's in-flight frame count, so the profile carries its own
+// frame number. On dummy/headless drivers (or drivers without timestamp
+// queries) the profile is empty and gpu stays "unavailable" explicitly - never
+// synthesized as zero times.
+void RuntimeProfiler::_append_gpu_profile(Dictionary &r_blob) const {
+	Dictionary gpu_info;
+	Array render_profile;
+	Dictionary render_counts;
+	bool gpu_available = false;
+	int64_t render_profile_frame = 0;
+
+	RenderingServer *rs = RenderingServer::get_singleton();
+	if (rs == nullptr) {
+		gpu_info["adapter_name"] = "";
+		gpu_info["adapter_vendor"] = "";
+		gpu_info["adapter_api"] = "";
+		gpu_info["adapter_type"] = (int64_t)0;
+	} else {
+		gpu_info["adapter_name"] = rs->get_video_adapter_name();
+		gpu_info["adapter_vendor"] = rs->get_video_adapter_vendor();
+		gpu_info["adapter_api"] = rs->get_video_adapter_api_version();
+		gpu_info["adapter_type"] = (int64_t)rs->get_video_adapter_type();
+
+		Vector<RenderingServerTypes::FrameProfileArea> profile;
+		if (is_enabled() && _render_frame_profiling_applied) {
+			profile = rs->get_frame_profile();
+			render_profile_frame = (int64_t)rs->get_frame_profile_frame();
+			for (int i = 0; i + 1 < profile.size(); i++) {
+				double cpu_delta_us = (profile[i + 1].cpu_msec - profile[i].cpu_msec) * 1000.0;
+				double gpu_delta_us = (profile[i + 1].gpu_msec - profile[i].gpu_msec) * 1000.0;
+				Dictionary row;
+				row["index"] = i;
+				row["name"] = profile[i].name;
+				row["cpu_us"] = (int64_t)(cpu_delta_us > 0.0 ? cpu_delta_us : 0.0);
+				row["gpu_us"] = (int64_t)(gpu_delta_us > 0.0 ? gpu_delta_us : 0.0);
+				render_profile.push_back(row);
+			}
+			gpu_available = profile.size() > 1 && profile[profile.size() - 1].gpu_msec > 0.0;
+		}
+
+		render_counts["objects_in_frame"] = (int64_t)rs->get_rendering_info(RenderingServerEnums::RENDERING_INFO_TOTAL_OBJECTS_IN_FRAME);
+		render_counts["primitives_in_frame"] = (int64_t)rs->get_rendering_info(RenderingServerEnums::RENDERING_INFO_TOTAL_PRIMITIVES_IN_FRAME);
+		render_counts["draw_calls_in_frame"] = (int64_t)rs->get_rendering_info(RenderingServerEnums::RENDERING_INFO_TOTAL_DRAW_CALLS_IN_FRAME);
+		render_counts["pipeline_compilations_canvas"] = (int64_t)rs->get_rendering_info(RenderingServerEnums::RENDERING_INFO_PIPELINE_COMPILATIONS_CANVAS);
+		render_counts["pipeline_compilations_mesh"] = (int64_t)rs->get_rendering_info(RenderingServerEnums::RENDERING_INFO_PIPELINE_COMPILATIONS_MESH);
+		render_counts["pipeline_compilations_surface"] = (int64_t)rs->get_rendering_info(RenderingServerEnums::RENDERING_INFO_PIPELINE_COMPILATIONS_SURFACE);
+		render_counts["pipeline_compilations_draw"] = (int64_t)rs->get_rendering_info(RenderingServerEnums::RENDERING_INFO_PIPELINE_COMPILATIONS_DRAW);
+		render_counts["pipeline_compilations_specialization"] = (int64_t)rs->get_rendering_info(RenderingServerEnums::RENDERING_INFO_PIPELINE_COMPILATIONS_SPECIALIZATION);
+	}
+
+	gpu_info["available"] = gpu_available;
+	gpu_info["frame"] = render_profile_frame;
+	r_blob["gpu"] = gpu_available ? "available" : "unavailable";
+	r_blob["gpu_info"] = gpu_info;
+	r_blob["render_profile_frame"] = render_profile_frame;
+	r_blob["render_profile"] = render_profile;
+	r_blob["render_counts"] = render_counts;
+
+	// Whole-frame GPU total and main-thread CPU submission total from the render
+	// timestamp capture (lag the CPU blob frame like render_profile).
+	double render_gpu_frame_us = 0.0;
+	double render_cpu_submit_us = 0.0;
+	if ((gpu_available || render_profile.size() > 0) && rs != nullptr) {
+		Vector<RenderingServerTypes::FrameProfileArea> areas = rs->get_frame_profile();
+		if (areas.size() > 0) {
+			render_gpu_frame_us = MAX(0.0, areas[areas.size() - 1].gpu_msec * 1000.0);
+			render_cpu_submit_us = MAX(0.0, areas[areas.size() - 1].cpu_msec * 1000.0);
+		}
+	}
+	r_blob["render_gpu_us"] = (int64_t)render_gpu_frame_us;
+	r_blob["render_cpu_submit_us"] = (int64_t)render_cpu_submit_us;
+}
+
+// Collects per-node snapshots and per-class aggregates for the profile blob.
+//
+// by_class aggregates every active node above p_min_total, regardless of the
+// r_nodes size limit. p_subtree_process/p_subtree_physics must match the
+// current _node_records size (produced by _compute_subtree_rollups()).
+void RuntimeProfiler::_collect_node_snapshots(int64_t p_max_nodes, uint64_t p_min_total, bool p_include_path, const LocalVector<uint64_t> &p_subtree_process, const LocalVector<uint64_t> &p_subtree_physics, Array &r_nodes, Dictionary &r_by_class) const {
+	int64_t written = 0;
+	for (int32_t i = 0; i < (int32_t)_node_records.size(); i++) {
+		if (!_node_records[i].alive) {
+			continue;
+		}
+		const uint64_t total = _channel_value(i, CHANNEL_PROCESS, false) + _channel_value(i, CHANNEL_PHYSICS_PROCESS, false) + _channel_value(i, CHANNEL_INTERNAL_PROCESS, false) + _channel_value(i, CHANNEL_INTERNAL_PHYSICS_PROCESS, false);
+		if (total < p_min_total) {
+			continue;
+		}
+		if (total > 0 && _node_records[i].node != nullptr) {
+			const String class_name = String(_node_records[i].node->get_class());
+			Dictionary entry;
+			if (r_by_class.has(class_name)) {
+				entry = r_by_class[class_name];
+			} else {
+				entry["class"] = class_name;
+				entry["count"] = 0;
+				entry["process_us"] = (int64_t)0;
+				entry["physics_us"] = (int64_t)0;
+			}
+			const int64_t proc = (int64_t)_channel_value(i, CHANNEL_PROCESS, false) + (int64_t)_channel_value(i, CHANNEL_INTERNAL_PROCESS, false);
+			const int64_t phys = (int64_t)_channel_value(i, CHANNEL_PHYSICS_PROCESS, false) + (int64_t)_channel_value(i, CHANNEL_INTERNAL_PHYSICS_PROCESS, false);
+			entry["count"] = (int64_t)entry["count"] + 1;
+			entry["process_us"] = (int64_t)entry["process_us"] + proc;
+			entry["physics_us"] = (int64_t)entry["physics_us"] + phys;
+			r_by_class[class_name] = entry;
+		}
+		if (p_max_nodes > 0 && written >= p_max_nodes) {
+			continue;
+		}
+		r_nodes.push_back(_make_node_dict(i, p_include_path, &p_subtree_process, &p_subtree_physics));
+		written++;
+	}
+}
+
+/**
+ * Builds a snapshot dictionary of the last published frame.
+ * Purpose: Primary profiling export used by logging, tooling and C# wrappers.
+ * Parameters: p_min_total_us - skip nodes below this total time; p_max_nodes -
+ * cap serialized nodes when > 0 (by_class still aggregates all); p_include_path
+ * - include NodePath strings when true.
+ * Returns: Dictionary with frame timing, GPU profile, counters, subsystem rows,
+ * thread rows, node rows and per-class aggregates.
+ * Side effects: Allocates snapshot data; must be called on the main thread.
+ * Thread safety: Main thread only; reads published epoch data without locking
+ * the recording hot path.
+ * Performance: O(node records + thread slots * subsystems); call on demand.
+ * Limitations: Only the most recently published frame is available.
+ */
 Dictionary RuntimeProfiler::get_frame_profile_blob(double p_min_total_us, int64_t p_max_nodes, bool p_include_path) {
 	ERR_FAIL_COND_V_MSG(!Thread::is_main_thread(), Dictionary(), "RuntimeProfiler snapshots must be called from the main thread.");
 	LocalVector<uint64_t> subtree_process;
@@ -634,85 +769,7 @@ Dictionary RuntimeProfiler::get_frame_profile_blob(double p_min_total_us, int64_
 	blob["navigation_us"] = (int64_t)_last_navigation_us;
 	blob["physics_steps"] = _last_physics_steps;
 
-	// GPU/render frame profile. Source: the engine's RENDER_TIMESTAMP
-	// capture (RSG::utilities->capturing_timestamps, enabled together with
-	// this profiler). Areas are cumulative points; rows below report the
-	// delta to the NEXT point, i.e. cpu_us = CPU submission time spent
-	// after this marker, gpu_us = GPU time from this marker to the next
-	// (execution + starvation). Results lag the CPU blob frame by the
-	// renderer's in-flight frame count, so the profile carries its own
-	// frame number. On dummy/headless drivers (or drivers without
-	// timestamp queries) the profile is empty and gpu stays "unavailable"
-	// explicitly - never synthesized as zero times.
-	{
-		Dictionary gpu_info;
-		Array render_profile;
-		Dictionary render_counts;
-		bool gpu_available = false;
-		int64_t render_profile_frame = 0;
-
-		RenderingServer *rs = RenderingServer::get_singleton();
-		if (rs != nullptr) {
-			gpu_info["adapter_name"] = rs->get_video_adapter_name();
-			gpu_info["adapter_vendor"] = rs->get_video_adapter_vendor();
-			gpu_info["adapter_api"] = rs->get_video_adapter_api_version();
-			gpu_info["adapter_type"] = (int64_t)rs->get_video_adapter_type();
-
-			if (is_enabled() && _render_frame_profiling_applied) {
-				Vector<RenderingServerTypes::FrameProfileArea> profile = rs->get_frame_profile();
-				render_profile_frame = (int64_t)rs->get_frame_profile_frame();
-				for (int i = 0; i + 1 < profile.size(); i++) {
-					double cpu_delta_us = (profile[i + 1].cpu_msec - profile[i].cpu_msec) * 1000.0;
-					double gpu_delta_us = (profile[i + 1].gpu_msec - profile[i].gpu_msec) * 1000.0;
-					Dictionary row;
-					row["index"] = i;
-					row["name"] = profile[i].name;
-					row["cpu_us"] = (int64_t)(cpu_delta_us > 0.0 ? cpu_delta_us : 0.0);
-					row["gpu_us"] = (int64_t)(gpu_delta_us > 0.0 ? gpu_delta_us : 0.0);
-					render_profile.push_back(row);
-				}
-				gpu_available = profile.size() > 1 && profile[profile.size() - 1].gpu_msec > 0.0;
-			}
-
-			render_counts["objects_in_frame"] = (int64_t)rs->get_rendering_info(RenderingServerEnums::RENDERING_INFO_TOTAL_OBJECTS_IN_FRAME);
-			render_counts["primitives_in_frame"] = (int64_t)rs->get_rendering_info(RenderingServerEnums::RENDERING_INFO_TOTAL_PRIMITIVES_IN_FRAME);
-			render_counts["draw_calls_in_frame"] = (int64_t)rs->get_rendering_info(RenderingServerEnums::RENDERING_INFO_TOTAL_DRAW_CALLS_IN_FRAME);
-			render_counts["pipeline_compilations_canvas"] = (int64_t)rs->get_rendering_info(RenderingServerEnums::RENDERING_INFO_PIPELINE_COMPILATIONS_CANVAS);
-			render_counts["pipeline_compilations_mesh"] = (int64_t)rs->get_rendering_info(RenderingServerEnums::RENDERING_INFO_PIPELINE_COMPILATIONS_MESH);
-			render_counts["pipeline_compilations_surface"] = (int64_t)rs->get_rendering_info(RenderingServerEnums::RENDERING_INFO_PIPELINE_COMPILATIONS_SURFACE);
-			render_counts["pipeline_compilations_draw"] = (int64_t)rs->get_rendering_info(RenderingServerEnums::RENDERING_INFO_PIPELINE_COMPILATIONS_DRAW);
-			render_counts["pipeline_compilations_specialization"] = (int64_t)rs->get_rendering_info(RenderingServerEnums::RENDERING_INFO_PIPELINE_COMPILATIONS_SPECIALIZATION);
-		} else {
-			gpu_info["adapter_name"] = "";
-			gpu_info["adapter_vendor"] = "";
-			gpu_info["adapter_api"] = "";
-			gpu_info["adapter_type"] = (int64_t)0;
-		}
-
-		gpu_info["available"] = gpu_available;
-		gpu_info["frame"] = render_profile_frame;
-		blob["gpu"] = gpu_available ? "available" : "unavailable";
-		blob["gpu_info"] = gpu_info;
-		blob["render_profile_frame"] = render_profile_frame;
-		blob["render_profile"] = render_profile;
-		blob["render_counts"] = render_counts;
-		// Whole-frame GPU total and main-thread CPU submission total from the render
-		// timestamp capture (lag the CPU blob frame like render_profile).
-		double render_gpu_frame_us = 0.0;
-		double render_cpu_submit_us = 0.0;
-		if (gpu_available || render_profile.size() > 0) {
-			RenderingServer *rs_profile = RenderingServer::get_singleton();
-			if (rs_profile != nullptr) {
-				Vector<RenderingServerTypes::FrameProfileArea> areas = rs_profile->get_frame_profile();
-				if (areas.size() > 0) {
-					render_gpu_frame_us = MAX(0.0, areas[areas.size() - 1].gpu_msec * 1000.0);
-					render_cpu_submit_us = MAX(0.0, areas[areas.size() - 1].cpu_msec * 1000.0);
-				}
-			}
-		}
-		blob["render_gpu_us"] = (int64_t)render_gpu_frame_us;
-		blob["render_cpu_submit_us"] = (int64_t)render_cpu_submit_us;
-	}
+	_append_gpu_profile(blob);
 
 	Dictionary counters;
 	counters["skinned_mesh_instances"] = (int64_t)_published_counters[COUNTER_SKINNED_MESH_INSTANCES];
@@ -732,7 +789,7 @@ Dictionary RuntimeProfiler::get_frame_profile_blob(double p_min_total_us, int64_
 	// rendering draw submit); script_us is the inclusive time inside script callbacks
 	// (CSharpInstance::callp: _process, _physics_process, signals, ...) snapshotted in
 	// publish_frame; engine_cpu_us is the rest of the process step in engine C++.
-	uint64_t script_us = _last_script_us;
+	const uint64_t script_us = _last_script_us;
 	blob["script_us"] = (int64_t)script_us;
 	blob["engine_cpu_us"] = (int64_t)(_last_process_us > script_us ? _last_process_us - script_us : 0);
 
@@ -741,41 +798,8 @@ Dictionary RuntimeProfiler::get_frame_profile_blob(double p_min_total_us, int64_
 
 	Array nodes;
 	Dictionary by_class;
-	uint64_t min_total = p_min_total_us > 0.0 ? (uint64_t)p_min_total_us : 0;
-	int64_t written = 0;
-	for (int32_t i = 0; i < (int32_t)_node_records.size(); i++) {
-		if (!_node_records[i].alive) {
-			continue;
-		}
-		uint64_t total = _channel_value(i, CHANNEL_PROCESS, false) + _channel_value(i, CHANNEL_PHYSICS_PROCESS, false) + _channel_value(i, CHANNEL_INTERNAL_PROCESS, false) + _channel_value(i, CHANNEL_INTERNAL_PHYSICS_PROCESS, false);
-		if (total < min_total) {
-			continue;
-		}
-		// by_class aggregates every active node, regardless of blob limits.
-		if (total > 0 && _node_records[i].node != nullptr) {
-			String class_name = String(_node_records[i].node->get_class());
-			Dictionary entry;
-			if (by_class.has(class_name)) {
-				entry = by_class[class_name];
-			} else {
-				entry["class"] = class_name;
-				entry["count"] = 0;
-				entry["process_us"] = (int64_t)0;
-				entry["physics_us"] = (int64_t)0;
-			}
-			int64_t proc = (int64_t)_channel_value(i, CHANNEL_PROCESS, false) + (int64_t)_channel_value(i, CHANNEL_INTERNAL_PROCESS, false);
-			int64_t phys = (int64_t)_channel_value(i, CHANNEL_PHYSICS_PROCESS, false) + (int64_t)_channel_value(i, CHANNEL_INTERNAL_PHYSICS_PROCESS, false);
-			entry["count"] = (int64_t)entry["count"] + 1;
-			entry["process_us"] = (int64_t)entry["process_us"] + proc;
-			entry["physics_us"] = (int64_t)entry["physics_us"] + phys;
-			by_class[class_name] = entry;
-		}
-		if (p_max_nodes > 0 && written >= p_max_nodes) {
-			continue;
-		}
-		nodes.push_back(_make_node_dict(i, p_include_path, &subtree_process, &subtree_physics));
-		written++;
-	}
+	const uint64_t min_total = p_min_total_us > 0.0 ? (uint64_t)p_min_total_us : 0;
+	_collect_node_snapshots(p_max_nodes, min_total, p_include_path, subtree_process, subtree_physics, nodes, by_class);
 	blob["nodes"] = nodes;
 	blob["by_class"] = by_class;
 	return blob;

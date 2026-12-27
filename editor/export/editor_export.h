@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  editor_export.h                                                       */
 /**************************************************************************/
 /*                         This file is part of:                          */
@@ -73,7 +73,13 @@ public:
 	static int decode_platform_from_id(int p_id) { return p_id / 10000; }
 	static int decode_device_from_id(int p_id) { return p_id % 10000; }
 
-	// 2dog: set by libgodot_export_pack (or an editor given "++ --2dog-host-pack"); the host supplies the runtime.
+	/**
+	 * Returns true when the editor is exporting a host pack.
+	 * Purpose: 2dog sets the flag via libgodot_export_pack (or an editor given
+	 * "++ --2dog-host-pack"); the host supplies the runtime so export presets
+	 * omit the engine binary/template payload.
+	 * Thread safety: Main thread only (reads OS user command-line arguments).
+	 */
 	static bool is_host_pack();
 
 	void add_export_platform(const Ref<EditorExportPlatform> &p_platform);

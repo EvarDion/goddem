@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  web_main.cpp                                                          */
 /**************************************************************************/
 /*                         This file is part of:                          */
@@ -55,6 +55,7 @@
 #include <cstdlib>
 
 static OS_Web *os = nullptr;
+// Next scheduled frame time in microseconds when Engine.max_fps > 0; 0 = uncapped/uninitialized.
 static uint64_t target_ticks = 0;
 
 static GpuFramePacing pacing;
@@ -87,6 +88,10 @@ void cleanup_after_sync() {
 	shutdown_complete = true;
 }
 
+// One scheduler tick: applies pending canvas resizes, enforces the runtime
+// Engine.max_fps cap, consults GPU frame pacing, iterates the engine, and arms the
+// next wake. On quit it stops the JS scheduler, drops its keepalive, and hands
+// teardown to Emscripten's main loop poller.
 void main_loop_callback() {
 	uint64_t current_ticks = os->get_ticks_usec();
 

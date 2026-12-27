@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  rendering_device.h                                                    */
 /**************************************************************************/
 /*                         This file is part of:                          */
@@ -288,10 +288,17 @@ public:
 	 * @return				Status result of the operation.
 	 */
 	Error buffer_update(RID p_buffer, uint32_t p_offset, uint32_t p_size, const void *p_data, bool p_skip_check = false);
+	/// Writes p_data straight into a storage buffer without the staging/update
+	/// queue path. Only valid when supports_buffer_direct_write() is true.
 	void buffer_update_direct(RID p_buffer, uint32_t p_offset, uint32_t p_size, const void *p_data);
+	/// Returns whether the active driver can write storage buffers directly
+	/// (true on WebGPU/direct-write drivers, false on staging drivers).
 	bool supports_buffer_direct_write();
+	/// Returns whether the driver forces dual-paraboloid omni shadows.
 	bool force_omni_dual_paraboloid_shadows();
+	/// Returns whether the driver supports batched instanced draws.
 	bool supports_batch_instance_draws();
+	/// Returns whether draw_list_draw supports a non-zero first instance index.
 	bool supports_first_instance_index();
 	Error buffer_clear(RID p_buffer, uint32_t p_offset, uint32_t p_size);
 	Vector<uint8_t> buffer_get_data(RID p_buffer, uint32_t p_offset = 0, uint32_t p_size = 0); // This causes stall, only use to retrieve large buffers for saving.
@@ -299,6 +306,7 @@ public:
 	uint64_t buffer_get_device_address(RID p_buffer);
 	uint8_t *buffer_persistent_map_advance(RID p_buffer);
 	void buffer_flush(RID p_buffer);
+	/// Flushes a subrange of a persistent mapped buffer to the device.
 	void buffer_flush(RID p_buffer, uint64_t p_offset, uint64_t p_size);
 
 private:
@@ -1317,7 +1325,9 @@ public:
 	RID render_pipeline_create(RID p_shader, FramebufferFormatID p_framebuffer_format, VertexFormatID p_vertex_format, RenderPrimitive p_render_primitive, const PipelineRasterizationState &p_rasterization_state, const PipelineMultisampleState &p_multisample_state, const PipelineDepthStencilState &p_depth_stencil_state, const PipelineColorBlendState &p_blend_state, BitField<PipelineDynamicStateFlags> p_dynamic_state_flags = 0, uint32_t p_for_render_pass = 0, const Vector<PipelineSpecializationConstant> &p_specialization_constants = Vector<PipelineSpecializationConstant>());
 	bool render_pipeline_is_valid(RID p_pipeline);
 
+	/// Returns true when asynchronous pipeline compilations are still in flight.
 	bool has_pending_pipelines();
+	/// Returns true when the GPU queue is full (WebGPU backpressure check).
 	bool is_gpu_queue_full();
 
 	RID compute_pipeline_create(RID p_shader, const Vector<PipelineSpecializationConstant> &p_specialization_constants = Vector<PipelineSpecializationConstant>());

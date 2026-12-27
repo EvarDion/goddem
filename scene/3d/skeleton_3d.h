@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  skeleton_3d.h                                                         */
 /**************************************************************************/
 /*                         This file is part of:                          */
@@ -222,6 +222,8 @@ private:
 		HashMap<StringName, Variant> metadata;
 	};
 
+	// Local pose components stored component-major in pose_soa. Order matches
+	// Vector3 position (x,y,z), Quaternion rotation (x,y,z,w), Vector3 scale.
 	enum PoseComponent {
 		POSE_PX,
 		POSE_PY,
@@ -236,6 +238,8 @@ private:
 		POSE_COMPONENT_COUNT,
 	};
 
+	// Row-major 3x4 affine components stored component-major in the local and
+	// global affine SoA arrays (matches gdr_animation.glsl's 12-float layout).
 	enum AffineComponent {
 		AFF_M00,
 		AFF_M01,
@@ -252,23 +256,27 @@ private:
 		AFF_COMPONENT_COUNT,
 	};
 
-	mutable uint32_t pose_capacity = 0;
+	mutable uint32_t pose_capacity = 0; // Allocated bone slots across all SoA arrays.
 	mutable LocalVector<float> pose_soa; // POSE_COMPONENT_COUNT arrays of pose_capacity.
 	mutable LocalVector<float> local_affine_soa; // AFF_COMPONENT_COUNT arrays of pose_capacity.
 	mutable LocalVector<float> global_affine_soa; // AFF_COMPONENT_COUNT arrays of pose_capacity.
 	mutable LocalVector<uint8_t> bone_local_affine_dirty; // pose_capacity.
-	mutable LocalVector<int32_t> bone_parents; // pose_capacity.
+	mutable LocalVector<int32_t> bone_parents; // pose_capacity; parent bone index or -1.
 	mutable LocalVector<uint8_t> bone_enabled_flags; // pose_capacity.
 	uint32_t disabled_bone_count = 0; ///< Number of bones with bone_enabled_flags == 0.
 	mutable LocalVector<int32_t> bone_nested_offsets; // pose_capacity.
 	mutable LocalVector<int32_t> bone_nested_spans; // pose_capacity.
 
+	// Ensures all pose/affine SoA arrays can hold p_bone_count bones.
 	void _ensure_pose_capacity(int p_bone_count);
+	// Initializes the SoA pose and dirty state for one bone slot.
 	void _init_pose_slot(int p_bone);
+	// Raw SoA accessors; callers must ensure p_bone < pose_capacity and valid component.
 	_FORCE_INLINE_ float &_pose_ref(int p_component, int p_bone) { return pose_soa[(uint64_t)p_component * pose_capacity + p_bone]; }
 	_FORCE_INLINE_ float _pose_get(int p_component, int p_bone) const { return pose_soa[(uint64_t)p_component * pose_capacity + p_bone]; }
 	_FORCE_INLINE_ float &_affine_ref(LocalVector<float> &p_array, int p_component, int p_bone) const { return p_array[(uint64_t)p_component * pose_capacity + p_bone]; }
 	_FORCE_INLINE_ float _affine_get(const LocalVector<float> &p_array, int p_component, int p_bone) const { return p_array[(uint64_t)p_component * pose_capacity + p_bone]; }
+	// Packs one bone's 12 affine components into a Transform3D (no validation).
 	_FORCE_INLINE_ Transform3D _get_affine(const LocalVector<float> &p_array, int p_bone) const {
 		Transform3D t;
 		t.basis.rows[0][0] = _affine_get(p_array, AFF_M00, p_bone);
@@ -299,6 +307,7 @@ private:
 		_affine_ref(p_array, AFF_M22, p_bone) = p_transform.basis.rows[2][2];
 		_affine_ref(p_array, AFF_TZ, p_bone) = p_transform.origin.z;
 	}
+	// Recomputes a bone's cached local affine if its dirty bit is set.
 	void _ensure_local_affine(int p_bone) const;
 	Transform3D _get_local_affine_raw(int p_bone) const { return _get_affine(local_affine_soa, p_bone); }
 	Transform3D _get_global_affine(int p_bone) const { return _get_affine(global_affine_soa, p_bone); }
@@ -309,6 +318,8 @@ private:
 	// instead of going through generic signal dispatch. BoneAttachment3D keeps
 	// these registrations in sync with its bind lifecycle.
 	LocalVector<BoneAttachment3D *> bone_attachments;
+	// Adds/removes a BoneAttachment3D from the direct internal listener list;
+	// the attachment keeps registration in sync with its bind lifecycle.
 	void _register_bone_attachment(BoneAttachment3D *p_attachment);
 	void _unregister_bone_attachment(BoneAttachment3D *p_attachment);
 	void _skin_changed();
@@ -453,18 +464,36 @@ public:
 	void set_bone_pose_position(int p_bone, const Vector3 &p_position);
 	void set_bone_pose_rotation(int p_bone, const Quaternion &p_rotation);
 	void set_bone_pose_scale(int p_bone, const Vector3 &p_scale);
+
+	/**
+	 * Sets a subset of one bone's pose components in a single dirty/dirty-notify
+	 * pass. Only components selected by the *_used flags are written; others
+	 * keep their current values.
+	 * Thread safety: Main thread only. Marks the skeleton dirty on change.
+	 */
 	void set_bone_pose_components(int p_bone, const Vector3 &p_position, const Quaternion &p_rotation, const Vector3 &p_scale, bool p_position_used, bool p_rotation_used, bool p_scale_used);
 
 	// Batched pose component application for AnimationMixer::_blend_apply. Each entry
 	// updates only the components selected by p_components_mask (1 = position,
 	// 2 = rotation, 4 = scale), matching set_bone_pose_components() semantics.
 	struct BonePoseUpdate {
-		int bone = -1;
-		Vector3 position;
-		Quaternion rotation;
-		Vector3 scale;
-		uint8_t components_mask = 0;
+		int bone = -1; // Target bone index.
+		Vector3 position; // New local position (used when mask bit 1 is set).
+		Quaternion rotation; // New local rotation (used when mask bit 2 is set).
+		Vector3 scale; // New local scale (used when mask bit 4 is set).
+		uint8_t components_mask = 0; // Bitmask: 1 = position, 2 = rotation, 4 = scale.
 	};
+
+	/**
+	 * Applies a batch of pose component updates in order.
+	 * Purpose: Hot path used by AnimationMixer blending to avoid per-bone
+	 * dirty checks and notifications for each track.
+	 * Parameters: p_updates - array of updates; p_count - number of entries.
+	 * Side effects: Updates pose SoA fields and marks dirty; out-of-range bones
+	 * are skipped safely.
+	 * Thread safety: Main thread only.
+	 * Performance: O(p_count), no allocations.
+	 */
 	void apply_bone_pose_updates(const BonePoseUpdate *p_updates, uint32_t p_count);
 
 	/**
@@ -682,9 +711,25 @@ public:
 	void force_update_all_dirty_bones();
 	void _force_update_all_dirty_bones() const;
 	void force_update_all_bone_transforms();
+	// Emits skeleton_updated/pose_updated notifications when listeners exist.
 	void _emit_skeleton_updated();
 	void _force_update_all_bone_transforms() const;
+
+	/**
+	 * Completes all skeleton updates queued for the current group pass.
+	 * Purpose: Runs the batched FK pre-pass and GPU-animation flush once per
+	 * SceneTree process/physics pass so multiple dirty skeletons share worker
+	 * dispatch and deferred notifications are delivered deterministically.
+	 * Side effects: Finalizes queued skeletons, clears the pending batch and
+	 * dispatches pending GDR GPU animation work.
+	 * Thread safety: Main thread only, called by SceneTree after group processing.
+	 * Performance: Batches FK work; returns immediately when no skeletons are
+	 * pending.
+	 */
 	static void flush_pending_pose_updates();
+
+	// Rebuilds the per-bone CPU mask/order used when GPU animation owns the
+	// skeleton but BoneAttachment chains still need exact CPU global poses.
 	void _gdr_build_cpu_bone_mask();
 	/**
 	 * Classifies one BoneAttachment3D subtree for mixed CPU/GPU prop ownership.
@@ -723,7 +768,13 @@ public:
 	 * its subtree stay CPU-owned).
 	 */
 	void _gdr_classify_attachment_subtree(const Node *p_parent, GdrAttachmentEligibility &r_eligibility) const;
+
+	// Returns true when one MeshInstance3D prop satisfies the GPU attachment
+	// eligibility rules (opaque/static surface constraints).
 	bool _gdr_check_attachment_prop_gpu_eligible(MeshInstance3D *p_prop) const;
+
+	// Computes p_prop's local transform relative to p_attachment; returns false
+	// when the chain includes an unsupported node or non-invertible transform.
 	bool _gdr_get_attachment_mesh_local(const Node3D *p_prop, const Node *p_attachment, Transform3D &r_mesh_local) const;
 	/**
 	 * Recursively registers eligible prop leaves of one attachment subtree.
@@ -745,15 +796,43 @@ public:
 	 * Limitations: Caller must have rejected structural CPU attachments.
 	 */
 	void _gdr_collect_attachment_props(RenderingServer *p_rs, RID p_skeleton_rid, const Transform3D &p_skeleton_world, BoneAttachment3D *p_attachment, Node *p_parent, const Transform3D &p_parent_xform);
+
+	// Registers/unregisters all GPU-eligible attachment props with the
+	// renderer and caches their records in gdr_attachment_props.
 	void _gdr_register_attachment_props();
 	void _gdr_unregister_attachment_props();
+
+	// Pushes the skeleton's current world transform to registered GPU props
+	// when it changed since the last refresh.
 	void _gdr_refresh_attachment_prop_transforms();
+
+	// Evaluates the dynamic and version-cached structural eligibility gates for
+	// the GPU animation path; p_stage_ready_prechecked skips the stage check
+	// when the caller already verified it in the same callback.
 	bool _gdr_can_use_gpu_animation(bool p_stage_ready_prechecked = false);
+
+	// Bumps the structural eligibility cache version so the next check
+	// re-evaluates bone/binding/attachment/modifier blockers.
 	void _gdr_invalidate_gpu_anim_structure() const;
+
+	// Returns the cached structural eligibility result, recomputing it only
+	// when the structure version changed or the skeleton RID differs.
 	bool _gdr_gpu_anim_structure_eligible_cached();
+
+	// Creates or updates the renderer GPU animation instance setup arrays and
+	// cached track bindings for the given clip/revision. Returns false when the
+	// setup cannot be built (caller falls back to the CPU path).
 	bool _gdr_ensure_gpu_animation_setup(RID p_clip, uint64_t p_clip_revision, const LocalVector<GDR::AnimationBoneTrack> &p_bindings);
+
+	// Computes global poses for only the attachment-chain CPU-masked bones in
+	// topological order after GPU animation queueing.
 	void _gdr_compute_cpu_chain_globals();
+
+	// Worker chunk entry for _gdr_compute_cpu_chain_globals() batch execution.
 	static void _gdr_compute_cpu_chain_chunk(void *p_userdata, uint32_t p_chunk_index);
+
+	// Dispatches all queued GPU animation evaluations for one frame and
+	// schedules their deferred completion.
 	static void _flush_gdr_gpu_animation(const LocalVector<Skeleton3D *> &p_items);
 	void force_update_bone_children_transforms(int bone_idx);
 	void _force_update_bone_children_transforms(int bone_idx) const;

@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  godot_js.h                                                            */
 /**************************************************************************/
 /*                         This file is part of:                          */
@@ -56,22 +56,31 @@ extern int godot_js_os_kill(int p_pid);
 extern void godot_js_os_shell_open(const char *p_uri);
 extern int godot_js_os_hw_concurrency_get();
 extern int godot_js_os_thread_pool_size_get();
+// Writes the JS/Wasm engine name (browser hides the CPU model) into p_ptr as UTF-8.
 extern void godot_js_os_processor_name_get(char *p_ptr, int p_ptr_max);
 extern int godot_js_os_has_feature(const char *p_ftr);
 extern int godot_js_pwa_cb(void (*p_callback)());
 extern int godot_js_pwa_update();
 
-// Main loop
+// Main loop (library_godot_web_loop.js): message-pump scheduler that invokes
+// p_callback with at most p_delay_ms delay, avoiding the browser timer clamp.
 extern void godot_js_web_loop_start(void (*p_callback)());
+// Arms the next callback; p_delay_ms <= 0 posts a message task, positive values use setTimeout.
 extern void godot_js_web_loop_arm(double p_delay_ms);
 extern void godot_js_web_loop_stop();
 
 #ifdef WEB_SIDE_MODULE_LOADER_ENABLED
 // 2dog: GDExtension side modules (library_godot_dylink.js).
+// Opens a side module; returns a 1-based handle or 0 on failure (see godot_js_dylink_error()).
 extern int godot_js_dylink_open(const char *p_name, const uint8_t *p_bytes, int p_size);
+// Resolves a symbol in a handle; returns a callable/data address or null on failure.
 extern void *godot_js_dylink_symbol(int p_handle, const char *p_symbol);
+// Releases a handle reference; module code remains resident.
 extern void godot_js_dylink_close(int p_handle);
+// Returns a malloc'd UTF-8 error message; caller frees it with free().
 extern char *godot_js_dylink_error();
+// Threaded builds: p_layout is null on the first loader (which returns a malloc'd
+// JSON layout string), or the layout returned earlier on other threads (returns p_layout).
 extern char *godot_js_dylink_thread_load(int p_index, const char *p_name, const uint8_t *p_bytes, int p_size, const char *p_layout);
 #endif
 
@@ -121,6 +130,8 @@ extern int godot_js_display_canvas_is_focused();
 extern void godot_js_display_desired_size_set(int p_width, int p_height);
 extern int godot_js_display_size_update();
 extern void godot_js_display_window_size_get(int32_t *p_x, int32_t *p_y);
+// Returns 1 and writes the size of the canvas matching p_selector (or 0 if not found).
+// Understands a transferred WebGPU OffscreenCanvas selector.
 extern int godot_js_display_canvas_size_get(const char *p_selector, int32_t *p_width, int32_t *p_height);
 extern void godot_js_display_screen_size_get(int32_t *p_x, int32_t *p_y);
 extern int godot_js_display_fullscreen_request();
@@ -128,6 +139,7 @@ extern int godot_js_display_fullscreen_exit();
 extern void godot_js_display_window_title_set(const char *p_text);
 extern void godot_js_display_window_icon_set(const uint8_t *p_ptr, int p_len);
 extern int godot_js_display_has_webgl(int p_version);
+// Writes the unmasked WebGL renderer string (or "" if unavailable) into p_ptr as UTF-8.
 extern void godot_js_display_webgl_renderer_get(char *p_ptr, int p_ptr_max);
 
 // Display clipboard

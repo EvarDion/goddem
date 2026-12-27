@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  renderer_geometry_instance.h                                          */
 /**************************************************************************/
 /*                         This file is part of:                          */
@@ -62,6 +62,8 @@ public:
 	virtual void set_lightmap_capture(const Color *p_sh9) = 0;
 	virtual void set_instance_shader_uniforms_offset(int32_t p_offset) = 0;
 	virtual void set_cast_double_sided_shadows(bool p_enable) = 0;
+	// Culling/visibility overrides propagated from RendererSceneCull instances;
+	// base implementations are no-ops for renderers without GPU culling.
 	virtual void set_ignore_all_culling(bool p_enabled) {}
 	virtual void set_extra_margin(float p_margin) {}
 	virtual void set_custom_aabb_active(bool p_active) {}
@@ -167,6 +169,8 @@ public:
 	virtual void set_surface_materials(const Vector<RID> &p_materials) override;
 	virtual void set_mesh_instance(RID p_mesh_instance) override;
 	virtual void set_transform(const Transform3D &p_transform, const AABB &p_aabb, const AABB &p_transformed_aabb) override;
+	/// Fast AABB-only update hook used by the dirty-instance path; stores local
+	/// and transformed bounds without changing the model transform.
 	virtual void set_aabb(const AABB &p_aabb, const AABB &p_transformed_aabb) override;
 	virtual void set_pivot_data(float p_sorting_offset, bool p_use_aabb_center) override;
 	virtual void set_lod_bias(float p_lod_bias) override;
@@ -179,7 +183,9 @@ public:
 	virtual void set_instance_shader_uniforms_offset(int32_t p_offset) override;
 	virtual void set_cast_double_sided_shadows(bool p_enable) override;
 	virtual void set_ignore_all_culling(bool p_enabled) override;
+	/// Sets the extra visibility margin applied by GPU culling.
 	virtual void set_extra_margin(float p_margin) override { extra_margin = p_margin; }
+	/// Marks whether a custom AABB is active (disables GPU AABB override).
 	virtual void set_custom_aabb_active(bool p_active) override { custom_aabb_active = p_active; }
 
 	virtual void reset_motion_vectors() override;

@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  test_gpi.cpp                                                          */
 /**************************************************************************/
 /* Project Goddem - GPI correctness tests.                                */
@@ -20,6 +20,15 @@ namespace TestGPI {
 
 using namespace GPI;
 
+/**
+ * Test fixture arrays for one GPI batch operation.
+ *
+ * Purpose: Stores packed SoA input/output buffers shared by kernel tests.
+ * Thread safety: Test-thread only; buffers are not shared across workers.
+ * Performance: Heap-allocates vectors on resize(); test-only.
+ * Limitations: Only provides contiguous stride-1 views; AoS strided views are
+ * built directly inside the layout test.
+ */
 struct Buffers {
 	uint32_t count = 0;
 	std::vector<float> min_x, min_y, min_z, max_x, max_y, max_z;
@@ -28,6 +37,16 @@ struct Buffers {
 	std::vector<float> out_min_x, out_min_y, out_min_z, out_max_x, out_max_y, out_max_z;
 	std::vector<float> out_pos_x, out_pos_y, out_pos_z;
 
+	/**
+	 * Resizes every fixture stream to p_count elements.
+	 * Purpose: Prepares input and output buffers before filling.
+	 * Parameters: p_count - number of batch elements.
+	 * Returns: Nothing.
+	 * Side effects: Reallocates all vectors.
+	 * Thread safety: Test-thread only.
+	 * Performance: Test-only.
+	 * Limitations: Does not initialise element values.
+	 */
 	void resize(uint32_t p_count) {
 		count = p_count;
 		min_x.resize(count);
@@ -62,6 +81,16 @@ struct Buffers {
 		out_pos_z.resize(count);
 	}
 
+	/**
+	 * Fills fixture inputs with deterministic pseudo-random values.
+	 * Purpose: Gives each test case reproducible geometry and transforms.
+	 * Parameters: p_seed - seed for the local Mersenne Twister.
+	 * Returns: Nothing.
+	 * Side effects: Overwrites input streams; output streams untouched.
+	 * Thread safety: Test-thread only.
+	 * Performance: Test-only.
+	 * Limitations: Coordinates and matrices are intentionally benign ranges.
+	 */
 	void fill(uint32_t p_seed) {
 		std::mt19937 rng(p_seed);
 		std::uniform_real_distribution<float> coord(-20.0f, 20.0f);
@@ -92,27 +121,87 @@ struct Buffers {
 		}
 	}
 
+	/**
+	 * Returns SoA input views for the fixture AABBs.
+	 * Purpose: Supplies transform/classification inputs to GPI kernels.
+	 * Parameters: None.
+	 * Returns: Six stride-1 AabbBatchView streams.
+	 * Side effects: None.
+	 * Thread safety: Caller must keep the fixture alive.
+	 * Performance: Test-only.
+	 * Limitations: Views expire if the fixture is resized.
+	 */
 	AabbBatchView aabb_in() const {
 		return { { min_x.data(), 1 }, { min_y.data(), 1 }, { min_z.data(), 1 }, { max_x.data(), 1 }, { max_y.data(), 1 }, { max_z.data(), 1 } };
 	}
 
+	/**
+	 * Returns SoA output writers for transformed AABBs.
+	 * Purpose: Supplies transform output storage to GPI kernels.
+	 * Parameters: None.
+	 * Returns: Six stride-1 AabbBatchWriter streams.
+	 * Side effects: None.
+	 * Thread safety: Test-thread only.
+	 * Performance: Test-only.
+	 * Limitations: Views expire if the fixture is resized.
+	 */
 	AabbBatchWriter aabb_out() {
 		return { { out_min_x.data(), 1 }, { out_min_y.data(), 1 }, { out_min_z.data(), 1 }, { out_max_x.data(), 1 }, { out_max_y.data(), 1 }, { out_max_z.data(), 1 } };
 	}
 
+	/**
+	 * Returns SoA output writers for transformed positions.
+	 * Purpose: Supplies point-transform output storage to GPI kernels.
+	 * Parameters: None.
+	 * Returns: Three stride-1 PositionBatchWriter streams.
+	 * Side effects: None.
+	 * Thread safety: Test-thread only.
+	 * Performance: Test-only.
+	 * Limitations: Views expire if the fixture is resized.
+	 */
 	PositionBatchWriter pos_out() {
 		return { { out_pos_x.data(), 1 }, { out_pos_y.data(), 1 }, { out_pos_z.data(), 1 } };
 	}
 
+	/**
+	 * Returns SoA input views for fixture points.
+	 * Purpose: Supplies point-transform inputs to GPI kernels.
+	 * Parameters: None.
+	 * Returns: Three stride-1 PositionBatchView streams.
+	 * Side effects: None.
+	 * Thread safety: Caller must keep the fixture alive.
+	 * Performance: Test-only.
+	 * Limitations: Views expire if the fixture is resized.
+	 */
 	PositionBatchView pos_in() const {
 		return { { pos_x.data(), 1 }, { pos_y.data(), 1 }, { pos_z.data(), 1 } };
 	}
 
+	/**
+	 * Returns SoA input views for fixture affine transforms.
+	 * Purpose: Shares one transform batch across point/AABB/composition tests.
+	 * Parameters: None.
+	 * Returns: Twelve stride-1 TransformBatchView streams.
+	 * Side effects: None.
+	 * Thread safety: Caller must keep the fixture alive.
+	 * Performance: Test-only.
+	 * Limitations: Views expire if the fixture is resized.
+	 */
 	TransformBatchView transforms() const {
 		return { { m00.data(), 1 }, { m01.data(), 1 }, { m02.data(), 1 }, { tx.data(), 1 }, { m10.data(), 1 }, { m11.data(), 1 }, { m12.data(), 1 }, { ty.data(), 1 }, { m20.data(), 1 }, { m21.data(), 1 }, { m22.data(), 1 }, { tz.data(), 1 } };
 	}
 };
 
+/**
+ * Returns the backends available on this build and CPU.
+ * Purpose: Defines the equivalence-test iteration set.
+ * Parameters: None.
+ * Returns: Scalar plus every compiled/supported SIMD backend.
+ * Side effects: Queries backend availability.
+ * Thread safety: Safe from any thread.
+ * Performance: Not a hot path; test-only.
+ * Limitations: Never includes AUTO/COUNT.
+ */
 static std::vector<GPI::Backend> get_available_backends() {
 	std::vector<GPI::Backend> backends;
 	backends.push_back(GPI::Backend::SCALAR);
@@ -125,6 +214,17 @@ static std::vector<GPI::Backend> get_available_backends() {
 	return backends;
 }
 
+/**
+ * Compares two floats by their raw bit patterns.
+ * Purpose: Detects signed-zero and exact rounding differences in kernel tests.
+ * Parameters: p_a - first value; p_b - second value.
+ * Returns: true when both have identical 32-bit representations.
+ * Side effects: None.
+ * Thread safety: Pure function.
+ * Performance: O(1).
+ * Limitations: Treats different NaNs as unequal; use the edge test's semantic
+ * equality helper for NaN cases.
+ */
 static bool float_bits_equal(float p_a, float p_b) {
 	uint32_t a;
 	uint32_t b;
@@ -133,6 +233,16 @@ static bool float_bits_equal(float p_a, float p_b) {
 	return a == b;
 }
 
+/**
+ * Compares the leading p_count floats of two arrays bit-for-bit.
+ * Purpose: Verifies SIMD kernels match scalar output exactly.
+ * Parameters: p_a - first array; p_b - second array; p_count - prefix length.
+ * Returns: true when every compared float has identical bits.
+ * Side effects: None.
+ * Thread safety: Pure function.
+ * Performance: O(p_count); test-only.
+ * Limitations: Does not tolerate NaN payload differences.
+ */
 static bool arrays_bit_equal(const std::vector<float> &p_a, const std::vector<float> &p_b, uint32_t p_count) {
 	for (uint32_t i = 0; i < p_count; i++) {
 		if (!float_bits_equal(p_a[i], p_b[i])) {
@@ -142,6 +252,16 @@ static bool arrays_bit_equal(const std::vector<float> &p_a, const std::vector<fl
 	return true;
 }
 
+/**
+ * Builds a symmetric six-plane box frustum for classification tests.
+ * Purpose: Provides a deterministic frustum shared by kernel comparisons.
+ * Parameters: None.
+ * Returns: FrustumPlanes with planes at +/-10 on each axis.
+ * Side effects: None.
+ * Thread safety: Pure function.
+ * Performance: O(1); test-only.
+ * Limitations: Only exercises axis-aligned planes.
+ */
 static GPI::FrustumPlanes make_frustum() {
 	GPI::FrustumPlanes frustum;
 	frustum.set_plane(0, 1.0f, 0.0f, 0.0f, 10.0f);

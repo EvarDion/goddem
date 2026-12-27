@@ -1,4 +1,4 @@
-import os
+﻿import os
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -266,6 +266,7 @@ def configure(env: "SConsEnvironment"):
         env.Append(LINKFLAGS=["-sGL_ENABLE_GET_PROC_ADDRESS=0"])
 
     if env["webgpu"]:
+        # WebGPU rendering requires the RenderingDevice compositor and the emdawnwebgpu port.
         env.AppendUnique(CPPDEFINES=["WEBGPU_ENABLED", "RD_ENABLED"])
         # Emscripten 4.0.10+ uses the emdawnwebgpu port; -sUSE_WEBGPU=1 was removed in 5.0.
         # Pass --use-port=emdawnwebgpu to both CCFLAGS (for headers) and LINKFLAGS (for JS glue).
@@ -324,6 +325,8 @@ def configure(env: "SConsEnvironment"):
         env.Append(CPPDEFINES=["WEB_DLINK_ENABLED"])
         env.extra_suffix = ".dlink" + env.extra_suffix
 
+    # Shared-library and dlink builds are wasm side modules with hidden visibility;
+    # only explicitly exported functions are visible to the host/runtime.
     if env["dlink_enabled"] or env["library_type"] == "shared_library":
         env.Append(CCFLAGS=["-sSIDE_MODULE=2"])
         env.Append(LINKFLAGS=["-sSIDE_MODULE=2"])
@@ -334,6 +337,7 @@ def configure(env: "SConsEnvironment"):
         env["EXPORTED_FUNCTIONS"] += ["_main"]
 
     if env["library_type"] == "shared_library":
+        # Export the libgodot web C API surface for the host module that links this side module.
         env.Append(LINKFLAGS=["-sEXPORT_KEEPALIVE=1"])
         env["EXPORTED_FUNCTIONS_SHARED"] += [
             "_libgodot_create_godot_instance",

@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  cpu_features.cpp                                                      */
 /**************************************************************************/
 /* Project Goddem - GPI (Goddem Platform Intrinsics).                     */
@@ -18,9 +18,34 @@
 #endif
 #endif
 
+/**
+ * @file cpu_features.cpp
+ * Runtime CPU feature detection for GPI backend selection.
+ *
+ * Purpose: Queries CPUID/XGETBV on x86 (and compile-time features on ARM/WASM)
+ * without relying on global mutable state.
+ * Thread safety: Safe from any thread; each call creates a local snapshot.
+ * Performance: A few CPUID instructions per call; results are not cached here
+ * because get_active_backend() caches the resolved backend once.
+ * Limitations: Detects only the features GPI uses; no AVX-512, SVE or ARM32
+ * NEON detection.
+ */
+
 namespace GPI {
 
 #if defined(GPI_X86)
+/**
+ * Reads XCR0 to determine whether the OS has enabled AVX register state.
+ * Purpose: Guards AVX/AVX2/FMA detection so we never execute instructions whose
+ * state the OS does not save.
+ * Parameters: None.
+ * Returns: 64-bit XCR0 value; 0 when the compiler intrinsic is unavailable.
+ * Side effects: Executes the XGETBV instruction.
+ * Thread safety: Pure processor-state read.
+ * Performance: O(1).
+ * Limitations: Caller must already have checked OSXSAVE support via CPUID;
+ * on unsupported compilers returns 0 so AVX is treated as unavailable.
+ */
 static uint64_t _read_xcr0() {
 #if defined(_MSC_VER)
 	return _xgetbv(0);
@@ -35,6 +60,18 @@ static uint64_t _read_xcr0() {
 }
 #endif
 
+/**
+ * See gpi.h: detects the CPU SIMD features available on this machine.
+ * Purpose: Supplies capability flags for backend availability and AUTO
+ * resolution.
+ * Parameters: None.
+ * Returns: CpuFeatures snapshot with scalar always true.
+ * Side effects: Executes CPUID/XGETBV on x86.
+ * Thread safety: Safe from any thread; no shared state is modified.
+ * Performance: A few CPUID instructions; avoid per-element calls.
+ * Limitations: Reports compile-time NEON/WASM support plus x86 runtime
+ * detection; AVX is only reported when OSXSAVE and XCR0 enable YMM state.
+ */
 CpuFeatures get_cpu_features() {
 	CpuFeatures features;
 	features.scalar = true;

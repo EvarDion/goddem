@@ -1,4 +1,4 @@
-/**
+﻿/**
  * An object used to configure the Engine instance based on godot export options, and to override those in custom HTML
  * templates if needed.
  *
@@ -426,11 +426,14 @@ const InternalConfig = function (initConfig) { // eslint-disable-line no-unused-
 				}
 				return path;
 			},
+			// 2dog: .NET wrapper takes ownership of the preloaded wasm response exactly once.
 			'getPreloadedWasm': function () {
 				const tempResponse = r;
 				r = null;
 				return tempResponse;
 			},
+			// 2dog: .NET bridge hooks (mono_bridge.js): JS module imports and the
+			// precompressed/progress-aware binary resource loader.
 			'godotSharpImports': this.dotnetModuleImports,
 			'godotLoadResource': loadDotnetResource,
 		};

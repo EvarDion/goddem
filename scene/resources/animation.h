@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  animation.h                                                           */
 /**************************************************************************/
 /*                         This file is part of:                          */
@@ -500,6 +500,10 @@ public:
 
 	int position_track_insert_key(int p_track, double p_time, const Vector3 &p_position);
 	Error position_track_get_key(int p_track, int p_key, Vector3 *r_position) const;
+	// Non-reporting interpolation variants used by animation fast paths. They
+	// return an Error instead of printing for invalid track index/type, accept
+	// p_backward for reverse playback, and update an optional per-track key
+	// segment hint to avoid repeated segment searches on sequential samples.
 	Error try_position_track_interpolate(int p_track, double p_time, Vector3 *r_interpolation, bool p_backward = false, int *p_key_hint = nullptr) const;
 	Vector3 position_track_interpolate(int p_track, double p_time, bool p_backward = false) const;
 

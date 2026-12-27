@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  main_timer_sync.h                                                     */
 /**************************************************************************/
 /*                         This file is part of:                          */
@@ -93,7 +93,10 @@ class MainTimerSync {
 
 	// logical game time since last physics timestep
 	double time_accum = 0;
+	// True while the last advance used a host-supplied delta; the next
+	// wall-clock advance resets smoothing/step history to avoid mixing time bases.
 	bool host_timed = false;
+	// Restores the typical/accumulated physics step history to its initial state.
 	void reset_step_history();
 
 	// current difference between wall clock time and reported sum of process_steps
@@ -144,5 +147,22 @@ public:
 
 	// advance one frame, return timesteps to take
 	MainFrameTime advance(double p_physics_step, int p_physics_ticks_per_second);
+
+	/**
+	 * Advances one frame using a host-supplied delta instead of the wall clock.
+	 *
+	 * Purpose: Supports libgodot hosts and deterministic stepping that own the
+	 * frame delta. Whole seconds contribute an integral number of physics ticks;
+	 * the fractional phase is carried in time_accum.
+	 * Parameters: p_delta_seconds - frame delta in seconds (clamped to at least
+	 * 0 for phase calculation); p_physics_ticks_per_second - physics rate;
+	 * p_max_physics_steps - maximum physics ticks returned for this frame.
+	 * Returns: MainFrameTime with process_step = p_delta_seconds, the capped
+	 * physics_steps due and the interpolation fraction.
+	 * Side effects: Sets the host-timed mode and advances time_accum; the next
+	 * wall-clock advance() resets step history and delta smoothing.
+	 * Thread safety: Main thread only.
+	 * Limitations: Does not update delta smoothing or deficit compensation.
+	 */
 	MainFrameTime advance_with_delta(double p_delta_seconds, int p_physics_ticks_per_second, int p_max_physics_steps);
 };

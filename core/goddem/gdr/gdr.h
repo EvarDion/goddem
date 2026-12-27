@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  gdr.h                                                                 */
 /**************************************************************************/
 /* Project Goddem - GDR (Goddem GPU-Driven Rendering) stage switches.      */
@@ -825,16 +825,17 @@ _FORCE_INLINE_ AnimationLodVisibility animation_lod_read_slot_snapshot(const voi
  *
  * Purpose: Tracks evaluated vs skipped animation callbacks per LOD level and
  * visibility class so POC validation can verify throttling actually engages
- * without adding work to the default stage-disabled path.
+ * without adding work to the default stage-disabled path. Implemented in
+ * animation_scheduler.cpp.
  * Parameters: p_level - animation LOD level; p_visible - true for visible
  * snapshot classification, false for off-screen/unknown; p_skipped - true when
  * the callback was skipped.
  * Returns: Nothing.
- * Side effects: Increments atomic counters.
- * Thread safety: Any thread; relaxed atomic increments.
- * Performance: Few atomic increments per scheduler callback; only invoked when
- * the animation LOD stage is enabled.
- * Limitations: Diagnostics only; counters reset on demand.
+ * Side effects: Increments the scheduler's main-thread diagnostic counters
+ * when diagnostics are enabled.
+ * Thread safety: Main thread only (plain counters).
+ * Performance: A few counter increments per enabled-stage callback.
+ * Limitations: Diagnostics only; disabled diagnostics make this a no-op.
  */
 void record_animation_lod_sample(uint8_t p_level, bool p_visible, bool p_skipped);
 
@@ -874,8 +875,9 @@ void reset_animation_lod_controller();
  * Purpose: Lets tests/benchmarks measure one phase or run cleanly.
  * Parameters: None.
  * Returns: Nothing.
- * Side effects: Stores zero to all diagnostic atomics.
- * Thread safety: Any thread; relaxed atomic stores.
+ * Side effects: Clears the scheduler's main-thread diagnostic counters and
+ * stores zero to the renderer-side diagnostic atomics.
+ * Thread safety: Main thread (or frame boundary) only.
  * Performance: O(ANIMATION_LOD_MAX_LEVEL).
  * Limitations: Concurrent callbacks may race with reset; call at phase
  * boundaries.

@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  compressed_texture.cpp                                                */
 /**************************************************************************/
 /*                         This file is part of:                          */
@@ -249,36 +249,47 @@ bool CompressedTexture2D::has_alpha() const {
 	return false;
 }
 
+// 2dog: reloads a .ctex image directly from disk. On WebGPU (single-threaded
+// WASM), RS::texture_2d_get() triggers an async GPU readback that returns zeros
+// and never completes synchronously; disk loading is always correct and avoids
+// the GPU round-trip. Returns a null Ref when the path is unreadable or not a
+// valid GST2 file.
+static Ref<Image> _load_compressed_texture_image_from_disk(const String &p_path) {
+	Ref<FileAccess> f = FileAccess::open(p_path, FileAccess::READ);
+	if (f.is_null()) {
+		return Ref<Image>();
+	}
+	uint8_t header[4];
+	f->get_buffer(header, 4);
+	if (header[0] != 'G' || header[1] != 'S' || header[2] != 'T' || header[3] != '2') {
+		return Ref<Image>();
+	}
+	f->get_32(); // version
+	f->get_32(); // width
+	f->get_32(); // height
+	f->get_32(); // data format
+	f->get_32(); // mipmap limit
+	f->get_32(); // reserved
+	f->get_32(); // reserved
+	f->get_32(); // reserved
+	Ref<Image> img = CompressedTexture2D::load_image_from_file(f);
+	if (img.is_null() || img->is_empty()) {
+		return Ref<Image>();
+	}
+	return img;
+}
+
 Ref<Image> CompressedTexture2D::get_image() const {
-	// Reload image from disk when path is available.
-	// On WebGPU (single-threaded WASM), RS::texture_2d_get() triggers an async
-	// GPU readback that returns zeros and never completes synchronously.
-	// Loading from disk is always correct and avoids the GPU round-trip.
 	if (!path_to_file.is_empty()) {
-		Ref<FileAccess> f = FileAccess::open(path_to_file, FileAccess::READ);
-		if (f.is_valid()) {
-			uint8_t header[4];
-			f->get_buffer(header, 4);
-			if (header[0] == 'G' && header[1] == 'S' && header[2] == 'T' && header[3] == '2') {
-				f->get_32(); // version
-				f->get_32(); // width
-				f->get_32(); // height
-				f->get_32(); // data format
-				f->get_32(); // mipmap limit
-				f->get_32(); // reserved
-				f->get_32(); // reserved
-				f->get_32(); // reserved
-				Ref<Image> img = load_image_from_file(f);
-				if (img.is_valid() && !img->is_empty()) {
-					return img;
-				}
-			}
+		Ref<Image> disk_image = _load_compressed_texture_image_from_disk(path_to_file);
+		if (disk_image.is_valid()) {
+			return disk_image;
 		}
 	}
-	if (texture.is_valid()) {
-		return RS::get_singleton()->texture_2d_get(texture);
+	if (!texture.is_valid()) {
+		return Ref<Image>();
 	}
-	return Ref<Image>();
+	return RS::get_singleton()->texture_2d_get(texture);
 }
 
 bool CompressedTexture2D::is_pixel_opaque(int p_x, int p_y) const {

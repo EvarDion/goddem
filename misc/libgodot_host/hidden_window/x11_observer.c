@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  x11_observer.c                                                        */
 /**************************************************************************/
 /*                         This file is part of:                          */
@@ -33,6 +33,11 @@
 #include <stdlib.h>
 
 // Observe the same root-window client message a window manager receives, even for an unmapped window.
+//
+// Usage: x11_observer <window-id>; prints "ready" once subscribed, then waits for
+// a line on stdin and prints "<hidden|mapped> <requested|quiet>" indicating
+// whether the window is mapped and whether _NET_ACTIVE_WINDOW was requested.
+// Returns 1 if opening the display, reading stdin, or querying the window fails.
 int main(int argc, char **argv) {
 	Display *display = XOpenDisplay(NULL);
 	if (argc != 2 || !display) {

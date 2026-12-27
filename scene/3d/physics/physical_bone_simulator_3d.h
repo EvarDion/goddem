@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  physical_bone_simulator_3d.h                                          */
 /**************************************************************************/
 /*                         This file is part of:                          */
@@ -63,6 +63,8 @@ class PhysicalBoneSimulator3D : public SkeletonModifier3D {
 	PhysicalBone3D *_get_physical_bone_parent(int p_bone);
 	void _rebuild_physical_bones_cache();
 	void _reset_physical_bones_state();
+	// Connects/disconnects the skeleton pose_updated signal only when there are
+	// bound physical bones and the simulator is active, avoiding idle callback cost.
 	void _update_pose_updated_connection();
 
 protected:
@@ -82,6 +84,7 @@ public:
 #ifndef DISABLE_DEPRECATED
 	bool is_compat = false;
 #endif // _DISABLE_DEPRECATED
+	/// Returns whether at least one physical bone is currently bound.
 	bool has_physical_bones() const { return physical_bone_count > 0; }
 	bool is_simulating_physics() const;
 

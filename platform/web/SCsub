@@ -1,4 +1,4 @@
-#!/usr/bin/env python
+﻿#!/usr/bin/env python
 from misc.utility.scons_hints import *
 
 import re
@@ -122,6 +122,8 @@ if env["library_type"] != "executable":
     # 2dog: library bundles link IDBFS explicitly.
     conf_env.Append(LIBS=["idbfs.js"])
     if env["library_type"] == "shared_library":
+        # A shared library (side module) must not be built with side-module flags;
+        # those are applied by the caller/detect.py where required.
         conf_env["CCFLAGS"].remove("-sSIDE_MODULE=2")
         conf_env["LINKFLAGS"].remove("-sSIDE_MODULE=2")
         conf_env["CCFLAGS"].remove("-fvisibility=hidden")
@@ -129,6 +131,8 @@ if env["library_type"] != "executable":
     # 2dog: in-tree paths in the flags are written relative to bin/ so the file does not carry build-machine paths.
     repo_root = env.Dir("#").abspath
 
+    # Rewrites absolute in-tree paths in flags as paths relative to bin/ using POSIX separators,
+    # so the exported libgodot config.json is relocatable across machines.
     def relocate(flags):
         for root in {repo_root, Path(repo_root).as_posix()}:
             # Windows builds write native separators; the rest of each in-tree path becomes POSIX as well.
@@ -138,6 +142,8 @@ if env["library_type"] != "executable":
             flags = flags.replace(root + "=", "../=")
         return flags
 
+    # Writes the compiler/linker flag metadata, exported functions and JS support
+    # files (js_library/pre_js/post_js/externs) into the template's libgodot/ folder.
     libgodot["config"] = conf_env.add_configuration_file(
         "#bin/libgodot",
         {
@@ -165,11 +171,13 @@ if len(env["EXPORTED_RUNTIME_METHODS"]):
 sys_env.Append(LINKFLAGS=["-sMODULARIZE=1", "-sEXPORT_NAME='Godot'"])
 
 if env["library_type"] == "static_library":
+    # Static libgodot.a bundle: archive engine objects plus filtered JS support archives.
     web_lib = sys_env.add_library("#bin/libgodot_static", web_files)
     libgodot["libgodot"] = sys_env.CommandNoCache(
         "#bin/libgodot${LIBSUFFIX}", filter_file_libs([web_lib] + sys_env["LIBS"]), sys_env.Run(combine_libs_ar)
     )[0]
 elif env["library_type"] == "shared_library":
+    # Shared libgodot: build Godot as a wasm side module exporting the libgodot C API.
     if len(env["EXPORTED_FUNCTIONS_SHARED"]):
         env.Append(LINKFLAGS=[env.Literal("-sEXPORTED_FUNCTIONS=" + ",".join(env["EXPORTED_FUNCTIONS_SHARED"]))])
         # 2dog: emit Godot as a side library.

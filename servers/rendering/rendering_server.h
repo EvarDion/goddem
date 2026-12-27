@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  rendering_server.h                                                    */
 /**************************************************************************/
 /*                         This file is part of:                          */
@@ -302,6 +302,8 @@ public:
 	virtual void skeleton_allocate_data(RID p_skeleton, int p_bones, bool p_2d_skeleton = false) = 0;
 	virtual int skeleton_get_bone_count(RID p_skeleton) const = 0;
 	virtual void skeleton_bone_set_transform(RID p_skeleton, int p_bone, const Transform3D &p_transform) = 0;
+	/// Bulk skeleton transform update used by the fast skeleton upload path;
+	/// p_transforms[i] applies to bone i (callers size it to the bone count).
 	virtual void skeleton_bone_set_transforms(RID p_skeleton, const Vector<Transform3D> &p_transforms) = 0;
 	virtual Transform3D skeleton_bone_get_transform(RID p_skeleton, int p_bone) const = 0;
 	virtual void skeleton_bone_set_transform_2d(RID p_skeleton, int p_bone, const Transform2D &p_transform) = 0;
@@ -310,6 +312,13 @@ public:
 
 	/* GDR GPU ANIMATION API */
 
+	// GDR GPU animation resource/lifecycle API. Clips hold packed linear
+	// transform tracks (4 int headers + 5 float keys per record, matching
+	// gdr_animation.glsl); instances bind one clip, skeleton, parent/track
+	// tables, initial TRS pose and bind-pose inverses. Evaluate batches dispatch
+	// the animation compute shader; mark_gpu_animated flags atlas ownership so
+	// dirty-instance/culling paths use GPU-evaluated bounds. All are render-thread
+	// entry points and no-ops on backends without GPU animation.
 	virtual RID gdr_animation_clip_create() = 0;
 	virtual void gdr_animation_clip_update(RID p_clip, int p_track_count, const Vector<int> &p_headers, const Vector<float> &p_keys) = 0;
 	virtual RID gdr_animation_instance_create() = 0;
@@ -1033,10 +1042,15 @@ public:
 
 	/* THREADING */
 
+	/// Returns true when this build has WorkerThreadPool enabled with more than one worker.
 	bool is_threading_available() const;
+	/// Returns the WorkerThreadPool thread count, or 0 when threading is unavailable.
 	int get_worker_thread_count() const;
+	/// Returns the stable script-facing ids of all toggleable rendering threading modules.
 	PackedStringArray get_threading_modules() const;
+	/// Returns whether the named rendering threading module is currently enabled.
 	bool is_threading_module_enabled(const StringName &p_module) const;
+	/// Enables or disables the named rendering threading module at runtime (does not persist to project settings).
 	void set_threading_module_enabled(const StringName &p_module, bool p_enabled);
 
 	virtual double get_frame_setup_time_cpu() const = 0;

@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  render_forward_clustered.cpp                                          */
 /**************************************************************************/
 /*                         This file is part of:                          */
@@ -1235,23 +1235,6 @@ _FORCE_INLINE_ void RenderForwardClustered::_resolve_element_material(const Geom
 	r_mesh_surface = p_surf->surface;
 }
 
-/**
- * See render_forward_clustered.h: builds the pipeline key, specialization and
- * cull mode for an element.
- *
- * Purpose: Shared pipeline-key construction so direct and indirect paths
- * specialize pipelines and select culling identically.
- * Parameters: p_surf - surface cache; p_params - render-list parameters;
- * p_element_info - element flags/LOD; p_framebuffer_format - target
- * framebuffer format; r_pipeline_key - output key; r_specialization - output
- * shader specialization; r_cull_mode - output polygon cull mode.
- * Returns: Nothing.
- * Side effects: May raise ERR_FAIL for invalid pass/view combinations.
- * Thread safety: Render-thread only.
- * Performance: Inline; called once per non-cached element.
- * Limitations: Does not resolve the pipeline; callers run the ubershader
- * fallback loop.
- */
 /**
  * See render_forward_clustered.h: determines the polygon cull variant for an
  * element.
@@ -3980,19 +3963,6 @@ void RenderForwardClustered::_gdr_build_element_descriptors(RenderListType p_ren
 }
 
 /**
- * Collects dirty instance metadata into the upload array.
- *
- * Purpose: Packs changed instance state into GdrDirtyInstance entries and
- * clears dirty flags/lists.
- * Parameters: None.
- * Returns: Nothing.
- * Side effects: Clears gdr_dirty_instance_ids, clears instance dirty flags and
- * fills gdr_dirty_instance_upload.
- * Thread safety: Render-thread only.
- * Performance: Linear in dirty instance count; skips stale/freed ids.
- * Limitations: Caller must have ensured dirty buffer capacity first.
- */
-/**
  * Returns/rebuilds the GPU AABB profile for one mesh RID.
  *
  * Purpose: Extracts per-surface active-bone AABBs and transforms from
@@ -5488,23 +5458,6 @@ void RenderForwardClustered::_gdr_refresh_cached_render_list_alpha_depths(const 
 	}
 }
 
-/**
- * Refreshes animation-LOD visibility/levels for cached skinned instances.
- *
- * Purpose: Reproduces the full fill's animation-LOD snapshot touches from
- * cached per-instance LOD thresholds and current camera LOD parameters so
- * throttled animation scheduling stays identical when the render-list layout
- * cache is reused.
- * Parameters: p_scene_data - current scene camera/LOD data.
- * Returns: Nothing.
- * Side effects: Touches MeshStorage skeleton animation-LOD publish state.
- * Thread safety: Render-thread only.
- * Performance: O(skinned parts * 6 frustum planes + visible parts * lod cap),
- * with early exit for visible level-0 skeletons and no non-skinned scan;
- * off-screen parts skip distance/LOD math entirely.
- * Limitations: Runs only when the GPU animation and animation-LOD stages are
- * active; camera frustum planes must remain available.
- */
 /**
  * Tests one cached skinned part AABB against the animation-LOD frustum.
  *

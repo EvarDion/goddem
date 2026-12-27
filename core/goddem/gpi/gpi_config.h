@@ -1,9 +1,20 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  gpi_config.h                                                          */
 /**************************************************************************/
 /* Project Goddem - GPI (Goddem Platform Intrinsics).                     */
 /* MIT licensed, see LICENSE.txt.                                         */
 /**************************************************************************/
+
+/**
+ * @file gpi_config.h
+ * Compile-time architecture and backend selection macros for GPI.
+ *
+ * Purpose: Translates build-system options (SConstruct gpi_enable_* flags)
+ * into the macros consumed by GPI sources.
+ * Thread safety: Preprocessor-only; no runtime state.
+ * Performance: N/A.
+ * Limitations: Changing a backend option requires a rebuild.
+ */
 
 #pragma once
 

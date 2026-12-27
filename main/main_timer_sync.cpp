@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  main_timer_sync.cpp                                                   */
 /**************************************************************************/
 /*                         This file is part of:                          */
@@ -552,6 +552,8 @@ MainFrameTime MainTimerSync::advance(double p_physics_step, int p_physics_ticks_
 	return advance_checked(p_physics_step, p_physics_ticks_per_second, cpu_process_step);
 }
 
+// 2dog: host-driven stepping. Kept independent of delta smoothing/deficit so a
+// subsequent wall-clock frame starts from a clean history (see advance()).
 MainFrameTime MainTimerSync::advance_with_delta(double p_delta_seconds, int p_physics_ticks_per_second, int p_max_physics_steps) {
 	host_timed = true;
 	last_cpu_ticks_usec = current_cpu_ticks_usec;

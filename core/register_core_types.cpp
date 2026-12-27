@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  register_core_types.cpp                                               */
 /**************************************************************************/
 /*                         This file is part of:                          */
@@ -448,6 +448,16 @@ void register_core_singletons() {
 	OS::get_singleton()->benchmark_end_measure("Core", "Register Singletons");
 }
 
+/**
+ * See register_core_types.h: loads non-embedded GDExtension libraries.
+ * Purpose: Splits extension loading from core extension initialisation.
+ * Parameters: None.
+ * Returns: Nothing.
+ * Side effects: Loads libraries and registers extension classes.
+ * Thread safety: Startup-only; main thread.
+ * Performance: One-time library scan and load.
+ * Limitations: Embedded extensions load via register_core_extensions().
+ */
 void gd_extension_load_extensions() {
 	gdextension_manager->load_extensions();
 }

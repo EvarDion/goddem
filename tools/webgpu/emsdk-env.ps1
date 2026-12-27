@@ -1,4 +1,4 @@
-# Activates an Emscripten 6.0.x SDK that provides the emdawnwebgpu port.
+﻿# Activates an Emscripten 6.0.x SDK that provides the emdawnwebgpu port.
 #
 # Two modes:
 #  1. If emcc is already on PATH (for example after sourcing a standalone emsdk),
@@ -16,6 +16,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
+# Returns the version string reported by the emcc on PATH, or $null if emcc is absent.
 function Get-EmscriptenVersion {
     $cmd = Get-Command emcc -ErrorAction SilentlyContinue
     if (-not $cmd) {
@@ -39,6 +40,8 @@ $workspaceRoot = Split-Path -Parent $repoRoot
 $scratchRoot = Join-Path $workspaceRoot '.tmp'
 New-Item -ItemType Directory -Force -Path $scratchRoot | Out-Null
 
+# Locates the tools directory of the newest matching .NET Emscripten runtime pack
+# component (suffix: Sdk, Node, Python or Cache). Throws if the pack is not installed.
 function Get-PackTools([string]$suffix) {
     $dir = Get-ChildItem $DotnetPackRoot -Directory -Filter "Microsoft.NET.Runtime.Emscripten.$Band.$suffix.win-x64" -ErrorAction SilentlyContinue |
         Sort-Object Name -Descending | Select-Object -First 1

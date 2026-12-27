@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  main.h                                                                */
 /**************************************************************************/
 /*                         This file is part of:                          */
@@ -51,7 +51,11 @@ class Main {
 	static void print_help_option(const char *p_option, const char *p_description, CLIOptionAvailability p_availability = CLI_OPTION_AVAILABILITY_TEMPLATE_RELEASE);
 	static String format_help_option(const char *p_option);
 	static void print_help(const char *p_binary);
+	/// Rolls back phase-one setup state after a failed setup2/start so the
+	/// process or a later libgodot host instance can re-initialize cleanly.
 	static void cleanup_setup_phase();
+	/// Rolls back partially initialized phase-two servers after a setup2/start
+	/// failure; the caller is responsible for cleanup_setup_phase().
 	static void cleanup_servers_phase();
 	static uint64_t last_ticks;
 	static uint32_t hide_print_fps_attempts;
@@ -79,15 +83,21 @@ public:
 	static void test_cleanup();
 	static int start();
 
+	/// Runs one main-loop iteration. A negative p_delta_seconds uses the wall
+	/// clock timer sync; a nonnegative value selects host-timed stepping via
+	/// MainTimerSync::advance_with_delta(). Returns false when the loop should
+	/// exit (quit requested / stop conditions).
 	static bool iteration(double p_delta_seconds = -1.0);
 	static void force_redraw();
 
+	// Per-frame CPU timing breakdown captured during iteration() for verbose
+	// frame logging / profiling (microseconds, zero when not tracked).
 	struct FrameTimings {
-		uint64_t phys_script_usec = 0;
-		uint64_t phys_jolt_usec = 0;
-		uint64_t process_usec = 0;
-		uint64_t render_usec = 0;
-		uint64_t tail_usec = 0;
+		uint64_t phys_script_usec = 0; // Physics script/step dispatch.
+		uint64_t phys_jolt_usec = 0; // Physics server step (Jolt).
+		uint64_t process_usec = 0; // Main-loop process step.
+		uint64_t render_usec = 0; // Rendering draw/submit.
+		uint64_t tail_usec = 0; // Remaining end-of-frame work.
 	};
 	static FrameTimings last_frame_timings;
 

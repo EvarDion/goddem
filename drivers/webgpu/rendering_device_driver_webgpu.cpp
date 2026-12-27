@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  rendering_device_driver_webgpu.cpp                                    */
 /**************************************************************************/
 /*                         This file is part of:                          */
@@ -69,6 +69,8 @@
 // measured (measured ~0.3 us/op on web); sampling bounds the overhead.
 static thread_local uint32_t _gpu_txn_sample_counters[(uint32_t)GpuTxnDriverBucket::COUNT] = { 0 };
 static const uint32_t GPU_TXN_SAMPLE_EVERY = 64;
+// Returns true once per GPU_TXN_SAMPLE_EVERY calls for p_bucket on the calling thread.
+// Thread-local counters: no synchronization, each thread samples its own call stream.
 static bool _gpu_txn_should_sample(uint32_t p_bucket) {
 	return (_gpu_txn_sample_counters[p_bucket % (uint32_t)GpuTxnDriverBucket::COUNT]++ % GPU_TXN_SAMPLE_EVERY) == 0;
 }
@@ -137,6 +139,7 @@ static bool parse_group_binding(const char *p, unsigned int &r_grp, unsigned int
 	return true;
 }
 
+// Returns true if p_c can be part of a WGSL identifier (ASCII subset used by Tint output).
 static bool _is_wgsl_ident_char(char p_c) {
 	return (p_c >= 'a' && p_c <= 'z') || (p_c >= 'A' && p_c <= 'Z') || (p_c >= '0' && p_c <= '9') || p_c == '_';
 }
@@ -1370,6 +1373,11 @@ void RenderingDeviceDriverWebGPU::buffer_flush(BufferID p_buffer) {
 	}
 }
 
+// Flushes a CPU-written shadow range of p_buffer to the GPU queue (no-op for buffers
+// without a creation shadow or with p_size == 0). p_offset is relative to the CPU
+// pointer returned by buffer_persistent_map_advance(), i.e. the current frame slice
+// for dynamic buffers; ranges are aligned/clamped to the buffer slice and skipped if
+// out of bounds. Clears dirty tracking so the next full buffer_flush() is a no-op.
 void RenderingDeviceDriverWebGPU::buffer_flush_range(BufferID p_buffer, uint64_t p_offset, uint64_t p_size) {
 	WGBuffer *buf = (WGBuffer *)(p_buffer.id);
 	if (!buf || !buf->shadow_map || p_size == 0) {

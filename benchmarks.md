@@ -1,4 +1,4 @@
-# WebGPU benchmarks and initial findings
+﻿# WebGPU benchmarks and initial findings
 
 ## Scope and status
 
@@ -5569,3 +5569,62 @@ pending owner interactive verification (`2dogMT` working tree has modified
   under `tests/sat/harness_baseline/` and `tests/sat/harness_msdf_experiment/`.
 - **Commits:** `goddem` code/docs on `SATShadows`; `2dogMT` SDF/vector toolkit on
   `sat-msdf-experiment` (baseline stable branches/tags preserved).
+
+## Cleanup regression sweep (2026-12-27)
+
+Full paired/interleaved sweep of the post-cleanup native editor build
+(`4.8.stable.mono.2dog.b50.1f358efb8`, built from the fork working tree with the
+coding-standard cleanup) against the pinned pre-cleanup baseline
+`4.8.stable.mono.2dog.b51.940a093b9` (tag `goddem-sat-2026-12-26`, pin
+`W:\Work\Godot\pinned\goddem-gdr\2026-12-26.1\`).
+
+Method: `W:\Work\Godot\.tmp\cleanup-vs-pinned-sweep.ps1`, native
+Forward+/Vulkan, RTX 3060, 1280x720, `Walk`, `anim=1`, `shadows=0`, `models=4`,
+HUD off, `profile=0`, uncapped (`--disable-vsync --max-fps 0`), SIMD on, GDR
+enabled for both arms, 8/6/4/4 alternating pairs at 100/1K/5K/10K. All runs
+`counter_ok=true`; draws/primitives/VRAM match between arms.
+
+| Avatars | Pairs | Pinned FPS / frame | Cleanup FPS / frame | Paired FPS delta | Positive pairs |
+|---:|---:|---:|---:|---:|---:|
+| 100 | 8 | 1,170.27 / 0.85 ms | 1,165.97 / 0.86 ms | -0.36% | 3/8 |
+| 1,000 | 6 | 247.28 / 4.04 ms | 246.47 / 4.06 ms | +0.59% | 4/6 |
+| 5,000 | 4 | 68.05 / 14.70 ms | 66.92 / 14.94 ms | -2.40% | 1/4 |
+| 10,000 | 4 | 40.67 / 24.58 ms | 39.70 / 25.19 ms | -2.40% | 0/4 |
+
+Comparison with the pinned column in the 2026-12-25 full sweep above: candidate
+is within noise at 100/1K (1,165.97 vs 1,171.98; 246.47 vs 248.82) and remains
+above the older 2026-12-25 release at 5K/10K (66.92 vs 48.71; 39.70 vs 28.15),
+because `SATShadows` carries the later 2026-12-26 optimizations.
+
+Follow-up to the -2.4% 5K/10K paired delta:
+- 10K recheck (2 fresh alternating pairs): pinned 40.66 FPS -> cleanup 40.60 FPS
+  (**-0.08%**, 1/2 positive). Across all 8 collected 10K pairs the median paired
+  delta is **-2.06%**, with frame-to-frame/run variability up to ~4%.
+- Isolation runs at 10K: `anim=0` neutral (81.08 vs 81.13 FPS; -0.06% / -0.01%);
+  `anim=1 --gdr_anim_scheduler=disabled` neutral (-0.8% / +0.86%);
+  diagnostics-enabled run equal (pinned 35.26 vs cleanup 35.18 FPS; evaluated
+  376,634 vs 376,651, skipped 673,366 vs 673,349, bucket count 4 on both).
+- Old vs new harness (candidate binary, 10K): -0.6%, +0.32%, -0.7% (median
+  -0.6%) - harness documentation/decomposition is neutral.
+- Conclusion: the paired 5K/10K delta is within observed run-to-run variance and
+  is not reproducible in the isolated paths; no reproducible regression was
+  found. The cleanup is retained. Artifacts:
+  `W:\Work\Godot\.tmp\cleanup-vs-pinned-2026-12-27\`,
+  `W:\Work\Godot\.tmp\cleanup-vs-pinned-recheck-10k\`,
+  `W:\Work\Godot\.tmp\cleanup-vs-pinned-recheck2-10k\`,
+  `W:\Work\Godot\.tmp\harness-ab-2026-12-27\`,
+  `W:\Work\Godot\.tmp\diag-modes-2026-12-27\`,
+  `W:\Work\Godot\.tmp\diag-stats-2026-12-27\`.
+
+SAT single96 shadow regression check (official `[-1,-1,0,0]` defaults,
+`res://sat/single96`, `--gdr_anim_lod_buckets=4`, HUD on, 2 s sample; one
+candidate/pinned run each arm):
+
+| Arm | Cleanup FPS / median ms | Pinned FPS / median ms | benchmarks.md reference |
+|---|---:|---:|---:|
+| 10K static | 33.39 / 21.55 | 32.30 / 22.22 | ~35 / ~21 ms |
+| 10K moving sun (orbit 12 deg/s, tilt 3 deg/s) | 20.51 / 23.70 | 19.93 / 23.50 | ~22-23 / ~21 ms |
+
+Candidate matches/slightly exceeds the pinned baseline on both SAT arms; the
+absolute values sit within the expected run-to-run/periodic-spike variance of
+the documented figures. Artifacts: `W:\Work\Godot\.tmp\sat-check-2026-12-27\`.

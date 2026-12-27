@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  mesh_storage.h                                                        */
 /**************************************************************************/
 /*                         This file is part of:                          */
@@ -602,11 +602,19 @@ private:
 	void _skinning_pool_rebuild_uniform_set(Mesh::Surface *p_surface);
 	void _skinning_pool_resize(Mesh *p_mesh, uint32_t p_surface_index, Mesh::Surface *p_surface, uint32_t p_new_capacity);
 	void _skinning_pool_ensure_task_capacity(Mesh::Surface *p_surface, uint32_t p_task_count);
+	// Frees the per-surface batched skinning pool/task/params GPU resources.
 	void _skinning_pool_free_buffers(Mesh::Surface *p_surface);
+	// Forces mesh instances using this surface back from batched pool slots to
+	// legacy per-instance buffers (called before pool resize/teardown).
 	void _skinning_pool_invalidate_instances(Mesh *p_mesh, uint32_t p_surface_index, Mesh::Surface *p_surface);
+	// Releases cached vertex-array versions for one instance surface.
 	void _mesh_instance_release_cached_versions(Mesh::Surface *p_mesh_surface, MeshInstance::Surface *p_mi_surface);
+	// Converts one mesh instance surface from batched-pool mode to legacy buffers.
 	void _mesh_instance_convert_batched_to_legacy(MeshInstance *p_mi, uint32_t p_surface_index);
+	// Converts every batched mesh instance surface to legacy buffers (e.g. when
+	// the batched skinning pool is disabled or torn down).
 	void _skinning_convert_all_batched_to_legacy();
+	// Fills the compute push constants used by the batched skinning dispatch.
 	void _fill_batch_push_constant(const Mesh::Surface *p_surface, uint32_t p_task_count, SkeletonShader::PushConstant &r_pc) const;
 
 	// Persistent scratch for mesh_get_aabb_batch() (M1). Cleared per batch,
@@ -761,7 +769,10 @@ public:
 	virtual AABB mesh_get_custom_aabb(RID p_mesh) const override;
 
 	virtual AABB mesh_get_aabb(RID p_mesh, RID p_skeleton = RID()) override;
+	/// RD backend implements the worker-parallel AABB batch path.
 	virtual bool mesh_get_aabb_batch_parallel_supported() const override { return true; }
+	/// Evaluates AABB requests through ParallelMeshAABB, using the worker pool
+	/// when enabled and the batch is large enough; results stay index-aligned.
 	virtual void mesh_get_aabb_batch(const RendererMeshStorage::MeshAABBBatchRequest *p_requests, AABB *r_results, int p_count) override;
 	virtual void mesh_set_shadow_mesh(RID p_mesh, RID p_shadow_mesh) override;
 

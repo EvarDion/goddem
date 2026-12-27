@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  engine.h                                                              */
 /**************************************************************************/
 /*                         This file is part of:                          */
@@ -82,7 +82,8 @@ private:
 	bool accurate_breadcrumbs = false;
 #endif
 	int32_t gpu_idx = -1;
-	uint64_t gpu_luid = 0; // 2dog: preferred adapter LUID (--gpu-luid); 0 means unset.
+	/** Preferred host GPU adapter LUID parsed from --gpu-luid; 0 means unset. */
+	uint64_t gpu_luid = 0;
 
 	uint64_t _process_frames = 0;
 	bool _in_physics = false;
@@ -217,7 +218,22 @@ public:
 	bool is_accurate_breadcrumbs_enabled() const;
 #endif
 	int32_t get_gpu_index() const;
-	uint64_t get_gpu_luid() const; // 2dog:
+
+	/**
+	 * Returns the preferred host GPU adapter LUID.
+	 *
+	 * Purpose: Lets the WebGPU/libgodot host match its compositor adapter to the
+	 * engine's rendering device without enumerating adapters by name.
+	 * Parameters: None.
+	 * Returns: The 64-bit adapter LUID parsed from --gpu-luid, or 0 when unset.
+	 * Side effects: None.
+	 * Thread safety: Main-thread/startup use only; the value is written during
+	 * command-line parsing before renderer initialisation.
+	 * Performance: O(1).
+	 * Limitations: Only populated when the host passes --gpu-luid; other
+	 * platforms leave it at 0.
+	 */
+	uint64_t get_gpu_luid() const;
 
 	void increment_frames_drawn();
 	bool notify_frame_server_synced();

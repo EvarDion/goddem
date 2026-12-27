@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  engine.cpp                                                            */
 /**************************************************************************/
 /*                         This file is part of:                          */
@@ -283,7 +283,16 @@ int32_t Engine::get_gpu_index() const {
 	return gpu_idx;
 }
 
-// 2dog: expose the host compositor's GPU adapter LUID.
+/**
+ * See engine.h: returns the preferred host GPU adapter LUID.
+ * Purpose: Exposes the --gpu-luid value to the host/rendering adapter selector.
+ * Parameters: None.
+ * Returns: The 64-bit adapter LUID, or 0 when unset.
+ * Side effects: None.
+ * Thread safety: Main-thread/startup use only.
+ * Performance: O(1).
+ * Limitations: Only populated when --gpu-luid was passed.
+ */
 uint64_t Engine::get_gpu_luid() const {
 	return gpu_luid;
 }

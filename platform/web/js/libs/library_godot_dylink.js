@@ -1,8 +1,27 @@
-// SPDX-License-Identifier: MIT
+﻿// SPDX-License-Identifier: MIT
 // 2dog: this file is part of https://2dog.dev
 
 // 2dog: load GDExtension side modules against the statically linked main module.
 // 2dog: the host must export their imports because Emscripten's dynamic linker requires relocatable builds.
+//
+// Architecture:
+// - Each side module (.wasm built with -sSIDE_MODULE) is parsed from its
+//   dylink.0 section, compiled synchronously, instantiated against the main
+//   module's wasm exports/imports and previously loaded dependencies, and its
+//   exports and GOT entries are resolved and relocated here.
+// - Side modules share one shadow stack (STACK_SIZE below) because the main
+//   module's stack pointer is private. Frames are LIFO; longjmp through side
+//   frames does not unwind this stack.
+// - Shared libraries in threaded builds place GOT.func/function exports in
+//   slots reserved below the main module's functions so table indices match on
+//   every thread (see sharedSlots/sharedTableEnd).
+// - Threading: wasm instances, function tables and table maps are per thread.
+//   In threaded builds the C++ side publishes each loaded module and every
+//   thread calls godot_js_dylink_thread_load() at the layout chosen by the first
+//   loader (layout JSON from godot_js_dylink_thread_load()).
+// - Limitations: wasm instances cannot unload, so closing a handle only drops
+//   references; exported thread_local variables (TLS) are unsupported; missing
+//   non-weak function imports are deferred until first call and logged.
 const GodotDylinkLibrary = {
 	$GodotDylink__deps: ['$addFunction', '$updateTableMap', '$functionsInTableMap', '$wasmTable', '$alignMemory', '$zeroMemory', '$UTF8ArrayToString', '$UTF8ToString', 'malloc'],
 	// 2dog: threaded builds: each pthread instantiates the loaded side modules before its entry point runs. The sync
@@ -17,6 +36,9 @@ const GodotDylinkLibrary = {
 		// 2dog: frames stay LIFO; longjmp through side frames cannot unwind this stack.
 		STACK_SIZE: 1024 * 1024,
 
+		// Parses the module's dylink.0 custom section into memory/table sizes,
+		// needed library names, exported TLS symbols and weak import names.
+		// Throws if the module has no dylink.0 section.
 		metadata: function (module) {
 			const sections = WebAssembly.Module.customSections(module, 'dylink.0');
 			if (sections.length === 0) {
@@ -76,6 +98,7 @@ const GodotDylinkLibrary = {
 			return meta;
 		},
 
+		// Own-property check that avoids inherited Object.prototype entries.
 		has: function (obj, name) {
 			return Object.hasOwn(obj, name);
 		},
@@ -91,6 +114,8 @@ const GodotDylinkLibrary = {
 			return Module[`_${name}`];
 		},
 
+		// Lazily allocates one shadow stack shared by all side modules (16-byte
+		// aligned high-water mark). Throws if malloc fails.
 		sharedStackPointer: function () {
 			if (!GodotDylink.stackPointer) {
 				const low = _malloc(GodotDylink.STACK_SIZE);
@@ -143,6 +168,12 @@ const GodotDylinkLibrary = {
 
 		// 2dog: shared is { index, layout } in threaded builds, where wasm tables are per thread: the first loader picks
 		// the memory and table layout, and every other thread instantiates the module again at that layout.
+		// name: full module path (used for NEEDED resolution and dedupe).
+		// bytes: wasm module bytes, compiled synchronously before any malloc grows memory.
+		// shared: undefined for unshared/non-threaded loads; {index, layout} in threaded builds,
+		//   where layout is null on the first loader and the first loader's layout on other threads.
+		// Returns a 1-based library handle. Throws on unsupported imports, missing NEEDED
+		// libraries, unresolved GOT symbols, or table/memory allocation failures.
 		load: function (name, bytes, shared) {
 			if (shared) {
 				// 2dog: a worker keeps its instances across the pthreads it hosts.
@@ -375,6 +406,10 @@ const GodotDylinkLibrary = {
 			return GodotDylink.libs.length - 1;
 		},
 
+		// Resolves an export from a loaded library. Functions return a stable wasm
+		// table index (shared slot in threaded builds, otherwise addFunction());
+		// data exports return the relocated address. Throws for invalid handles or
+		// missing symbols.
 		symbol: function (handle, sym) {
 			const lib = GodotDylink.libs[handle];
 			if (!lib) {
@@ -392,6 +427,7 @@ const GodotDylinkLibrary = {
 	},
 
 	// 2dog: the loader runs on the calling thread: with threads, wasm instances and function tables are per thread.
+	// Opens a side module; returns a 1-based handle, or 0 and records lastError on failure.
 	godot_js_dylink_open__sig: 'ippi',
 	godot_js_dylink_open: function (p_name, p_bytes, p_size) {
 		const name = UTF8ToString(p_name);
@@ -404,6 +440,9 @@ const GodotDylinkLibrary = {
 	},
 
 	// 2dog: threaded builds; p_layout is null for the first loader, which returns the layout other threads load at.
+	// Returns p_layout unchanged when loading at an existing layout, or a malloc'd JSON
+	// string on the first loader (retained by C++ in WebSideModule::layout), or 0 on
+	// failure (logged when p_layout is non-null).
 	godot_js_dylink_thread_load__deps: ['$stringToNewUTF8'],
 	godot_js_dylink_thread_load__sig: 'pippip',
 	godot_js_dylink_thread_load: function (p_index, p_name, p_bytes, p_size, p_layout) {
@@ -421,6 +460,7 @@ const GodotDylinkLibrary = {
 		}
 	},
 
+	// Resolves a symbol; returns 0 and records lastError on failure.
 	godot_js_dylink_symbol__sig: 'pip',
 	godot_js_dylink_symbol: function (p_handle, p_symbol) {
 		try {
@@ -440,6 +480,7 @@ const GodotDylinkLibrary = {
 		}
 	},
 
+	// Returns the last error as a malloc'd UTF-8 string (caller frees with free()).
 	godot_js_dylink_error__deps: ['$stringToNewUTF8'],
 	godot_js_dylink_error__sig: 'p',
 	godot_js_dylink_error: function () {

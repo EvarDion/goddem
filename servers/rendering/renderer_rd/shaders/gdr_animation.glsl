@@ -4,21 +4,44 @@
 
 #VERSION_DEFINES
 
-
-
-
-
-
+// GPU skeletal animation evaluation pass (GDR animation).
+//
+// Purpose: Evaluates clip tracks on the GPU and writes per-instance skin
+// matrices (and a parallel global-pose mirror for BoneAttachment props) into
+// the skeleton atlas. Work is linear per bone: one work group per batch item,
+// one invocation per bone; bones are transformed in three phases separated by
+// a shared-memory barrier (local FK, global compose, bind-pose skin compose).
+// Bindings: set 0 bindings 0..5 are read buffers (instance info, setup
+// ints/floats, clip info/headers/keys), 6 is the batch item list, 7 is the
+// write-only skin atlas, 8 is the write-only global-pose mirror.
+// Thread safety: All inter-bone communication goes through shared local_affine
+// and the work-group barrier; no cross-group synchronization is used.
+// Performance: Fixed-size stack/shared arrays (MAX_BONES <= 64), no atomics,
+// binary search per track segment, no dynamic allocation.
+// Limitations: Supports linear position/scale keys and linear slerp rotation
+// keys only; clip builder must reject unsupported interpolation modes. The
+// atlas/global layout must match Skeleton3D and render_forward_clustered's
+// GDR helpers.
 
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
-const uint MAX_BONES = 64u;
+const uint MAX_BONES = 64u; // Hard limit for per-work-group shared FK scratch.
 const uint KEY_STRIDE = 5u;
 const uint KIND_POSITION = 0u;
 const uint KIND_ROTATION = 1u;
 const uint KIND_SCALE = 2u;
 const float CMP_EPSILON = 0.00001;
 
+/**
+ * Per-instance animation layout offsets (setup buffers and atlas slot).
+ * Parameters: parent_offset - setup_ints offset of the per-bone parent table;
+ * track_offset - setup_ints offset of [pos, rot, scale] track ids per bone;
+ * pose_offset - setup_floats offset of the 10-float initial TRS pose per bone;
+ * clip_index - index into clip_info; bone_count - active bones in this
+ * instance; atlas_offset - atlas/base offset (in 4-float vectors) of the skin
+ * and global pose slots (12 floats per bone); bind_pose_offset - setup_floats
+ * offset of the 12-float bind-pose inverse per bone; pad2 - struct alignment.
+ */
 struct InstanceInfo {
 	uint parent_offset;
 	uint track_offset;
@@ -30,6 +53,12 @@ struct InstanceInfo {
 	uint pad2;
 };
 
+/**
+ * Per-clip storage offsets in the shared clip buffers.
+ * Parameters: header_offset - clip_headers offset of 4-uints per track;
+ * key_offset - clip_keys base offset of all tracks; track_count - number of
+ * tracks in the clip; pad - struct alignment.
+ */
 struct ClipInfo {
 	uint header_offset;
 	uint key_offset;
@@ -37,6 +66,12 @@ struct ClipInfo {
 	uint pad;
 };
 
+/**
+ * One GPU animation batch entry (one work group per item).
+ * Parameters: instance_index - index into instance_info; output_offset -
+ * reserved output slot (layout-compatible debug/inspection field); time -
+ * clip sample time in seconds; pad - struct alignment.
+ */
 struct BatchItem {
 	uint instance_index;
 	uint output_offset;
@@ -190,7 +225,7 @@ vec3 sample_vec3(uint p_key_base, uint p_key_count, float p_time, vec3 p_init) {
 	}
 	vec3 a = vec3(key_component(p_key_base, i0, 1u), key_component(p_key_base, i0, 2u), key_component(p_key_base, i0, 3u));
 	vec3 b = vec3(key_component(p_key_base, i1, 1u), key_component(p_key_base, i1, 2u), key_component(p_key_base, i1, 3u));
-	
+
 	return a + (b - a) * w;
 }
 
@@ -350,6 +385,24 @@ void build_local_affine(vec3 p_pos, vec4 p_quat, vec3 p_scale, out float r_out[1
 	r_out[11] = p_pos.z;
 }
 
+/**
+ * Entry point: evaluates the animation batch item assigned to this work group.
+ *
+ * Purpose: Phase 1 samples position/rotation/scale tracks and builds each
+ * bone's local affine in shared memory; all invocations then hit a barrier.
+ * Phase 2 walks each bone's parent chain in shared memory to compose the
+ * global pose, multiplies by the bind pose, and writes the skin matrix plus
+ * the global-pose mirror to the atlas buffers.
+ * Parameters: None (uses gl_WorkGroupID.x, gl_LocalInvocationID.x and buffers).
+ * Returns: Nothing; inactive invocations exit after the barrier.
+ * Side effects: Writes skeleton_atlas and skeleton_global slots for this
+ * work group's instance.
+ * Thread safety: Shared local_affine is written before the single barrier and
+ * read strictly after it; each invocation writes disjoint atlas entries.
+ * Performance: O(bones * (track search + parent chain depth)); static arrays.
+ * Limitations: Chains longer than MAX_BONES saturate; bone_count must not
+ * exceed MAX_BONES (enforced by the CPU clip builder).
+ */
 void main() {
 	uint bone = gl_LocalInvocationID.x;
 	BatchItem item = batch_items.data[gl_WorkGroupID.x];
@@ -401,8 +454,6 @@ void main() {
 		return;
 	}
 
-	
-	
 	uint chain[MAX_BONES];
 	uint chain_len = 0u;
 	int current = int(bone);
@@ -436,9 +487,6 @@ void main() {
 		}
 	}
 
-	
-	
-	
 	float bind_rows[12];
 	uint bind_base = info.bind_pose_offset + bone * 12u;
 	for (uint i = 0u; i < 12u; i++) {
@@ -454,4 +502,3 @@ void main() {
 		skeleton_global.data[atlas_base + i] = global_rows[i];
 	}
 }
- 

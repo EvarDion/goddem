@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  rendering_device_driver_vulkan.h                                      */
 /**************************************************************************/
 /*                         This file is part of:                          */
@@ -413,8 +413,12 @@ private:
 		RenderPassInfo *active_render_pass = nullptr;
 	};
 
+	// True when the driver advertises API_TRAIT_CAN_USE_SECONDARY_COMMAND_BUFFERS.
+	// Computed once in initialize() for vendors known to support secondary command
+	// buffers safely (currently AMD and NVIDIA).
 	bool secondary_command_buffers_enabled = false;
 
+	// Sets secondary_command_buffers_enabled from the physical device vendor.
 	void _check_secondary_command_buffer_support();
 
 public:

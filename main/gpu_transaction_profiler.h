@@ -1,4 +1,4 @@
-#ifndef GPU_TRANSACTION_PROFILER_H
+﻿#ifndef GPU_TRANSACTION_PROFILER_H
 #define GPU_TRANSACTION_PROFILER_H
 
 // GPU Transaction Profiler.
@@ -32,6 +32,8 @@
 #include "core/variant/array.h"
 #include "core/variant/dictionary.h"
 
+// Recorded GPU transaction kinds. Used as aggregate/event indices; append new
+// categories before COUNT so existing ids stay stable.
 enum class GpuTxnCategory : uint8_t {
 	DRAW = 0,
 	DRAW_INDEXED,
@@ -62,6 +64,8 @@ enum class GpuTxnCategory : uint8_t {
 	COUNT
 };
 
+// Logical render pass attribution pushed/popped by rendering code on the
+// recording thread (thread-local stack, see GpuTxnPassScope).
 enum class GpuTxnPass : uint8_t {
 	UNKNOWN = 0,
 	SCENE_UPDATE,
@@ -74,6 +78,7 @@ enum class GpuTxnPass : uint8_t {
 	COUNT
 };
 
+// Coarse driver-side recording cost buckets sampled by backends.
 enum class GpuTxnDriverBucket : uint8_t {
 	DISPATCH = 0,
 	DRAW,
@@ -86,6 +91,8 @@ enum class GpuTxnDriverBucket : uint8_t {
 	COUNT
 };
 
+// One optional detail-ring event record (fixed layout, no timestamps). See
+// GpuTxnEvent field comments for category-specific meaning of a/b/c.
 struct GpuTxnEvent {
 	uint32_t seq = 0;
 	uint32_t id1 = 0; // Primary resource id (low 32 bits of RID or backend id).
@@ -104,12 +111,14 @@ static constexpr uint32_t GPU_TXN_EVENT_CAPACITY = 8192;
 static constexpr uint32_t GPU_TXN_REGISTRY_CAPACITY = 4096;
 static constexpr uint32_t GPU_TXN_TOPK = 16;
 
+// Top-N buffer upload aggregate entry (largest cumulative requested bytes).
 struct GpuTxnTopEntry {
 	uint64_t resource_id = 0;
 	uint64_t bytes = 0;
 	uint64_t count = 0;
 };
 
+// Per-pass aggregate counters for one frame.
 struct GpuTxnPassAgg {
 	uint64_t draws = 0;
 	uint64_t dispatches = 0;
@@ -118,6 +127,8 @@ struct GpuTxnPassAgg {
 	uint64_t binds = 0;
 };
 
+// Always-complete per-frame aggregate block mirrored in each of the two frame
+// slots; see the class documentation for overflow/limitation semantics.
 struct GpuTxnAggregates {
 	uint64_t counts[(uint32_t)GpuTxnCategory::COUNT] = {};
 	uint64_t bytes[(uint32_t)GpuTxnCategory::COUNT] = {};
@@ -137,6 +148,7 @@ struct GpuTxnAggregates {
 	uint64_t driver_samples[(uint32_t)GpuTxnDriverBucket::COUNT] = {};
 };
 
+// One complete frame slot (preallocated; never heap-allocated per frame).
 struct GpuTxnFrame {
 	uint64_t frame_id = 0;
 	uint32_t generation = 0;
@@ -146,6 +158,8 @@ struct GpuTxnFrame {
 	uint32_t event_count = 0;
 };
 
+// Bounded best-effort live-resource registry entry used by
+// get_resource_details().
 struct GpuTxnRegistryEntry {
 	uint64_t id = 0; // Full RID id.
 	uint32_t type = 0; // 1 = buffer, 2 = texture.
@@ -183,6 +197,8 @@ class GPUTxnProfiler : public Object {
 
 	static void _bind_methods();
 
+	// Adds/updates p_resource_id in the frame's top-buffer-upload table,
+	// replacing the smallest entry when full and p_bytes is larger.
 	void _top_buffer_add(uint64_t p_resource_id, uint64_t p_bytes);
 
 public:
@@ -193,27 +209,111 @@ public:
 	static void push_pass(uint8_t p_pass);
 	static void pop_pass();
 
+	/**
+	 * Records one GPU transaction event.
+	 * Purpose: Hot-path single entry point for all GPU_TXN_* macros. Updates
+	 * aggregates unconditionally (when enabled) and appends an event if detail
+	 * recording is enabled and the ring has room.
+	 * Parameters: p_category - transaction kind; p_id1/p_id2 - resource ids
+	 * (low 32 bits of RID or backend id); p_bytes - requested transfer bytes;
+	 * p_offset - transfer offset; p_a/p_b/p_c - category-specific geometry or
+	 * binding values (see GpuTxnEvent).
+	 * Side effects: Mutates the current frame slot; no locks or allocation.
+	 * Thread safety: Recording thread only (single render thread).
+	 * Performance: O(1) branch/switch; top-N update is O(GPU_TXN_TOPK).
+	 * Limitations: Detail events drop past _event_limit and increment dropped.
+	 */
 	void record(GpuTxnCategory p_category, uint32_t p_id1 = 0, uint32_t p_id2 = 0, uint64_t p_bytes = 0, uint64_t p_offset = 0, uint32_t p_a = 0, uint32_t p_b = 0, uint32_t p_c = 0);
+
+	/**
+	 * Records a resource allocation and registers it for lookup.
+	 * Parameters: p_type - 1 = buffer, 2 = texture; p_rid - full RID id (0 is
+	 * recorded but not registered); p_size - requested bytes.
+	 * Side effects: Also emits the corresponding ALLOC transaction event.
+	 * Thread safety: Recording thread only.
+	 * Performance: O(1) with bounded open-addressing/ring replacement.
+	 */
 	void record_allocation(uint32_t p_type, uint64_t p_rid, uint64_t p_size);
+
+	/**
+	 * Records a resource free and removes it from the lookup registry.
+	 * Thread safety: Recording thread only.
+	 * Performance: O(GPU_TXN_REGISTRY_CAPACITY) scan.
+	 */
 	void record_free(uint32_t p_type, uint64_t p_rid);
+
+	/**
+	 * Records a skeleton atlas/xform upload summary for the current frame.
+	 * Thread safety: Recording thread only. Performance: O(1).
+	 */
 	void record_skeleton_upload(uint64_t p_bytes, uint32_t p_skeleton_count);
+
+	/**
+	 * Accumulates one sampled driver-side cost estimate into its bucket.
+	 * Parameters: p_bucket - driver bucket; p_usec - sampled microseconds;
+	 * p_scale - number of unobserved calls represented by the sample.
+	 * Thread safety: Recording thread only. Performance: O(1).
+	 */
 	void record_driver_sample(GpuTxnDriverBucket p_bucket, uint64_t p_usec, uint64_t p_scale = 1);
 
+	// Begins a new frame slot, preserving a just-captured frozen frame; must be
+	// called at frame start on the recording thread.
 	void begin_frame();
+	// Marks the current frame complete and bumps its generation; must be called
+	// at frame end on the recording thread.
 	void end_frame();
 
+	/**
+	 * Enables/disables recording. When disabled, record() and the other record_*
+	 * helpers return immediately and leave aggregates untouched.
+	 */
 	void set_enabled(bool p_enabled);
 	bool is_enabled() const { return _enabled; }
+	// Enables/disables detail-ring event capture; aggregates are always recorded.
 	void set_detail_enabled(bool p_enabled);
+	// Requests that the next complete frame be preserved in the frozen slot.
 	void capture_next_frame();
+	// Releases the frozen-frame slot and resumes normal two-slot rotation.
 	void clear_frozen();
+	// Clamps the per-frame detail event cap to [0, GPU_TXN_EVENT_CAPACITY].
 	void set_event_limit(int32_t p_limit);
+	// Sets the backend/config labels exported in summaries (empty values ignored).
 	void set_backend_name(const String &p_name);
 	void set_config_label(const String &p_label);
 
+	/**
+	 * Returns a Dictionary summary of the last completed (or frozen) frame.
+	 * Returns: Aggregates, counts, bytes, dropped/overflow totals, pass rows,
+	 * top buffer updates, skeleton upload totals, driver buckets and explicit
+	 * limitation strings. Allocates; intended for on-demand tooling.
+	 * Thread safety: Call from the main/recording thread with frame updates
+	 * quiesced; uses a best-effort generation check.
+	 * Limitations: GPU execution timestamps are not wired in this build;
+	 * `complete` is false when the detail ring overflowed.
+	 */
 	Dictionary get_frame_summary();
+
+	/**
+	 * Returns detail events for one category (or all when p_category is
+	 * "all"/empty), up to p_max_count entries.
+	 * Side effects: Allocates an Array of Dictionaries; invalid categories
+	 * return an empty array. Thread safety: Snapshot API, same rules as
+	 * get_frame_summary().
+	 */
 	Array get_events(const StringName &p_category, int32_t p_max_count);
+
+	/**
+	 * Looks up a live resource in the bounded allocation registry.
+	 * Returns: Dictionary with found/type/size/alloc_frame fields (found=false
+	 * when the RID was freed, evicted or never recorded).
+	 */
 	Dictionary get_resource_details(uint64_t p_resource_id);
+
+	/**
+	 * Serializes get_frame_summary() plus per-category detail events into JSON.
+	 * Parameters: p_max_events_per_category - per-category event cap (default
+	 * 256 when <= 0). Allocates; on-demand tooling path.
+	 */
 	String get_frame_snapshot_json(int32_t p_max_events_per_category);
 
 	GPUTxnProfiler();

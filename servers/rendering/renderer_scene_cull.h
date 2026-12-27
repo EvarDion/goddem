@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  renderer_scene_cull.h                                                 */
 /**************************************************************************/
 /*                         This file is part of:                          */
@@ -1226,18 +1226,6 @@ public:
 	static void _parallel_dirty_update_chunk(void *p_userdata, uint32_t p_chunk_index);
 
 	/**
-	 * Processes the dirty-instance update list serially with prefetching.
-	 *
-	 * Purpose: Serial path for builds without worker threads and to drain
-	 * instances queued while the parallel update pass ran.
-	 * Parameters: None.
-	 * Returns: Nothing.
-	 * Side effects: Removes and updates all entries in _instance_update_list.
-	 * Thread safety: Render-thread only.
-	 * Performance: Two/three-entry prefetch pipeline hides object cache misses.
-	 * Limitations: Requires parallel_aabb_results to be empty/cleared.
-	 */
-	/**
 	 * Returns whether a dirty instance's CPU AABB update can be skipped.
 	 *
 	 * Purpose: Removes CPU skinned-AABB dirty work (and stale-mirror reads) for
@@ -1253,6 +1241,19 @@ public:
 	 * path.
 	 */
 	bool _should_skip_dirty_aabb_for_gpu_animation(const Instance *p_instance) const;
+
+	/**
+	 * Processes the dirty-instance update list serially with prefetching.
+	 *
+	 * Purpose: Serial path for builds without worker threads and to drain
+	 * instances queued while the parallel update pass ran.
+	 * Parameters: None.
+	 * Returns: Nothing.
+	 * Side effects: Removes and updates all entries in _instance_update_list.
+	 * Thread safety: Render-thread only.
+	 * Performance: Two/three-entry prefetch pipeline hides object cache misses.
+	 * Limitations: Requires parallel_aabb_results to be empty/cleared.
+	 */
 	void _process_dirty_instances_serial() const;
 
 	/**

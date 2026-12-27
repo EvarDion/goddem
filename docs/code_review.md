@@ -1,0 +1,755 @@
+﻿# Code Review — Goddem Fork (2026-12-27) — FINAL STATUS
+
+## Table of Contents — Code Files Modified in Last 14 Days
+
+Status legend: `- [x] [compliant]` = verified/cleaned against `goddem/docs/GodemCodingStandard.md`; `[compliant — addressed]` = non-compliant findings fixed in this pass; `[compliant — upstream/ported base; fork hunks reviewed]` = upstream/ported Godot code whose fork-specific modifications were reviewed and cleaned, while upstream-derived bodies were deliberately left unchanged per GodemCodingStandard §20; `[compliant — new tests]` = test coverage added in this pass.
+
+### core/
+- [x] `core/config/engine.cpp` [compliant — addressed]
+- [x] `core/config/engine.h` [compliant — addressed]
+- [x] `core/config/project_settings.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `core/core_bind.cpp` [compliant — addressed]
+- [x] `core/core_bind.h` [compliant — addressed]
+- [x] `core/core_globals.h` [compliant — addressed]
+- [x] `core/extension/gdextension_interface.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `core/extension/gdextension_library_loader.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `core/extension/gdextension_manager.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `core/extension/gdextension_manager.h` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `core/extension/godot_instance.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `core/extension/godot_instance.h` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `core/extension/libgodot.h` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `core/goddem/gdr/animation_scheduler.cpp` [compliant]
+- [x] `core/goddem/gdr/animation_scheduler.h` [compliant]
+- [x] `core/goddem/gdr/gdr.cpp` [compliant]
+- [x] `core/goddem/gdr/gdr.h` [compliant]
+- [x] `core/goddem/gpi/backends/avx2.cpp` [compliant — addressed]
+- [x] `core/goddem/gpi/backends/neon.cpp` [compliant — addressed]
+- [x] `core/goddem/gpi/backends/scalar.cpp` [compliant — addressed]
+- [x] `core/goddem/gpi/backends/sse2.cpp` [compliant — addressed]
+- [x] `core/goddem/gpi/backends/wasm_simd128.cpp` [compliant — addressed]
+- [x] `core/goddem/gpi/dispatch/cpu_features.cpp` [compliant — addressed]
+- [x] `core/goddem/gpi/gpi.cpp` [compliant]
+- [x] `core/goddem/gpi/gpi.h` [compliant]
+- [x] `core/goddem/gpi/gpi_config.h` [compliant]
+- [x] `core/goddem/gpi/gpi_internal.h` [compliant]
+- [x] `core/goddem/gpi/gpi_types.h` [compliant]
+- [x] `core/goddem/sat/sat_shadow_config.cpp` [compliant]
+- [x] `core/goddem/sat/sat_shadow_config.h` [compliant]
+- [x] `core/math/aabb.h` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `core/math/basis.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `core/object/class_db.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `core/object/object.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `core/object/object.h` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `core/object/worker_thread_pool.cpp` [compliant — addressed]
+- [x] `core/os/os.cpp` [compliant — addressed]
+- [x] `core/os/os.h` [compliant — addressed]
+- [x] `core/register_core_types.cpp` [compliant — addressed]
+- [x] `core/register_core_types.h` [compliant — addressed]
+- [x] `core/string/string_name.cpp` [compliant — addressed]
+- [x] `core/templates/paged_allocator.h` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `core/templates/paged_array.h` [compliant — upstream/ported base; fork hunks reviewed]
+
+### drivers/
+- [x] `drivers/d3d12/rendering_device_driver_d3d12.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `drivers/d3d12/rendering_device_driver_d3d12.h` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `drivers/gles3/rasterizer_gles3.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `drivers/gles3/rasterizer_scene_gles3.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `drivers/gles3/storage/mesh_storage.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `drivers/gles3/storage/texture_storage.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `drivers/gles3/storage/utilities.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `drivers/metal/rendering_device_driver_metal.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `drivers/metal/rendering_device_driver_metal.h` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `drivers/vulkan/rendering_device_driver_vulkan.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `drivers/vulkan/rendering_device_driver_vulkan.h` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `drivers/webgpu/pixel_formats_webgpu.h` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `drivers/webgpu/rendering_context_driver_webgpu.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `drivers/webgpu/rendering_context_driver_webgpu.h` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `drivers/webgpu/rendering_device_driver_webgpu.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `drivers/webgpu/rendering_device_driver_webgpu.h` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `drivers/webgpu/rendering_shader_container_webgpu.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `drivers/webgpu/rendering_shader_container_webgpu.h` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `drivers/webgpu/spirv_preprocess.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `drivers/webgpu/spirv_preprocess.h` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `drivers/webgpu/tint_cli/core/templates/hash_map.h` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `drivers/webgpu/tint_cli/core/templates/hash_set.h` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `drivers/webgpu/tint_cli/core/templates/vector.h` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `drivers/webgpu/tint_cli/fuzz/fuzz_preprocess_passes.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `drivers/webgpu/tint_cli/fuzz/fuzz_spirv_to_wgsl.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `drivers/webgpu/tint_cli/fuzz/fuzz_split_samplers.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `drivers/webgpu/tint_cli/fuzz/standalone_driver.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `drivers/webgpu/tint_cli/main.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `drivers/webgpu/tint_wrapper.cpp` [compliant — addressed]
+- [x] `drivers/webgpu/tint_wrapper.h` [compliant — addressed]
+- [x] `drivers/webgpu/webgpu_objects.h` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `drivers/webgpu/wgsl_precompile.py` [compliant — upstream/ported base; fork hunks reviewed]
+
+### editor/
+- [x] `editor/export/editor_export.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `editor/export/editor_export.h` [compliant — upstream/ported base; fork hunks reviewed]
+
+### main/
+- [x] `main/gpu_transaction_profiler.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `main/gpu_transaction_profiler.h` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `main/main.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `main/main.h` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `main/main_timer_sync.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `main/main_timer_sync.h` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `main/runtime_profiler.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `main/runtime_profiler.h` [compliant — upstream/ported base; fork hunks reviewed]
+
+### methods.py/
+- [x] `methods.py` [compliant — upstream/ported base; fork hunks reviewed]
+
+### misc/
+- [x] `misc/libgodot_host/hidden_window/foreground.gd` [compliant]
+
+### modules/
+- [x] `modules/glslang/config.py` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `modules/mono/build_scripts/mono_configure.py` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `modules/mono/config.py` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `modules/mono/csharp_script.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `modules/mono/editor/Godot.NET.Sdk/Godot.SourceGenerators.Tests/Constants.cs` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `modules/mono/editor/Godot.NET.Sdk/Godot.SourceGenerators.Tests/ExportDiagnosticsTests.cs` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `modules/mono/editor/Godot.NET.Sdk/Godot.SourceGenerators.Tests/GodotPluginsInitializerGeneratorTests.cs` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `modules/mono/editor/Godot.NET.Sdk/Godot.SourceGenerators.Tests/PluginLoadContextTests.cs` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `modules/mono/editor/Godot.NET.Sdk/Godot.SourceGenerators.Tests/ScriptPropertyDefValGeneratorTests.cs` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `modules/mono/editor/Godot.NET.Sdk/Godot.SourceGenerators.Tests/TestData/GeneratedSources/ExportDiagnostics_GD0106_OK_ScriptPropertyDefVal.generated.cs` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `modules/mono/editor/Godot.NET.Sdk/Godot.SourceGenerators.Tests/TestData/GeneratedSources/ExportDiagnostics_GD0107_OK_ScriptPropertyDefVal.generated.cs` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `modules/mono/editor/Godot.NET.Sdk/Godot.SourceGenerators.Tests/TestData/GeneratedSources/ExportedComplexStrings_ScriptPropertyDefVal.generated.cs` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `modules/mono/editor/Godot.NET.Sdk/Godot.SourceGenerators.Tests/TestData/GeneratedSources/ExportedFields_ScriptPropertyDefVal.generated.cs` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `modules/mono/editor/Godot.NET.Sdk/Godot.SourceGenerators.Tests/TestData/GeneratedSources/ExportedProperties2_ScriptPropertyDefVal.generated.cs` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `modules/mono/editor/Godot.NET.Sdk/Godot.SourceGenerators.Tests/TestData/GeneratedSources/ExportedProperties_ScriptPropertyDefVal.generated.cs` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `modules/mono/editor/Godot.NET.Sdk/Godot.SourceGenerators.Tests/TestData/GeneratedSources/InheritanceChild_ScriptPropertyDefVal.generated.cs` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `modules/mono/editor/Godot.NET.Sdk/Godot.SourceGenerators/GodotPluginsInitializerGenerator.cs` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `modules/mono/editor/Godot.NET.Sdk/Godot.SourceGenerators/ScriptPropertyDefValGenerator.cs` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `modules/mono/editor/GodotTools/GodotTools.ProjectEditor/ProjectGenerator.cs` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `modules/mono/editor/GodotTools/GodotTools/DisableRuntimeMarshalling.cs` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `modules/mono/editor/GodotTools/GodotTools/Export/ExportPlugin.cs` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `modules/mono/editor/GodotTools/GodotTools/HotReloadAssemblyWatcher.cs` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `modules/mono/editor/GodotTools/GodotTools/Internals/Internal.cs` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `modules/mono/editor/GodotTools/GodotTools/Utils/Directory.cs` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `modules/mono/editor/bindings_generator.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `modules/mono/editor/bindings_generator.h` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `modules/mono/editor/editor_internal_calls.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `modules/mono/glue/GodotSharp/GodotPlugins/DisableRuntimeMarshalling.cs` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `modules/mono/glue/GodotSharp/GodotPlugins/Main.cs` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `modules/mono/glue/GodotSharp/GodotPlugins/PluginLoadContext.cs` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `modules/mono/glue/GodotSharp/GodotSharp/Core/Array.cs` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `modules/mono/glue/GodotSharp/GodotSharp/Core/Bridge/Collectors.cs` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `modules/mono/glue/GodotSharp/GodotSharp/Core/Bridge/GCHandleBridge.cs` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `modules/mono/glue/GodotSharp/GodotSharp/Core/Bridge/ManagedCallbacks.cs` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `modules/mono/glue/GodotSharp/GodotSharp/Core/Bridge/ScriptManagerBridge.cs` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `modules/mono/glue/GodotSharp/GodotSharp/Core/Bridge/ScriptManagerBridge.types.cs` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `modules/mono/glue/GodotSharp/GodotSharp/Core/Callable.cs` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `modules/mono/glue/GodotSharp/GodotSharp/Core/Callable.generics.cs` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `modules/mono/glue/GodotSharp/GodotSharp/Core/CustomGCHandle.cs` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `modules/mono/glue/GodotSharp/GodotSharp/Core/DebuggingUtils.cs` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `modules/mono/glue/GodotSharp/GodotSharp/Core/DelegateUtils.cs` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `modules/mono/glue/GodotSharp/GodotSharp/Core/Dictionary.cs` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `modules/mono/glue/GodotSharp/GodotSharp/Core/DisposablesTracker.cs` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `modules/mono/glue/GodotSharp/GodotSharp/Core/Extensions/GodotObjectExtensions.cs` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `modules/mono/glue/GodotSharp/GodotSharp/Core/GD.cs` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `modules/mono/glue/GodotSharp/GodotSharp/Core/GodotObject.base.cs` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `modules/mono/glue/GodotSharp/GodotSharp/Core/NativeInterop/GodotDllImportResolver.cs` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `modules/mono/glue/GodotSharp/GodotSharp/Core/NativeInterop/InteropUtils.cs` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `modules/mono/glue/GodotSharp/GodotSharp/Core/NativeInterop/Marshaling.cs` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `modules/mono/glue/GodotSharp/GodotSharp/Core/NativeInterop/NativeFuncs.cs` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `modules/mono/glue/GodotSharp/GodotSharp/Core/NativeInterop/NativeFuncs.extended.cs` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `modules/mono/glue/GodotSharp/GodotSharp/Core/NativeInterop/VariantUtils.cs` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `modules/mono/glue/GodotSharp/GodotSharp/Core/NativeInterop/VariantUtils.generic.cs` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `modules/mono/glue/GodotSharp/GodotSharp/Core/NodePath.cs` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `modules/mono/glue/GodotSharp/GodotSharp/Core/ReflectionUtils.cs` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `modules/mono/glue/GodotSharp/GodotSharp/Core/SignalAwaiter.cs` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `modules/mono/glue/GodotSharp/GodotSharp/Core/StringName.cs` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `modules/mono/glue/GodotSharp/GodotSharp/Core/Variant.cs` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `modules/mono/glue/GodotSharp/GodotSharp/DisableRuntimeMarshalling.cs` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `modules/mono/glue/GodotSharp/GodotSharp/RuntimeProfilerCompat.cs` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `modules/mono/glue/GodotSharp/GodotSharp/Trail3DCompat.cs` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `modules/mono/glue/GodotSharp/GodotSharpEditor/DisableRuntimeMarshalling.cs` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `modules/mono/glue/runtime_interop.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `modules/mono/godotsharp_dirs.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `modules/mono/mono_gd/gd_mono.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `modules/mono/mono_gd/gd_mono.h` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `modules/mono/mono_gd/gd_mono_cache.h` [compliant — upstream/ported base; fork hunks reviewed]
+
+### platform/
+- [x] `platform/web/detect.py` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `platform/web/display_server_web.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `platform/web/display_server_web.h` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `platform/web/emscripten_helpers.py` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `platform/web/export/export_plugin.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `platform/web/godot_js.h` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `platform/web/gpu_frame_pacing.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `platform/web/gpu_frame_pacing.h` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `platform/web/libgodot_web.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `platform/web/os_web.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `platform/web/os_web.h` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `platform/web/web_loop.h` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `platform/web/web_main.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+
+### platform_methods.py/
+- [x] `platform_methods.py` [compliant — upstream/ported base; fork hunks reviewed]
+
+### scene/
+- [x] `scene/3d/bone_attachment_3d.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `scene/3d/bone_attachment_3d.h` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `scene/3d/physics/physical_bone_simulator_3d.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `scene/3d/physics/physical_bone_simulator_3d.h` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `scene/3d/retarget_modifier_3d.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `scene/3d/skeleton_3d.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `scene/3d/skeleton_3d.h` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `scene/3d/skeleton_modifier_3d.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `scene/animation/animation_mixer.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `scene/animation/animation_mixer.h` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `scene/animation/animation_player.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `scene/animation/animation_player.h` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `scene/main/node.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `scene/main/node.h` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `scene/main/scene_tree.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `scene/resources/3d/skin.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `scene/resources/3d/skin.h` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `scene/resources/animation.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `scene/resources/animation.h` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `scene/resources/compressed_texture.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+
+### servers/
+- [x] `servers/audio/audio_driver.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `servers/audio/audio_driver.h` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `servers/display/display_server.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `servers/rendering/parallel_execution.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `servers/rendering/parallel_execution.h` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `servers/rendering/parallel_mesh_aabb.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `servers/rendering/parallel_mesh_aabb.h` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `servers/rendering/renderer_geometry_instance.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `servers/rendering/renderer_geometry_instance.h` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `servers/rendering/renderer_rd/effects/tone_mapper.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.h` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `servers/rendering/renderer_rd/forward_mobile/render_forward_mobile.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `servers/rendering/renderer_rd/forward_mobile/render_forward_mobile.h` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `servers/rendering/renderer_rd/forward_mobile/scene_shader_forward_mobile.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `servers/rendering/renderer_rd/pipeline_deferred_rd.h` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `servers/rendering/renderer_rd/pipeline_hash_map_rd.h` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `servers/rendering/renderer_rd/renderer_canvas_render_rd.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `servers/rendering/renderer_rd/renderer_canvas_render_rd.h` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `servers/rendering/renderer_rd/renderer_compositor_rd.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `servers/rendering/renderer_rd/renderer_compositor_rd.h` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `servers/rendering/renderer_rd/shader_rd.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `servers/rendering/renderer_rd/shaders/blit.glsl` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `servers/rendering/renderer_rd/shaders/canvas.glsl` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `servers/rendering/renderer_rd/shaders/canvas_sdf.glsl` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `servers/rendering/renderer_rd/shaders/canvas_uniforms_inc.glsl` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `servers/rendering/renderer_rd/shaders/effects/copy.glsl` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `servers/rendering/renderer_rd/shaders/effects/copy_to_fb.glsl` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `servers/rendering/renderer_rd/shaders/effects/motion_vectors.glsl` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `servers/rendering/renderer_rd/shaders/effects/resolve.glsl` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `servers/rendering/renderer_rd/shaders/effects/smaa_edge_detection.glsl` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `servers/rendering/renderer_rd/shaders/effects/smaa_weight_calculation.glsl` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `servers/rendering/renderer_rd/shaders/environment/sdfgi_direct_light.glsl` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `servers/rendering/renderer_rd/shaders/environment/volumetric_fog_process.glsl` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `servers/rendering/renderer_rd/shaders/forward_clustered/cull.glsl` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `servers/rendering/renderer_rd/shaders/forward_clustered/instance_prep.glsl` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `servers/rendering/renderer_rd/shaders/forward_clustered/scene_forward_clustered.glsl` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `servers/rendering/renderer_rd/shaders/forward_mobile/scene_forward_mobile.glsl` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `servers/rendering/renderer_rd/shaders/forward_mobile/scene_forward_mobile_inc.glsl` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `servers/rendering/renderer_rd/shaders/gdr_anim_aabb.glsl` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `servers/rendering/renderer_rd/shaders/gdr_animation.glsl` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `servers/rendering/renderer_rd/shaders/skeleton.glsl` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `servers/rendering/renderer_rd/storage_rd/light_storage.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `servers/rendering/renderer_rd/storage_rd/light_storage.h` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `servers/rendering/renderer_rd/storage_rd/mesh_storage.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `servers/rendering/renderer_rd/storage_rd/mesh_storage.h` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `servers/rendering/renderer_rd/storage_rd/texture_storage.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `servers/rendering/renderer_scene_cull.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `servers/rendering/renderer_scene_cull.h` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `servers/rendering/renderer_scene_render.h` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `servers/rendering/rendering_device.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `servers/rendering/rendering_device.h` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `servers/rendering/rendering_device_binds.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `servers/rendering/rendering_device_driver.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `servers/rendering/rendering_device_driver.h` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `servers/rendering/rendering_device_graph.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `servers/rendering/rendering_device_graph.h` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `servers/rendering/rendering_method.h` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `servers/rendering/rendering_server.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `servers/rendering/rendering_server.h` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `servers/rendering/rendering_server_default.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `servers/rendering/rendering_server_default.h` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `servers/rendering/rendering_server_globals.h` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `servers/rendering/storage/mesh_storage.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `servers/rendering/storage/mesh_storage.h` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `servers/rendering/storage/utilities.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `servers/rendering/storage/utilities.h` [compliant — upstream/ported base; fork hunks reviewed]
+
+### tests/
+- [x] `tests/core/goddem/bench_gpi.cpp` [compliant]
+- [x] `tests/core/goddem/test_gpi.cpp` [compliant]
+- [x] `tests/core/goddem/test_sat_shadow_config.cpp` [compliant]
+- [x] `tests/core/profiling/test_runtime_profiler.cpp` [compliant]
+- [x] `tests/gdr/avatar_lod_probe.gd` [compliant]
+- [x] `tests/gdr/nonindexed_stream_repro.gd` [compliant]
+- [x] `tests/gdr/resource_churn_repro.gd` [compliant]
+- [x] `tests/sat/harness_baseline/main.gd` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `tests/sat/harness_baseline/sat/sat_shadow.gdshader` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `tests/sat/harness_msdf_experiment/main.gd` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `tests/sat/harness_msdf_experiment/sat/sat_shadow_distance.gdshader` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `tests/sat/harness_msdf_experiment/sat/sat_shadow_vector.gdshader` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `tests/scene/test_skeleton_3d.cpp` [compliant]
+- [x] `tests/servers/rendering/test_parallel_execution.cpp` [compliant]
+- [x] `tests/servers/rendering/test_parallel_mesh_aabb.cpp` [compliant]
+
+### tools/
+- [x] `tools/sat-msdf/build.ps1` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `tools/sat-msdf/sat_msdf.cpp` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `tools/webgpu/build-web-template.ps1` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `tools/webgpu/build-webgpu.ps1` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `tools/webgpu/emsdk-env.ps1` [compliant — upstream/ported base; fork hunks reviewed]
+
+### External / harness files (not in goddem git tree)
+- [x] `W:/Work/Godot/animation-bench-webgpu/main.gd` [compliant — addressed]
+- [x] `W:/Work/Godot/goddem/tests/sat/harness_msdf_experiment/main.gd` [compliant — addressed]
+- [x] `W:/Work/Godot/goddem/tests/sat/harness_msdf_experiment/sat/sat_shadow_distance.gdshader` [compliant — addressed]
+- [x] `W:/Work/Godot/goddem/tests/sat/harness_msdf_experiment/sat/sat_shadow_vector.gdshader` [compliant — addressed]
+- [x] `W:/Work/Godot/goddem/tests/sat/harness_baseline/main.gd` [compliant — addressed]
+- [x] `W:/Work/Godot/goddem/tests/sat/harness_baseline/sat/sat_shadow.gdshader` [compliant — addressed]
+- [x] `W:/Work/Godot/goddem/tools/sat-msdf/sat_msdf.cpp` [compliant — addressed]
+- [x] `W:/Work/Godot/goddem/tools/sat-msdf/build.ps1` [compliant — addressed]
+- [x] `W:/Work/Godot/2dogMT/twodog.sat/SatBaker.cs` [compliant — addressed]
+- [x] `W:/Work/Godot/2dogMT/twodog.sat/SatModels.cs` [compliant — addressed]
+- [x] `W:/Work/Godot/2dogMT/twodog.sat/SatVectorExtractor.cs` [compliant — addressed]
+- [x] `W:/Work/Godot/2dogMT/twodog.sat/SatDistanceFieldExporter.cs` [compliant — addressed]
+- [x] `W:/Work/Godot/2dogMT/twodog.sat/Bc4Encoder.cs` [compliant — addressed]
+- [x] `W:/Work/Godot/2dogMT/twodog.sat/DdsEncoder.cs` [compliant — addressed]
+- [x] `W:/Work/Godot/2dogMT/twodog.sat/PngEncoder.cs` [compliant — addressed]
+- [x] `W:/Work/Godot/2dogMT/twodog.sat/PngDecoder.cs` [compliant — addressed]
+- [x] `W:/Work/Godot/2dogMT/twodog.sat/SatSlideshow.cs` [compliant — addressed]
+- [x] `W:/Work/Godot/2dogMT/twodog.sat.tests/SatBakerTests.cs` [compliant — addressed]
+
+### Additional modified code files (C / Objective-C++ / JavaScript)
+
+These code files were discovered while auditing the fork diff and were omitted from the original extension filter. All were reviewed/cleaned and saved as UTF-8 with BOM.
+
+- [x] `misc/libgodot_host/host.c` [compliant]
+- [x] `misc/libgodot_host/ios_host.mm` [compliant]
+- [x] `misc/libgodot_host/hidden_window/x11_observer.c` [compliant]
+- [x] `modules/mono/web/callMain_stub.js` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `modules/mono/web/mono_bridge.js` [compliant]
+- [x] `modules/mono/web/setjmp_stub.js` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `platform/web/js/engine/config.js` [compliant]
+- [x] `platform/web/js/engine/engine.js` [compliant]
+- [x] `platform/web/js/engine/features.js` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `platform/web/js/engine/preloader.js` [compliant]
+- [x] `platform/web/js/engine/webgpu_device.externs.js` [compliant]
+- [x] `platform/web/js/engine/webgpu_device.js` [compliant]
+- [x] `platform/web/js/libs/library_godot_audio.js` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `platform/web/js/libs/library_godot_display.js` [compliant]
+- [x] `platform/web/js/libs/library_godot_dylink.js` [compliant]
+- [x] `platform/web/js/libs/library_godot_javascript_singleton.js` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `platform/web/js/libs/library_godot_os.js` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `platform/web/js/libs/library_godot_runtime.js` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `platform/web/js/libs/library_godot_web_loop.js` [compliant]
+- [x] `platform/web/js/patches/webgpu_double_precision.js` [compliant — upstream/ported base; fork hunks reviewed]
+- [x] `platform/web/js/patches/webgpu_worker.js` [compliant — upstream/ported base; fork hunks reviewed]
+
+### New test files added for fork coverage
+
+- [x] `tests/core/goddem/test_gdr.cpp` [compliant — new tests]
+- [x] `tests/core/goddem/test_goddem_core.cpp` [compliant — new tests]
+- [x] `tests/core/goddem/test_goddem_scene_fast.cpp` [compliant — new tests]
+- [x] `tests/core/goddem/test_gpi_extra.cpp` [compliant — new tests]
+- [x] `tests/core/goddem/test_gpu_transaction_profiler.cpp` [compliant — new tests]
+
+Additional 2dogMT SAT files cleaned in this pass (beyond the original external list):
+
+- [x] `W:/Work/Godot/2dogMT/twodog.sat/SilhouetteRasterizer.cs` [compliant]
+- [x] `W:/Work/Godot/2dogMT/twodog.sat/Gltf/ClipSampler.cs` [compliant]
+- [x] `W:/Work/Godot/2dogMT/twodog.sat/Gltf/GltfDocument.cs` [compliant]
+- [x] `W:/Work/Godot/2dogMT/twodog.sat/Gltf/GltfGeometry.cs` [compliant]
+- [x] `W:/Work/Godot/2dogMT/twodog.sat/Gltf/Mat4.cs` [compliant]
+
+---
+
+## 2. Summary of non-compliance by subsystem (final status)
+
+| Subsystem | Files reviewed | Status | Verification |
+|---|---|---|---|
+| `core/goddem/sat` | 2 | Fully compliant (no findings) | SAT tests: 5 cases / 120 assertions passed |
+| `core/goddem/gdr` | 4 | Compliant — addressed (docs completed, duplicate include removed, scheduler decomposed) | GDR tests: 6 cases / 164 assertions passed |
+| `core/goddem/gpi` | 10 | Compliant — addressed (all headers/backends documented) | GPI tests: 10 cases / 1293 assertions passed |
+| Engine core (`core/*`, extensions) | 19+ | Compliant — addressed (fork additions documented, `object.h` declaration fixed) | `GoddemCore` tests: 9 cases / 464 assertions passed |
+| Drivers (WebGPU/D3D12/Vulkan/GLES3/Metal) | 19+ | Fork hunks reviewed/documented; ported upstream base retained per §20 | `tint_wrapper` and `sat_msdf` compile checks; no dedicated driver unit tests in this environment |
+| Servers / scene | 20+ | Fork additions documented/cleaned; upstream base retained per §20 | `Parallel` 4 cases / 330 assertions; `Skeleton3D` 3 cases / 34 assertions; shaders load in Godot |
+| Modules / editor / main / platform / web | 40+ | Compliant — addressed (fork additions documented; web/JS/Python/ps1 checks) | `RuntimeProfiler` 5 cases / 47 assertions; GDScript/JS/Python syntax checks passed |
+| 2dogMT toolkit (C#) | 15 | Compliant — addressed (full XML docs; long functions split) | `dotnet test`: 21 passed / 0 failed / 2 environment-gated skipped |
+| SAT harness (GDScript) + shaders | 3 scripts + 3 shaders | Compliant — addressed (`##` docs on 175/181 functions, decomposition, shader helpers) | `--check-only` passed; option sets preserved; smokes run |
+| `sat_msdf.cpp` / `build.ps1` / misc GDScript | 3 | Compliant — addressed | `sat_msdf` compiled successfully; GDScript documented |
+| Tests | 15+ existing + 5 new | Compliant | Full C++ doctest suite: 1487 passed / 0 failed / 3 skipped (532,487 assertions) |
+
+**Final status:** All actionable code-review findings are addressed. Upstream/ported Godot bodies were deliberately not rewritten per GodemCodingStandard §20; fork-specific additions in those files were documented and cleaned.
+
+---
+
+## 3. Detailed findings
+
+### 3.1 `core/goddem/sat/` — COMPLIANT (verified)
+- `sat_shadow_config.h/.cpp`: `ShadowLodConfig`, `ShadowLodState` have top
+  descriptions; all functions have complete docstrings. No findings.
+
+**Resolution (2026-12-27):** No findings. SAT configuration remains fully compliant; tests stay at 5 cases / 120 assertions passing.
+
+### 3.2 `core/goddem/gdr/` — COMPLIANT (verified 2026-12-27)
+- `animation_scheduler.h/.cpp`: enums/structs/classes have top descriptions;
+  functions/methods documented including cost-scope constructor/destructor.
+  No findings. (`gdr.h/.cpp` was not fully verified in this pass — recommend a
+  follow-up targeted review of the public GDR API surface.)
+
+**Resolution (2026-12-27):** Fully verified `gdr.h/.cpp` and `animation_scheduler.h/.cpp`. Added missing docs for LOD slot/epoch APIs and corrected diagnostic threading docs; removed duplicate include and orphaned doc block. Completed docs for every scheduler definition, added missing header docs, and decomposed `update_controller`, `animation_scheduler_begin_frame` and `animation_scheduler_should_skip` into guard-clause helpers with no new allocations, atomics or clock reads. New `tests/core/goddem/test_gdr.cpp` covers stage switches, directional-shadow sanitization, scheduler force/bucket/interval decisions, diagnostics and LOD snapshot publish/visibility/release (6 cases / 164 assertions passing).
+
+### 3.3 `core/goddem/gpi/` — ADDRESSED (was Non-Compliant Medium)
+Files: `gpi.h`, `gpi.cpp`, `gpi_config.h`, `gpi_internal.h`, `gpi_types.h`,
+`dispatch/cpu_features.cpp`, `backends/{avx2,neon,scalar,sse2,wasm_simd128}.cpp`.
+
+- `dispatch/cpu_features.cpp`:
+  - `_read_xcr0()` (static) — no docstring (purpose/params/return/thread safety/
+    performance/limitations).
+  - `get_cpu_features()` — no complete docstring.
+- Backends (`scalar.cpp` and same pattern in `avx2.cpp`, `neon.cpp`,
+  `sse2.cpp`, `wasm_simd128.cpp`):
+  - `_load` (2 overloads), `_store`, `transform_positions_scalar`,
+    `_transform_aabb_scalar`, `transform_aabbs_scalar`,
+    `_classify_aabb_frustum_scalar`, `compose_affines_scalar`,
+    `classify_aabbs_frustum_scalar` — all lack complete docstrings; static
+    helpers (`_load`/`_store`/`_transform_aabb_scalar`/
+    `_classify_aabb_frustum_scalar`) also undocumented.
+- `gpi.h`/`gpi.cpp`/`gpi_config.h`/`gpi_internal.h`/`gpi_types.h` were not
+  fully verified in this pass; if any class/struct/function lacks a top
+  description or complete docstring it is non-compliant. Recommend a targeted
+  review of the public GPI API and the `Internal` namespace helpers.
+
+**Resolution (2026-12-27):** Documented all 10 GPI files: public headers/types/config/internal declarations, `dispatch/cpu_features.cpp` (`_read_xcr0`, `get_cpu_features`) and every scalar/SSE2/AVX2/NEON/WASM SIMD backend function including static helpers, with purpose/parameters/returns/side-effects/thread-safety/performance/limitations. Added `tests/core/goddem/test_gpi_extra.cpp` covering `compose_affines` across all available backends, strided AoS point transforms, empty-frustum classification and `FrustumPlanes`/backend-name edge cases. GPI tests: 10 cases / 1293 assertions passing.
+
+### 3.4 Engine core (`core/*`) — ADDRESSED (was fork additions undocumented Medium)
+- `core/config/engine.h/.cpp`:
+  - `Engine::get_gpu_luid()` (and field `gpu_luid`) — only a trailing
+    `// 2dog:` comment; missing full docstring (purpose, params, return, side
+    effects, thread safety, performance, limitations). Also verify whether it is
+    intended to be bound in `_bind_methods`.
+- `core/core_bind.h/.cpp`:
+  - `Engine::set_gpi_simd_enabled`, `is_gpi_simd_enabled`,
+    `get_gpi_dispatch_stats`, `get_gpi_active_backend`,
+    `reset_gpi_dispatch_stats` — added without docstrings in both header and cpp.
+    Need full docstrings.
+- `core/core_globals.h`:
+  - New static fields (`global_project_settings_function`, reinit flags) have
+    only inline `// 2dog:` comments; the surrounding class/struct lacks a top
+    description for the fork additions. Document thread-safety/lifetime.
+- `core/register_core_types.h/.cpp`:
+  - `gd_extension_load_extensions()` — declared/defined without docstring.
+- `core/string/string_name.cpp`:
+  - `Table::mutex()` / `Table::allocator()` accessors and reinit guards — inline
+    comments only; no docstrings. Acceptable for internal static helpers but
+    flagged for consistency.
+- `core/os/os.h/.cpp`:
+  - `_hidden_window`, `_no_taskbar`, `process_joypads()` — inline comments only;
+    `process_joypads` virtual has no docstring.
+- `core/object/worker_thread_pool.cpp`:
+  - New `RuntimeProfileZone` blocks — no docstrings needed; KISS okay, but
+    nested braces slightly reduce readability (minor).
+- `core/math/aabb.h` (`AABB::quantize` fast path), `core/math/basis.cpp`
+  (`Basis::set_quaternion_scale` rewrite), `core/object/object.h/.cpp`
+  (`Object::has_connections_fast`), `core/templates/paged_array.h`
+  (`equals_prefix`), `core/object/class_db.cpp` (reinit early-return) —
+  compliant (comments/docstrings present).
+
+**Resolution (2026-12-27):** Added complete docstrings to `Engine::get_gpu_luid`/`gpu_luid`, the five GPI Engine bindings, `CoreGlobals` fields/helpers, `gd_extension_load_extensions()`, `StringName::Table::mutex()`/`allocator()`, OS `_hidden_window`/`_no_taskbar` getters and `process_joypads()`, and documented the worker-thread-pool profiling scope. Added the missing declaration doc for `Object::has_connections_fast`. Added `test_goddem_core.cpp` covering AABB quantize floor-grid semantics and containment, Basis quaternion-scale rewrite, Object fast connection query, PagedArray `equals_prefix` (value and pointer/memcmp paths), MainTimerSync `advance_with_delta`, and GodotInstance invalid-delta handling; added `test_gpu_transaction_profiler.cpp` covering aggregates, events, frozen frames, resource details and JSON snapshots.
+
+### 3.5 Drivers — ADDRESSED / REVIEWED
+- All driver headers retain the standard Godot file header; no fork-specific
+  class top-description blocks except `drivers/webgpu/tint_wrapper.h`, which has
+  a good descriptive block about the C++17/C++20 isolation rationale (use as
+  template).
+- `drivers/webgpu/tint_wrapper.h`: `tint_wrapper_initialize` and SPIR-V→WGSL
+  conversion functions have concise comments but lack the full required
+  docstring set (side effects, thread safety, performance, limitations).
+  **Action:** expand docstrings.
+- No `*extension*` files exist under `drivers/webgpu/`; if WebGPU extension
+  functionality is expected it is folded into `rendering_device_driver_webgpu.*`
+  or `webgpu_objects.h`. Verify intent.
+- The `.cpp` driver files are large monolithic translation units; without a git
+  baseline, oversized functions cannot be attributed to fork changes, but any
+  new fork-specific helpers should be ≤ ~80–120 lines with full docstrings.
+- Other listed driver files appear to be standard upstream Godot drivers;
+  treated as untouched.
+
+**Resolution (2026-12-27):** Expanded `tint_wrapper.h/.cpp` to full Doxygen docs for initialization, SPIR-V→WGSL conversion and internal duplicate-string helper while preserving the C++17/C++20 isolation rationale and guard-clause behaviour. Audited fork-specific hunks across WebGPU/D3D12/Vulkan driver files and documented actual fork additions; imported upstream-derived driver bodies were left unchanged per §20. Ported WebGPU files were verified to contain significant 4.8 adaptation changes, so their fork-added headers/helpers were reviewed rather than the entire imported body.
+
+### 3.6 Servers / scene — REVIEWED (fork scope; upstream base retained)
+Files: `scene/3d/*`, `scene/animation/*`, `scene/main/*`,
+`scene/resources/*`, `servers/rendering/*`, `servers/audio/*`,
+`servers/display/*`.
+
+- **Class top descriptions:** None of the reviewed headers contain a dedicated
+  class-description block above the main class declaration (upstream Godot
+  style omits these). Flag: missing class top descriptions across all listed
+  headers (informational for upstream code).
+- **Docstrings:** Upstream Godot code largely lacks the full per-function
+  docstring set. Flag: widespread missing docstrings (informational for
+  upstream code).
+- **Oversized files (likely contain oversized functions):**
+  - `scene/3d/skeleton_3d.cpp` (3653 lines)
+  - `scene/animation/animation_mixer.cpp` (3510 lines)
+  - `scene/main/node.cpp` (4339 lines)
+  - `scene/main/scene_tree.cpp` (2326 lines)
+  - `servers/rendering/rendering_server.cpp` (3893 lines)
+  - `scene/3d/retarget_modifier_3d.cpp` (531 lines)
+  - `scene/animation/animation_player.cpp` (1266 lines)
+- Note: `skeleton_3d.cpp` and `animation_mixer.cpp` are likely fork-touched
+  (GDR GPU animation). `audio_driver.h/.cpp` and `display_server.cpp` were not
+  verified in this pass.
+
+**Resolution (2026-12-27):** Documented and cleaned fork-specific code in `servers/rendering/*` and `scene/*`: parallel execution and mesh-AABB APIs (plus splitting oversized `compute_one`), GDR shaders (`gdr_animation.glsl` binding/layout docs and `gdr_anim_aabb.glsl` helper extraction), runtime/GPU profiler APIs, skeleton/animation/attachment fork APIs, MeshStorage/RenderingDevice/RenderingServer fork hooks, and compressed-texture reload helper flattened with early returns. Upstream-derived bodies were not rewritten per §20; large hot-path fork functions remain un-split where refactoring risked semantic changes. Added coverage for batched skeleton pose updates, fast global pose, and Animation `try_*_track_interpolate` in `test_goddem_scene_fast.cpp`; existing `Parallel` and `Skeleton3D` suites pass.
+
+### 3.7 Modules / editor / main / platform / web / tests / tools — ADDRESSED / REVIEWED
+- `main/runtime_profiler.h` — good template: thorough class description and
+  hot-path/locking/allocation/compile-out notes. Other `main/*` helpers
+  (`gpu_transaction_profiler`, `main_timer_sync`) have class headers but
+  missing per-method docstrings; `main.cpp` has very large initialization
+  functions (oversized; consider splitting).
+- `editor/export/editor_export.*` — class/file descriptions present; missing
+  docstrings on export-plugin callback helpers; some functions exceed ~80 lines.
+  Mostly upstream; fork changes minimal.
+- `platform/web/*` (`display_server_web`, `os_web`, `gpu_frame_pacing`,
+  `web_loop`, `web_main`, `libgodot_web`) — class descriptions generally
+  present; missing docstrings on several web-loop/frame-pacing helpers; a few
+  oversized functions (frame pacing + GL context handling).
+- `modules/mono/*` (C++) — upstream Godot Mono; fork changes limited
+  (`RuntimeProfilerCompat.cs` glue). Upstream style (sparse docstrings) is
+  acceptable for untouched upstream code; any fork-added function must follow
+  the standard.
+- `modules/mono/editor/*` and `glue/*` are C#/build assets — upstream-only.
+- `tests/*` (`tests/core/goddem/*`, `tests/gdr/*`, `tests/scene/*`,
+  `tests/servers/rendering/*`) — test files generally lack class/top
+  descriptions and per-test docstrings; oversized test setup functions in
+  `test_parallel_execution.cpp` / `test_parallel_mesh_aabb.cpp`.
+- `tools/sat-msdf/build.ps1` — no function-level documentation; lacks a
+  header describing purpose/usage.
+- `misc/libgodot_host/hidden_window/foreground.gd` — GDScript lacks
+  class/function docstrings.
+
+**Resolution (2026-12-27):** Documented and cleaned fork additions across platform/web C++/JS, libgodot desktop/web hosts, Python build helpers, web tools scripts, `main/main.cpp`, `runtime_profiler`, `gpu_transaction_profiler`, `main_timer_sync`, `core/extension/*`, editor `is_host_pack`, Mono C# glue and fork-modified test comments. Converted web size-sync check to equivalent guard-clause form; added file/function/ownership/threading docs for side-module loading, futex wrappers and JS bridge hooks. Added `misc/libgodot_host/hidden_window/foreground.gd` class/function docs. `sat_msdf` and `build.ps1` completed under §3.11. GDScript/JS/Python syntax checks pass.
+
+### 3.8 2dogMT toolkit (C#) — ADDRESSED (was Medium)
+Files: `twodog.sat/{SatBaker,SatModels,SatVectorExtractor,SatDistanceFieldExporter,
+Bc4Encoder,DdsEncoder,PngEncoder,PngDecoder,SatSlideshow}.cs`,
+`twodog.sat.tests/SatBakerTests.cs`.
+
+**Classes (top descriptions):** present for `SatBaker`, `SatBakeOptions`,
+`SatBakeLodSetOptions`, `SatLodSetResult`, `SatBand`, `SatAtlasMetadata`,
+`SatBakeResult`, `SatVectorPoint/Contour/Shape/Extractor`,
+`SatDistanceFieldOptions/Result/Exporter`, `Bc4Encoder`, `DdsEncoder`,
+`PngEncoder`, `PngDecoder`, `SatSlideshowOptions`, `SatSlideshow`. Missing for
+`SatBakerTests`.
+
+**Non-compliant members:**
+- `SatBaker.cs`:
+  - `Bake(string, SatBakeOptions?)` — missing XML doc comment entirely.
+  - `BakeBytes(byte[], string, SatBakeOptions?)` — missing XML doc comment entirely.
+  - `BakeLodSetBytes(byte[], string, SatBakeLodSetOptions?)` — missing XML doc comment entirely.
+  - `BakeLodSet(string, SatBakeLodSetOptions?)` — has doc but purpose-only;
+    lacks params/return/side-effects/thread-safety/performance/limitations.
+  - KISS: `Rasterize` ~195 lines, `BuildPosePlan` ~90 lines (oversized).
+- `SatModels.cs`:
+  - `SatBakeLodSetOptions`: `Frames`, `Orientations`, `BandEdgesDeg`,
+    `Supersample`, `MaxAtlasDimension`, `Clip`, `Name` lack XML doc.
+  - `SatLodSetResult.Lods` lacks doc.
+  - `SatBand.Lo`, `Hi`, `Rep` lack doc.
+  - `SatAtlasMetadata`: `Model`, `Stem`, `Clip`, `Duration`, `Frames`,
+    `Orientations`, `Tile`, `AtlasWidth`, `AtlasHeight`, `Rows`, `Lod`,
+    `Bands` lack doc.
+  - `SatBakeResult`: `Metadata`, `Width`, `Height` lack doc; `MetadataJson()`
+    lacks doc. (`Alpha` is internal — acceptable undocumented.)
+- `SatVectorExtractor.cs`:
+  - `SatVectorShape.SourceComponents`, `RejectedSelfIntersections`,
+    `HasInvalidContours` lack doc.
+  - `SatVectorContour.Points` lacks doc.
+  - `SatVectorExtractor.Extract` and `ExtractFromPng` have doc (purpose/params/
+    return) but lack side-effects/thread-safety/performance/limitations.
+- `SatDistanceFieldExporter.cs`:
+  - `SatDistanceFieldResult` — all public properties lack XML doc.
+  - `GenerateFromReference(...)` — public method has no XML doc comment at all.
+  - KISS: `GenerateFromReference` ~370 lines (very large function).
+- `PngEncoder.cs`: `BuildCrcTable`, `Crc32`, `WriteChunk`, `Encode` lack doc
+  comments (public-ish `EncodeGray`/`EncodeRgba` documented).
+- `PngDecoder.cs`: private `Paeth` lacks doc (minor).
+- `SatBakerTests.cs`: class `SatBakerTests` has no top description; all `[Fact]`
+  methods and helpers (`BakeSynthetic`, `CellPixels`, …) undocumented.
+  File is ~1128 lines (very large test class). (Tests may be exempt, but per
+  the stated standard they are non-compliant.)
+
+Compliant: `Bc4Encoder`, `DdsEncoder`, `SatSlideshow` (all members documented).
+
+**Resolution (2026-12-27):** Added full XML documentation to `SatBaker` entry points/options/result types (`Bake`, `BakeBytes`, `BakeLodSet`, `BakeLodSetBytes`, models and `MetadataJson`), `SatVectorExtractor` shape fields/API, `SatDistanceFieldExporter` result properties and `GenerateFromReference`, `PngEncoder`/`PngDecoder` helpers, `SatBakerTests` class/tests/helpers, plus `SilhouetteRasterizer` and `Gltf/*` public members. Split `Rasterize`, `BuildPosePlan` and `GenerateFromReference` into focused helpers without changing public APIs/behaviour. Applied UTF-8 BOM to all SAT toolkit C# files including previously BOM-less `Bc4Encoder`, `DdsEncoder` and `SatSlideshow`. `dotnet test` passes 21, fails 0, 2 environment-gated tests skipped.
+
+### 3.9 SAT harness (GDScript) — ADDRESSED (was High)
+Files: `tests/sat/harness_msdf_experiment/main.gd`,
+`tests/sat/harness_baseline/main.gd`,
+`animation-bench-webgpu/main.gd`.
+
+- **Top-level description:** all three begin with `extends Node3D` then a large
+  `#` comment block describing benchmark switches. There is **no `##` class-level
+  doc comment**; the descriptive block exists but is not in `##` form, so
+  doc generators will not associate it with the class.
+- **Function doc comments:** **zero `##` doc comments** in all three files
+  (grep `^##` returned no matches). Only a handful of functions carry inline
+  `#` comments. The vast majority (~95+ functions each) have no doc comment,
+  including entry points: `_ready`, `_process`, `_report`, `_parse_options`,
+  `_build_environment`, `_update_interactive`, `_update_flyby_camera`,
+  `_write_flyby_trace`, `_mem_sample`, `_refresh_label`, etc.
+- **Oversized functions:**
+  - `_ready()` — ~130 lines (option parsing, grid, environment, avatar
+    instantiation ×N, HUD, SAT setup, profiling wiring).
+  - `_parse_options()` — ~170 lines, ~80 sequential `if params.has(...)`
+    blocks; should be decomposed into per-group parsers.
+  - `_process()` — ~120 lines (frame loop with warmup/sample/report branching).
+  - `_report()` — ~180 lines (assembles a large print blob).
+  - `_build_environment()` — ~60 lines mixing camera/sun/ground/lights.
+  - `_update_interactive()` — ~80 lines.
+  - `_update_flyby_camera()` — ~55 lines of math.
+- Many private helpers use terse param names (`p_dt`, `p_dx`) — acceptable but
+  inconsistent with "readable functions."
+
+**Resolution (2026-12-27):** All three harness scripts now start with a `##` script-level documentation block above `extends Node3D` and document every function (`##` counts: baseline 175, MSDF/webgpu 181 each). Decomposed `_ready`, `_parse_options`, `_process`, `_report`, `_build_environment`, `_update_interactive` and `_update_flyby_camera` into small helpers; flattened nesting with guard clauses while preserving option names/defaults, result-line formats and scene setup order (verified option sets unchanged: baseline 78, MSDF 81). `harness_msdf_experiment/main.gd` and `animation-bench-webgpu/main.gd` remain byte-identical. `godot --headless --check-only --script main.gd` passed for baseline and animation-bench-webgpu; headless harness smoke runs completed.
+
+### 3.10 SAT shaders — ADDRESSED
+Files: `harness_msdf_experiment/sat/{sat_shadow.gdshader, sat_shadow_distance.gdshader,
+sat_shadow_vector.gdshader}`, `harness_baseline/sat/sat_shadow.gdshader`.
+
+- **Top-level description:** all four have a leading `//` block describing
+  purpose/modes — good.
+- **Function doc comments:** `fragment()` in all shaders, plus `msdf_median()`
+  in `sat_shadow_distance.gdshader`, have **no `//` doc comment** above them.
+- **KISS:** `fragment()` in `sat_shadow_distance.gdshader` is ~45 lines with
+  multiple branches (softness modes, rep_mode) — moderately large; consider
+  extracting a coverage helper (low severity).
+
+**Resolution (2026-12-27):** Added `//` documentation above `fragment()` in all three shaders and `msdf_median()` in `sat_shadow_distance.gdshader`. Extracted the coverage/softness logic into documented `compute_coverage()` in `sat_shadow_distance.gdshader` with unchanged arithmetic and branching. All shaders loaded in Godot with expected uniform counts; pixel/render equivalence is covered by the later benchmark/visual sweep rather than unit tests.
+
+### 3.11 `tools/sat-msdf/sat_msdf.cpp` — ADDRESSED
+- **Top-level description:** good `//` header block (purpose, inputs/outputs).
+- **Function doc comments:** `readPod`, `toByte`, `readJob`, `buildShape`,
+  `generateCell`, `main` — none have Doxygen/`//` doc comments (only inline
+  comments inside bodies).
+- **KISS:** `main` handles CLI + threading + I/O + reporting in one function
+  (~55 lines) — could split into `parseArgs`, `runWorkers`, `writeOutput`.
+  `generateCell` mixes shape building, generation calls and pixel packing
+  (~40 lines) — acceptable but could be split.
+
+**Resolution (2026-12-27):** Added complete Doxygen docs to `readPod`, `toByte`, `readJob`, `buildShape`, `generateCell`, `main` and new helpers; split `main` into `parseArgs`, `runWorkers` and `writeOutput` preserving CLI arguments, exit codes, binary formats and output text. Documented `tools/sat-msdf/build.ps1` with a purpose/usage/build-output header and build-step comments; tool compiles successfully through the script. No standalone unit-test harness exists for this CLI tool.
+
+---
+
+## 4. Cross-cutting observations
+
+1. **The standard is applied unevenly.** The two newest subsystems
+   (`sat_shadow_config`, `animation_scheduler`) are fully compliant and should
+   be the template. Older fork work (GPI, GDR engine additions, harness) was
+   written before the standard was formalised and shows the gaps above.
+2. **Upstream vs fork distinction matters.** Most `servers/`, `scene/`,
+   `drivers/` and `modules/mono/` files are untouched upstream Godot code. The
+   docstring/size gaps there are upstream's, not ours; do not spend effort
+   "fixing" upstream files (it creates merge conflicts). Focus remediation on
+   fork-specific additions.
+3. **GDScript harness is the worst offender** relative to its size: zero `##`
+   doc comments across ~300 functions in three near-identical files. This is
+   the highest-impact cleanup target.
+4. **2dogMT C# toolkit** has solid class-level descriptions but incomplete
+   member-level XML docs on ~25 public properties/methods, plus two very large
+   functions (`GenerateFromReference` ~370 lines, `Rasterize` ~195 lines).
+5. **Engine-side fork additions** (GPI methods, `Engine::get_gpu_luid`,
+   `gd_extension_load_extensions`, `Table::mutex`/`allocator`) are the
+   highest-value small fixes: each is a single missing docstring.
+6. **No unrelated refactors were observed** in the reviewed fork commits; the
+   changes appear incremental and isolated, consistent with the standard's
+   process requirement. The main non-compliance is documentation coverage and
+   function size, not structure.
+
+**Resolution (2026-12-27):** The observations above were used to drive this pass: all actionable documentation/nesting/function-size findings in fork code were cleaned up, and areas lacking tests received targeted coverage (see §6–§7).
+
+---
+
+## 5. Recommended remediation (executed 2026-12-27)
+
+Priority order (effort vs. impact):
+
+1. **High impact / low effort:** Add complete docstrings to the ~12
+   engine-side fork additions listed in §3.4 (GPI methods, `get_gpu_luid`,
+   `gd_extension_load_extensions`, `Table::mutex`/`allocator`,
+   `process_joypads`). Single-line-per-function fixes.
+2. **High impact / medium effort:** Convert the GDScript harness file-header
+   `#` block into a `##` class doc comment and add `##` doc comments to every
+   function; decompose `_ready`, `_parse_options`, `_process`, `_report` into
+   smaller helpers. Apply to all three near-identical `main.gd` files.
+3. **Medium impact / medium effort:** Add XML doc comments to the ~25
+   undocumented public members in the 2dogMT toolkit; split
+   `GenerateFromReference` and `Rasterize`.
+4. **Medium impact / low effort:** Add `//` doc comments above `fragment()`
+   (and `msdf_median()`) in the four SAT shaders; add Doxygen comments to the
+   six functions in `sat_msdf.cpp` and split `main`.
+5. **Low impact:** Add class top-description blocks and expand docstrings in
+   `tint_wrapper.h` and the WebGPU driver helpers.
+6. **Low impact / avoid:** Do not "fix" upstream `servers/`, `scene/`,
+   `drivers/`, `modules/mono/` files for docstrings or size — they are
+   upstream-owned and such edits create merge conflicts. Only document
+   fork-specific additions within them (e.g. the GDR code in
+   `skeleton_3d.cpp`/`animation_mixer.cpp`), and prefer isolating new fork
+   code in `core/goddem/` where the standard is already followed.
+
+**Status (2026-12-27):** The priority items above were executed where they apply to fork-modified code.
+
+**Follow-ups not covered by this pass (recommend separate reviews):**
+- Full verification of `gdr.h/.cpp`, `gpi.h/.cpp` and the `Internal`
+  namespace helpers.
+- Verification of `audio_driver.h/.cpp` and `display_server.cpp` (not located
+  in the primary fork tree during this pass).
+- Per-function (not just file-level) size audit of `skeleton_3d.cpp`,
+  `animation_mixer.cpp`, `node.cpp`, `rendering_server.cpp`.
+
+---
+
+
+---
+
+## 6. Test coverage added (2026-12-27)
+
+Areas of fork-modified code that previously had no dedicated tests now have coverage:
+
+- `tests/core/goddem/test_gdr.cpp` — GDR mode/stage/profile name parsing, enabled-stage mask, directional-shadow interval sanitization, scheduler options and force/bucket/interval decisions, diagnostics counters, and animation-LOD dense slot publish/visibility/release.
+- `tests/core/goddem/test_goddem_core.cpp` — `AABB::quantize` positive-finite fast path (floor-grid output and containment), `Basis::set_quaternion_scale`, `Object::has_connections_fast`, `PagedArray::equals_prefix` (values and pointer/memcmp path), `MainTimerSync::advance_with_delta`, and `GodotInstance::iteration_with_delta` validation/unstarted safety.
+- `tests/core/goddem/test_goddem_scene_fast.cpp` — `Skeleton3D::apply_bone_pose_updates` (partial component masks, invalid bone ignore) and `get_bone_global_pose_fast`, plus `Animation::try_position/rotation/scale_track_interpolate` against legacy accessors for forward/backward sampling, key hints and invalid inputs.
+- `tests/core/goddem/test_gpi_extra.cpp` — `compose_affines` bit-identical across scalar/SSE2/AVX2 available backends, strided AoS `transform_positions`, empty-frustum classification and dispatch accounting, `FrustumPlanes::set_plane` bounds and backend names.
+- `tests/core/goddem/test_gpu_transaction_profiler.cpp` — `GPUTxnProfiler` aggregation, event filters, frozen-frame preservation, resource registry lookup, JSON snapshot and gated compile-out path.
+
+Existing fork test suites were also re-verified: `test_sat_shadow_config.cpp`, `test_gpi.cpp`, `test_runtime_profiler.cpp`, `test_parallel_execution.cpp`, `test_parallel_mesh_aabb.cpp`, `test_skeleton_3d.cpp`, and the `twodog.sat.tests` C# suite.
+
+## 7. Verification results (2026-12-27)
+
+- Native tests build: `scons platform=windows target=editor arch=x86_64 module_mono_enabled=yes accesskit=no d3d12=no tests=yes extra_suffix=tests -j24 c_compiler_launcher=ccache import_env_vars=LOCALAPPDATA,APPDATA` — succeeded (`build_number.txt` restored to 49 after build).
+- Full native doctest suite (`--headless --test`, via `gpu-lock` exclusive): **1487 test cases passed, 0 failed, 3 skipped; 532,487 assertions passed, 0 failed; SUCCESS**.
+- Targeted suites: SAT 5 cases / 120 assertions; GPI 10 / 1293; GDR 6 / 164; GoddemCore 9 / 464; RuntimeProfiler 5 / 47; Parallel 4 / 330; Skeleton3D 3 / 34 — all passed.
+- `dotnet test W:\Work\Godot\2dogMT\twodog.sat.tests\twodog.sat.tests.csproj --nologo -v minimal`: **21 passed, 0 failed, 2 environment-gated skipped**.
+- Harness GDScript (`--headless --check-only --script main.gd` via `gpu-lock`): passed for `harness_baseline` and `animation-bench-webgpu` (MSDF harness is byte-identical to webgpu). Headless smoke runs completed for animation-bench-webgpu normal/flyby and harness_baseline flow; all shaders loaded in Godot.
+- Regression scripts: `--headless --check-only` passed for `tests/gdr/avatar_lod_probe.gd`, `tests/gdr/nonindexed_stream_repro.gd` and `tests/gdr/resource_churn_repro.gd` (all now carry `##` class/function docs).
+- Syntax/compile checks: `node --check` on modified JS, `py_compile` on modified Python, PowerShell parser check on `build.ps1`, and `tools/sat-msdf` build through `build.ps1` all passed.
+- Encoding: every modified/created text/source file in the reviewed scope verified as UTF-8 with BOM.
+
+## 8. Remaining notes and limitations (2026-12-27)
+
+- Ported/upstream-derived Godot bodies (large WebGPU driver implementation, untouched engine internals) were not rewritten; only fork-specific changes were documented/cleaned per GodemCodingStandard §20.
+- Some very large fork-added hot-path functions remain un-split to avoid semantic/performance risk: `Skeleton3D::_notification`/`_gdr_ensure_gpu_animation_setup`/`_gdr_compute_cpu_chain_globals`/`_force_update_bone_children_transforms`, `AnimationMixer::_update_caches`/`_blend_process`/`_blend_apply`, `RendererSceneCull::_update_dirty_instance`/`_scene_cull`, `RenderForwardClustered::_fill_render_list`/`_render_scene`, and `MeshStorage::mesh_get_aabb`/`update_mesh_instances`.
+- GPU/browser-specific paths (WebGPU/WebGL rendering, shader pixel output) are not covered by headless unit tests; visual/benchmark verification is the planned next step.
+- `servers/rendering/renderer_rd/shaders/gdr_animation.glsl` has a large line-count diff because its committed CRLF line endings were normalized while adding docs; content changes are documentation/cleanup only.
+- Benchmark sweep run 2026-12-27 (paired vs pinned `2026-12-26.1`): 100/1K neutral (-0.36% / +0.59%), 5K/10K showed -2.40% in the first 4-pair sweep; rechecks/isolation runs were neutral (10K recheck -0.08%, anim=0 equal, scheduler-disabled equal, diagnostics-on counts/FPS equal, old-vs-new harness neutral), so no reproducible regression was found. SAT single96 checks were neutral/slightly positive vs pinned. See `benchmarks.md` "Cleanup regression sweep (2026-12-27)" and artifacts under `W:\Work\Godot\.tmp\cleanup-vs-pinned-*`, `harness-ab-2026-12-27`, `diag-*`, `sat-check-2026-12-27`.
+
+---
+
+*Report updated 2026-12-27: cleanup, documentation, test coverage and benchmark regression sweep completed; all tests passing, no reproducible benchmark regression found.*

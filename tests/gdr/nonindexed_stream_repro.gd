@@ -1,3 +1,5 @@
+﻿## Non-indexed terrain regression harness for GDR and shadow passes.
+## Runs against the benchmark avatar assets and compares --gdr=enabled with --gdr=disabled.
 extends SceneTree
 
 # Non-C# GDR regression repro harness. Runs against animation-bench-webgpu only
@@ -77,6 +79,7 @@ var _fps_cap := 0
 var _camera_zoom := 1.0
 
 
+## Parses repro options, builds the test scene and configures GDR/shadow settings.
 func _initialize() -> void:
 	Engine.max_fps = 0
 	for arg in OS.get_cmdline_user_args():
@@ -155,6 +158,7 @@ func _initialize() -> void:
 	])
 
 
+## Creates the camera, sun, sky and ground environment for the repro.
 func _build_environment() -> void:
 	var world_env := WorldEnvironment.new()
 	var env := Environment.new()
@@ -209,6 +213,10 @@ func _build_environment() -> void:
 	_world.add_child(ground)
 
 
+## Instances avatars into the scene at the supplied offset.
+## @param count Number of avatars to spawn.
+## @param start_index First avatar asset index.
+## @param offset World-space spawn offset.
 func _spawn_batch(count: int, start_index: int, offset: Vector3) -> void:
 	var cols := maxi(1, int(ceil(sqrt(float(maxi(_initial, 1))))))
 	for i in count:
@@ -236,6 +244,9 @@ func _spawn_batch(count: int, start_index: int, offset: Vector3) -> void:
 		_instance_count += 1
 
 
+## Finds the first Skeleton3D below p_node.
+## @param p_node Root node to search.
+## @return The skeleton, or null when absent.
 func _find_skeleton(node: Node) -> Skeleton3D:
 	if node is Skeleton3D:
 		return node as Skeleton3D
@@ -246,6 +257,9 @@ func _find_skeleton(node: Node) -> Skeleton3D:
 	return null
 
 
+## Collects skinned MeshInstance3D nodes below p_node.
+## @param p_node Root node to search.
+## @param out Receives matching mesh instances.
 func _collect_skinned(node: Node, out: Array[MeshInstance3D]) -> void:
 	if node is MeshInstance3D:
 		var mi := node as MeshInstance3D
@@ -255,6 +269,10 @@ func _collect_skinned(node: Node, out: Array[MeshInstance3D]) -> void:
 		_collect_skinned(child, out)
 
 
+## Computes p_mesh_node's transform relative to p_skeleton.
+## @param p_mesh_node Mesh node to convert.
+## @param p_skeleton Skeleton reference node.
+## @return Transform relative to the skeleton.
 func _relative_to_skeleton(mesh_node: Node3D, skeleton: Skeleton3D) -> Transform3D:
 	var chain: Array[Transform3D] = []
 	var cur: Node = mesh_node
@@ -267,6 +285,10 @@ func _relative_to_skeleton(mesh_node: Node3D, skeleton: Skeleton3D) -> Transform
 	return rel
 
 
+## Merges surface arrays from source meshes into one mesh bound to p_skeleton.
+## @param sources Source mesh instances.
+## @param p_skeleton Skeleton that drives the merged skin.
+## @return Merged surface arrays.
 func _merge_surface_arrays(sources: Array, skeleton: Skeleton3D) -> Array:
 	var vertices := PackedVector3Array()
 	var normals := PackedVector3Array()
@@ -322,6 +344,8 @@ func _merge_surface_arrays(sources: Array, skeleton: Skeleton3D) -> Array:
 	return out
 
 
+## Replaces an avatar's skinned meshes with one merged skinned mesh.
+## @param avatar Avatar scene node to modify.
 func _merge_rig(avatar: Node3D) -> void:
 	var skeleton := _find_skeleton(avatar)
 	if skeleton == null:
@@ -373,6 +397,9 @@ func _merge_rig(avatar: Node3D) -> void:
 		mi.visible = false
 
 
+## Applies per-instance animation, shadow and material configuration.
+## @param avatar Avatar node to configure.
+## @param index Avatar index used for deterministic variation.
 func _configure_avatar(avatar: Node3D, index: int) -> void:
 	var players: Array[AnimationPlayer] = []
 	_collect_nodes(avatar, players)
@@ -394,6 +421,9 @@ func _configure_avatar(avatar: Node3D, index: int) -> void:
 			player.pause()
 
 
+## Selects the requested animation clip name from the player.
+## @param player AnimationPlayer to inspect.
+## @return Clip name to play.
 func _pick_clip(player: AnimationPlayer) -> String:
 	var names := player.get_animation_list()
 	for requested in ["Walk", "Idle", "Run"]:
@@ -406,6 +436,9 @@ func _pick_clip(player: AnimationPlayer) -> String:
 	return ""
 
 
+## Collects AnimationPlayer nodes below p_node.
+## @param p_node Root node to search.
+## @param players Receives matching players.
 func _collect_nodes(node: Node, players: Array[AnimationPlayer]) -> void:
 	if node is AnimationPlayer:
 		players.append(node)
@@ -419,6 +452,7 @@ func _collect_nodes(node: Node, players: Array[AnimationPlayer]) -> void:
 		_collect_nodes(child, players)
 
 
+## Creates the MultiMesh crowd used to exercise indirect/GDR drawing.
 func _build_multimesh() -> void:
 	if _mm_count <= 0:
 		return
@@ -438,6 +472,8 @@ func _build_multimesh() -> void:
 	_world.add_child(_mm_node)
 
 
+## Fills the MultiMesh instance transforms.
+## @param count Number of instances to write.
 func _fill_multimesh_transforms(count: int) -> void:
 	if _mm == null:
 		return
@@ -449,6 +485,7 @@ func _fill_multimesh_transforms(count: int) -> void:
 		_mm.set_instance_transform(i, Transform3D(Basis.IDENTITY, pos))
 
 
+## Creates the water plane and material.
 func _build_water() -> void:
 	if not _water:
 		return
@@ -495,10 +532,15 @@ void fragment() {
 	_world.add_child(_water_node)
 
 
+## Returns the procedural terrain height for x,z.
+## @param x World X coordinate.
+## @param z World Z coordinate.
+## @return Terrain height.
 func _terrain_height(x: float, z: float) -> float:
 	return 0.9 * sin(x * 0.17) + 0.7 * cos(z * 0.13) + 0.35 * sin((x + z) * 0.29)
 
 
+## Builds the non-indexed terrain mesh that reproduces the missing-terrain defect.
 func _build_nonindexed_terrain() -> void:
 	if not _nonindexed_terrain:
 		return
@@ -600,6 +642,8 @@ void fragment() {
 			_world.add_child(mi)
 
 
+## Returns the current GDR status string for reporting.
+## @return Human-readable GDR status.
 func _gdr_string() -> String:
 	if not Engine.has_method("get_gdr_effective_stages"):
 		return "n/a"
@@ -616,6 +660,8 @@ func _gdr_string() -> String:
 	return "%s:%s[%s]" % [mode, ",".join(enabled), profile]
 
 
+## Prints animation LOD diagnostics under a tag.
+## @param tag Label printed before the counters.
 func _print_anim_lod_stats(tag: String) -> void:
 	if not Engine.has_method("get_gdr_animation_lod_stats"):
 		return
@@ -645,6 +691,7 @@ func _print_anim_lod_stats(tag: String) -> void:
 	])
 
 
+## Advances the camera sweep used to exercise animation LOD.
 func _update_animation_lod_camera() -> void:
 	if _camera == null:
 		return
@@ -663,6 +710,9 @@ func _update_animation_lod_camera() -> void:
 		_print_anim_lod_stats("look_back")
 
 
+## Advances the repro simulation and handles screenshot/quit timing.
+## @param _delta Frame delta.
+## @return true when the repro is finished.
 func _process(_delta: float) -> bool:
 	_frame += 1
 	_update_animation_lod_camera()

@@ -1,3 +1,5 @@
+﻿## Read-only avatar mesh-LOD probe for the benchmark avatar assets.
+## Prints generated LOD counts, edge-length keys, triangle counts and skinning state.
 extends SceneTree
 
 # Read-only avatar mesh-LOD probe. Loads the benchmark avatar assets, walks
@@ -20,10 +22,14 @@ var _frames := 0
 var _done := false
 
 
+## Loads the probe description.
 func _initialize() -> void:
 	print("LOD_PROBE_BEGIN")
 
 
+## Recursively prints mesh-LOD information for MeshInstance3D nodes.
+## @param p_node Node to inspect.
+## @param p_model Display name of the source model.
 func _walk(node: Node, model: String) -> void:
 	if node is MeshInstance3D:
 		var mi := node as MeshInstance3D
@@ -51,6 +57,9 @@ func _walk(node: Node, model: String) -> void:
 		_walk(child, model)
 
 
+## Finishes the probe after the first frame.
+## @param _delta Unused frame delta.
+## @return true to quit the SceneTree.
 func _process(_delta: float) -> bool:
 	_frames += 1
 	if _done:

@@ -22,6 +22,11 @@ uniform float opacity = 0.9;
 // tinting is disabled.
 uniform vec3 lod_tint = vec3(0.0);
 
+// Computes the shadow overlay for this fragment by sampling the baked atlas
+// cell for the current animation phase and logical row.
+// Inputs: UV (normalized in-cell coordinates), UV2 (phase, row), atlas and
+// rect_map textures plus the phase/opacity/tint uniforms.
+// Outputs: ALBEDO = lod_tint, ALPHA = atlas coverage * opacity.
 void fragment() {
 	float phase = fract(UV2.x + sat_phase_offset);
 	float frame = min(floor(phase * sat_frames), sat_frames - 1.0);

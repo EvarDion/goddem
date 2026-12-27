@@ -1,4 +1,4 @@
-shader_type spatial;
+﻿shader_type spatial;
 // Direct-vector SAT experiment: no distance-field atlas; each fragment loops
 // over the contour segments for its row/frame from RGBAF data textures.
 // UV2.y packs row + tier*256 so single-atlas debug tier tints still work.
@@ -14,6 +14,12 @@ uniform float opacity = 0.9;
 uniform vec3 lod_tint = vec3(0.0);
 uniform float softness_texels = 0.0;
 
+// Computes the shadow overlay for this fragment by evaluating the baked
+// contour segments for the current phase and row (even-odd fill plus nearest
+// segment distance), then converting the signed distance to coverage.
+// Inputs: UV (normalized cell coordinates), UV2 (phase, row+tier*256),
+// cell_map/segment_map/tier_tints textures and the softness/opacity uniforms.
+// Outputs: ALBEDO = tier/lod tint, ALPHA = coverage * opacity.
 void fragment() {
 	float phase = fract(UV2.x + sat_phase_offset);
 	float frame = min(floor(phase * sat_frames), sat_frames - 1.0);

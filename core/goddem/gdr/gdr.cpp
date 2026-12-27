@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  gdr.cpp                                                               */
 /**************************************************************************/
 /* Project Goddem - GDR (Goddem GPU-Driven Rendering) stage switches.      */
@@ -9,7 +9,6 @@
 #include "core/goddem/gdr/animation_scheduler.h"
 
 #include "core/config/project_settings.h"
-#include "core/goddem/gdr/animation_scheduler.h"
 #include "core/os/memory.h"
 #include "core/os/spin_lock.h"
 #include "core/templates/hash_map.h"
@@ -936,10 +935,32 @@ AnimationLodVisibility get_animation_lod_visibility(uint32_t p_slot, uint8_t &r_
 	return ANIMATION_LOD_VISIBILITY_UNKNOWN;
 }
 
+/**
+ * See gdr.h: returns an opaque stable handle for a dense animation LOD slot.
+ * Purpose: Lets Skeleton3D cache the slot address for cheap per-callback reads.
+ * Parameters: p_slot - dense animation LOD slot id.
+ * Returns: Slot pointer, or nullptr for an invalid/unallocated slot.
+ * Side effects: None.
+ * Thread safety: Safe once the slot id was allocated; slot blocks are
+ * process-lifetime.
+ * Performance: Two shifts and one block load.
+ * Limitations: Callers must still use the slot id for registration/release.
+ */
 const void *animation_lod_get_slot_handle(uint32_t p_slot) {
 	return animation_lod_slot_ptr(p_slot);
 }
 
+/**
+ * See gdr.h: samples the stable animation-LOD snapshot epoch once per frame.
+ * Purpose: Provides a frame-level epoch for cheap per-callback slot reads.
+ * Parameters: None.
+ * Returns: Stable published epoch, or 0 when the seqlock could not be read.
+ * Side effects: None.
+ * Thread safety: Any thread; bounded seqlock retry.
+ * Performance: Two sequence loads; call once per frame, not per callback.
+ * Limitations: Concurrent publishers may require callers to fall back to
+ * get_animation_lod_visibility() when this returns 0.
+ */
 uint64_t animation_lod_snapshot_epoch() {
 	for (uint32_t attempt = 0; attempt < 4096; attempt++) {
 		const uint64_t seq1 = animation_lod_publish_seq.load(std::memory_order_seq_cst);
@@ -1027,17 +1048,6 @@ void animation_skip_skeleton_token_release(uint64_t p_object_id) {
 	animation_skip_token_lock.unlock();
 }
 
-/**
- * See gdr.h: records one scheduler callback outcome.
- * Purpose: Provides lightweight POC diagnostics for evaluated/skipped callbacks.
- * Parameters: p_level - LOD level; p_visible - visibility classification;
- * p_skipped - whether the callback was skipped.
- * Returns: Nothing.
- * Side effects: Increments atomic counters.
- * Thread safety: Any thread; relaxed atomics.
- * Performance: One or two atomic increments per enabled-stage callback.
- * Limitations: Diagnostics only.
- */
 /**
  * See gdr.h: returns animation LOD scheduler diagnostic counters.
  * Purpose: Formats evaluated/skipped totals plus renderer snapshot/readiness
@@ -1230,8 +1240,9 @@ void reset_animation_lod_controller() {
  * Purpose: Clears per-level evaluator/skip counters between test phases.
  * Parameters: None.
  * Returns: Nothing.
- * Side effects: Resets all diagnostic atomics to zero.
- * Thread safety: Relaxed atomic stores.
+ * Side effects: Resets scheduler diagnostic counters and renderer-side
+ * diagnostic atomics to zero.
+ * Thread safety: Main thread (or frame boundary) only.
  * Performance: O(ANIMATION_LOD_MAX_LEVEL).
  * Limitations: Concurrent scheduler callbacks may race with reset.
  */

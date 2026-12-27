@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  gdextension_manager.cpp                                               */
 /**************************************************************************/
 /*                         This file is part of:                          */
@@ -64,6 +64,9 @@ GDExtensionManager::LoadStatus GDExtensionManager::_load_extension_internal(cons
 	return LOAD_STATUS_OK;
 }
 
+// Loads the host-provided extension function as the embedded
+// "libgodot://main" extension; see header documentation for lifecycle and
+// failure semantics.
 void GDExtensionManager::load_embedded_extension() {
 	CoreGlobals::global_project_settings_function = nullptr;
 	CoreGlobals::global_world_init_function = nullptr;

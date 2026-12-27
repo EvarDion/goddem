@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  godot_instance.cpp                                                    */
 /**************************************************************************/
 /*                         This file is part of:                          */
@@ -163,15 +163,22 @@ void GodotInstance::resume() {
 #ifdef LIBGODOT_ENABLED
 
 // 2dog: the error callback lives here because GodotInstance is always linked; a standalone object is dropped.
+// Process-wide libgodot error callback state. The engine invokes the
+// registered callback while holding its global error handler lock; the
+// callback must not re-enter Godot APIs (documented in libgodot.h).
 static libgodot_error_callback error_callback = nullptr;
 static void *error_callback_userdata = nullptr;
 
+// Engine error-handler trampoline that forwards to the host callback.
 static void forward_error(void *, const char *p_function, const char *p_file, int p_line, const char *p_error, const char *p_message, bool p_editor_notify, ErrorHandlerType p_type) {
 	error_callback(error_callback_userdata, p_function, p_file, p_line, p_error, p_message, p_editor_notify, (int)p_type);
 }
 
 static ErrorHandlerList error_handler = { forward_error, nullptr, nullptr };
 
+// Replaces the process-wide libgodot error callback. Removing the handler
+// first guarantees no callback is in flight when this returns because handler
+// invocation holds the same global lock.
 void libgodot_set_error_callback(libgodot_error_callback p_callback, void *p_userdata) {
 	// 2dog: handlers run under the same global lock, so none is in flight once this returns.
 	remove_error_handler(&error_handler);
@@ -184,6 +191,7 @@ void libgodot_set_error_callback(libgodot_error_callback p_callback, void *p_use
 
 #if defined(WINDOWS_ENABLED) || defined(LINUXBSD_ENABLED) || defined(MACOS_ENABLED)
 
+// Active embedded desktop instance state (single instance per process).
 static OS *embedded_os = nullptr;
 static GodotInstance *embedded_instance = nullptr;
 
@@ -194,6 +202,9 @@ static void set_embedded_globals(GDExtensionInitializationFunction p_init_func, 
 	CoreGlobals::libgodot_host_instance = p_host_instance;
 }
 
+// Shared desktop implementation of libgodot_create_godot_instance(). Validates
+// arguments before touching process globals and fully rolls back on failure
+// (Main::cleanup, OS deletion, global/profiler cleanup) so a host can retry.
 GDExtensionObjectPtr libgodot_desktop_create(int p_argc, char *p_argv[], GDExtensionInitializationFunction p_init_func, LibGodotCreateOS p_create_os) {
 	ERR_FAIL_COND_V_MSG(embedded_instance != nullptr, nullptr, "Only one Godot Instance may be created at a time.");
 	ERR_FAIL_COND_V_MSG(p_argc < 1 || p_argv == nullptr || p_argv[0] == nullptr, nullptr, "libgodot_create_godot_instance needs at least the program name in argv.");
@@ -223,6 +234,8 @@ GDExtensionObjectPtr libgodot_desktop_create(int p_argc, char *p_argv[], GDExten
 	return nullptr;
 }
 
+// Tears down the active desktop instance. Stops the main loop, deletes the
+// OS singleton, runs Main cleanup and clears embedded globals/profiler state.
 void libgodot_desktop_destroy(GDExtensionObjectPtr p_godot_instance) {
 	ERR_FAIL_COND_MSG(embedded_instance == nullptr || embedded_instance != (GodotInstance *)p_godot_instance,
 			"libgodot_destroy_godot_instance needs the instance returned by libgodot_create_godot_instance.");
@@ -238,6 +251,8 @@ void libgodot_desktop_destroy(GDExtensionObjectPtr p_godot_instance) {
 }
 
 #ifdef TOOLS_ENABLED
+// Validates optional extra argument arrays: count must be nonnegative, a null
+// array is only allowed when count is 0, and no entry may be null.
 static bool _valid_extra_args(int p_argc, const char *p_argv[]) {
 	if (p_argc < 0 || (p_argc > 0 && p_argv == nullptr)) {
 		return false;

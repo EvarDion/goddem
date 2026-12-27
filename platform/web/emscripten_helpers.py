@@ -1,4 +1,4 @@
-import json
+﻿import json
 import os
 
 from SCons.Util import WhereIs
@@ -31,6 +31,13 @@ def run_closure_compiler(target, source, env, for_signature):
 
 
 def create_engine_file(env, target, source, externs, threads_enabled):
+    """Concatenates the engine JS files and substitutes build feature flags.
+
+    The substituted placeholders tell engine.js whether threads/double precision
+    are enabled and why WebGPU is unavailable (so requestWebGPUDevice rejects with
+    a clear message in templates built without WebGPU). When the Closure compiler
+    is enabled, the substituted file is written to <target>.pre.js and compiled.
+    """
     reason = ""
     if not env["webgpu"]:
         reason = "WebGPU is not included in this runtime. Use a WebGPU-enabled runtime or another rendering driver."
@@ -50,6 +57,13 @@ def create_engine_file(env, target, source, externs, threads_enabled):
 
 
 def create_template_zip(env, js, wasm, side, libgodot):
+    """Packages the web template zip.
+
+    js is the wrapped JS engine file; wasm may be None (library_type builds);
+    side is the optional dynamic side wasm; libgodot is a dict of library bundle
+    files for library_type builds (None for executable builds), containing the
+    config, optional libgodot archive, and JS support file lists.
+    """
     binary_name = "godot.editor" if env.editor_build else "godot"
     zip_dir = env.Dir(env.GetTemplateZipPath())
     in_files = [
@@ -147,6 +161,7 @@ def create_template_zip(env, js, wasm, side, libgodot):
     if libgodot is not None:
         libgodot_dir = zip_dir.Dir("libgodot")
 
+        # Copies a JS support file list into a libgodot/<dir_name>/ folder of the template zip.
         def add_libgodot_folder(dir_name, files):
             files_dir = libgodot_dir.Dir(dir_name)
             for file in files:

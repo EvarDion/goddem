@@ -1,4 +1,4 @@
-using System.Text;
+﻿using System.Text;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Text;
@@ -31,6 +31,12 @@ namespace GodotPlugins.Game
         private static bool _scriptsRegistered;
 
         [UnmanagedCallersOnly(EntryPoint = ""godotsharp_game_main_init"")]
+        /// <summary>
+        /// Entry point called by the engine to initialize the game assembly's
+        /// managed callbacks and register its script types. Safe to call again
+        /// after an engine re-initialization: registered script pointers are
+        /// reset and replayed rather than left stale.
+        /// </summary>
         internal static godot_bool InitializeFromGameProject(IntPtr godotDllHandle, IntPtr outManagedCallbacks,
             IntPtr unmanagedCallbacks, int unmanagedCallbacksSize)
         {

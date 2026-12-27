@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  animation_scheduler.h                                                 */
 /**************************************************************************/
 /* Project Goddem - GDR animation scheduling service.                     */
@@ -65,9 +65,9 @@ enum AnimationLod0Policy {
  * Limitations: Diagnostic naming only.
  */
 enum AnimationSchedulerDecision {
-	ANIMATION_SCHEDULER_EVALUATE = 0,
-	ANIMATION_SCHEDULER_SKIP_BUCKET = 1,
-	ANIMATION_SCHEDULER_SKIP_INTERVAL = 2,
+	ANIMATION_SCHEDULER_EVALUATE = 0, ///< Caller should queue/evaluate the animation callback.
+	ANIMATION_SCHEDULER_SKIP_BUCKET = 1, ///< Skipped because the phase bucket does not match this frame.
+	ANIMATION_SCHEDULER_SKIP_INTERVAL = 2, ///< Skipped because the LOD refresh interval has not elapsed.
 };
 
 /**
@@ -124,7 +124,22 @@ struct AnimationSchedulerRequest {
 	bool is_offscreen = false; ///< True when classified off-screen.
 };
 
-/** Frame-boundary flag controlling whether AnimationSchedulerCostScope measures callbacks. */
+/**
+ * Frame-boundary flag controlling whether AnimationSchedulerCostScope measures
+ * callbacks.
+ *
+ * Purpose: Lets inline cost scopes skip clock reads and out-of-line cost
+ * accumulation without querying scheduler state.
+ * Parameters: N/A (global flag).
+ * Returns: N/A.
+ * Side effects: Written by animation_scheduler_begin_frame(); read by cost
+ * scopes constructed during animation callbacks.
+ * Thread safety: Plain non-atomic flag written at frame boundaries; callbacks
+ * must not overlap a frame-boundary write.
+ * Performance: One bool load per callback scope.
+ * Limitations: Relies on Godot's frame-boundary callback ordering; not safe to
+ * modify from arbitrary threads while callbacks are in flight.
+ */
 extern bool animation_scheduler_cost_measurement_active_flag;
 
 /**
@@ -156,13 +171,17 @@ void animation_scheduler_add_frame_cost_usec(uint64_t p_usec);
  * evaluation; fixed callback overhead is therefore part of the measurement.
  */
 class AnimationSchedulerCostScope {
-	uint64_t start_usec = 0;
-	bool active = false;
+	uint64_t start_usec = 0; ///< Monotonic tick timestamp captured when active.
+	bool active = false; ///< True when the scope is measuring this callback.
 
 public:
 	/**
 	 * Starts measuring the current mixer callback if cost measurement is active.
+	 *
+	 * Purpose: Captures the callback start timestamp only when the scheduler
+	 * requests cost measurement.
 	 * Parameters: None.
+	 * Returns: N/A (constructor).
 	 * Side effects: Reads monotonic ticks when active.
 	 * Thread safety: Any thread; reads the frame-boundary measurement flag.
 	 * Performance: Inline flag check; one clock read only when active.
@@ -177,10 +196,14 @@ public:
 
 	/**
 	 * Stops measuring and accumulates elapsed time when the scope was active.
+	 *
+	 * Purpose: Adds one completed callback duration to the scheduler's frame
+	 * cost accumulator so the controller can update its EWMA.
 	 * Parameters: None.
+	 * Returns: N/A (destructor).
 	 * Side effects: Adds elapsed microseconds to the frame accumulator.
-	 * Thread safety: Thread-safe accumulator.
-	 * Performance: Inline active branch; one clock read + out-of-line add only
+	 * Thread safety: Thread-safe accumulator; reads only scope-local fields.
+	 * Performance: Inline active branch; one clock read plus out-of-line add only
 	 * when active.
 	 * Limitations: Must be destroyed before the scheduler's next begin_frame().
 	 */
@@ -438,11 +461,16 @@ void animation_scheduler_begin_frame();
 
 /**
  * Returns whether expensive cost measurement should run this frame.
+ *
+ * Purpose: Lets callers check whether AnimationSchedulerCostScope will
+ * actually measure callbacks this frame.
  * Parameters: None.
  * Returns: True when scheduler is active and cost measurement is needed
  * (Auto bucket mode or diagnostics enabled).
  * Side effects: None.
- * Thread safety: Any thread (plain flag updated at frame boundary).
+ * Thread safety: Reads a plain frame-boundary flag; use after
+ * animation_scheduler_begin_frame() on the main thread or with
+ * frame-boundary ordering.
  * Performance: Inline flag read.
  * Limitations: Forced bucket counts without diagnostics skip measurement, so
  * animation cost samples are zero unless diagnostics are enabled.

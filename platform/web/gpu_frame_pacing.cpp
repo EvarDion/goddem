@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  gpu_frame_pacing.cpp                                                  */
 /**************************************************************************/
 /*                         This file is part of:                          */
@@ -40,6 +40,8 @@ bool GpuFramePacing::begin_frame(bool p_automatic) {
 	bool pending = false;
 	bool full = false;
 #ifdef RD_ENABLED
+	// Only re-check pipeline compilation while a previous frame was waiting on it;
+	// otherwise the synchronous pipeline query would add cost to every frame.
 	if (RD *rd = RD::get_singleton()) {
 		pending = waiting_for_pipelines && rd->has_pending_pipelines();
 		full = p_automatic && !pending && rd->is_gpu_queue_full();

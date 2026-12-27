@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  library_godot_web_loop.js                                             */
 /**************************************************************************/
 /*                         This file is part of:                          */
@@ -51,6 +51,8 @@ const GodotWebLoop = {
 		port: null,
 	},
 
+	// Registers p_callback and posts the first zero-delay message task.
+	// Restarting replaces the callback and invalidates any pending timer via token.
 	godot_js_web_loop_start__sig: 'vi',
 	godot_js_web_loop_start: function (p_callback) {
 		const loop = GodotWebLoop;
@@ -86,6 +88,8 @@ const GodotWebLoop = {
 		loop.port.postMessage([loop.token, 0]);
 	},
 
+	// Schedules the next callback wake. Non-positive delays run from a message task;
+	// positive delays arm a fresh setTimeout so browser timer clamping is reset.
 	godot_js_web_loop_arm__sig: 'vd',
 	godot_js_web_loop_arm: function (p_delay_ms) {
 		const loop = GodotWebLoop;
@@ -100,6 +104,7 @@ const GodotWebLoop = {
 		loop.port.postMessage([loop.token, p_delay_ms > 0 ? p_delay_ms : 0]);
 	},
 
+	// Cancels pending wakes and drops the callback; the MessageChannel port is kept for reuse.
 	godot_js_web_loop_stop__sig: 'v',
 	godot_js_web_loop_stop: function () {
 		const loop = GodotWebLoop;

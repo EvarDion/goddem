@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  test_skeleton_3d.cpp                                                  */
 /**************************************************************************/
 /*                         This file is part of:                          */
@@ -75,6 +75,8 @@ TEST_CASE("[Skeleton3D] Test per-bone meta") {
 	memdelete(skeleton);
 }
 
+// Verifies the batched set_bone_pose_components() fork addition: selective
+// component updates preserve untouched fields and reject invalid bone indices.
 TEST_CASE("[Skeleton3D] Test combined bone pose components setter") {
 	Skeleton3D *skeleton = memnew(Skeleton3D);
 	skeleton->add_bone("root");

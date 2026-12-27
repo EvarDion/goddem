@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  avx2.cpp                                                              */
 /**************************************************************************/
 /* Project Goddem - GPI (Goddem Platform Intrinsics).                     */
@@ -13,13 +13,50 @@
 
 #include <immintrin.h>
 
+/**
+ * @file avx2.cpp
+ * x86-64 AVX2 8-wide kernels for GPI.
+ *
+ * Purpose: Vectorizes GPI batch operations across 8 lanes, falling back to the
+ * scalar kernels for tails. Automatic dispatch restricts AVX2 to contiguous
+ * SoA batches of at least 8 elements; explicit overrides may benchmark the
+ * gather/scatter path too.
+ * Thread safety: Reentrant for disjoint buffers; callers must not overlap
+ * input and output views.
+ * Performance: 8 elements per vector iteration; contiguous views use direct
+ * loads/stores, strided views use gathers and scalar scatters.
+ * Limitations: Compiled only when GPI_ENABLE_X86_AVX2 is enabled; FMA is not
+ * used so results stay bit-identical to scalar.
+ */
+
 namespace GPI {
 namespace Internal {
 
+/**
+ * Builds the eight element offsets used by the strided gather path.
+ * Purpose: Supplies index offsets to _mm256_i32gather_ps for AoS input views.
+ * Parameters: p_stride - element stride in floats.
+ * Returns: __m256i with lanes {0, stride, 2*stride, ..., 7*stride}.
+ * Side effects: None.
+ * Thread safety: Pure function.
+ * Performance: O(1) vector construction.
+ * Limitations: Stride must fit in a signed 32-bit element offset for the
+ * gather intrinsic; GPI callers use small AoS strides.
+ */
 static inline __m256i _gather_offsets(uint32_t p_stride) {
 	return _mm256_setr_epi32(0, p_stride, 2 * (int)p_stride, 3 * (int)p_stride, 4 * (int)p_stride, 5 * (int)p_stride, 6 * (int)p_stride, 7 * (int)p_stride);
 }
 
+/**
+ * Loads eight logical floats into an AVX2 vector.
+ * Purpose: Abstracts contiguous loads vs strided gathers for AVX2 kernels.
+ * Parameters: p_view - source view; p_index - first logical element index.
+ * Returns: __m256 with lanes 0..7 holding elements p_index..p_index+7.
+ * Side effects: None.
+ * Thread safety: Pure read; caller must keep storage alive.
+ * Performance: One unaligned load when contiguous; one gather when strided.
+ * Limitations: No bounds checking; requires eight elements from p_index.
+ */
 static inline __m256 _load8(const FloatArrayView &p_view, uint32_t p_index) {
 	if (p_view.stride == 1) {
 		return _mm256_loadu_ps(p_view.data + p_index);
@@ -27,6 +64,18 @@ static inline __m256 _load8(const FloatArrayView &p_view, uint32_t p_index) {
 	return _mm256_i32gather_ps(p_view.data + (uint64_t)p_index * p_view.stride, _gather_offsets(p_view.stride), 4);
 }
 
+/**
+ * Stores eight logical floats from an AVX2 vector.
+ * Purpose: Abstracts contiguous stores vs strided scatters for AVX2 kernels.
+ * Parameters: p_view - destination writer; p_index - first logical index;
+ * p_value - vector whose lanes 0..7 are stored at p_index..p_index+7.
+ * Returns: Nothing.
+ * Side effects: Writes eight elements.
+ * Thread safety: Safe for disjoint output ranges.
+ * Performance: One unaligned store when contiguous; eight scalar stores when
+ * strided.
+ * Limitations: No bounds checking.
+ */
 static inline void _store8(const FloatArrayWriter &p_view, uint32_t p_index, __m256 p_value) {
 	if (p_view.stride == 1) {
 		_mm256_storeu_ps(p_view.data + p_index, p_value);
@@ -40,6 +89,18 @@ static inline void _store8(const FloatArrayWriter &p_view, uint32_t p_index, __m
 	}
 }
 
+/**
+ * See gpi_internal.h: AVX2 point transform with scalar tail.
+ * Purpose: Processes 8 points per iteration and hands leftovers to the scalar
+ * reference.
+ * Parameters: p_in - input points; p_transform - per-element affines;
+ * r_out - output points; p_count - element count.
+ * Returns: Nothing.
+ * Side effects: Writes r_out[0..p_count).
+ * Thread safety: Safe for disjoint buffers.
+ * Performance: O(p_count), 8 lanes per iteration.
+ * Limitations: No aliasing checks; operation order matches scalar.
+ */
 void transform_positions_avx2(const PositionBatchView &p_in, const TransformBatchView &p_transform, const PositionBatchWriter &r_out, uint32_t p_count) {
 	uint32_t i = 0;
 	for (; i + 8 <= p_count; i += 8) {
@@ -60,6 +121,19 @@ void transform_positions_avx2(const PositionBatchView &p_in, const TransformBatc
 	}
 }
 
+/**
+ * Accumulates one AABB output axis across the three transform basis columns.
+ * Purpose: Shared helper for AVX2 AABB transform reproducing Godot's min/max
+ * product ordering.
+ * Parameters: r_tmin - in/out minimum accumulator; r_tmax - in/out maximum
+ * accumulator; p_m0/p_m1/p_m2 - basis column streams for the axis; p_min/p_max
+ * - input bounds per component; p_index - first logical element.
+ * Returns: Nothing.
+ * Side effects: Adds the per-axis contributions into r_tmin and r_tmax.
+ * Thread safety: Safe for disjoint buffers.
+ * Performance: Three iterations of vector multiply/compare/blend/add.
+ * Limitations: Comparison semantics match scalar `e < f`; no FMA fusion.
+ */
 static inline void _accumulate_aabb_axis(__m256 &r_tmin, __m256 &r_tmax, const FloatArrayView &p_m0, const FloatArrayView &p_m1, const FloatArrayView &p_m2, const __m256 p_min[3], const __m256 p_max[3], uint32_t p_index) {
 	const FloatArrayView *rows[3] = { &p_m0, &p_m1, &p_m2 };
 	for (int j = 0; j < 3; j++) {
@@ -74,6 +148,18 @@ static inline void _accumulate_aabb_axis(__m256 &r_tmin, __m256 &r_tmax, const F
 	}
 }
 
+/**
+ * See gpi_internal.h: AVX2 AABB transform with scalar tail.
+ * Purpose: Processes 8 AABBs per iteration and hands leftovers to the scalar
+ * reference.
+ * Parameters: p_in - input bounds; p_transform - per-element affines;
+ * r_out - output bounds; p_count - element count.
+ * Returns: Nothing.
+ * Side effects: Writes r_out[0..p_count).
+ * Thread safety: Safe for disjoint buffers.
+ * Performance: O(p_count), 8 lanes per iteration.
+ * Limitations: No aliasing checks; min/max ordering matches scalar.
+ */
 void transform_aabbs_avx2(const AabbBatchView &p_in, const TransformBatchView &p_transform, const AabbBatchWriter &r_out, uint32_t p_count) {
 	uint32_t i = 0;
 	for (; i + 8 <= p_count; i += 8) {
@@ -111,6 +197,19 @@ void transform_aabbs_avx2(const AabbBatchView &p_in, const TransformBatchView &p
 	}
 }
 
+/**
+ * See gpi_internal.h: AVX2 affine composition with scalar tail.
+ * Purpose: Processes 8 transform pairs per iteration matching
+ * Transform3D::operator* operation order.
+ * Parameters: p_a - left transforms; p_b - right transforms; r_out - output
+ * transforms; p_count - element count.
+ * Returns: Nothing.
+ * Side effects: Writes r_out[0..p_count).
+ * Thread safety: Safe for disjoint buffers.
+ * Performance: O(p_count), 8 lanes per iteration.
+ * Limitations: No aliasing checks; no FMA fusion so results stay
+ * bit-identical to scalar.
+ */
 void compose_affines_avx2(const TransformBatchView &p_a, const TransformBatchView &p_b, const TransformBatchWriter &r_out, uint32_t p_count) {
 	uint32_t i = 0;
 	for (; i + 8 <= p_count; i += 8) {
@@ -147,6 +246,19 @@ void compose_affines_avx2(const TransformBatchView &p_a, const TransformBatchVie
 	}
 }
 
+/**
+ * See gpi_internal.h: AVX2 frustum classification with scalar tail.
+ * Purpose: Rejects 8 AABBs per iteration against up to six planes, then hands
+ * leftovers to the scalar reference.
+ * Parameters: p_in - input bounds; p_frustum - plane set; r_visible - output
+ * flags; p_count - element count.
+ * Returns: Nothing.
+ * Side effects: Writes r_visible[0..p_count).
+ * Thread safety: Safe for disjoint buffers.
+ * Performance: O(p_count * plane_count), 8 lanes per iteration.
+ * Limitations: Plane-count zero is short-circuited by the frontend; dist == 0
+ * is treated as outside matching scalar.
+ */
 void classify_aabbs_frustum_avx2(const AabbBatchView &p_in, const FrustumPlanes &p_frustum, uint8_t *r_visible, uint32_t p_count) {
 	const __m256 zero = _mm256_setzero_ps();
 	uint32_t i = 0;

@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  sse2.cpp                                                              */
 /**************************************************************************/
 /* Project Goddem - GPI (Goddem Platform Intrinsics).                     */
@@ -13,9 +13,36 @@
 
 #include <emmintrin.h>
 
+/**
+ * @file sse2.cpp
+ * x86-64 SSE2 4-wide reference SIMD kernels for GPI.
+ *
+ * Purpose: Implements all GPI batch operations with 4-lane SSE2 vectors,
+ * falling back to the scalar kernels for tails. Used as the safe baseline for
+ * x86-64 and as the automatic target for narrow/strided batches.
+ * Thread safety: Reentrant for disjoint buffers; callers must not overlap
+ * input and output views.
+ * Performance: 4 elements per vector iteration; contiguous views use direct
+ * loads/stores, strided views assemble lanes individually.
+ * Limitations: Compiled only when GPI_ENABLE_X86_SSE2 is enabled; results match
+ * the scalar reference operation order.
+ */
+
 namespace GPI {
 namespace Internal {
 
+/**
+ * Loads four consecutive logical floats into an SSE vector.
+ * Purpose: Abstracts contiguous vs strided gather for SSE2 kernels.
+ * Parameters: p_view - source view; p_index - first logical element index.
+ * Returns: __m128 with lanes 0..3 holding elements p_index..p_index+3.
+ * Side effects: None.
+ * Thread safety: Pure read; caller must keep storage alive.
+ * Performance: One unaligned load when contiguous; four scalar gathers when
+ * strided.
+ * Limitations: No bounds checking; requires at least four logical elements
+ * available from p_index.
+ */
 static inline __m128 _load4(const FloatArrayView &p_view, uint32_t p_index) {
 	if (p_view.stride == 1) {
 		return _mm_loadu_ps(p_view.data + p_index);
@@ -24,6 +51,18 @@ static inline __m128 _load4(const FloatArrayView &p_view, uint32_t p_index) {
 	return _mm_set_ps(p[3 * p_view.stride], p[2 * p_view.stride], p[p_view.stride], p[0]);
 }
 
+/**
+ * Stores four logical floats from an SSE vector.
+ * Purpose: Abstracts contiguous vs strided scatter for SSE2 kernels.
+ * Parameters: p_view - destination writer; p_index - first logical index;
+ * p_value - vector whose lanes 0..3 are stored at p_index..p_index+3.
+ * Returns: Nothing.
+ * Side effects: Writes four elements.
+ * Thread safety: Safe for disjoint output ranges.
+ * Performance: One unaligned store when contiguous; four scalar stores when
+ * strided.
+ * Limitations: No bounds checking.
+ */
 static inline void _store4(const FloatArrayWriter &p_view, uint32_t p_index, __m128 p_value) {
 	if (p_view.stride == 1) {
 		_mm_storeu_ps(p_view.data + p_index, p_value);
@@ -38,11 +77,34 @@ static inline void _store4(const FloatArrayWriter &p_view, uint32_t p_index, __m
 	p[3 * p_view.stride] = values[3];
 }
 
+/**
+ * Selects lane-wise between two vectors using a comparison mask.
+ * Purpose: Emulates a masked select for AABB min/max accumulation.
+ * Parameters: p_a - value selected where the mask bit is set; p_b - value
+ * selected where clear; p_mask - all-ones/zero lane mask from a comparison.
+ * Returns: Lane-wise blend of p_a and p_b.
+ * Side effects: None.
+ * Thread safety: Pure function.
+ * Performance: Two bitwise ops per lane group.
+ * Limitations: p_mask must be a full-width all-ones/all-zeros vector.
+ */
 static inline __m128 _select_lt(__m128 p_a, __m128 p_b, __m128 p_mask) {
 	// p_mask comes from p_a < p_b; choose p_a where true, p_b otherwise.
 	return _mm_or_ps(_mm_and_ps(p_mask, p_a), _mm_andnot_ps(p_mask, p_b));
 }
 
+/**
+ * See gpi_internal.h: SSE2 point transform with scalar tail.
+ * Purpose: Processes 4 points per iteration and hands leftovers to the scalar
+ * reference.
+ * Parameters: p_in - input points; p_transform - per-element affines;
+ * r_out - output points; p_count - element count.
+ * Returns: Nothing.
+ * Side effects: Writes r_out[0..p_count).
+ * Thread safety: Safe for disjoint buffers.
+ * Performance: O(p_count), 4 lanes per iteration.
+ * Limitations: No aliasing checks; operation order matches scalar.
+ */
 void transform_positions_sse2(const PositionBatchView &p_in, const TransformBatchView &p_transform, const PositionBatchWriter &r_out, uint32_t p_count) {
 	uint32_t i = 0;
 	for (; i + 4 <= p_count; i += 4) {
@@ -63,6 +125,20 @@ void transform_positions_sse2(const PositionBatchView &p_in, const TransformBatc
 	}
 }
 
+/**
+ * Accumulates one AABB output axis across the three transform basis columns.
+ * Purpose: Shared helper for SSE2 AABB transform that reproduces Godot's
+ * min/max product ordering for each basis element.
+ * Parameters: r_tmin - in/out minimum accumulator; r_tmax - in/out maximum
+ * accumulator; p_m0/p_m1/p_m2 - basis column streams for the axis; p_min/p_max
+ * - input bounds per component; p_index - first logical element.
+ * Returns: Nothing.
+ * Side effects: Adds the per-axis contributions into r_tmin and r_tmax.
+ * Thread safety: Safe for disjoint buffers.
+ * Performance: Three iterations of vector multiply/compare/blend/add.
+ * Limitations: Comparison semantics match scalar `e < f` (false chooses the
+ * swapped ordering; NaN behaviour preserved).
+ */
 static inline void _accumulate_aabb_axis(__m128 &r_tmin, __m128 &r_tmax, const FloatArrayView &p_m0, const FloatArrayView &p_m1, const FloatArrayView &p_m2, const __m128 p_min[3], const __m128 p_max[3], uint32_t p_index) {
 	const FloatArrayView *rows[3] = { &p_m0, &p_m1, &p_m2 };
 	for (int j = 0; j < 3; j++) {
@@ -77,6 +153,18 @@ static inline void _accumulate_aabb_axis(__m128 &r_tmin, __m128 &r_tmax, const F
 	}
 }
 
+/**
+ * See gpi_internal.h: SSE2 AABB transform with scalar tail.
+ * Purpose: Processes 4 AABBs per iteration and hands leftovers to the scalar
+ * reference.
+ * Parameters: p_in - input bounds; p_transform - per-element affines;
+ * r_out - output bounds; p_count - element count.
+ * Returns: Nothing.
+ * Side effects: Writes r_out[0..p_count).
+ * Thread safety: Safe for disjoint buffers.
+ * Performance: O(p_count), 4 lanes per iteration.
+ * Limitations: No aliasing checks; min/max ordering matches scalar.
+ */
 void transform_aabbs_sse2(const AabbBatchView &p_in, const TransformBatchView &p_transform, const AabbBatchWriter &r_out, uint32_t p_count) {
 	uint32_t i = 0;
 	for (; i + 4 <= p_count; i += 4) {
@@ -106,6 +194,19 @@ void transform_aabbs_sse2(const AabbBatchView &p_in, const TransformBatchView &p
 	}
 }
 
+/**
+ * See gpi_internal.h: SSE2 affine composition with scalar tail.
+ * Purpose: Processes 4 transform pairs per iteration matching
+ * Transform3D::operator* operation order.
+ * Parameters: p_a - left transforms; p_b - right transforms; r_out - output
+ * transforms; p_count - element count.
+ * Returns: Nothing.
+ * Side effects: Writes r_out[0..p_count).
+ * Thread safety: Safe for disjoint buffers.
+ * Performance: O(p_count), 4 lanes per iteration.
+ * Limitations: No aliasing checks; no FMA fusion so results stay
+ * bit-identical to scalar.
+ */
 void compose_affines_sse2(const TransformBatchView &p_a, const TransformBatchView &p_b, const TransformBatchWriter &r_out, uint32_t p_count) {
 	uint32_t i = 0;
 	for (; i + 4 <= p_count; i += 4) {
@@ -142,6 +243,19 @@ void compose_affines_sse2(const TransformBatchView &p_a, const TransformBatchVie
 	}
 }
 
+/**
+ * See gpi_internal.h: SSE2 frustum classification with scalar tail.
+ * Purpose: Rejects 4 AABBs per iteration against up to six planes, then hands
+ * leftovers to the scalar reference.
+ * Parameters: p_in - input bounds; p_frustum - plane set; r_visible - output
+ * flags; p_count - element count.
+ * Returns: Nothing.
+ * Side effects: Writes r_visible[0..p_count).
+ * Thread safety: Safe for disjoint buffers.
+ * Performance: O(p_count * plane_count), 4 lanes per iteration.
+ * Limitations: Plane-count zero is short-circuited by the frontend; dist == 0
+ * is treated as outside matching scalar.
+ */
 void classify_aabbs_frustum_sse2(const AabbBatchView &p_in, const FrustumPlanes &p_frustum, uint8_t *r_visible, uint32_t p_count) {
 	const __m128 zero = _mm_setzero_ps();
 	uint32_t i = 0;

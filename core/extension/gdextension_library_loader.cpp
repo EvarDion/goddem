@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  gdextension_library_loader.cpp                                        */
 /**************************************************************************/
 /*                         This file is part of:                          */
@@ -192,12 +192,17 @@ Error GDExtensionLibraryLoader::open_library(const String &p_path) {
 
 #ifdef LIBGODOT_ENABLED
 	// 2dog: single-file hosts unpack GDExtension libraries next to libgodot, away from the executable's directory.
+	// Resolves p_candidate unchanged unless it is missing and the host directory holds a file with the same name.
 	const String host_dir = OS::get_singleton()->get_environment("GODOT_GDEXTENSION_DIR");
 	auto with_host_fallback = [&host_dir](const String &p_candidate) {
-		if (!host_dir.is_empty() && !FileAccess::exists(p_candidate) && FileAccess::exists(host_dir.path_join(p_candidate.get_file()))) {
-			return host_dir.path_join(p_candidate.get_file());
+		if (host_dir.is_empty() || FileAccess::exists(p_candidate)) {
+			return p_candidate;
 		}
-		return p_candidate;
+		const String host_candidate = host_dir.path_join(p_candidate.get_file());
+		if (!FileAccess::exists(host_candidate)) {
+			return p_candidate;
+		}
+		return host_candidate;
 	};
 	abs_path = with_host_fallback(abs_path);
 #endif

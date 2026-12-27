@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  host.c                                                                */
 /**************************************************************************/
 /*                         This file is part of:                          */
@@ -29,6 +29,12 @@
 /**************************************************************************/
 
 // C host for Linux shared-library lifecycle, project discovery and editor task tests.
+//
+// Exercises the libgodot C API from a plain C consumer: creates/destroys engine
+// instances, registers project-settings/main-loop callbacks, checks callback
+// ordering, error handling for invalid arguments and iterations with bad deltas,
+// and (in sub-modes) verifies project path discovery plus editor import/export
+// task error reporting. Single-threaded; runs on the process main thread.
 #include "core/extension/gdextension_interface.gen.h"
 #include "core/extension/libgodot.h"
 
@@ -39,15 +45,19 @@
 #include <string.h>
 #include <unistd.h>
 
+// Callback order expected by the fixture: project settings override, world init, first frame.
 enum { EVENT_PROJECT_SETTINGS = 1,
 	EVENT_WORLD_INIT,
 	EVENT_FRAME };
 
+// Opaque storage for a Godot Variant/String/StringName passed through the C API.
 typedef struct {
 	uint64_t d[8]; // Large enough for a Variant, String or StringName in any precision.
 } Opaque;
 
 static int failures = 0;
+// Records a failed expectation without aborting, so all checks in a run are reported
+// and main() can return a failure exit code.
 #define CHECK(m_cond) \
 	do { \
 		if (!(m_cond)) { \
@@ -82,11 +92,14 @@ static void add_event(int p_event) {
 	}
 }
 
+// Releases a typed Godot value (String/StringName/Variant) using its registered destructor.
 static void destroy_typed(GDExtensionVariantType p_type, void *p_value) {
 	get_ptr_destructor(p_type)(p_value);
 }
 
 // Calls a method by name through the Variant API, which needs no method hashes. r_result may be NULL.
+// CHECKs that the call succeeded; when r_result is non-NULL, ownership of the result
+// Variant transfers to the caller (destroy with variant_destroy), otherwise it is freed here.
 static void call_method(GDExtensionObjectPtr p_object, const char *p_method, Opaque *p_args, int p_argc, Opaque *r_result) {
 	Opaque self, name, result;
 	GDExtensionConstVariantPtr args[2] = { NULL, NULL };
@@ -107,6 +120,7 @@ static void call_method(GDExtensionObjectPtr p_object, const char *p_method, Opa
 	}
 }
 
+// Creates a String Variant from a Latin-1/UTF-8 C string in *r_variant.
 static void make_string_variant(Opaque *r_variant, const char *p_text) {
 	Opaque text;
 	string_new(&text, p_text);
@@ -114,6 +128,7 @@ static void make_string_variant(Opaque *r_variant, const char *p_text) {
 	destroy_typed(GDEXTENSION_VARIANT_TYPE_STRING, &text);
 }
 
+// Returns the ProjectSettings singleton object pointer (not owned by the caller).
 static GDExtensionObjectPtr get_project_settings(void) {
 	Opaque name;
 	string_name_new(&name, "ProjectSettings", 0);
@@ -122,6 +137,8 @@ static GDExtensionObjectPtr get_project_settings(void) {
 	return settings;
 }
 
+// libgodot project-settings callback. Returning 1 says the host handled project
+// settings (the fixture has no project.godot); returning 0 lets Godot load from disk.
 static GDExtensionBool on_project_settings(void) {
 	add_event(EVENT_PROJECT_SETTINGS);
 	if (load_settings_from_disk) {
@@ -163,6 +180,8 @@ static void on_level(void *p_userdata, GDExtensionInitializationLevel p_level) {
 	(void)p_level;
 }
 
+// Loads the GDExtension interface functions and registers host callbacks.
+// p_index selects which init_calls slot to count (0 = invalid-arg attempt, 1 = real session).
 static GDExtensionBool init_common(int p_index, GDExtensionInterfaceGetProcAddress p_get_proc_address, GDExtensionClassLibraryPtr p_library, GDExtensionInitialization *r_initialization) {
 	init_calls[p_index]++;
 #define LOAD(m_var, m_name) m_var = (__typeof__(m_var))p_get_proc_address(m_name)
@@ -199,6 +218,7 @@ static GDExtensionBool init_b(GDExtensionInterfaceGetProcAddress p_get_proc_addr
 	return init_common(1, p_get_proc_address, p_library, r_initialization);
 }
 
+// Error callback that counts reported engine errors and delta-validation rejections.
 static void on_error(void *p_userdata, const char *p_function, const char *p_file, int p_line, const char *p_error, const char *p_message, bool p_editor_notify, int p_type) {
 	(void)p_userdata;
 	(void)p_function;
@@ -267,6 +287,9 @@ static void run_session(char *p_argv[], int p_argc, GDExtensionInitializationFun
 	libgodot_destroy_godot_instance(instance);
 }
 
+// Sub-mode: creates an instance loading p_path from disk, verifies globalize_path()
+// resolves res://project.godot to p_expected, and checks that editor/import tasks
+// report p_task_error. Returns nonzero if any check failed.
 static int check_project_path(char *p_path, char *p_expected, int p_task_error) {
 	load_settings_from_disk = true;
 	char *args[] = { "libgodot_host", "--headless", "--audio-driver", "Dummy", "--path", p_path };
@@ -292,6 +315,9 @@ static int check_project_path(char *p_path, char *p_expected, int p_task_error) 
 	return failures != 0;
 }
 
+// Sub-mode: verifies libgodot_export_pack()/libgodot_import_project() reject invalid
+// arguments and that a valid task maps editor task failures to p_task_error.
+// Returns nonzero if any check failed.
 static int check_export(char *p_project, char *p_output, int p_task_error) {
 	const char *invalid[] = { "--audio-driver", NULL };
 	CHECK(libgodot_export_pack(NULL, "Web", p_output, 0, NULL) == p_task_error);
@@ -312,6 +338,11 @@ static int check_export(char *p_project, char *p_output, int p_task_error) {
 	return failures != 0;
 }
 
+// Usage:
+//   host                                lifecycle/callback/iteration checks
+//   host --project-path <path> <expected> <editor|other>
+//   host --export <project> <output> <editor|other>
+// Sub-modes are driven by misc/libgodot_host/test_tasks.sh.
 int main(int p_argc, char **p_argv) {
 	if (p_argc == 5) {
 		const int task_error = strcmp(p_argv[4], "editor") == 0 ? EXIT_FAILURE : -1;

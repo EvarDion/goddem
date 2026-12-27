@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  worker_thread_pool.cpp                                                */
 /**************************************************************************/
 /*                         This file is part of:                          */
@@ -140,6 +140,8 @@ void WorkerThreadPool::_process_task(Task *p_task) {
 		task_mutex.lock();
 		task_allocator.free(p_task);
 	} else {
+		// Keep the profiling scope bounded so task reclamation below is not
+		// attributed to worker task execution.
 		{
 			RuntimeProfileZone(RuntimeProfiler::SUB_WORKER_TASKS);
 			if (p_task->native_func) {

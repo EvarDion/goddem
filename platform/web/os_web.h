@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  os_web.h                                                              */
 /**************************************************************************/
 /*                         This file is part of:                          */
@@ -79,6 +79,7 @@ public:
 	void initialize_joypads() override;
 
 	MainLoop *get_main_loop() const override;
+	// Runs one engine iteration; negative p_delta_seconds selects automatic timing.
 	bool main_loop_iterate(double p_delta_seconds = -1.0);
 
 	Error execute(const String &p_path, const List<String> &p_arguments, String *r_pipe = nullptr, int *r_exitcode = nullptr, bool read_stderr = false, Mutex *p_pipe_mutex = nullptr, bool p_open_console = false) override;
@@ -116,6 +117,7 @@ public:
 
 	Error open_dynamic_library(const String &p_path, void *&p_library_handle, GDExtensionData *p_data = nullptr) override;
 #ifdef WEB_SIDE_MODULE_LOADER_ENABLED
+	// Static-bundle side-module loader (library_godot_dylink.js); handles are not unloadable.
 	Error close_dynamic_library(void *p_library_handle) override;
 	Error get_dynamic_library_symbol_handle(void *p_library_handle, const String &p_name, void *&p_symbol_handle, bool p_optional = false) override;
 #endif

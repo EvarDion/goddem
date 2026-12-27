@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  os_web.cpp                                                            */
 /**************************************************************************/
 /*                         This file is part of:                          */
@@ -85,6 +85,8 @@ void OS_Web::fs_sync_callback() {
 	get_singleton()->idb_is_syncing = false;
 }
 
+// Runs one engine iteration. p_delta_seconds < 0 lets Main choose an automatic
+// timestep; a nonnegative value is forwarded to Main::iteration unchanged.
 bool OS_Web::main_loop_iterate(double p_delta_seconds) {
 	GodotProfileFrameMark;
 	GodotProfileZone("OS_Web::main_loop_iterate");
@@ -161,6 +163,8 @@ int OS_Web::get_processor_count() const {
 	return godot_js_os_hw_concurrency_get();
 }
 
+// Browsers hide the CPU model; the JS bridge reports the JS/Wasm engine instead
+// (V8, SpiderMonkey, JavaScriptCore, etc.) since WebGL masks the GPU string too.
 String OS_Web::get_processor_name() const {
 	char name[32];
 	godot_js_os_processor_name_get(name, sizeof(name));
@@ -323,6 +327,12 @@ Error OS_Web::get_entropy(uint8_t *r_buffer, int p_bytes) {
 
 #ifdef WEB_SIDE_MODULE_LOADER_ENABLED
 // 2dog: load GDExtension side modules from the exported pack through Godot's file system.
+// Side modules resolve through FileAccess because a static libgodot bundle has no
+// Emscripten dlopen/dylink runtime; library_godot_dylink.js instantiates them against
+// the main wasm module's exports instead.
+//
+// Resolves p_path as given, then as a localized ProjectSettings path, then with a
+// restored res:// prefix for packed projects. Returns an empty String if not found.
 static String _side_module_path(const String &p_path) {
 	if (FileAccess::exists(p_path)) {
 		return p_path;
@@ -338,6 +348,8 @@ static String _side_module_path(const String &p_path) {
 	return String();
 }
 
+// Returns and frees the last JS loader error. The pointer returned by
+// godot_js_dylink_error() is allocated by Emscripten malloc, outside Godot's allocator.
 static String _side_module_error() {
 	char *error = godot_js_dylink_error();
 	const String message = String::utf8(error);
@@ -345,6 +357,7 @@ static String _side_module_error() {
 	return message;
 }
 
+// Serializes side-module registry and dependency-map access across threads.
 static Mutex &_side_module_mutex() {
 	static Mutex mutex;
 	return mutex;
@@ -353,6 +366,10 @@ static Mutex &_side_module_mutex() {
 #ifdef THREADS_ENABLED
 // 2dog: wasm function tables are per thread, so every thread instantiates each side module at the memory and table
 // layout its first loader chose. Entries are append-only and never unloaded; the count publishes them.
+//
+// Thread safety: entries are written once before web_side_module_count is incremented
+// (release) and read after loading the count (acquire); the backing arrays are never
+// mutated or freed afterwards, so readers need no lock.
 struct WebSideModule {
 	char *name = nullptr;
 	uint8_t *bytes = nullptr;
@@ -362,11 +379,18 @@ struct WebSideModule {
 
 static constexpr int WEB_SIDE_MODULE_MAX = 256;
 static WebSideModule web_side_modules[WEB_SIDE_MODULE_MAX];
+// Number of published entries in web_side_modules; monotonic.
 static SafeNumeric<int> web_side_module_count;
+// Per-thread count of entries already instantiated on this thread's wasm tables.
 static thread_local int web_side_modules_synced = 0;
+// Re-entrancy guard: instantiation may trigger futex waits that sync again.
 static thread_local bool web_side_modules_syncing = false;
 
 // 2dog: called at thread start (library_godot_dylink.js) and after every futex wait.
+// Instantiates any side modules published since this thread last synced.
+// Synchronous wasm compilation runs on the calling thread, so proxy hosts skip it
+// on the browser page thread, which never executes extension code.
+// Re-entrant calls and threads already up to date return immediately.
 extern "C" EMSCRIPTEN_KEEPALIVE void godot_web_sync_side_modules() {
 	if (web_side_modules_syncing) {
 		return;
@@ -398,11 +422,15 @@ extern "C" int __real_emscripten_futex_wait(volatile void *p_addr, uint32_t p_va
 extern "C" bool emwgpuIsDeviceWorker();
 extern "C" void emwgpuPollDeviceCalls();
 #endif
+// Wraps Emscripten's futex wait to pump pending WebGPU device calls on device
+// workers while waiting, and to sync newly loaded side modules before the woken
+// thread resumes execution. posix_mutex/futex semantics are otherwise unchanged.
 extern "C" int __wrap_emscripten_futex_wait(volatile void *p_addr, uint32_t p_val, double p_max_wait_ms) {
 	int ret;
 #ifdef WEBGPU_ENABLED
 	if (emwgpuIsDeviceWorker() && p_max_wait_ms != 0) {
 		// Shader workers can need the device while the renderer is waiting for their tasks to finish.
+		// Poll device calls and wait in <= 1 s slices so lost-wakeup/timeout accounting matches the caller.
 		const double deadline = p_max_wait_ms < 0 ? INFINITY : emscripten_get_now() + p_max_wait_ms;
 		double remaining;
 		do {
@@ -419,6 +447,11 @@ extern "C" int __wrap_emscripten_futex_wait(volatile void *p_addr, uint32_t p_va
 	return ret;
 }
 
+// Instantiates a side module on the calling thread and publishes it for other threads.
+// Deduplicates by full path (handles are 1-based indices into web_side_modules) and
+// keeps a private copy of name/bytes because other threads load from them later.
+// r_handle receives the handle on success; returns an Error describing the failure otherwise.
+// Serializes via _side_module_mutex() (re-entered from open_dynamic_library()).
 static Error _load_side_module(const String &p_path, const Vector<uint8_t> &p_bytes, int &r_handle) {
 	const CharString name = p_path.utf8();
 	MutexLock lock(_side_module_mutex());
@@ -456,6 +489,8 @@ static void _close_side_module(int) {
 	// 2dog: shared modules stay loaded: wasm instances cannot unload, and other threads may still run their code.
 }
 #else
+// Unthreaded implementation: delegates directly to the JS side-module loader.
+// r_handle receives the 1-based JS library handle; a zero handle is reported as an error.
 static Error _load_side_module(const String &p_path, const Vector<uint8_t> &p_bytes, int &r_handle) {
 	r_handle = godot_js_dylink_open(p_path.utf8().get_data(), p_bytes.ptr(), p_bytes.size());
 	ERR_FAIL_COND_V_MSG(r_handle == 0, ERR_CANT_OPEN, vformat("Can't open dynamic library: %s. Error: %s.", p_path, _side_module_error()));
@@ -467,6 +502,7 @@ static void _close_side_module(int p_handle) {
 }
 #endif
 
+// Resolves and reads a side module from the virtual filesystem, then loads it.
 static Error _open_side_module(const String &p_path, int &r_handle) {
 	const String path = _side_module_path(p_path);
 	ERR_FAIL_COND_V_MSG(path.is_empty(), ERR_FILE_NOT_FOUND, vformat("Can't open dynamic library, file not found: '%s'.", p_path));
@@ -476,11 +512,17 @@ static Error _open_side_module(const String &p_path, int &r_handle) {
 }
 
 // 2dog: close dependencies with their owning library handle.
+// Maps owning module handle -> dependency handles loaded on its behalf; accessed only
+// while holding _side_module_mutex(). Entries are removed by close_dynamic_library().
 static HashMap<int, Vector<int>> &_side_module_dependencies() {
 	static HashMap<int, Vector<int>> dependencies;
 	return dependencies;
 }
 
+// Opens p_path and any listed library_dependencies as side modules.
+// Dependencies load first so NEEDED entries resolve by file name. On any failure,
+// already-opened dependencies are closed and the error is returned.
+// p_data->r_resolved_path receives the resolved path when requested.
 Error OS_Web::open_dynamic_library(const String &p_path, void *&p_library_handle, GDExtensionData *p_data) {
 	MutexLock lock(_side_module_mutex());
 	Vector<int> dependency_handles;
@@ -519,6 +561,8 @@ Error OS_Web::open_dynamic_library(const String &p_path, void *&p_library_handle
 	return OK;
 }
 
+// Closes the library handle and the dependencies opened with it.
+// Side module code stays in memory (wasm cannot unload), so handles must not be reused.
 Error OS_Web::close_dynamic_library(void *p_library_handle) {
 	MutexLock lock(_side_module_mutex());
 	const int handle = static_cast<int>(reinterpret_cast<intptr_t>(p_library_handle));
@@ -532,6 +576,10 @@ Error OS_Web::close_dynamic_library(void *p_library_handle) {
 	return OK;
 }
 
+// Resolves a symbol from a loaded side module.
+// If missing and p_optional is false, logs an error and returns ERR_CANT_RESOLVE;
+// optional symbols are also reported as ERR_CANT_RESOLVE without logging an error.
+// In threaded builds, syncs pending side modules for the calling thread first.
 Error OS_Web::get_dynamic_library_symbol_handle(void *p_library_handle, const String &p_name, void *&p_symbol_handle, bool p_optional) {
 #ifdef THREADS_ENABLED
 	godot_web_sync_side_modules();

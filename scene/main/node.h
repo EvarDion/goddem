@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  node.h                                                                */
 /**************************************************************************/
 /*                         This file is part of:                          */
@@ -583,6 +583,7 @@ public:
 		return data.tree;
 	}
 
+	// RuntimeProfiler slot management (cold path registration in RuntimeProfiler).
 	_FORCE_INLINE_ int32_t get_runtime_profile_id() const { return data.runtime_profile_id; }
 	_FORCE_INLINE_ void set_runtime_profile_id(int32_t p_id) { data.runtime_profile_id = p_id; }
 

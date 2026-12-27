@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Forces the WebGL 2 Compatibility renderer, dropping earlier renderer arguments but keeping user args after `--`.
  * @ignore
  * @param {!Array<string>} args
@@ -90,6 +90,11 @@ const Engine = (function () {
 		loadPromise = null;
 	};
 
+	/**
+	 * Applies a `--rendering-driver <name>` argument (before `--`/`++`) to the
+	 * config's renderingDriver so exported command lines select the driver.
+	 * @param {!Object} config Engine config mutated in place.
+	 */
 	function selectArgsDriver(config) {
 		const args = config.args;
 		for (let i = 0; i + 1 < args.length; i++) {

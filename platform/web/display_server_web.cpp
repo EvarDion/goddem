@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  display_server_web.cpp                                                */
 /**************************************************************************/
 /*                         This file is part of:                          */
@@ -75,23 +75,23 @@ bool DisplayServerWeb::check_size_force_redraw() {
 	if (godot_js_display_size_update() != 0) {
 		pending_size_sync = true;
 	}
-	if (pending_size_sync && rect_changed_callback.is_valid()) {
-		pending_size_sync = false;
-		Size2i window_size = window_get_size();
-		Variant size = Rect2i(Point2i(), window_size); // TODO use window_get_position if implemented.
-		rect_changed_callback.call(size);
-#ifdef WEBGPU_ENABLED
-		if (rendering_context != nullptr) {
-			// Surface configuration resizes the canvas on the WebGPU device's thread.
-			rendering_context->window_set_size(DisplayServerEnums::MAIN_WINDOW_ID, window_size.x, window_size.y);
-		} else
-#endif
-		{
-			emscripten_set_canvas_element_size(canvas_id, window_size.x, window_size.y);
-		}
-		return true;
+	if (!pending_size_sync || !rect_changed_callback.is_valid()) {
+		return false;
 	}
-	return false;
+	pending_size_sync = false;
+	Size2i window_size = window_get_size();
+	Variant size = Rect2i(Point2i(), window_size); // TODO use window_get_position if implemented.
+	rect_changed_callback.call(size);
+#ifdef WEBGPU_ENABLED
+	if (rendering_context != nullptr) {
+		// Surface configuration resizes the canvas on the WebGPU device's thread.
+		rendering_context->window_set_size(DisplayServerEnums::MAIN_WINDOW_ID, window_size.x, window_size.y);
+	} else
+#endif
+	{
+		emscripten_set_canvas_element_size(canvas_id, window_size.x, window_size.y);
+	}
+	return true;
 }
 
 void DisplayServerWeb::fullscreen_change_callback(int p_fullscreen) {
@@ -1164,6 +1164,8 @@ DisplayServerWeb::DisplayServerWeb(const String &p_rendering_driver, DisplayServ
 		// and imported via Module["preinitializedWebGPUDevice"]. We initialize the
 		// context driver, create the canvas surface, initialize RenderingDevice, and
 		// register the RD compositor so rendering_server->init() finds it.
+		// All objects created here are owned by this DisplayServerWeb and freed in
+		// its destructor. On failure, partial state is released before returning.
 		rendering_context = memnew(RenderingContextDriverWebGPU);
 		if (rendering_context->initialize() != OK) {
 			memdelete(rendering_context);
@@ -1268,6 +1270,7 @@ DisplayServerWeb::~DisplayServerWeb() {
 	}
 #endif
 #ifdef WEBGPU_ENABLED
+	// Release the device before its context driver (the device references the context).
 	if (rendering_device) {
 		rendering_device->screen_free(DisplayServerEnums::MAIN_WINDOW_ID);
 		memdelete(rendering_device);
@@ -1470,6 +1473,7 @@ Size2i DisplayServerWeb::window_get_min_size(DisplayServerEnums::WindowID p_wind
 
 void DisplayServerWeb::window_set_size(const Size2i p_size, DisplayServerEnums::WindowID p_window) {
 	godot_js_display_desired_size_set(p_size.x, p_size.y);
+	// Applied on the next check_size_force_redraw(), including any WebGPU surface reconfiguration.
 	pending_size_sync = true;
 }
 

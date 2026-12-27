@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  mesh_storage.h                                                        */
 /**************************************************************************/
 /*                         This file is part of:                          */
@@ -82,12 +82,15 @@ public:
 	// parallel-execution gate is enabled. Default implementation is the exact
 	// serial fallback; the RD backend overrides it with a worker-parallel path.
 	struct MeshAABBBatchRequest {
-		RID mesh;
-		RID skeleton;
-		bool has_custom_aabb = false;
-		AABB custom_aabb;
+		RID mesh; // Mesh RID to evaluate.
+		RID skeleton; // Optional skeleton RID (invalid for static meshes).
+		bool has_custom_aabb = false; // True to return custom_aabb without querying the mesh.
+		AABB custom_aabb; // Caller-supplied custom bounds.
 	};
+	/// Returns whether this backend implements a parallel mesh_get_aabb_batch().
 	virtual bool mesh_get_aabb_batch_parallel_supported() const { return false; }
+	/// Evaluates p_count AABB requests, writing r_results[i] at the same index.
+	/// Default implementation runs the serial mesh_get_aabb() per request.
 	virtual void mesh_get_aabb_batch(const MeshAABBBatchRequest *p_requests, AABB *r_results, int p_count);
 
 	virtual void mesh_set_path(RID p_mesh, const String &p_path) = 0;
@@ -231,6 +234,8 @@ public:
 	virtual void skeleton_allocate_data(RID p_skeleton, int p_bones, bool p_2d_skeleton = false) = 0;
 	virtual int skeleton_get_bone_count(RID p_skeleton) const = 0;
 	virtual void skeleton_bone_set_transform(RID p_skeleton, int p_bone, const Transform3D &p_transform) = 0;
+	/// Bulk bone transform update; default forwards one by one so backends can
+	/// override with a batched upload without changing callers.
 	virtual void skeleton_bone_set_transforms(RID p_skeleton, const Vector<Transform3D> &p_transforms) {
 		for (int i = 0; i < p_transforms.size(); i++) {
 			skeleton_bone_set_transform(p_skeleton, i, p_transforms[i]);

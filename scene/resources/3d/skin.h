@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  skin.h                                                                */
 /**************************************************************************/
 /*                         This file is part of:                          */
@@ -45,6 +45,7 @@ class Skin : public Resource {
 	// Keeping poses out of Bind removes a 48-byte AoS copy per bind and lets
 	// skin writes feed GPI compose_affines directly.
 public:
+	// Row-major 3x4 affine components of a bind pose stored in bind_pose_soa.
 	enum BindPoseComponent {
 		BIND_M00,
 		BIND_M01,
@@ -114,6 +115,8 @@ public:
 		return t;
 	}
 
+	/// Returns the component-major array for p_component (BindPoseComponent)
+	/// with bind_count entries; used by batched skin composition (GPI).
 	_FORCE_INLINE_ const float *get_bind_pose_soa_ptr(int p_component) const {
 		return bind_pose_soa[p_component].ptr();
 	}

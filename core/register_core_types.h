@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  register_core_types.h                                                 */
 /**************************************************************************/
 /*                         This file is part of:                          */
@@ -32,7 +32,22 @@
 
 void register_core_types();
 void register_core_settings();
+
+/**
+ * Loads non-embedded GDExtension libraries discovered at startup.
+ * Purpose: Splits extension loading from core extension initialisation so
+ * libgodot hosts can control when external extensions are loaded.
+ * Parameters: None.
+ * Returns: Nothing.
+ * Side effects: Loads libraries and registers extension classes; reports load
+ * failures through the GDExtension manager.
+ * Thread safety: Startup-only; must run on the main thread.
+ * Performance: One-time library scan and load.
+ * Limitations: Embedded extensions are handled separately by
+ * register_core_extensions().
+ */
 void gd_extension_load_extensions();
+
 void register_core_extensions();
 void register_early_core_singletons();
 void register_core_singletons();

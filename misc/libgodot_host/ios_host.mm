@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  ios_host.mm                                                           */
 /**************************************************************************/
 /*                         This file is part of:                          */
@@ -36,19 +36,23 @@
 #include <cstdio>
 #include <cstdlib>
 
+// Counter block passed as user data to the iOS libgodot host callbacks.
 struct Callbacks {
 	int started = 0;
 	int quit = 0;
 };
 
+// libgodot_ios started callback: increments the session's started counter.
 static void on_started(void *p_userdata) {
 	static_cast<Callbacks *>(p_userdata)->started++;
 }
 
+// libgodot_ios quit callback: increments the session's quit counter.
 static void on_quit(void *p_userdata) {
 	static_cast<Callbacks *>(p_userdata)->quit++;
 }
 
+// Fails the test process with p_message when p_condition is false.
 static void check(bool p_condition, const char *p_message) {
 	if (!p_condition) {
 		fprintf(stderr, "%s\n", p_message);
@@ -56,6 +60,7 @@ static void check(bool p_condition, const char *p_message) {
 	}
 }
 
+// Starts a GDTRenderer and calls setUp twice to verify repeated setup is supported.
 static void start() {
 	GDTRenderer *renderer = [GDTRenderer new];
 	[renderer setUpProjectDataShowingBootLogo:NO];
@@ -63,6 +68,10 @@ static void start() {
 	[renderer setUp];
 }
 
+// iOS host lifecycle test: validates argument checking, single-instance
+// enforcement, failed-start/re-create behaviour, callback isolation between
+// host lifetimes, and successful start notification. Expects the test project
+// directory as argv[1].
 int main(int argc, char **argv) {
 	@autoreleasepool {
 		check(argc == 2, "Pass the test project directory");

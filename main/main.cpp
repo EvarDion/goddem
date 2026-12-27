@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  main.cpp                                                              */
 /**************************************************************************/
 /*                         This file is part of:                          */
@@ -306,6 +306,9 @@ bool profile_gpu = false;
 
 static const String NULL_DISPLAY_DRIVER("headless");
 
+// Returns a user-facing reason when WebGPU is unavailable in this build/platform,
+// or nullptr when WebGPU can be selected. Used to validate command-line/settings
+// rendering driver selection without silently falling back.
 static const char *webgpu_unavailable_reason() {
 #if defined(ANDROID_ENABLED)
 	return "WebGPU is unavailable on Android. Use Vulkan or OpenGL Compatibility.";
@@ -326,6 +329,9 @@ static const int OPTION_COLUMN_LENGTH = 33;
 
 /* Helper methods */
 
+// Restores command-line-derived process globals to their defaults. Called at
+// the start of each Main::setup() so engine re-initialization (libgodot hosts /
+// editor restarts) never inherits a previous lifetime's CLI flags.
 static void reset_command_line_state() {
 	CoreGlobals::print_line_enabled = true;
 	CoreGlobals::print_error_enabled = true;
@@ -5435,8 +5441,19 @@ static uint64_t physics_process_max = 0;
 static uint64_t process_max = 0;
 static uint64_t navigation_process_max = 0;
 
-// 2dog: agile flushing pumps platform input mid-frame, so events that arrive between physics steps reach the next
-// step on every platform, not only where input lands on its own thread (Android).
+/**
+ * Flushes buffered input mid-frame for agile input flushing.
+ *
+ * Purpose: 2dog pumps platform input mid-frame so events that arrive between
+ * physics steps reach the next step on every platform, not only where input
+ * lands on its own thread (Android).
+ * Parameters: p_poll - true to poll display events and joypads before
+ * flushing buffered input; false to only flush the Input event buffer.
+ * Side effects: Dispatches pending OS/joypad/input events to the Input
+ * singleton.
+ * Thread safety: Main thread only.
+ * Performance: O(pending events); only called when agile flushing is enabled.
+ */
 static void _flush_agile_input(bool p_poll) {
 	if (p_poll) {
 		DisplayServer::get_singleton()->process_events();

@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  test_parallel_execution.cpp                                           */
 /**************************************************************************/
 /*                         This file is part of:                          */
@@ -34,6 +34,8 @@ TEST_FORCE_LINK(test_parallel_execution)
 
 #include "servers/rendering/parallel_execution.h"
 
+// Tests for the ParallelExecution rendering module switches: default
+// enablement, stable script-facing ids, index lookup and runtime toggling.
 namespace TestParallelExecution {
 
 TEST_CASE("[Rendering] ParallelExecution module policy") {

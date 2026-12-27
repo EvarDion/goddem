@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  core_bind.h                                                           */
 /**************************************************************************/
 /*                         This file is part of:                          */
@@ -592,10 +592,69 @@ public:
 	void set_max_fps(int p_fps);
 	int get_max_fps() const;
 
+	/**
+	 * Sets the process-wide GPI CPU-SIMD switch.
+	 * Purpose: GDScript-facing toggle for A/B testing the SIMD and scalar paths.
+	 * Parameters: p_enabled - true enables SIMD dispatch; false forces scalar.
+	 * Returns: Nothing.
+	 * Side effects: Updates the global GPI SIMD flag; the renderer sees the
+	 * change on the next frame.
+	 * Thread safety: Safe from any thread (atomic store); call at a frame
+	 * boundary for deterministic measurements.
+	 * Performance: O(1).
+	 * Limitations: Does not change the selected backend; it only gates dispatch.
+	 */
 	void set_gpi_simd_enabled(bool p_enabled);
+
+	/**
+	 * Returns whether GPI CPU-SIMD dispatch is enabled.
+	 * Purpose: GDScript-facing getter matching set_gpi_simd_enabled().
+	 * Parameters: None.
+	 * Returns: true when SIMD dispatch is enabled.
+	 * Side effects: None.
+	 * Thread safety: Safe from any thread (atomic relaxed load).
+	 * Performance: O(1).
+	 * Limitations: Reports the switch, not whether the CPU supports SIMD.
+	 */
 	bool is_gpi_simd_enabled() const;
+
+	/**
+	 * Returns a snapshot of GPI dispatch counters and the active backend.
+	 * Purpose: Lets benchmarks and diagnostics prove which GPI path executed.
+	 * Parameters: None.
+	 * Returns: Dictionary with backend, simd_calls, scalar_calls, simd_elements
+	 * and scalar_elements.
+	 * Side effects: Allocates a Dictionary and String.
+	 * Thread safety: Safe from any thread; counters are atomic and the result
+	 * is a best-effort snapshot.
+	 * Performance: Allocates; use outside hot loops.
+	 * Limitations: Counters only include calls that went through GPI; integrated
+	 * call sites may bypass GPI when SIMD is disabled.
+	 */
 	Dictionary get_gpi_dispatch_stats() const;
+
+	/**
+	 * Returns the active GPI backend name.
+	 * Purpose: GDScript-facing diagnostics for the runtime-selected backend.
+	 * Parameters: None.
+	 * Returns: "avx2", "sse2", "neon", "wasm_simd128" or "scalar".
+	 * Side effects: None.
+	 * Thread safety: Safe from any thread; reads cached dispatch state.
+	 * Performance: O(1) plus String construction.
+	 * Limitations: Reports DISABLED/SCALAR when the SIMD switch is off.
+	 */
 	String get_gpi_active_backend() const;
+
+	/**
+	 * Resets the GPI dispatch counters to zero.
+	 * Purpose: Lets a benchmark start a fresh measurement window.
+	 * Parameters: None.
+	 * Returns: Nothing.
+	 * Side effects: Atomically stores zero into all dispatch counters.
+	 * Thread safety: Safe from any thread; concurrent calls race benignly.
+	 * Performance: O(1).
+	 * Limitations: Does not reset backend selection or the SIMD switch.
+	 */
 	void reset_gpi_dispatch_stats();
 
 	/**

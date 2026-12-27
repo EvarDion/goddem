@@ -1,3 +1,5 @@
+﻿## Regression reproducer for runtime MeshInstance3D resource churn under GDR and shadows.
+## Exercises mesh replacement/free/recreate and node hide/show/queue_free cycles.
 extends SceneTree
 
 # Regression reproducer for runtime MeshInstance3D resource churn under
@@ -28,6 +30,7 @@ var _sat_nodes: Array[MeshInstance3D] = []
 var _box_material: StandardMaterial3D
 
 
+## Builds the initial scene and schedules resource-churn phases.
 func _initialize() -> void:
 	Engine.max_fps = 0
 	for arg in OS.get_cmdline_user_args():
@@ -73,6 +76,10 @@ func _initialize() -> void:
 	])
 
 
+## Creates a BoxMesh MeshInstance3D at p_pos.
+## @param p_name Node name.
+## @param p_pos Local position.
+## @return Created mesh instance.
 func _make_box_mesh_node(p_name: String, p_pos: Vector3) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
 	mi.name = p_name
@@ -85,6 +92,10 @@ func _make_box_mesh_node(p_name: String, p_pos: Vector3) -> MeshInstance3D:
 	return mi
 
 
+## Creates a SAT-mesh-bearing MeshInstance3D at p_pos.
+## @param p_name Node name.
+## @param p_pos Local position.
+## @return Created mesh instance.
 func _make_sat_mesh_node(p_name: String, p_pos: Vector3) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
 	mi.name = p_name
@@ -103,6 +114,9 @@ func _make_sat_mesh_node(p_name: String, p_pos: Vector3) -> MeshInstance3D:
 	return mi
 
 
+## Advances the churn phases and triggers mesh/node recreation.
+## @param _delta Frame delta.
+## @return true when the repro is finished.
 func _process(_delta: float) -> bool:
 	_frame += 1
 	if _frame % 8 == 0:

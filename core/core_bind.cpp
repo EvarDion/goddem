@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  core_bind.cpp                                                         */
 /**************************************************************************/
 /*                         This file is part of:                          */
@@ -1965,14 +1965,44 @@ int Engine::get_max_fps() const {
 	return ::Engine::get_singleton()->get_max_fps();
 }
 
+/**
+ * See core_bind.h: sets the process-wide GPI CPU-SIMD switch.
+ * Purpose: GDScript-facing toggle for A/B testing the SIMD and scalar paths.
+ * Parameters: p_enabled - true enables SIMD dispatch; false forces scalar.
+ * Returns: Nothing.
+ * Side effects: Updates the global GPI SIMD flag.
+ * Thread safety: Safe from any thread (atomic store).
+ * Performance: O(1).
+ * Limitations: Does not change the selected backend.
+ */
 void Engine::set_gpi_simd_enabled(bool p_enabled) {
 	GPI::set_simd_enabled(p_enabled);
 }
 
+/**
+ * See core_bind.h: returns whether GPI CPU-SIMD dispatch is enabled.
+ * Purpose: GDScript-facing getter matching set_gpi_simd_enabled().
+ * Parameters: None.
+ * Returns: true when SIMD dispatch is enabled.
+ * Side effects: None.
+ * Thread safety: Safe from any thread (atomic relaxed load).
+ * Performance: O(1).
+ * Limitations: Reports the switch, not CPU support.
+ */
 bool Engine::is_gpi_simd_enabled() const {
 	return GPI::is_simd_enabled();
 }
 
+/**
+ * See core_bind.h: returns a snapshot of GPI dispatch counters and backend.
+ * Purpose: Lets benchmarks and diagnostics prove which GPI path executed.
+ * Parameters: None.
+ * Returns: Dictionary with backend, simd/scalar call and element counters.
+ * Side effects: Allocates a Dictionary and String.
+ * Thread safety: Safe from any thread; best-effort snapshot.
+ * Performance: Allocates; use outside hot loops.
+ * Limitations: Only counts calls that went through GPI.
+ */
 Dictionary Engine::get_gpi_dispatch_stats() const {
 	const GPI::DispatchStats stats = GPI::get_dispatch_stats();
 	Dictionary d;
@@ -1984,10 +2014,30 @@ Dictionary Engine::get_gpi_dispatch_stats() const {
 	return d;
 }
 
+/**
+ * See core_bind.h: returns the active GPI backend name.
+ * Purpose: GDScript-facing diagnostics for the selected backend.
+ * Parameters: None.
+ * Returns: Backend name string.
+ * Side effects: None.
+ * Thread safety: Safe from any thread.
+ * Performance: O(1) plus String construction.
+ * Limitations: Reports SCALAR when the SIMD switch is off.
+ */
 String Engine::get_gpi_active_backend() const {
 	return String(GPI::get_backend_name(GPI::get_active_backend()));
 }
 
+/**
+ * See core_bind.h: resets the GPI dispatch counters to zero.
+ * Purpose: Lets a benchmark start a fresh measurement window.
+ * Parameters: None.
+ * Returns: Nothing.
+ * Side effects: Atomically zeroes all dispatch counters.
+ * Thread safety: Safe from any thread; concurrent calls race benignly.
+ * Performance: O(1).
+ * Limitations: Does not reset backend selection or the SIMD switch.
+ */
 void Engine::reset_gpi_dispatch_stats() {
 	GPI::reset_dispatch_stats();
 }

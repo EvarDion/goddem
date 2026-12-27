@@ -1,4 +1,4 @@
-# WebGPU convenience wrapper around build-web-template.ps1.
+﻿# WebGPU convenience wrapper around build-web-template.ps1.
 #
 # Examples:
 #   .\tools\webgpu\build-webgpu.ps1
@@ -12,6 +12,8 @@ param(
     [switch]$SkipEmsdkEnv
 )
 
+# Forwards all arguments to build-web-template.ps1 with -Renderer webgpu and
+# propagates its exit code. Output goes to artifacts\webgpu\<target>\.
 $ErrorActionPreference = 'Stop'
 $forward = @{
     Renderer = 'webgpu'

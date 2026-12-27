@@ -1,27 +1,87 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  scalar.cpp                                                            */
 /**************************************************************************/
 /* Project Goddem - GPI (Goddem Platform Intrinsics).                     */
 /* MIT licensed, see LICENSE.txt.                                         */
 /**************************************************************************/
 
+/**
+ * @file scalar.cpp
+ * Portable scalar reference kernels for GPI.
+ *
+ * Purpose: Implements every GPI batch operation without SIMD intrinsics so
+ * unsupported CPUs, small batches and tails have a bit-identical reference
+ * path.
+ * Thread safety: Reentrant for disjoint buffers; callers must not overlap
+ * input and output views.
+ * Performance: Plain loops; used for tails and tiny batches where SIMD setup
+ * would dominate.
+ * Limitations: Not vectorized; latency-sensitive callers should use SIMD for
+ * large batches.
+ */
+
 #include "core/goddem/gpi/gpi_internal.h"
 
 namespace GPI {
 namespace Internal {
 
+/**
+ * Loads one float from a read-only strided view.
+ * Purpose: Abstracts SoA/AoS addressing for the scalar reference kernels.
+ * Parameters: p_view - source view; p_index - logical element index.
+ * Returns: float value at p_view.data[p_index * p_view.stride].
+ * Side effects: None.
+ * Thread safety: Pure read; caller must keep the backing array alive.
+ * Performance: O(1); inlined into reference loops.
+ * Limitations: No bounds checking.
+ */
 static inline float _load(const FloatArrayView &p_view, uint32_t p_index) {
 	return p_view.data[(uint64_t)p_index * p_view.stride];
 }
 
+/**
+ * Loads one float through a writer view (read-back helper).
+ * Purpose: Lets shared helpers read from a writer view without exposing the
+ * pointer layout.
+ * Parameters: p_view - source writer view; p_index - logical element index.
+ * Returns: float value at p_view.data[p_index * p_view.stride].
+ * Side effects: None.
+ * Thread safety: Pure read; caller owns the backing array.
+ * Performance: O(1); inlined.
+ * Limitations: No bounds checking; semantically only valid when the writer's
+ * storage was initialised by the caller.
+ */
 static inline float _load(const FloatArrayWriter &p_view, uint32_t p_index) {
 	return p_view.data[(uint64_t)p_index * p_view.stride];
 }
 
+/**
+ * Stores one float into a strided writer view.
+ * Purpose: Abstracts SoA/AoS output addressing for scalar kernels.
+ * Parameters: p_view - destination writer; p_index - logical element index;
+ * p_value - value to store.
+ * Returns: Nothing.
+ * Side effects: Writes p_view.data[p_index * p_view.stride].
+ * Thread safety: Not safe for overlapping writes across threads.
+ * Performance: O(1); inlined.
+ * Limitations: No bounds checking.
+ */
 static inline void _store(const FloatArrayWriter &p_view, uint32_t p_index, float p_value) {
 	p_view.data[(uint64_t)p_index * p_view.stride] = p_value;
 }
 
+/**
+ * See gpi_internal.h: scalar reference point transform for [p_from, p_to).
+ * Purpose: Reference implementation matching the SIMD kernels' operation
+ * order exactly.
+ * Parameters: p_in - input point components; p_transform - per-element
+ * affines; r_out - output components; p_from/p_to - element range.
+ * Returns: Nothing.
+ * Side effects: Writes r_out[p_from..p_to).
+ * Thread safety: Safe for disjoint buffers.
+ * Performance: O(p_to - p_from) with strided loads/stores.
+ * Limitations: No aliasing checks; p_from must be <= p_to.
+ */
 void transform_positions_scalar(const PositionBatchView &p_in, const TransformBatchView &p_transform, const PositionBatchWriter &r_out, uint32_t p_from, uint32_t p_to) {
 	for (uint32_t i = p_from; i < p_to; i++) {
 		const float x = _load(p_in.x, i);
@@ -38,6 +98,18 @@ void transform_positions_scalar(const PositionBatchView &p_in, const TransformBa
 	}
 }
 
+/**
+ * Transforms one AABB with Godot-compatible min/max component ordering.
+ * Purpose: Shared per-element helper for transform_aabbs_scalar().
+ * Parameters: p_in - input bounds; p_transform - per-element affine;
+ * r_out - transformed bounds; i - element index.
+ * Returns: Nothing.
+ * Side effects: Writes the transformed min/max streams at index i.
+ * Thread safety: Safe for disjoint buffers.
+ * Performance: O(1) with 18 multiply-adds.
+ * Limitations: If the basis product comparison is false (including NaN), the
+ * scalar branch follows the upstream in_frustum ordering.
+ */
 static inline void _transform_aabb_scalar(const AabbBatchView &p_in, const TransformBatchView &p_transform, const AabbBatchWriter &r_out, uint32_t i) {
 	const float min_x = _load(p_in.min_x, i);
 	const float min_y = _load(p_in.min_y, i);
@@ -85,12 +157,34 @@ static inline void _transform_aabb_scalar(const AabbBatchView &p_in, const Trans
 	_store(r_out.max_z, i, tmax_z);
 }
 
+/**
+ * See gpi_internal.h: scalar reference AABB transform for [p_from, p_to).
+ * Purpose: Applies _transform_aabb_scalar() to each element in the range.
+ * Parameters: p_in - input bounds; p_transform - per-element affines;
+ * r_out - output bounds; p_from/p_to - element range.
+ * Returns: Nothing.
+ * Side effects: Writes r_out[p_from..p_to).
+ * Thread safety: Safe for disjoint buffers.
+ * Performance: O(p_to - p_from).
+ * Limitations: No aliasing checks; p_from must be <= p_to.
+ */
 void transform_aabbs_scalar(const AabbBatchView &p_in, const TransformBatchView &p_transform, const AabbBatchWriter &r_out, uint32_t p_from, uint32_t p_to) {
 	for (uint32_t i = p_from; i < p_to; i++) {
 		_transform_aabb_scalar(p_in, p_transform, r_out, i);
 	}
 }
 
+/**
+ * Tests one AABB against all frustum planes.
+ * Purpose: Shared per-element helper for classify_aabbs_frustum_scalar().
+ * Parameters: p_in - input bounds; p_frustum - plane set; i - element index.
+ * Returns: true when the AABB is not rejected by any plane.
+ * Side effects: None.
+ * Thread safety: Pure read.
+ * Performance: At most six plane evaluations.
+ * Limitations: An AABB touching a plane (dist == 0) is treated as outside,
+ * matching InstanceBounds::in_frustum.
+ */
 static inline bool _classify_aabb_frustum_scalar(const AabbBatchView &p_in, const FrustumPlanes &p_frustum, uint32_t i) {
 	const float min_x = _load(p_in.min_x, i);
 	const float min_y = _load(p_in.min_y, i);
@@ -111,6 +205,18 @@ static inline bool _classify_aabb_frustum_scalar(const AabbBatchView &p_in, cons
 	return true;
 }
 
+/**
+ * See gpi_internal.h: scalar reference affine composition for [p_from, p_to).
+ * Purpose: Reference implementation matching Transform3D::operator* operation
+ * order for r_out = p_a * p_b.
+ * Parameters: p_a - left transforms; p_b - right transforms; r_out - output
+ * transforms; p_from/p_to - element range.
+ * Returns: Nothing.
+ * Side effects: Writes r_out[p_from..p_to).
+ * Thread safety: Safe for disjoint buffers.
+ * Performance: O(p_to - p_from) with 36 multiply-adds per element.
+ * Limitations: No aliasing checks; p_from must be <= p_to.
+ */
 void compose_affines_scalar(const TransformBatchView &p_a, const TransformBatchView &p_b, const TransformBatchWriter &r_out, uint32_t p_from, uint32_t p_to) {
 	for (uint32_t i = p_from; i < p_to; i++) {
 		const float a00 = _load(p_a.m00, i), a01 = _load(p_a.m01, i), a02 = _load(p_a.m02, i), atx = _load(p_a.tx, i);
@@ -135,6 +241,17 @@ void compose_affines_scalar(const TransformBatchView &p_a, const TransformBatchV
 	}
 }
 
+/**
+ * See gpi_internal.h: scalar reference frustum classification.
+ * Purpose: Writes 1/0 visibility flags for [p_from, p_to).
+ * Parameters: p_in - input bounds; p_frustum - plane set; r_visible - output
+ * flags; p_from/p_to - element range.
+ * Returns: Nothing.
+ * Side effects: Writes r_visible[p_from..p_to).
+ * Thread safety: Safe for disjoint buffers.
+ * Performance: O((p_to - p_from) * plane_count).
+ * Limitations: Supports at most six planes; flags are bytes.
+ */
 void classify_aabbs_frustum_scalar(const AabbBatchView &p_in, const FrustumPlanes &p_frustum, uint8_t *r_visible, uint32_t p_from, uint32_t p_to) {
 	for (uint32_t i = p_from; i < p_to; i++) {
 		r_visible[i] = _classify_aabb_frustum_scalar(p_in, p_frustum, i) ? 1 : 0;
