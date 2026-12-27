@@ -1,8 +1,10 @@
 ﻿# SAT SDF Shadow Implementation (official) — SDF/MSDF experiment record (2026-12-26)
 
-**Status: official SAT shadow implementation on `SATShadows`.** This document
-began as the SDF/MSDF vector shadow experiment and is the authoritative design,
-calibration and results record for the adopted SDF path. The earlier BC4 raster
+**Status: official SAT shadow implementation on `SATShadows` ? workstream
+complete and pinned as release `2026-12-27.1` (tag `goddem-sat-2026-12-27`,
+2026-12-27).** This document began as the SDF/MSDF vector shadow experiment and
+is the authoritative design, calibration and results record for the adopted SDF
+path. The earlier BC4 raster
 atlas and the MSDF/direct-vector prototypes remain available as
 reference/fallback/optional paths, but the official runtime uses the SDF
 implementation described here.
@@ -485,3 +487,20 @@ phase scheduler 4, uncapped, HUD off, 2 s sample, SAT single96 SDF with
   `W:\Work\Godot\.tmp\terrain-vs-flat-sat10k-2026-12-27\`,
   `W:\Work\Godot\.tmp\terrain-vs-flat-std10k-2026-12-27\`,
   `W:\Work\Godot\.tmp\terrain-vs-flat-10k-2026-12-27\`.
+
+## 13. Workstream completion and pin (2026-12-27)
+
+- Branch `SATShadows` is marked **complete** (no longer an active experiment)
+  and pinned as release `2026-12-27.1` (tag `goddem-sat-2026-12-27`, pin
+  `W:\Work\Godot\pinned\goddem-gdr\2026-12-27.1\`), superseding
+  `2026-12-26.1`; baseline `feature/gdr` tag `goddem-gdr-2026-12-26` and stable
+  BC4 revert points remain untouched.
+- Release contents: official single96 SDF SAT implementation, Goddem
+  coding-standard cleanup with `docs/GodemCodingStandard.md` and
+  `docs/code_review.md`, new native tests (1487 pass / 532,487 assertions /
+  3 skipped), C# toolkit cleanup/tests (21 pass, 2 env-gated skipped), cleanup
+  regression benchmark record, and the GDScript terrain validation fixture
+  (section 12) with terrain-conforming SAT shadows and 10K no-regression A/B.
+- Remaining follow-ups are outside this completed workstream: static
+  inanimate-object SAT Phase B, engine-native SAT runtime/atlas manager and
+  WebGPU SAT validation.

@@ -1,6 +1,24 @@
-# Goddem Handover (2026-12-26)
+﻿# Goddem Handover (2026-12-27)
 
-> **Current state (2026-12-26, official SAT shadow implementation):**
+> **Current state (2026-12-27): SATShadows workstream COMPLETE ? pinned release `2026-12-27.1`.**
+> Branch `SATShadows` is complete (no longer an active experiment). New pinned
+> release: `W:\Work\Godot\pinned\goddem-gdr\2026-12-27.1\` (tag
+> `goddem-sat-2026-12-27`; exact commit/version/hashes in `PIN.txt`), superseding
+> `2026-12-26.1`; baseline tag `goddem-gdr-2026-12-26` and stable BC4 tags remain
+> untouched. This release carries the official single96 SDF SAT implementation,
+> coding-standard cleanup/docs/tests, and the GDScript terrain validation fixture:
+> `--terrain=1` (`--terrain_height`, `--terrain_resolution`) builds a varying
+> heightfield mesh, places avatars on the surface, adds a flat coloured
+> under-plane extending past the mesh for edge-leak checks, and projects SAT
+> shadows onto terrain contours via `sat/sat_shadow_terrain*.gdshader` (clipped at
+> terrain bounds). Verification: 1487 core tests pass; 21 C# toolkit tests pass
+> (2 env-gated skipped); cleanup paired benchmark neutral; visual terrain captures
+> show no shadow on the under-plane; 10K SAT and standard A/B neutral (see
+> `benchmarks.md` "Terrain-conforming SAT shadows 10K sweep"). Out-of-scope
+> follow-ups: static inanimate-object SAT Phase B, engine-native SAT runtime/atlas
+> manager, WebGPU SAT validation.
+>
+> **Previous state (2026-12-26, official SAT shadow implementation):**
 > Active branch `SATShadows` is now the **official SAT shadow implementation**
 > (owner-confirmed; no longer experimental). Final adopted runtime:
 > **single 96 px SDF atlas** (BC4, `pixel_range=8`), **shadow blur 2.3**

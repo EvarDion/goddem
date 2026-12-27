@@ -1,4 +1,4 @@
-# Goddem — SATShadows (Unified Character LOD + Shadow Animation Texture) Plan
+﻿# Goddem — SATShadows (Unified Character LOD + Shadow Animation Texture) Plan
 
 **Branch:** `SATShadows` — **OFFICIAL SAT shadow implementation** (owner-confirmed 2026-12-26).  
 **Baseline:** commit `b4b894bbacbf3cce6e8fe292b1ed14bf26cbadfe` (tag
@@ -13,7 +13,17 @@ MSDF/MTSDF and direct-vector prototypes remain reference/optional paths.
 Authoritative design/results: `docs/sat-shadows-msdf-experiment.md` and
 `docs/sat-shadows-technical-report.md`.
 
-**Date:** 2026-12-26
+**Workstream COMPLETE (2026-12-27):** branch `SATShadows` experiment/workstream
+is complete and pinned as release `2026-12-27.1` (tag `goddem-sat-2026-12-27`,
+pin `W:\Work\Godot\pinned\goddem-gdr\2026-12-27.1\`). The release
+includes the official single96 SDF SAT implementation, coding-standard
+cleanup/docs/tests, and the GDScript terrain validation fixture with
+terrain-conforming SAT shadows and 10K no-regression verification. Stable BC4
+revert points and baseline `feature/gdr` tag `goddem-gdr-2026-12-26` remain
+untouched. Static inanimate-object SAT Phase B, engine-native SAT
+runtime/atlas management and WebGPU SAT validation are separate follow-ups.
+
+**Date:** 2026-12-26 (complete/pinned 2026-12-27)
 
 ---
 
@@ -889,3 +899,26 @@ separate follow-up branch):**
 - **Not started / remaining:** owner interactive 10K zoom + animation/clip
   verification; static/inanimate-object SAT Phase B (report §9.8, plan
   §9.10.3); engine-native SAT runtime/atlas manager.
+
+## 10. Workstream completion (2026-12-27)
+
+- **Status:** branch `SATShadows` marked complete; pinned release `2026-12-27.1`
+  (tag `goddem-sat-2026-12-27`, pin
+  `W:\Work\Godot\pinned\goddem-gdr\2026-12-27.1\`), superseding
+  `2026-12-26.1`. Baseline `feature/gdr` tag `goddem-gdr-2026-12-26` and stable
+  BC4 branches/tags are preserved unchanged.
+- **Delivered:** official single96 SDF SAT runtime and config API; GDR
+  shadow-pass/cache fixes; C# SAT baker/toolkit (`2dogMT` branch `SATShadows`);
+  reference GDScript harness with multi-animation atlases/streaming and
+  terrain validation mode (`--terrain=1`, heightfield mesh, avatars on terrain,
+  flat coloured under-plane edge check, terrain-conforming SAT shaders); full
+  Goddem coding-standard cleanup with `docs/GodemCodingStandard.md`,
+  `docs/code_review.md`, new tests and benchmark regression record.
+- **Validation:** 1487 core tests pass (532,487 assertions, 3 skipped);
+  21 C# toolkit tests pass (2 environment-gated skipped); cleanup paired sweep
+  100/1K/5K/10K neutral (no reproducible regression); terrain visual captures
+  show shadows conform to contours and stop at mesh bounds; 10K SAT and standard
+  benchmark A/B flat vs terrain neutral (see `benchmarks.md` "Terrain-conforming
+  SAT shadows 10K sweep").
+- **Follow-ups (outside this completed workstream):** static inanimate-object
+  SAT Phase B, engine-native SAT runtime/atlas manager, WebGPU SAT validation.

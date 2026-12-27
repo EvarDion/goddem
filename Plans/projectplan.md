@@ -1,18 +1,8 @@
-# Godot 4.8 + WebGPU project plan
+﻿# Godot 4.8 + WebGPU project plan
 
 ## Current priority
 
-**2026-12-26 SATShadows experimental workstream (owner-verified):** active on
-branch `SATShadows`; SAT shadow prototype (C# baker + harness), GDR shadow-pass
-cache fixes, interactive camera/sun controls and phase-sync fix are complete
-and committed. The zoom-stutter optimization pass (packed BC4 DDS atlases,
-async prewarm, dirty-entry rebuilds; 67.4 MB vs 765 MB, 1K crossing rebuilds
-3.05-6.33 ms, no LOD0 load hitch) is implemented in the working tree awaiting
-owner verification. See `Plans/SATShadowsOptimizationPlan.MD` §9 and
-`docs/sat-shadows-technical-report.md`. Next: owner verification/commit, then
-engine-side GPU-driven SAT (instance buffer + procedural quads, GPU
-LOD/culling/indirect, low-res mask + composite). Release baseline remains
-`feature/gdr` tag `goddem-gdr-2026-12-26`.
+**DONE (2026-12-27): SATShadows workstream COMPLETE ? official SAT shadow implementation, pinned release `2026-12-27.1`.** Active branch `SATShadows` is no longer an experiment: it delivered the C# SAT baker/toolkit, GDScript harness + single96 SDF assets, engine SAT LOD config/API, GDR shadow-pass/cache fixes, interactive camera/sun controls, multi-animation atlases/streaming, coding-standard cleanup and the opt-in GDScript terrain validation fixture (heightfield mesh, avatars on terrain, flat coloured under-plane edge check, terrain-conforming SAT shadows, no 10K regression). Pinned release `2026-12-27.1` (tag `goddem-sat-2026-12-27`, pin `W:\Work\Godot\pinned\goddem-gdr\2026-12-27.1\`, metadata/version/hashes in `PIN.txt`) supersedes `2026-12-26.1`; stable BC4 revert points and release baseline `feature/gdr` tag `goddem-gdr-2026-12-26` remain untouched. See `Plans/SATShadowsOptimizationPlan.MD` §9, `docs/sat-shadows-msdf-experiment.md`, `docs/code_review.md`, `docs/SatShadowBakingInstructions.md` and `benchmarks.md`. Out-of-scope follow-ups: static inanimate-object SAT Phase B, engine-native SAT runtime/atlas manager, WebGPU SAT validation.
 
 **2026-12-22 GPI / SIMD workstream:** active on branch `feature/gpi` (see `handover.md` top section). Tracy 10K instrumentation complete; optimization targets P0-P5 (attribution gaps, direct skeleton atlas write, dirty-instance update, authoritative SoA skeleton + GPI FK/skin, signal/AnimationMixer, render-list/instance packing) are detailed in `ForwardPlusOptimizationPlan.MD` ("ACTIVE: 10K optimization targets from Tracy capture"). Keep SIMD implementations unless they measurably regress; equal/better is a keeper and lower CPU time counts.
 
@@ -579,3 +569,5 @@ steps for the next agent. Read it together with this plan before resuming.
   periodic GDScript light scan (~53 ms/250 ms) and full row-change rewrites
   (~77 ms); static ~35 FPS / moving ~22-23 FPS, median unchanged ~21 ms.
   Docs updated; BC4 stable refs preserved.
+
+- 2026-12-27: SATShadows workstream complete / pinned `2026-12-27.1` (`goddem-sat-2026-12-27`): coding-standard cleanup/docs/tests (1487 core tests pass, 21 C# toolkit tests pass/2 env-gated skipped), cleanup paired sweep neutral, GDScript terrain validation mode + terrain-conforming SAT shadows + flat coloured under-plane edge check, 10K SAT and standard benchmark A/B neutral (see `benchmarks.md`); branch marked complete.
