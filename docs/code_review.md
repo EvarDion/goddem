@@ -388,6 +388,10 @@ Additional 2dogMT SAT files cleaned in this pass (beyond the original external l
 - [x] `W:/Work/Godot/2dogMT/twodog.sat/Gltf/GltfGeometry.cs` [compliant - fork extension] - shared skinning helpers, optional normals, world-matrix position/normal overloads for validation.
 - [x] `W:/Work/Godot/2dogMT/twodog.sat/twodog.sat.csproj`, `W:/Work/Godot/2dogMT/twodog.bonevat/twodog.bonevat.csproj`, `W:/Work/Godot/2dogMT/twodog.bonevat.tests/twodog.bonevat.tests.csproj`, `W:/Work/Godot/2dogMT/2dog.slnx` [compliant] - friend assembly references and solution entries only.
 - [x] `Plans/BoneVATAnimationSystem.MD` [compliant] - full specification, critical review, milestones, M1 results and compliance checklist; UTF-8 BOM.
+- [x] `tests/bonevat/harness_m2/bonevat_palette_compute.glsl` [compliant - new] - Milestone 2 GPU compute palette reconstruction (RGBA16F sampling, relative delta reconstruction, shared-memory FK, inverse-bind compose, RGBA32F storage image).
+- [x] `tests/bonevat/harness_m2/bonevat_vertex_skin.gdshader` [compliant - new] - Milestone 2 spatial vertex-shader skinning from the compute palette using BONE_INDICES/BONE_WEIGHTS.
+- [x] `tests/bonevat/harness_m2/bonevat_validate.gd` [compliant - new] - Milestone 2 A/B harness (RD resources/dispatch, stock vs VAT captures, palette readback, silhouette/pixel metrics, ordered cleanup).
+- [x] `tests/bonevat/harness_m2/bonevat_validate.tscn`, `README.md`, `result_*.json` [compliant - new] - runnable scene snapshot, run instructions and recorded Vulkan results.
 
 ---
 
@@ -859,3 +863,58 @@ clips cover those mechanics). Scale delta is uniform-scalar only. Model C is a
 synthetic reference-pose variant. Engine GPU compute reconstruction, shared
 pose cache, vertex-shader skinning and rendered equivalence are Milestone 2 and
 are intentionally not started until owner review of Milestone 1.
+
+---
+
+## 10. BoneVATAnimations business - Milestone 2 review (2026-12-27)
+
+Milestone 2 adds an isolated harness/experimental GPU path and does not modify
+engine C++ or production animation/render defaults. Live files:
+`W:\Work\Godot\animation-bench-webgpu\bonevat\`; committed snapshot:
+`goddem/tests/bonevat/harness_m2/`.
+
+### Per-file explanations
+
+- `bonevat_palette_compute.glsl`: one workgroup (64 invocations) per unique pose
+  samples the Milestone 1 RGBA16F animation texture via `texelFetch`, applies
+  direct looping/non-loop frame addressing, NLERP rotation + linear
+  translation/scale interpolation, reference-relative reconstruction, shared-
+  memory FK and inverse-bind compose, then writes 3 affine rows per bone to an
+  RGBA32F storage image (width = bone_count*3, height = pose_count).
+- `bonevat_vertex_skin.gdshader`: spatial shader reads `BONE_INDICES`/
+  `BONE_WEIGHTS`, fetches the 3 affine rows per bone from a `Texture2DRD`
+  palette and performs weighted position/normal skinning in the vertex shader.
+  The Bone VAT mesh clears Skin/Skeleton binding so the engine does not pre-skin
+  it; six skinned surfaces share one palette.
+- `bonevat_validate.gd` / `.tscn`: creates RD shader/pipeline/sampler/animation
+  texture/skeleton-clip-pose storage buffers/palette storage texture/uniform set,
+  instantiates stock and VAT characters from the same GLB, dispatches one
+  compute workgroup per sample, captures isolated 960x540 PNGs, computes
+  silhouette IoU/pixel differences, reads back the palette texture for
+  Skeleton3D+Skin matrix comparison, writes JSON reports and detaches/frees RD
+  resources in order before quitting.
+- `README.md` + `result_*.json`: run commands, asset requirements, snapshot
+  identity guarantee and recorded Idle/Walk/Run Vulkan results.
+
+### Verification
+
+- Vulkan Forward+ (RTX 3060, pinned binary `b52.9965507f5`, 960x540), 6 sample
+  times per clip, exit code 0, no engine/RD errors:
+  - Walk: max palette position error **0.000366 m**, max basis error
+    **0.000365**, min silhouette IoU **0.999765**, max mask diff **8 px**.
+  - Idle: max palette position error **0.002988 m**, max basis error
+    **0.002203**, min silhouette IoU **0.997712**, max mask diff **83 px**.
+  - Run: max palette position error **0.000903 m**, max basis error
+    **0.002102**, min silhouette IoU **0.998961**, max mask diff **33 px**.
+- GDScript parse check (`--headless --check-only`) passed.
+- WebGPU runtime is absent from this native pin (`WebGPU is not included in
+  this runtime`), so WebGPU execution is explicitly deferred/unverified.
+- No engine C++ or 2dogMT files changed in Milestone 2; M1/SAT suites remain
+  unchanged.
+
+### Limitations / next gate
+
+Non-skinned BoneAttachment props are hidden in both arms; flat unshaded material
+is used to isolate silhouette/shape; one pose per dispatch (shared pose cache is
+Milestone 3); WebGPU needs a capable build; performance benchmarks follow shared
+pose reconstruction. Stopped for owner review before Milestone 3.
