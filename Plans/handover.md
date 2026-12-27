@@ -123,7 +123,10 @@
 > per-instance draws/VRAM + human-priest CPU attachment fallback. M9/M10 are
 > PARTIAL: dedicated engine MultiMesh/batching, engine SAT/temporal runtime and
 > M11 SurvivorDemo integration/pin remain open. No production defaults changed;
-> existing pin untouched. See Plan section 24.6.
+> existing pin untouched. Engine commits: `ecc3cac2112004` (plan), `b4a5d0a9507acb`
+> (engine runtime+harness), `4d1331c898a953`/`a2c6c1147b2cde` (cleanup fixes);
+> engine binary rebuilt at `goddem/bin/godot.windows.editor.x86_64.mono*.exe`.
+> See Plan section 24.6.
 
 > **Current state (2026-12-27): SATShadows workstream COMPLETE - pinned release `2026-12-27.1`.**
 > Branch `SATShadows` is complete (no longer an active experiment). New pinned
