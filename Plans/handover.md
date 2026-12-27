@@ -129,10 +129,11 @@
 > See Plan section 24.6 (24.6.1 detailed gaps, 24.7 benchmarking priorities).
 >
 > **CURRENT ENGINE VAT HANDOFF (2026-12-28, new context start here):**
-> - Branch/commits: `goddem` `BoneVATAnimations` HEAD `491b2e491fbef8`
->   (`b4a5d0a9507acb` engine runtime+harness, `4d1331c898a953` asset-cache
->   cleanup, `a2c6c1147b2cde` shared renderer asset refcount). Working tree
->   clean. `2dogMT` `BoneVATAnimations` HEAD `2a3d9f85` with pre-existing
+> - Branch/commits: `goddem` `BoneVATAnimations` (runtime commits
+>   `b4a5d0a9507acb` engine runtime+harness, `4d1331c898a953` asset-cache
+>   cleanup, `a2c6c1147b2cde` shared renderer asset refcount; latest docs
+>   handoff commit is the top `git log` entry). Working tree clean.
+>   `2dogMT` `BoneVATAnimations` HEAD `2a3d9f85` with pre-existing
 >   uncommitted `AGENTS.md`/`demos/mtdemo/AGENTS.md` only; do not touch.
 > - Engine build: rebuilt native editor release at
 >   `W:\Work\Godot\goddem\bin\godot.windows.editor.x86_64.mono.exe` (+
