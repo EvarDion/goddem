@@ -37,6 +37,7 @@ var _manual_cam_pos := Vector3.INF
 var _manual_cam_focus := Vector3.INF
 var _manual_cam_preset := ""
 var _hud_panel: ColorRect = null
+var _hud_scale := 1.0
 var _full_detail_skinned_parts := 0
 var _full_detail_prop_parts := 0
 
@@ -426,21 +427,23 @@ func _update_interactive(p_dt: float) -> void:
 func _create_hud_label() -> void:
 	var layer := CanvasLayer.new()
 	add_child(layer)
+	var viewport_height := maxf(get_viewport().get_visible_rect().size.y, 720.0)
+	_hud_scale = clampf(viewport_height / 720.0, 1.0, 3.0)
 	_hud_panel = ColorRect.new()
 	_hud_panel.color = Color(0.02, 0.025, 0.035, 0.62)
-	_hud_panel.position = Vector2(12.0, 10.0)
-	_hud_panel.size = Vector2(1040.0, 220.0)
+	_hud_panel.position = Vector2(12.0, 10.0) * _hud_scale
+	_hud_panel.size = Vector2(1040.0, 220.0) * _hud_scale
 	_hud_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_hud_panel.visible = _hud_visible
 	layer.add_child(_hud_panel)
 	_label = Label.new()
-	_label.position = Vector2(24.0, 18.0)
-	_label.size = Vector2(1016.0, 0.0)
+	_label.position = Vector2(24.0, 18.0) * _hud_scale
+	_label.size = Vector2(1016.0, 0.0) * _hud_scale
 	_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_label.add_theme_font_size_override("font_size", 16)
+	_label.add_theme_font_size_override("font_size", int(round(16.0 * _hud_scale)))
 	_label.add_theme_color_override("font_color", Color(0.94, 0.96, 1.0))
 	_label.add_theme_color_override("font_outline_color", Color(0.0, 0.0, 0.0, 0.95))
-	_label.add_theme_constant_override("outline_size", 3)
+	_label.add_theme_constant_override("outline_size", int(round(3.0 * _hud_scale)))
 	layer.add_child(_label)
 	_label.visible = _hud_visible
 	_refresh_label()
@@ -456,7 +459,8 @@ func _refresh_label() -> void:
 	if _label == null:
 		return
 	var lines: Array[String] = []
-	lines.append("%d-avatar Bone VAT terrain benchmark (full detail)" % _count)
+	var vp_size := get_viewport().get_visible_rect().size
+	lines.append("%d-avatar Bone VAT terrain benchmark (full detail) - %dx%d" % [_count, int(vp_size.x), int(vp_size.y)])
 	lines.append("LIVE FPS: %.2f   frame: %.2f ms   (0.5 s wall-clock window)" % [_hud_fps, _hud_frame_ms])
 	lines.append("avatars: %d / %d rendered in full detail (all in view; no render cull)" % [_count, _count])
 	lines.append("parts: %d skinned + %d props | %d chunk MultiMeshes (axis %d, frustum-culled), vertex-colour PBR" % [
@@ -481,7 +485,7 @@ func _refresh_label() -> void:
 		lines.append(_result_summary)
 	_label.text = "\n".join(lines)
 	if _hud_panel != null:
-		_hud_panel.size.y = minf(440.0, 20.0 + float(lines.size()) * 22.0)
+		_hud_panel.size.y = minf(440.0 * _hud_scale, (20.0 + float(lines.size()) * 22.0) * _hud_scale)
 
 
 ## Prints 100K terrain/full-detail setup details after the base ready summary.

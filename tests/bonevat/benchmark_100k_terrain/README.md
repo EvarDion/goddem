@@ -242,6 +242,12 @@ cost was always-submitted geometry/skinning (now cut by chunk frustum culling);
 real LOD levels with halved animation frequency, later extended LODs and SAT
 billboarding remain the next milestone.
 
+HUD scaling for review: the compact HUD now scales with viewport height
+(16 px at 720p up to 48 px at 4K), displays the actual render resolution, and
+keeps the live FPS/frame line at the top. 100K spiral was launched full-screen
+on the 4096x2160 display with shadows/SAT on and live FPS HUD via
+`W:\Work\Godot\.tmp\bonevat-100k-profile\run_100k_spiral_4k.ps1`.
+
 Artifacts: `results_100k_chunk_frustum_cull.json`; raw logs/traces in
 `W:\Work\Godot\.tmp\bonevat-100k-profile\` (`chunk{8,10,12,16}_few_visible_nogdr.log`,
 `chunk{12,16}_overview_nogdr.log`, `chunk16_close_preset_nogdr.log`,
