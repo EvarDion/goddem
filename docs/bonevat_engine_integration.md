@@ -517,3 +517,80 @@ Start with `Plans/M11_HANDOVER.md`: it records the exact SurvivorDemo file
 entry points, current animation-backend switch/menu/host locations, external
 bake/action-clip gaps, validation checklist, reproduce commands and release-pin
 rules. No SurvivorDemo files were modified during the M10/readiness pass.
+
+
+## MultiMeshAnimator3D foundation and Level 0 renderer (2026-12-29)
+
+Commits `e889d1c66786d6` (Stage 1 foundation) and `26ca9815679de5` (Stage 2A
+Level 0 body renderer) add the opt-in population primitive described in
+`Plans/MultiMeshAnimator3D.MD`. Scope is broader than characters: a shared
+`MultiMeshAnimatorRig` can describe characters, creatures, buildings, trees,
+props, vehicles or other animate/inanimate objects.
+
+### New classes and files
+
+- `scene/resources/3d/multimesh_animator_rig.h/.cpp`:
+  `MultiMeshAnimatorRig : Resource`
+  - shared bone names/parents/rest pose/bind pose, skeleton signature, external
+    VAT/SAT/temporal SAT paths, `Skin` and compiled mesh-part definitions;
+  - `capture_from_skeleton(skeleton, skin, vat_asset_path)` captures rig arrays
+    and skinned `MeshInstance3D` parts once;
+  - `capture_mesh_parts_from_skeleton(skeleton)` captures compatible body mesh
+    parts (mesh/material/local transform/cast-shadow setting);
+  - `compile()` validates hierarchy/arrays/skin binds and loads the shared
+    `BoneVatAsset` through the existing cache; reports validation errors.
+- `scene/3d/multimesh_animator_3d.h/.cpp`:
+  `MultiMeshAnimator3D : Node3D`
+  - generation-tagged `EntityID` (`int64_t`) handles, compact SoA entity slots,
+    free-slot reuse and shared rig reference cache;
+  - entity transform/velocity/visibility/shadow-mode/animation state;
+  - `play`, `stop`, `seek`, `set_animation_speed`, `set_animation_phase`;
+  - CPU-authoritative VAT pose reconstruction and
+    `query_entity_bone_transform()` / `query_entity_pose()` without GPU
+    readback;
+  - `get_population_statistics()` includes entity/rig/render stats.
+- `scene/3d/multimesh_animator_renderer.h/.cpp` (Stage 2A):
+  - one shared RGBAF 64-phase-bucket palette per rig/VAT asset, built once and
+    shared by all entities of that rig;
+  - one engine-owned MultiMesh batch per rig mesh part, shared timeline uniform
+    and per-entity `phase_offset / clip_row / phase_rate` custom data;
+  - stable rig-local entity IDs, dense active slots, dirty buffer updates;
+  - steady linear playback updates only the shared timeline uniform (no
+    per-frame per-entity buffer or VAT upload);
+  - no per-entity `Skeleton3D`, `AnimationPlayer`, `MeshInstance3D`, per-avatar
+    skeleton atlas or animation setup buffers for Level 0 entities.
+- Registered both classes in `scene/register_scene_types.cpp`; resource source
+  added to `scene/resources/3d/SCsub`.
+
+### Stage 2A visual/API limitations
+
+- Supports compatible single-surface opaque vertex-colour
+  `BaseMaterial3D` skinned body parts only (matches current 4 benchmark model
+  bodies); textured/custom/alpha materials are not batched yet.
+- Rigid props/attachments remain unbatched; spatial shards/GDR LOD policy
+  tuning, SAT shadow rendering, promotion/static/ragdoll/physics proxies and
+  material/PBR expansion are later stages.
+- Promotion/representation methods currently reject unsupported non-batch
+  representations explicitly rather than creating a fake proxy.
+- Existing stock `Skeleton3D`/`AnimationPlayer`/`BoneVatBatch` path and legacy
+  defaults are unchanged; pin remains `2026-12-28.2`.
+
+### Validation
+
+- Headless template/VAT test: `MMA_STAGE1_TEST OK` (22 bones, 3 clips, matching
+  signature; entity lifecycle/seek/phase/query/generation checks).
+- 4-model visual test: 4 entities, 33 draws, 19,582 primitives, all bodies
+  visible (`MMA_STAGE2A_VISUAL_OK`; screenshot
+  `W:\Work\Godot\.tmp\mma_stage2a_visual.png`).
+- Synthetic body-only 10K test (not full-detail): 10,000 entities, 33 batches,
+  4 shared palettes, 82,500 batch entries, 120.85 MB static peak, 51.97 MB VRAM,
+  133.49 FPS avg / 7.42 ms median.
+- Mandatory full-detail 10K regression gate: new runs 67.79-68.10 FPS / median
+  14.86-14.96 ms / p95 15.91-16.15 ms / VRAM 314.4 MB / static peak 1,475.1 MB
+  vs pinned control 67.98 FPS / 14.83 ms / 16.04 ms / 314.4 MB / 1,475.0 MB;
+  system RAM within noise. Evidence:
+  `tests/bonevat/engine_vat/results_multimesh_animator_stage1.json` and
+  `results_multimesh_animator_stage2a.json`.
+- Display-harness runs emit a pre-existing project-level shutdown RD warning
+  (`Attempted to free invalid ID: 377957122058`) also reproduced by an empty
+  scene without the new node; not introduced by this slice.

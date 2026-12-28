@@ -995,7 +995,7 @@ regression; do not commit blindly.
 
 ## 14. Implementation progress
 
-### Stage 1 - shared rig resource, entity core and CPU VAT pose queries (2026-12-29, working tree)
+### Stage 1 - shared rig resource, entity core and CPU VAT pose queries (2026-12-29, committed `e889d1c66786d6`)
 
 Implemented:
 
@@ -1024,7 +1024,7 @@ Validation:
   cache.
 
 
-### Stage 2A - Level 0 population MultiMesh body renderer (2026-12-29, working tree)
+### Stage 2A - Level 0 population MultiMesh body renderer (2026-12-29, committed `26ca9815679de5`)
 
 Implemented:
 
@@ -1066,3 +1066,17 @@ Limitations of this slice: compatible single-surface opaque vertex-colour
 BaseMaterial3D skinned body parts only; props/attachments, textured/alpha/
 custom materials, spatial shards/GDR LOD policy tuning, SAT rendering,
 promotion/static/ragdoll proxies and physics proxies remain later slices.
+
+
+### Current implementation status (2026-12-29)
+
+- Stage 1 committed in `e889d1c66786d6`.
+- Stage 2A committed in `26ca9815679de5`.
+- Full-detail 10K gate remains green against the accepted baseline: new runs
+  67.79-68.10 FPS, median 14.86-14.96 ms, p95 15.91-16.15 ms, VRAM 314.4 MB,
+  static peak 1,475.1 MB (Stage 1 accepted +0.1 MB class metadata), system RAM
+  within noise.
+- Stage 2A is limited to compatible single-surface opaque vertex-colour
+  `BaseMaterial3D` skinned body parts. Rigid props/attachments, textured/alpha/
+  custom materials, engine-internal spatial shards, SAT shadow rendering and
+  promotion/static/ragdoll/physics proxies remain next slices.

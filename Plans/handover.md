@@ -3027,7 +3027,7 @@ movement shaders out of scope):**
 §9.11-9.12; this handover; `benchmarks.md`; `Plans/projectplan.md`.
 
 
-## MultiMeshAnimator3D Stage 1 (2026-12-29, working tree)
+## MultiMeshAnimator3D Stage 1 (2026-12-29, committed `e889d1c66786d6`)
 
 Added `MultiMeshAnimatorRig` (Resource) and `MultiMeshAnimator3D` (Node3D)
 foundation for population-wide multi-mesh animation; plan in
@@ -3041,7 +3041,7 @@ runtime static delta unchanged. Headless validation `MMA_STAGE1_TEST OK`.
 No production defaults or pinned releases changed.
 
 
-## MultiMeshAnimator3D Stage 2A (2026-12-29, working tree)
+## MultiMeshAnimator3D Stage 2A (2026-12-29, committed `26ca9815679de5`)
 
 Added `MultiMeshAnimatorRenderer` and rig mesh-part capture for Level 0
 population body rendering: shared RGBAF palettes per rig, MultiMesh batches per
@@ -3055,3 +3055,19 @@ gate unchanged vs accepted baseline (67.79-68.10 FPS vs pinned 67.98; VRAM
 currently opaque single-surface vertex-colour BaseMaterial3D skinned body
 parts; props/attachments, material expansion, spatial shards, SAT and promotion
 proxies remain next stages.
+
+
+## MultiMeshAnimator3D docs sync (2026-12-29)
+
+Documentation synchronized for commits `e889d1c66786d6` (Stage 1 foundation)
+and `26ca9815679de5` (Stage 2A Level 0 body renderer):
+
+- `Plans/MultiMeshAnimator3D.MD`: stage commit hashes, current status and next
+  slices updated.
+- `docs/bonevat_engine_integration.md`: integration/API/usage/limitations and
+  validation section added.
+- `tests/bonevat/engine_vat/README.md`: MultiMeshAnimator result artifact
+  pointers added.
+- `docs/code_review.md`: new files recorded.
+- Gate evidence: `tests/bonevat/engine_vat/results_multimesh_animator_stage1.json`
+  and `tests/bonevat/engine_vat/results_multimesh_animator_stage2a.json`.

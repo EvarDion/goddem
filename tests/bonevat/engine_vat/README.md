@@ -379,3 +379,19 @@ Example 4-avatar M8/VAT smoke (without M10 checks):
   -Scene "res://bonevat/bonevat_engine_harness.tscn" -Arm "engine_vat" `
   -Count 4 -SampleSeconds 1
 ```
+
+
+## MultiMeshAnimator3D Stage 1/2A (2026-12-29)
+
+New population-node work is tracked in `Plans/MultiMeshAnimator3D.MD` and
+`docs/bonevat_engine_integration.md`. Result artifacts:
+
+- `results_multimesh_animator_stage1.json`: rig resource/entity core CPU pose
+  validation and full-detail 10K gate (class-registration metadata +~0.08 MB).
+- `results_multimesh_animator_stage2a.json`: Level 0 body renderer visual test,
+  synthetic body-only 10K numbers and full-detail 10K gate.
+
+Stage 2A covers compatible opaque vertex-colour skinned body parts only; props,
+attachments, material expansion, spatial shards, SAT rendering and promotion
+proxies remain later stages. Existing stock benchmark arms and pinned releases
+are unchanged.
