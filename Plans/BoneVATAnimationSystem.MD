@@ -4422,4 +4422,66 @@ the working tree (defaults remain legacy; pinned `2026-12-28` unchanged):
   pixel-identical to legacy. Results in
   `tests/bonevat/engine_vat/results_stage0_50k_100k_scale.json`.
 
+
+## 26.8 10K/100K full Tracy + RuntimeProfiler profile (2026-12-28)
+
+Instrumentation:
+- Fixed a RuntimeProfiler reporting gap: `publish_frame()` now snapshots the
+  complete subsystem table. Previously the harness queried a blob mid-frame
+  after the next frame had already reset process-side accumulators, so earlier
+  stages could be omitted from the breakdown.
+- Added durable RuntimeProfiler/Tracy scopes for passive VAT driver total,
+  `Skeleton3D::bonevat_passive_queue_gpu_frame`,
+  `BoneVatBatch::sync_skeleton` and `BoneVatBatch::flush`.
+- Harness emits per-phase RuntimeProfiler snapshots during `flyby=1` when
+  `profile=1` (external harness edit, SurvivorDemo untouched).
+
+Fixed-overview results (clean / instrumented 3 s profile+gpu_txn):
+- 10K clean VAT: 70.25-70.74 FPS avg, 12.93-12.96 ms median; legacy 38.85 FPS /
+  22.64 ms median. Instrumented 10K: 60.15 FPS avg / 14.06 ms median;
+  frame 13.99 ms, CPU process 13.98 ms, GPU 12.58 ms.
+- 100K clean VAT: 6.46 FPS avg / 153.97 ms median / 163.59 ms p95.
+  Instrumented 100K: 5.69 FPS avg / 175.69 ms median; frame 174.48 ms,
+  CPU process 174.44 ms, GPU 71.36 ms. CPU is ~2.4x the GPU frame.
+- GPU stages (10K -> 100K overview): depth 4.36 -> 24.12 ms, opaque
+  7.41 -> 40.79 ms, transparent 0.41 -> 3.51 ms, setup 0.31 -> 2.85 ms.
+- CPU scaling 10K -> 100K: passive driver 4.82 -> 65.21 ms (13.5x, ~43 ms is
+  loop/validation/scheduler overhead vs 10.2 ms queue+sync); scene groups
+  4.62 -> 55.49 ms; render CPU submit 3.71 -> 41.99 ms (fill_render_list
+  1.45 -> 17.84 ms, fill_instance_data 0.48 -> 6.96 ms). Tracy 100K confirms
+  GDR refresh cached pending events ~17.4 ms, dirty_instances ~10.6 ms,
+  skeleton update ~16.4 ms (BoneAttachment3D callbacks ~14.8 ms), flush
+  transforms ~12.4 ms, batch flush only ~0.03 ms.
+- 10K vs 100K GPU scales ~5.7x while draws/primitives scale ~10x/9.2x (camera
+  framing lowers selected LOD at 100K); CPU scales ~11-13.5x.
+
+50 s spiral (8 s settle / 14 s descent / 8 s closeup / 20 s ascent):
+- 10K clean: overall 52.39 FPS avg / 13.31 ms median / 52.11 ms p95; phase FPS
+  top 74.14, descent 60.79, closeup 19.13 (52.3 ms), ascent 51.22.
+- 100K clean: overall 3.28 FPS avg / 168.10 ms median / 515.64 ms p95 /
+  5004.57 ms max; phase FPS top 5.67, descent 0.49, closeup 1.96 (509.8 ms),
+  ascent 4.80.
+- Closeup is pure GPU fill: 10K GPU 52.54 ms (depth 19.52 + opaque 32.34);
+  100K GPU 510.71 ms (depth 189.53 + opaque 316.07), ~9.7x linear.
+- Descent collapse at 100K is not SAT geometry rebuild: moving-camera SAT
+  updates are ~10-18 ms/frame (initial rebuild 1.79 s is a sticky diagnostic
+  value, not per-frame). Tracy captured a transient GDR GPU-animation
+  readiness drop at camera-motion start that woke all 100K passive players.
+  Re-registration produced 5 consecutive full-rate AnimationMixer storms
+  (100k/82.5k/63.1k/35k/16.9k calls; 4.04 + 2.31 + 1.70 + 0.52 + 0.29 s).
+- Proposed next steps (priority order): (1) never wake all passive players on
+  transient readiness/layout loss; keep central passive entries and queue/sync
+  through the next ready frame or batch-re-register without per-node
+  AnimationMixer callbacks; (2) move the passive driver to compact immutable
+  arrays and remove per-entry AnimationPlayer/Skeleton pointer validity/
+  scheduler overhead (65 ms at 100K); (3) reduce due-frame CPU attachment and
+  skeleton update cost (BoneAttachment3D/flush transforms); (4) cut render CPU
+  pending-event/dirty-instance cost and batch rigid props with spatial buckets;
+  (5) spatial LOD/impostor/occlusion for closeup GPU fill and moving-camera
+  shadow tiers; (6) reduce 100K draw count / indirect command count.
+- Validation after instrumentation: mixed 4-model M10 GDR 5,756 checks / 0
+  failures (max phase error 0.000023), GDR-disabled 5,927 checks / 0 failures
+  (0.000025), prop check ok, frozen phase-0.5 screenshot pixel-identical.
+  Results in `tests/bonevat/engine_vat/results_stage0_profile_10k_100k.json`.
+
 ---

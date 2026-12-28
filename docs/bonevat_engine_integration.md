@@ -291,6 +291,47 @@ mode (commit `dba4d820c35e3a`). Harness `--prop_check=1` logs
 `ENGINE_PROP_CHECK` diagnostics for regression testing. Legacy/default paths
 are unchanged.
 
+## 10K/100K Tracy + RuntimeProfiler instrumentation findings (2026-12-28)
+
+- Fixed RuntimeProfiler published-frame snapshots: `publish_frame()` copies the
+  full subsystem table so process-side rows are retained for mid-frame blob
+  queries. Added durable scopes for passive VAT driver, passive GPU queue,
+  `BoneVatBatch::sync_skeleton` and `BoneVatBatch::flush`. Harness phase
+  snapshots were added externally (`flyby=1 profile=1`); SurvivorDemo untouched.
+- Clean fixed overview: 10K VAT 70.25-70.74 FPS / 12.93-12.96 ms median vs
+  legacy 38.85 FPS / 22.64 ms; 100K VAT 6.46 FPS / 153.97 ms median /
+  163.59 ms p95. Instrumented (profile+gpu_txn): 10K 60.15 FPS, frame 13.99 ms
+  (CPU process 13.98, GPU 12.58); 100K 5.69 FPS, frame 174.48 ms (CPU process
+  174.44, GPU 71.36). 100K is CPU-bound at ~2.4x GPU time.
+- 100K CPU breakdown (Tracy/Profile): passive VAT driver 60.6-65.2 ms (~43 ms
+  loop/validation/scheduler, 10.2 ms queue+sync); scene process groups
+  55.5 ms (skeleton update 15.7 ms incl. BoneAttachment callbacks ~14.8 ms,
+  flush pose 10.9 ms); render CPU submit 42.0 ms (fill_render_list 17.8 ms,
+  GDR refresh cached pending events 17.4 ms, fill instance data 7.0 ms);
+  flush transforms 12.4 ms. `BoneVatBatch::flush` is only ~0.03 ms in steady
+  state. Scaling 10K -> 100K: passive driver 13.5x, groups 12x, render CPU
+  11.3x, GPU 5.7x (draws 10x, primitives 9.2x).
+- GPU overview stages 10K -> 100K: depth 4.36 -> 24.12 ms, opaque 7.41 ->
+  40.79 ms, transparent 0.41 -> 3.51 ms, setup 0.31 -> 2.85 ms.
+- 50 s spiral: 10K 52.39 FPS avg / 13.31 ms median / 52.11 ms p95 (top 74.14,
+  descent 60.79, closeup 19.13, ascent 51.22 FPS); 100K 3.28 FPS avg /
+  168.10 ms median / 515.64 ms p95 / 5004.57 ms max (top 5.67, descent 0.49,
+  closeup 1.96, ascent 4.80 FPS). Per-30-degree azimuth samples are recorded
+  in `tests/bonevat/engine_vat/results_stage0_profile_10k_100k.json`.
+- Closeup is GPU fill-bound: 10K GPU 52.54 ms (depth 19.52 + opaque 32.34),
+  100K GPU 510.71 ms (depth 189.53 + opaque 316.07), ~9.7x linear.
+- 100K descent collapse root cause: a transient GDR GPU-animation readiness
+  drop at camera-motion start wakes all 100K passive players; five following
+  full-rate AnimationMixer re-registration frames cost 4.04 + 2.31 + 1.70 +
+  0.52 + 0.29 s. Moving-camera SAT scan/tier updates themselves are only
+  ~10-18 ms/frame. Priority fixes: keep passive entries across readiness
+  transients; compact array passive driver; reduce due-frame attachment/flush
+  cost; GDR render-list CPU; spatial LOD/impostor for closeup fill.
+- Validation after instrumentation: M10 GDR 5,756 checks / 0 failures
+  (0.000023 max phase error), GDR-disabled 5,927 checks / 0 failures
+  (0.000025), prop check ok, frozen phase-0.5 VAT screenshot pixel-identical
+  to legacy (0/921600 changed).
+
 ## M11 handover
 
 Start with `Plans/M11_HANDOVER.md`: it records the exact SurvivorDemo file
