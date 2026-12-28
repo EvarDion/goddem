@@ -465,3 +465,20 @@ VRAM 368.9 -> 437.5 MB. Visual/material tests pass; clip-switch 8/8; legacy 10K
 gate unchanged vs pinned (67.55/67.59 vs 67.53/67.50 FPS, 314.4 MB identical);
 MMA 10K arm 69.36 vs 60.78 FPS at 187.5 vs 117.2 MB. Evidence updated in
 `results_multimesh_animator_skin_cache.json`.
+
+
+## MultiMeshAnimator3D spatial shards (2026-12-29)
+
+Per-part spatial shards on centered 256 m XZ cells (max 64 cells/rig) with
+per-shard MultiMesh/instance/AABB and shared material/skin cache; moving entities
+migrate shards; new stats key `spatial_shards`. 50K/100K layouts use 3x3 cells
+(369 shards, 384 draws); 10K stays one cell (41 shards, 48 draws). 50K/100K 50 s
+A/B cache off -> on: 50K 18.62 -> 23.71 FPS, p95 131.58 -> 83.42 ms, closeup
+130.35 -> 82.64 ms, VRAM 228.3 -> 298.6 MB; 100K 11.21 -> 14.75 FPS, p95 158.14
+-> 101.66 ms, closeup 155.59 -> 98.85 ms, VRAM 368.1 -> 438.4 MB. Versus prior
+no-shard commit closeup GPU -53%/-71%, p95 -52%/-70%; static 100K +~39 MB from
+per-shard local_to_dense. Visual/clip tests pass; shard-move test passed
+(30,40,40,40 shards across add/move/hide/show/remove); legacy 10K gate unchanged
+vs pinned (67.20/67.21 vs 67.37/67.41 FPS, 314.4 MB identical); MMA 10K arm
+70.24 vs 61.27 FPS, 48 draws. Evidence:
+`results_multimesh_animator_spatial_shards.json`.

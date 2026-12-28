@@ -1534,3 +1534,48 @@ MMA 10K arm 69.36 vs 60.78 FPS, VRAM 187.5 vs 117.2 MB, spawn 287.1 vs 91.5 ms.
 Evidence updated in `results_multimesh_animator_skin_cache.json`. Remaining
 closeup cost is geometry/raster fill (body + attachment raster); next candidate
 is spatial shards/culling, then moving-population bulk transform/bounds.
+
+
+### 15.12 Spatial shards/culling (2026-12-29)
+
+Implemented bounded spatial sharding in `MultiMeshAnimatorRenderer` to remove
+the whole-population AABB bottleneck:
+- `SpatialShard { MultiMesh, instance, entries, local_to_dense, AABB flags,
+  buffer }`; `Batch` (rig mesh part) owns a list of shards sharing material and
+  skin-cache texture; each shard flushes its own conservative custom AABB
+  (`max transform scale * part cull_radius`) and visible_instances.
+- Rig-level centered 256 m XZ cell grid (`SPATIAL_SHARD_CELL_SIZE`, max 64 cells
+  per rig, overflow maps to shard 0); `RigState::spatial_shard_lookup` maps cell
+  keys to aligned shard indices across batches; `entity_shard_indices` maps
+  local entity index to shard.
+- `add_entity` creates/assigns shard; visibility/animation/remove operate on the
+  entity shard; `set_entity_transform` migrates entries across all batches when
+  crossing cells; empty shard buffer uploads are skipped.
+- New stats key `spatial_shards`; `batches`/`body_batches`/`attachment_batches`
+  remain part counts so small visual tests unchanged.
+
+Benchmark cells: 50K/100K layout (446 m / 632 m extent) -> 3x3 = 9 cells per rig,
+369 shards, 384 draws (vs 48); 10K (198 m extent) -> single cell, 41 shards, 48
+draws. 50K/100K 50 s A/B with shards:
+- 50K cache off -> on: 18.62 -> **23.71 FPS**, median 41.86 -> 35.54 ms, p95
+  131.58 -> **83.42 ms**, closeup 130.35 -> **82.64 ms** (41.41 + 41.23), VRAM
+  228.3 -> 298.6 MB, spawn 437.0 -> 633.8 ms.
+- 100K cache off -> on: 11.21 -> **14.75 FPS**, median 76.62 -> 65.21 ms, p95
+  158.14 -> **101.66 ms**, closeup 155.59 -> **98.85 ms** (49.47 + 49.38), VRAM
+  368.1 -> 438.4 MB, spawn 874.7 -> 1063.8 ms.
+- Versus previous no-shard commit `e7cf3042de1628` cache on: 50K 19.54 -> 23.71
+  FPS / closeup 176.1 -> 82.64 ms (-53.1%); 100K 10.99 -> 14.75 FPS / closeup
+  339.3 -> 98.85 ms (-70.9%); p95 -51.8% / -69.8%; VRAM +~1 MB; spawn +~5/14 ms.
+- Static peak 100K 486.1 -> 524.4-524.9 MB due per-shard local_to_dense (~39 MB);
+  candidate to share mapping per rig shard.
+
+Validation: visual/material tests pass; clip-switch 8/8; custom shard-move test
+`MMA_SHARD_MOVE_OK` (add, cross-cell move, move to existing cell, hide/show,
+remove; shards 30,40,40,40; no zero-buffer errors). Full-detail 10K gate: legacy
+new 67.20/67.21 FPS vs pinned 67.37/67.41, median 15.17/15.28 vs 15.21/15.19,
+p95 16.23/16.33 vs 16.42/16.30, VRAM 314.4 identical, static 1485.1 vs 1485.0,
+sys RAM noise; MMA 10K arm single cell 70.24 vs 61.27 FPS cache on/off, 48 draws,
+static 148.1 MB unchanged. Evidence:
+`tests/bonevat/engine_vat/results_multimesh_animator_spatial_shards.json`.
+Next: moving-population bulk transform/bounds path (`move=1`); optional static
+memory trim for per-shard local_to_dense.

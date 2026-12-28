@@ -881,3 +881,35 @@ spawn. Validation: visual tests pass including normal-map attachment fallback;
 (67.55/67.59 vs 67.53/67.50 FPS, VRAM 314.4 MB identical, static 1485.1 vs
 1485.0 MB, sys RAM noise); MMA 10K arm 69.36 vs 60.78 FPS at 187.5 vs 117.2 MB.
 Evidence updated in `results_multimesh_animator_skin_cache.json`.
+
+
+## MultiMeshAnimator3D spatial shards (2026-12-29)
+
+The MMA renderer now splits each rig mesh part into spatially bounded shards on
+a centered 256 m XZ cell grid (max 64 cells per rig; overflow to shard 0). Every
+`SpatialShard` owns its own MultiMesh, instance, entries, buffer and conservative
+custom AABB while sharing the part material and lazy skin-cache texture; scene
+culling can reject shards outside the frustum. Entity add/visibility/animation/
+remove operate on the entity's shard; moving across cells migrates entries across
+all batches; empty-shard buffer uploads are skipped. New stats key
+`spatial_shards` (batch/body/attachment counts remain part-level). 50K/100K
+benchmark layouts use 3x3 cells (369 shards, 384 draws); 10K stays in one cell
+(41 shards, 48 draws).
+
+50K/100K 50 s A/B with shards (cache off -> on): 50K 18.62 -> **23.71 FPS**,
+median 41.86 -> 35.54 ms, p95 131.58 -> **83.42 ms**, closeup 130.35 ->
+**82.64 ms**, VRAM 228.3 -> 298.6 MB, spawn 437.0 -> 633.8 ms; 100K 11.21 ->
+**14.75 FPS**, median 76.62 -> 65.21 ms, p95 158.14 -> **101.66 ms**, closeup
+155.59 -> **98.85 ms**, VRAM 368.1 -> 438.4 MB, spawn 874.7 -> 1063.8 ms.
+Versus previous no-shard commit `e7cf3042de1628` cache on: closeup GPU -53.1% /
+-70.9%, p95 -51.8% / -69.8%, avg FPS +21.3% / +34.2%; VRAM +~1 MB; static 100K
++~39 MB from per-shard `local_to_dense` (candidate trim).
+
+Validation: visual/material tests pass; `mma_anim_change_nosat` 8/8; custom
+shard-move test (`MMA_SHARD_MOVE_OK`) covers add, cross-cell move, move to
+existing cell, hide/show, remove with no zero-buffer errors. Full-detail 10K
+legacy gate new 67.20/67.21 FPS vs pinned 67.37/67.41, median 15.17/15.28 vs
+15.21/15.19, p95 16.23/16.33 vs 16.42/16.30, VRAM 314.4 MB identical, static
+1485.1 vs 1485.0 MB, sys RAM noise; MMA 10K arm single cell 70.24 vs 61.27 FPS
+cache on/off, 48 draws, static 148.1 MB unchanged. Evidence:
+`tests/bonevat/engine_vat/results_multimesh_animator_spatial_shards.json`.

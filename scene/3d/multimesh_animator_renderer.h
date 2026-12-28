@@ -35,15 +35,18 @@ class RenderingServer;
  * Performance: Per-rig shared palette cache plus lazy per-active-clip RGBA16F
  * pre-skinned body vertex cache (eligible body batches sample VERTEX_ID and a
  * cache row from INSTANCE_CUSTOM.w instead of per-instance palette skinning;
- * MMA_DISABLE_SKIN_CACHE=1 disables it for A/B); per-batch buffers; no per-frame
- * buffer rebuild during static/linear playback or attachment updates.
+ * MMA_DISABLE_SKIN_CACHE=1 disables it for A/B); per-part spatial shards
+ * (256 m XZ cells, max 64 per rig) with per-shard MultiMesh/AABB culling and
+ * buffers; no per-frame buffer rebuild during static/linear playback or
+ * attachment updates.
  * Limitations: Supports single-surface BaseMaterial3D parts (opaque, alpha,
  * alpha-scissor, depth-prepass alpha, vertex colour, albedo/emission/normal
  * textures, unshaded/shaded, cull back/front/disabled). Custom ShaderMaterial
  * and exotic BaseMaterial3D features are rejected explicitly rather than
  * flattened. Attachments, normal-map variants and invalid/oversized skin
- * arrays retain palette skinning. Spatial shards and promotion proxies are later
- * slices. Palette poses are quantised to 64 phase buckets per clip (matching M9).
+ * arrays retain palette skinning. Spatial shard policy tuning and promotion
+ * proxies are later slices. Palette poses are quantised to 64 phase buckets per
+ * clip (matching M9).
  */
 class MultiMeshAnimatorRenderer {
 public:
@@ -90,9 +93,21 @@ private:
 		bool has_emission_tex = false;
 	};
 
-	struct Batch {
+	/** One spatially bounded MultiMesh shard for a rig mesh part. */
+	struct SpatialShard {
 		RID multimesh;
 		RID instance;
+		LocalVector<BatchEntry> entries;
+		LocalVector<int32_t> local_to_dense;
+		int active_count = 0;
+		bool topology_dirty = true;
+		bool buffer_dirty = true;
+		bool bounds_dirty = true;
+		bool visible_count_dirty = true;
+		Vector<float> buffer;
+	};
+
+	struct Batch {
 		Ref<ShaderMaterial> material;
 		Ref<Mesh> skin_cache_mesh; ///< Source mesh retained for lazy clip-cache rebuilds.
 		Ref<Texture2D> skin_cache_texture; ///< Pre-skinned body VERTEX/NORMAL cache; null when using palette skinning or before first use.
@@ -109,14 +124,7 @@ private:
 		bool is_attachment = false;
 		int attachment_bone = -1;
 		float cull_radius = 1.0f; ///< Conservative entity-local bound radius for GPU-animated vertices.
-		LocalVector<BatchEntry> entries;
-		LocalVector<int32_t> local_to_dense;
-		int active_count = 0;
-		bool topology_dirty = true;
-		bool buffer_dirty = true;
-		bool bounds_dirty = true;
-		bool visible_count_dirty = true;
-		Vector<float> buffer;
+		LocalVector<SpatialShard> shards;
 	};
 
 	struct RigState {
@@ -128,6 +136,8 @@ private:
 		int palette_height = 0;
 		LocalVector<int> clip_cache_slots; ///< Palette clip index -> cache clip slot (-1 when not built yet).
 		LocalVector<int> cached_skin_clips; ///< Cache clip slot -> palette clip index.
+		HashMap<uint64_t, int> spatial_shard_lookup; ///< Spatial cell key -> shard index; aligned across batches.
+		LocalVector<int> entity_shard_indices; ///< Entity local index -> spatial shard index.
 		float max_bone_origin = 0.0f;
 		float max_bone_scale = 1.0f;
 		LocalVector<Batch> batches;
@@ -145,18 +155,21 @@ private:
 	int _batch_shadow_setting(const Batch &p_batch) const;
 	Ref<Shader> _get_shader_variant(bool p_attachment, int p_cull_mode, bool p_unshaded, int p_alpha_mode, bool p_normal_map,
 			bool p_has_albedo_tex, bool p_vertex_color, bool p_emission_enabled, bool p_has_emission_tex, bool p_use_skin_cache);
-	bool _create_and_add_batch(RigState *p_state, RenderingServer *p_rs, const Ref<Mesh> &p_mesh, const Ref<Material> &p_material,
+	bool _create_and_add_batch(RigState *p_state, const Ref<Mesh> &p_mesh, const Ref<Material> &p_material,
 			const Transform3D &p_local_transform, int p_cast_shadows, bool p_attachment, int p_attachment_bone,
 			const Transform3D &p_attachment_transform, String &r_error);
 	RigState *_get_state(ObjectID p_rig_id) const;
 	void _free_state(RigState *p_state);
 	int _ensure_skin_cache_clip(RigState *p_state, int p_clip_index);
 	void _fallback_skin_cache_batch(Batch &r_batch);
-	void _ensure_local_capacity(Batch &r_batch, uint32_t p_local_index);
-	int32_t _find_dense(const Batch &p_batch, uint32_t p_local_index) const;
-	void _activate_dense(Batch &r_batch, int32_t p_dense);
-	void _deactivate_dense(Batch &r_batch, int32_t p_dense);
-	void _remove_entry_dense(Batch &r_batch, uint32_t p_local_index);
+	int _resolve_spatial_shard(RigState *p_state, const Transform3D &p_transform);
+	int _ensure_spatial_shard(RigState *p_state, uint64_t p_shard_key);
+	void _ensure_local_capacity(SpatialShard &r_shard, uint32_t p_local_index);
+	int32_t _find_dense(const SpatialShard &p_shard, uint32_t p_local_index) const;
+	void _activate_dense(SpatialShard &r_shard, int32_t p_dense);
+	void _deactivate_dense(SpatialShard &r_shard, int32_t p_dense);
+	void _remove_entry_dense(SpatialShard &r_shard, uint32_t p_local_index);
 	void _flush_batch(Batch &r_batch, double p_timeline_time);
-	RID _create_batch_instance(const Batch &p_batch) const;
+	void _flush_shard(const Batch &p_batch, SpatialShard &r_shard);
+	RID _create_shard_instance(const Batch &p_batch, const RID &p_multimesh) const;
 };

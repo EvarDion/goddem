@@ -1,0 +1,550 @@
+﻿{
+  "format": "multimesh_animator_spatial_shards_v1",
+  "date": "2026-12-29",
+  "status": "spatial sharding prototype adopted: per-batch spatial shards with bounded per-shard MultiMeshes/AABBs",
+  "engine_code_base": "480202dfd72de7",
+  "previous_commit": "e7cf3042de1628",
+  "environment": {
+    "gpu": "NVIDIA GeForce RTX 3060 12GB",
+    "renderer": "Vulkan Forward+, 1280x720, vsync disabled",
+    "workload": "50,000 / 100,000 avatars, 4 models, Walk, terrain, SAT single96 SDF (sat_shadow_map=0,0,0,0), shadows on, GDR enabled, HUD off, move=0, 50 s spiral flyby; same-binary cache off (MMA_DISABLE_SKIN_CACHE=1) vs on",
+    "gpu_lock": "exclusive via gpu-lock",
+    "session": "W:\\\\Work\\\\Godot\\\\.tmp\\\\mma-spatial-shard-ab",
+    "gate_logs": "W:\\\\Work\\\\Godot\\\\.tmp\\\\mma_shard_gate_*.log"
+  },
+  "implementation": {
+    "shard_policy": "centered 256 m XZ cell grid from entity transform origin, max 64 cells then overflow to shard 0; spatial cell key mapped to aligned shard index across all batches of a rig",
+    "granularity": "per rig mesh part per spatial cell: each part owns a list of SpatialShard {MultiMesh, instance, entries, local_to_dense, AABB flags, buffer}; material/skin cache texture shared across shards of a part",
+    "shard_counts": {
+      "10k": {
+        "spatial_shards": 41,
+        "cells_per_rig": 1,
+        "draws": 48
+      },
+      "50k": {
+        "spatial_shards": 369,
+        "cells_per_rig": 9,
+        "draws": 384
+      },
+      "100k": {
+        "spatial_shards": 369,
+        "cells_per_rig": 9,
+        "draws": 384
+      }
+    },
+    "culling": "each shard flushes its own conservative custom AABB (max transform scale * part cull_radius) and visible_instances; scene culling can reject shards outside frustum",
+    "movement": "set_entity_transform resolves target cell; crossing cells migrates entry between shards across all batches; visibility/animation/removal operate on entity shard; empty shard buffers skip upload",
+    "new_stats_key": "spatial_shards",
+    "known_cost": "per-shard local_to_dense vectors at 100K add ~39 MB static peak (524.9 vs 486.1 MB); candidate to share mapping per rig shard"
+  },
+  "ab_50k_100k": {
+    "off_50k": {
+      "avg_fps": 18.62,
+      "median_frame_ms": 41.86,
+      "p95_frame_ms": 131.58,
+      "p99_frame_ms": 133.06,
+      "frames": 931,
+      "draws": 384,
+      "primitives": 16691909,
+      "vram_peak_mb": 228.3,
+      "vram_delta_mb": 228.3,
+      "tex_peak_mb": 72.2,
+      "buf_peak_mb": 87.8,
+      "static_peak_mb": 315.6,
+      "sys_ram_delta_mb": 413.8,
+      "warmup_s": 2.034,
+      "phases": {
+        "top_settle": {
+          "frame_ms": 39.7,
+          "gpu_ms": 39.72,
+          "depth_ms": 17.13,
+          "opaque_ms": 20.46,
+          "transparent_ms": 2.05,
+          "draw_calls": 384,
+          "primitives": 16691909
+        },
+        "spiral_down": {
+          "frame_ms": 124.66,
+          "gpu_ms": 124.67,
+          "depth_ms": 47.81,
+          "opaque_ms": 75.7,
+          "transparent_ms": 1.07,
+          "draw_calls": 384,
+          "primitives": 16691909
+        },
+        "closeup_hold": {
+          "frame_ms": 131.43,
+          "gpu_ms": 131.49,
+          "depth_ms": 50.61,
+          "opaque_ms": 79.74,
+          "transparent_ms": 1.06,
+          "draw_calls": 384,
+          "primitives": 16691909
+        }
+      },
+      "mma": {
+        "spawn_ms": 436.951,
+        "spatial_shards": 369,
+        "skin_cache_textures": 0,
+        "skin_cache_vertices": 0,
+        "skin_cache_bytes": 0,
+        "skin_cache_build_ms": 0.0
+      }
+    },
+    "on_50k": {
+      "avg_fps": 23.71,
+      "median_frame_ms": 35.54,
+      "p95_frame_ms": 83.42,
+      "p99_frame_ms": 84.49,
+      "frames": 1186,
+      "draws": 384,
+      "primitives": 16691909,
+      "vram_peak_mb": 298.6,
+      "vram_delta_mb": 298.6,
+      "tex_peak_mb": 142.5,
+      "buf_peak_mb": 87.8,
+      "static_peak_mb": 316.3,
+      "sys_ram_delta_mb": 453.7,
+      "warmup_s": 2.004,
+      "phases": {
+        "top_settle": {
+          "frame_ms": 34.66,
+          "gpu_ms": 34.64,
+          "depth_ms": 16.16,
+          "opaque_ms": 16.8,
+          "transparent_ms": 1.6,
+          "draw_calls": 384,
+          "primitives": 16691909
+        },
+        "spiral_down": {
+          "frame_ms": 79.2,
+          "gpu_ms": 79.2,
+          "depth_ms": 38.92,
+          "opaque_ms": 39.16,
+          "transparent_ms": 1.04,
+          "draw_calls": 384,
+          "primitives": 16691909
+        },
+        "closeup_hold": {
+          "frame_ms": 84.01,
+          "gpu_ms": 83.78,
+          "depth_ms": 41.41,
+          "opaque_ms": 41.23,
+          "transparent_ms": 1.06,
+          "draw_calls": 384,
+          "primitives": 16691909
+        }
+      },
+      "mma": {
+        "spawn_ms": 633.79,
+        "spatial_shards": 369,
+        "skin_cache_textures": 41,
+        "skin_cache_vertices": 71958,
+        "skin_cache_bytes": 73684992,
+        "skin_cache_build_ms": 143.276
+      }
+    },
+    "off_100k": {
+      "avg_fps": 11.21,
+      "median_frame_ms": 76.62,
+      "p95_frame_ms": 158.14,
+      "p99_frame_ms": 166.85,
+      "frames": 561,
+      "draws": 384,
+      "primitives": 33291909,
+      "vram_peak_mb": 368.1,
+      "vram_delta_mb": 368.1,
+      "tex_peak_mb": 78.3,
+      "buf_peak_mb": 156.7,
+      "static_peak_mb": 524.4,
+      "sys_ram_delta_mb": 772.3,
+      "warmup_s": 2.029,
+      "phases": {
+        "top_settle": {
+          "frame_ms": 74.69,
+          "gpu_ms": 74.82,
+          "depth_ms": 31.71,
+          "opaque_ms": 39.79,
+          "transparent_ms": 3.25,
+          "draw_calls": 384,
+          "primitives": 33291909
+        },
+        "spiral_down": {
+          "frame_ms": 149.05,
+          "gpu_ms": 149.08,
+          "depth_ms": 56.44,
+          "opaque_ms": 90.72,
+          "transparent_ms": 1.83,
+          "draw_calls": 384,
+          "primitives": 33291909
+        },
+        "closeup_hold": {
+          "frame_ms": 157.63,
+          "gpu_ms": 157.63,
+          "depth_ms": 60.78,
+          "opaque_ms": 94.81,
+          "transparent_ms": 1.96,
+          "draw_calls": 384,
+          "primitives": 33291909
+        }
+      },
+      "mma": {
+        "spawn_ms": 874.727,
+        "spatial_shards": 369,
+        "skin_cache_textures": 0,
+        "skin_cache_vertices": 0,
+        "skin_cache_bytes": 0,
+        "skin_cache_build_ms": 0.0
+      }
+    },
+    "on_100k": {
+      "avg_fps": 14.75,
+      "median_frame_ms": 65.21,
+      "p95_frame_ms": 101.66,
+      "p99_frame_ms": 107.01,
+      "frames": 738,
+      "draws": 384,
+      "primitives": 33291909,
+      "vram_peak_mb": 438.4,
+      "vram_delta_mb": 438.4,
+      "tex_peak_mb": 148.6,
+      "buf_peak_mb": 156.7,
+      "static_peak_mb": 524.9,
+      "sys_ram_delta_mb": 774.2,
+      "warmup_s": 2.02,
+      "phases": {
+        "top_settle": {
+          "frame_ms": 65.03,
+          "gpu_ms": 65.08,
+          "depth_ms": 30.82,
+          "opaque_ms": 30.97,
+          "transparent_ms": 3.22,
+          "draw_calls": 384,
+          "primitives": 33291909
+        },
+        "spiral_down": {
+          "frame_ms": 92.0,
+          "gpu_ms": 91.89,
+          "depth_ms": 44.53,
+          "opaque_ms": 45.38,
+          "transparent_ms": 1.89,
+          "draw_calls": 384,
+          "primitives": 33291909
+        },
+        "closeup_hold": {
+          "frame_ms": 101.11,
+          "gpu_ms": 100.91,
+          "depth_ms": 49.47,
+          "opaque_ms": 49.38,
+          "transparent_ms": 1.97,
+          "draw_calls": 384,
+          "primitives": 33291909
+        }
+      },
+      "mma": {
+        "spawn_ms": 1063.837,
+        "spatial_shards": 369,
+        "skin_cache_textures": 41,
+        "skin_cache_vertices": 71958,
+        "skin_cache_bytes": 73684992,
+        "skin_cache_build_ms": 143.807
+      }
+    }
+  },
+  "summary": {
+    "50k": {
+      "off_avg_fps": 18.62,
+      "on_avg_fps": 23.71,
+      "off_median_ms": 41.86,
+      "on_median_ms": 35.54,
+      "off_p95_ms": 131.58,
+      "on_p95_ms": 83.42,
+      "off_p99_ms": 133.06,
+      "on_p99_ms": 84.49,
+      "off_closeup_gpu_ms": 130.35,
+      "on_closeup_gpu_ms": 82.64,
+      "off_vram_mb": 228.3,
+      "on_vram_mb": 298.6,
+      "off_static_peak_mb": 315.6,
+      "on_static_peak_mb": 316.3,
+      "off_spawn_ms": 436.95,
+      "on_spawn_ms": 633.79,
+      "spatial_shards": 369,
+      "draws": 384
+    },
+    "100k": {
+      "off_avg_fps": 11.21,
+      "on_avg_fps": 14.75,
+      "off_median_ms": 76.62,
+      "on_median_ms": 65.21,
+      "off_p95_ms": 158.14,
+      "on_p95_ms": 101.66,
+      "off_p99_ms": 166.85,
+      "on_p99_ms": 107.01,
+      "off_closeup_gpu_ms": 155.59,
+      "on_closeup_gpu_ms": 98.85,
+      "off_vram_mb": 368.1,
+      "on_vram_mb": 438.4,
+      "off_static_peak_mb": 524.4,
+      "on_static_peak_mb": 524.9,
+      "off_spawn_ms": 874.73,
+      "on_spawn_ms": 1063.84,
+      "spatial_shards": 369,
+      "draws": 384
+    },
+    "vs_no_shard_previous_commit": {
+      "50k_cache_on": {
+        "fps": [
+          19.54,
+          23.71
+        ],
+        "p95_ms": [
+          173.26,
+          83.42
+        ],
+        "closeup_gpu_ms": [
+          176.1,
+          82.64
+        ],
+        "vram_mb": [
+          297.7,
+          298.6
+        ],
+        "spawn_ms": [
+          628.49,
+          633.79
+        ]
+      },
+      "100k_cache_on": {
+        "fps": [
+          10.99,
+          14.75
+        ],
+        "p95_ms": [
+          336.16,
+          101.66
+        ],
+        "closeup_gpu_ms": [
+          339.3,
+          98.85
+        ],
+        "vram_mb": [
+          437.5,
+          438.4
+        ],
+        "spawn_ms": [
+          1049.56,
+          1063.84
+        ]
+      },
+      "50k_cache_off": {
+        "fps": [
+          15.89,
+          18.62
+        ],
+        "p95_ms": [
+          280.21,
+          131.58
+        ],
+        "closeup_gpu_ms": [
+          281.11,
+          130.35
+        ]
+      },
+      "100k_cache_off": {
+        "fps": [
+          8.73,
+          11.21
+        ],
+        "p95_ms": [
+          538.33,
+          158.14
+        ],
+        "closeup_gpu_ms": [
+          563.26,
+          155.59
+        ]
+      }
+    }
+  },
+  "full_detail_10k_gate": {
+    "mma_shard_gate_legacy_new1": {
+      "avg_fps": 67.2,
+      "median_frame_ms": 15.17,
+      "p95_frame_ms": 16.23,
+      "p99_frame_ms": 16.61,
+      "frames": 202,
+      "draws": 17541,
+      "primitives": 5475075,
+      "vram_peak_mb": 314.4,
+      "vram_delta_mb": 314.4,
+      "tex_peak_mb": 68.3,
+      "buf_peak_mb": 176.5,
+      "static_peak_mb": 1485.1,
+      "sys_ram_delta_mb": 1655.9,
+      "warmup_s": 2.285,
+      "phases": {},
+      "mma": {}
+    },
+    "mma_shard_gate_legacy_new2": {
+      "avg_fps": 67.21,
+      "median_frame_ms": 15.28,
+      "p95_frame_ms": 16.33,
+      "p99_frame_ms": 16.51,
+      "frames": 202,
+      "draws": 17541,
+      "primitives": 5475075,
+      "vram_peak_mb": 314.4,
+      "vram_delta_mb": 314.4,
+      "tex_peak_mb": 68.3,
+      "buf_peak_mb": 176.5,
+      "static_peak_mb": 1485.1,
+      "sys_ram_delta_mb": 1684.8,
+      "warmup_s": 2.292,
+      "phases": {},
+      "mma": {}
+    },
+    "mma_shard_gate_legacy_pin1": {
+      "avg_fps": 67.37,
+      "median_frame_ms": 15.21,
+      "p95_frame_ms": 16.42,
+      "p99_frame_ms": 16.81,
+      "frames": 203,
+      "draws": 17541,
+      "primitives": 5475075,
+      "vram_peak_mb": 314.4,
+      "vram_delta_mb": 314.4,
+      "tex_peak_mb": 68.3,
+      "buf_peak_mb": 176.5,
+      "static_peak_mb": 1485.0,
+      "sys_ram_delta_mb": 1698.6,
+      "warmup_s": 2.269,
+      "phases": {},
+      "mma": {}
+    },
+    "mma_shard_gate_legacy_pin2": {
+      "avg_fps": 67.41,
+      "median_frame_ms": 15.19,
+      "p95_frame_ms": 16.3,
+      "p99_frame_ms": 16.45,
+      "frames": 203,
+      "draws": 17541,
+      "primitives": 5475075,
+      "vram_peak_mb": 314.4,
+      "vram_delta_mb": 314.4,
+      "tex_peak_mb": 68.3,
+      "buf_peak_mb": 176.5,
+      "static_peak_mb": 1485.0,
+      "sys_ram_delta_mb": 1712.2,
+      "warmup_s": 2.285,
+      "phases": {},
+      "mma": {}
+    },
+    "mma_shard_gate_mma_on1": {
+      "avg_fps": 70.24,
+      "median_frame_ms": 14.05,
+      "p95_frame_ms": 15.11,
+      "p99_frame_ms": 15.83,
+      "frames": 211,
+      "draws": 48,
+      "primitives": 3381558,
+      "vram_peak_mb": 187.5,
+      "vram_delta_mb": 187.5,
+      "tex_peak_mb": 137.6,
+      "buf_peak_mb": 32.3,
+      "static_peak_mb": 148.1,
+      "sys_ram_delta_mb": 203.7,
+      "warmup_s": 2.013,
+      "phases": {},
+      "mma": {
+        "spawn_ms": 286.041,
+        "spatial_shards": 41,
+        "skin_cache_textures": 41,
+        "skin_cache_vertices": 71958,
+        "skin_cache_bytes": 73684992,
+        "skin_cache_build_ms": 143.827
+      }
+    },
+    "mma_shard_gate_mma_off1": {
+      "avg_fps": 61.27,
+      "median_frame_ms": 16.31,
+      "p95_frame_ms": 17.36,
+      "p99_frame_ms": 17.58,
+      "frames": 184,
+      "draws": 48,
+      "primitives": 3381558,
+      "vram_peak_mb": 117.2,
+      "vram_delta_mb": 117.2,
+      "tex_peak_mb": 67.3,
+      "buf_peak_mb": 32.3,
+      "static_peak_mb": 148.1,
+      "sys_ram_delta_mb": 228.7,
+      "warmup_s": 2.006,
+      "phases": {},
+      "mma": {
+        "spawn_ms": 97.856,
+        "spatial_shards": 41,
+        "skin_cache_textures": 0,
+        "skin_cache_vertices": 0,
+        "skin_cache_bytes": 0,
+        "skin_cache_build_ms": 0.0
+      }
+    }
+  },
+  "gate_summary": {
+    "legacy_new_fps": [
+      67.2,
+      67.21
+    ],
+    "legacy_pinned_fps": [
+      67.37,
+      67.41
+    ],
+    "legacy_new_median_ms": [
+      15.17,
+      15.28
+    ],
+    "legacy_pinned_median_ms": [
+      15.21,
+      15.19
+    ],
+    "legacy_new_p95_ms": [
+      16.23,
+      16.33
+    ],
+    "legacy_pinned_p95_ms": [
+      16.42,
+      16.3
+    ],
+    "legacy_vram_peak_mb": 314.4,
+    "legacy_static_peak_mb": {
+      "new": [
+        1485.1,
+        1485.1
+      ],
+      "pinned": [
+        1485.0,
+        1485.0
+      ]
+    },
+    "legacy_sys_ram_within_noise": true,
+    "mma_on_fps": 70.24,
+    "mma_off_fps": 61.27,
+    "mma_on_p95_ms": 15.11,
+    "mma_off_p95_ms": 17.36,
+    "mma_spatial_shards": 41,
+    "mma_draws": 48,
+    "mma_on_vram_mb": 187.5,
+    "mma_off_vram_mb": 117.2,
+    "mma_static_peak_mb": 148.1,
+    "conclusion": "legacy full-detail gate unchanged vs pinned control; 10K MMA single cell unchanged at 48 draws / 41 shards and 70.24 vs 61.27 FPS cache on/off"
+  },
+  "validation": {
+    "stage3_visual": "MMA_STAGE3_VISUAL_OK (spatial_shards=41, 4 entities)",
+    "material_visual": "MMA_STAGE3_MATERIAL_VISUAL_OK (spatial_shards=10, 1 entity)",
+    "clip_switch": "mma_anim_change_nosat checks=8 failures=0, spatial_shards=41",
+    "shard_move_test": "MMA_SHARD_MOVE_OK: 3 entities / 10 parts shards=30,40,40,40 across add, cross-cell move, move to existing cell, hide/show, remove; no buffer errors (fixed empty-shard buffer upload skip)",
+    "visual_logs": "W:\\\\Work\\\\Godot\\\\.tmp\\\\mma_shard_visual_gpulock.log, mma_shard_behavior_gpulock.log, mma_shard_move_test.log"
+  },
+  "decision": "Keep spatial shards (256 m centered XZ cells) enabled. Closeup GPU -53%/-71% at 50K/100K vs previous no-shard commit (cache on), p95 83.4/101.7 ms, avg FPS 23.71/14.75; draws 48 -> 384. Legacy 10K gate unchanged; 10K MMA still one cell / 48 draws. Next: moving-population bulk transform/bounds and optional static-memory trim for per-shard local_to_dense."
+}
