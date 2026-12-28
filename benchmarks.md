@@ -5955,3 +5955,105 @@ rendered, 1280x720 Vulkan Forward+, RTX 3060, GDR enabled, no region chunking.
   / 0 (0.000025), prop check ok, frozen phase-0.5 VAT vs legacy 0/921600
   pixels. Visual check: animated shot/spiral sequence show avatars. Results:
   `tests/bonevat/engine_vat/results_stage0_multimesh_batch_draw_fix_and_passive_direct.json`.
+
+
+## MultiMeshAnimator3D 50K/100K spiral baseline (2026-12-29)
+
+Baseline commit for the new MMA architecture; code commit `480202dfd72de7`
+(pinned `2026-12-28.2` / `177509c8e4cc56` unchanged). Benchmark switch lives
+outside the engine repo in `animation-bench-webgpu/main.gd` and
+`bonevat/bonevat_engine_harness.gd`. Workload: 50,000 / 100,000 avatars,
+4 models, Walk, terrain, SAT single96 SDF (`sat_shadow_map=0,0,0,0`), shadows
+on, GDR enabled, Vulkan Forward+, RTX 3060, 1280x720, HUD off, stationary
+population (`move=0`), 50 s spiral flyby (8 s settle / 14 s descent / 8 s
+closeup / 20 s ascent). Legacy VAT uses `bonevat_engine_harness.tscn
+--engine_vat=1`; MMA uses the same harness with `--animator=mma` (one
+`MultiMeshAnimator3D`, zero per-avatar scene nodes). RuntimeProfiler runs used
+`--profile=1 --profile_nodes=64`; Tracy captures used the rebuilt
+current-commit `tracy_prof` binary capturing 24 s from 8.5 s after
+`ANIM_BENCH_SAMPLE_START`. All GPU work ran through `gpu-lock --access exclusive`.
+
+### Whole-run clean spiral results
+
+| Scale | Pipeline | Avg FPS | Median | P95 | P99 | Draws | Primitives | VRAM delta | Static peak | Warmup |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 50K | Legacy VAT | 14.76 | 47.04 ms | 253.35 ms | 259.77 ms | 87,541 | 25,217,540 | 819.5 MB | 7,032.5 MB | 15.5 s |
+| 50K | MMA | **15.89** | **40.83 ms** | 279.67 ms | 281.00 ms | **48** | **16,655,725** | **227.4 MB** | **302.1 MB** | **2.0 s** |
+| 100K | Legacy VAT | 7.19 | 101.86 ms | 505.95 ms | 517.17 ms | 175,041 | 50,380,040 | 1,422.7 MB | 13,924.2 MB | 37.1 s |
+| 100K | MMA | **8.77** | **75.45 ms** | 535.68 ms | 562.34 ms | **48** | **33,255,725** | **368.9 MB** | **476.0 MB** | **2.0 s** |
+
+MMA improves average FPS by +7.7% at 50K and +22.0% at 100K (median -13.2% /
+-25.9%), uses 72-74% less VRAM and ~96% lower static peak, and eliminates
+1.025M/2.05M mesh nodes and 100K/200K skeletons. MMA p95 is ~6-10% worse
+because the closeup phase is slightly slower (see phase table). MMA spawn was
+305.3 ms at 50K and 838.7 ms at 100K.
+
+### Spiral phases (FPS / median)
+
+| Phase | 50K VAT | 50K MMA | 100K VAT | 100K MMA |
+|---|---:|---:|---:|---:|
+| Top settle | 23.50 / 41.93 ms | 26.24 / 37.80 ms | 10.89 / 87.05 ms | 13.45 / 73.98 ms |
+| Spiral down | 17.04 / 48.15 ms | 18.87 / 40.98 ms | 8.75 / 102.53 ms | 10.59 / 75.39 ms |
+| Closeup hold | **3.90 / 256.04 ms** | 3.57 / 280.51 ms | **1.96 / 510.44 ms** | 1.79 / 559.11 ms |
+| Spiral up | 14.02 / 55.69 ms | 14.72 / 48.03 ms | 6.78 / 119.81 ms | 8.38 / 80.95 ms |
+| Motion | 13.10 / 54.20 ms | 13.93 / 45.20 ms | 6.48 / 115.38 ms | 7.89 / 77.79 ms |
+| Whole 50 s | 14.76 / 47.04 ms | 15.89 / 40.83 ms | 7.19 / 101.86 ms | 8.77 / 75.45 ms |
+
+### RuntimeProfiler phase breakdown (representative phase frame)
+
+| Case | Frame ms | GPU ms | Depth prepass | Opaque | Transparent | GPU wait | CPU scene tree | Legacy passive VAT / bonevat queue |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 50K VAT top | 42.56 | 39.45 | 15.52 | 20.93 | 1.69 | 2.09 | 34.64 | 16.23 / 8.45 |
+| 50K MMA top | 38.36 | 38.38 | 15.91 | 20.78 | 1.61 | 36.82 | 0.66 | - |
+| 50K VAT closeup | 259.66 | 256.22 | 95.32 | 158.07 | 1.11 | 183.38 | 66.57 | 17.62 / 9.89 |
+| 50K MMA closeup | 281.35 | 281.05 | 107.07 | 172.67 | 1.22 | 261.51 | 18.61 | - |
+| 100K VAT top | 96.25 | 76.58 | 29.50 | 41.20 | 3.34 | 4.58 | 78.35 | 36.22 / 19.24 |
+| 100K MMA top | 74.16 | 74.15 | 31.82 | 39.03 | 3.22 | 71.94 | 1.18 | - |
+| 100K VAT closeup | 519.20 | 511.19 | 190.29 | 316.14 | 2.12 | 397.60 | 105.72 | 29.28 / 15.96 |
+| 100K MMA closeup | 563.22 | 562.80 | 214.91 | 345.39 | 2.42 | 520.44 | 40.99* | - |
+
+`*`Phase snapshot includes the transition spike; steady Tracy average was 5.59 ms.
+
+### Tracy steady-window hotspots (ms/frame captured)
+
+Legacy VAT 50K / 100K:
+- `SceneTree::process` 30.05 / 63.80, `AnimationPlayer::advance_passive_vat_players`
+  16.24 / 33.32, `SceneTree::_process_group` 13.78 / 30.45,
+  `Skeleton3D::bonevat_passive_queue_gpu_frame` 6.54 / 13.86,
+  `Skeleton3D::flush_pending_pose_updates` 3.36 / 8.38,
+  `viewport->draw_viewports` 6.79 / 14.75,
+  `RendererSceneCull::update_dirty_instances` 1.36 / 3.26,
+  `RenderForwardClustered::_render_list_indirect` 1.62 / 3.79,
+  `_sat_maybe_rebuild` 2.00 / 5.52, `driver->fence_wait` 44.54 / 72.62,
+  `RenderingServer::draw` 54.94 / 94.33. 100K GPU instance-prep SIMD:
+  215,640 calls / 5,400,195 elements.
+- MMA 50K / 100K: `SceneTree::process` 2.52 / 5.59,
+  `_sat_maybe_rebuild` 1.70 / 4.28, `MultiMeshAnimator3D::advance_population`
+  0.43 / 0.85, `MultiMeshAnimatorRenderer::flush` 0.03 / 0.03,
+  `RendererSceneCull::update_dirty_instances` 0.12 / 0.13,
+  `RenderForwardClustered::_render_list_indirect` 0.05 / 0.05,
+  `driver->fence_wait` 80.83 / 146.73, `RenderingServer::draw` 81.74 / 147.79.
+  No skeleton/animation/scene-tree/GDR-event zones; GPU instance-prep SIMD: 5 calls.
+
+### Bottleneck findings
+
+1. Both pipelines are GPU-bound in the closeup phase: GPU depth prepass +
+   opaque pass are >98% of the 510-563 ms closeup frame. This drives p95.
+2. Legacy VAT is additionally CPU-bound by its per-avatar scene graph,
+   passive `AnimationPlayer` VAT updates, skeleton queue/upload, 175K draw
+   calls and ~14 GB static memory at 100K.
+3. MMA has eliminated the CPU bottleneck (2.5-5.6 ms `SceneTree`, 0.43-0.85 ms
+   animation advance, 48 draws); the largest remaining CPU cost is SAT terrain
+   rebuild (~4.3 ms at 100K). GPU cost per visible primitive is slightly higher
+   than legacy (same ~38/74 ms top-frame GPU time despite 34% fewer reported
+   primitives; closeup ~10% slower), consistent with palette vertex skinning
+   and whole-population batch AABBs preventing spatial culling.
+4. Next experiments: isolate skinning share, test a shared skinned-vertex
+   cache now that VRAM headroom exists, then spatial shards/culling.
+
+Gate on baseline commit `480202dfd72de7` (fresh full-detail 10K, same config):
+new runs **65.84-67.00 FPS / 15.20-15.26 ms median / 16.51-18.38 ms p95** vs
+pinned control **65.67-66.69 FPS / 15.10-15.31 ms / 16.85-18.72 ms**; VRAM
+314.4 MB identical; static peak 1481.1 vs 1481.0 MB; system RAM within noise.
+Evidence: `tests/bonevat/engine_vat/results_multimesh_animator_50k_100k_baseline.json`;
+raw logs/traces/CSVs in `W:\Work\Godot\.tmp\mma-spiral-profile\`.
