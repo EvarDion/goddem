@@ -1,0 +1,93 @@
+﻿{
+  "date": "2026-12-28",
+  "stage": "Stage 0 passive VAT timeline driver optimization",
+  "status": "working tree experimental; defaults legacy; pinned 2026-12-28 unchanged",
+  "workload": {
+    "resolution": "1280x720",
+    "vsync": false,
+    "renderer": "Vulkan Forward+",
+    "gdr": "enabled: gpu_culling,gpu_lod,gpu_instance_prep,gpu_indirect_draw,gpu_animation,gpu_spatial_processing,gpu_command_bins,gpu_animation_lod,gpu_render_list",
+    "gdr_animation_lod_profile": "balanced",
+    "gdr_anim_scheduler": "phase_buckets",
+    "gdr_anim_lod_buckets": 4,
+    "gdr_anim_lod_lod0": "bucket",
+    "avatars": 10000,
+    "models": 4,
+    "clip": "Walk",
+    "terrain": true,
+    "shadows": true,
+    "sat": "sdf single96 terrain shadows",
+    "region_chunking": false,
+    "sample_seconds": 5.0
+  },
+  "results": {
+    "working_tree_vat_passive_final_run1": {
+      "binary": "goddem/bin/godot.windows.editor.x86_64.mono.console.exe",
+      "avg_fps": 69.34,
+      "avg_frame_ms": 14.42,
+      "median_frame_ms": 13.14,
+      "p95_frame_ms": 15.11,
+      "p99_frame_ms": 67.49,
+      "draws": 17564,
+      "primitives": 5476531,
+      "vram_peak_mb": 336.3
+    },
+    "working_tree_vat_passive_final_run2": {
+      "binary": "goddem/bin/godot.windows.editor.x86_64.mono.console.exe",
+      "avg_fps": 68.64,
+      "avg_frame_ms": 14.57,
+      "median_frame_ms": 13.12,
+      "p95_frame_ms": 15.57,
+      "p99_frame_ms": 63.62,
+      "draws": 17564,
+      "primitives": 5477152,
+      "vram_peak_mb": 336.5
+    },
+    "same_build_non_vat_gdr_legacy": {
+      "binary": "goddem/bin/godot.windows.editor.x86_64.mono.console.exe",
+      "scene": "res://main.tscn",
+      "avg_fps": 39.18,
+      "avg_frame_ms": 25.53,
+      "median_frame_ms": 22.58,
+      "p95_frame_ms": 26.39,
+      "p99_frame_ms": 142.07,
+      "draws": 100031,
+      "primitives": 23236648,
+      "vram_peak_mb": 4117.2
+    },
+    "previous_working_tree_vat_before_passive_driver": {
+      "avg_fps": 50.55,
+      "avg_frame_ms": 19.78,
+      "median_frame_ms": 16.89,
+      "p95_frame_ms": 26.85,
+      "p99_frame_ms": 43.27
+    }
+  },
+  "validation": {
+    "m10_gdr_enabled_mixed_4_models": "ENGINE_M10_SUMMARY ok=1 validation_ok=1 sat_bound=4 temporal_bound=4 avatars=4 checks=5776 failures=0 max_phase_error=0.000023",
+    "m10_gdr_disabled_mixed_4_models": "ENGINE_M10_SUMMARY ok=1 validation_ok=1 sat_bound=4 temporal_bound=4 avatars=4 checks=6235 failures=0 max_phase_error=0.000025",
+    "prop_check_gdr_enabled": "ENGINE_PROP_CHECK ok=1 attachment=LeftHand prop=attach-held-recurve-hunting-bow moved_origin=0.88190 moved_basis=1.05697 gpu_owned=true cpu_bones=0 gdr_anim=true gdr_spatial=true",
+    "frozen_screenshot_diff": {
+      "vat_phase_0_5_vs_legacy_phase_0_5": "mean=0.0 changed_pixels=0/921600",
+      "vat_phase_0_5_vs_vat_phase_0_0": "mean=11.55 changed_pixels=172202/921600"
+    }
+  },
+  "changes": [
+    "Eligible linear-loop VAT AnimationPlayers register as centrally driven passive players after a successful GDR scheduler skip; SceneTree calls one central advance pass before node processing instead of running one AnimationMixer internal callback per avatar.",
+    "Passive players are woken on play/stop/seek/queue/speed/section/advance/animation edits, node exit/destruction and skeleton exit/resolver/asset changes; central validation also falls back on any state/cache/generation mismatch.",
+    "Shared batch shader timeline drives batch rendering; skipped passive frames update only timeline query fields (no batch sync/topology work); due frames use a lightweight skeleton GPU queue path with cached clip index and frame-cached LOD profile/max-level/snapshot epoch.",
+    "CPU attachment-mask sampling was extracted into AnimationMixer::_apply_fast_single_animation_cpu_tracks and is invoked by the passive driver on due frames, preserving human-priest CPU smoke prop updates while allowing that model to use the passive path.",
+    "Benchmark harness main.gd fixed an O(N^2) per-avatar _avatar_players.resize(index + 1) scene-spawn cost by appending sequentially; this removed the apparent multi-minute 50K/100K startup stall (harness-only fix, not part of goddem commit)."
+  ],
+  "logs": [
+    ".tmp/stage0_vat_10k_passive_final.log",
+    ".tmp/stage0_vat_10k_passive_final_b.log",
+    ".tmp/stage0_legacy_10k_passive_final.log",
+    ".tmp/stage0_m10_passive_final_gdr.log",
+    ".tmp/stage0_m10_passive_final_nogdr.log",
+    ".tmp/stage0_prop_passive_final.log",
+    ".tmp/stage0_vat_passive_frozen05.log",
+    ".tmp/stage0_legacy_passive_frozen05.log",
+    ".tmp/stage0_vat_10k_passive_profile.log"
+  ]
+}

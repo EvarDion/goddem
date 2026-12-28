@@ -4344,3 +4344,41 @@ remain legacy):
   Stage 3-5 promotion/demotion/procedural/IK/physics work. Detailed results
   recorded in `docs/bonevat_engine_integration.md` and
   `tests/bonevat/engine_vat/results_stage0_perf_recovery.json`.
+
+## 26.5 Passive VAT timeline driver progress (2026-12-28, working tree)
+
+Implemented the first centralised CrowdBaked-style callback reduction slice on
+the working tree (defaults remain legacy; pinned `2026-12-28` unchanged):
+
+- Eligible linear-loop VAT `AnimationPlayer`s register in a central passive
+  list after a successful GDR animation-LOD skip and disable per-node internal
+  process callbacks. `SceneTree::process()` runs one central advance pass before
+  node processing. Wake hooks cover play/stop/seek/queue/speed/section/advance,
+  animation edits, node exit/destruction and skeleton exit/resolver/asset
+  changes, with central state/cache/generation validation as fallback.
+- Shared batch shader timeline drives rendering. Skipped passive frames update
+  only timeline query fields; due frames use a lightweight skeleton GPU queue
+  path with cached clip index and frame-cached LOD profile/max-level/snapshot
+  epoch. CPU attachment-chain tracks are sampled through the extracted
+  `AnimationMixer::_apply_fast_single_animation_cpu_tracks()` helper so
+  human-priest's CPU smoke-prop chain stays exact.
+- 10K terrain/SAT/shadows full-detail benchmark: **69.34 FPS avg / 14.42 ms
+  avg / 13.14 ms median / 15.11 ms p95** (repeat 68.64 FPS / 13.12 ms median),
+  up from 50.55 FPS before this slice and 6.90 FPS on pinned b54; same-build
+  non-VAT GDR legacy is 39.18 FPS / 22.58 ms median. Draws 17,564, VRAM 336.3 MB.
+- Validation: mixed 4-model M10 GDR run 5,776 checks / 0 failures (max phase
+  error 0.000023), GDR-disabled mixed run 6,235 checks / 0 failures, prop
+  check `ok=1` (`moved_origin=0.88190 gpu_owned=true cpu_bones=0`), frozen
+  phase-0.5 VAT screenshot pixel-identical to legacy (0 changed pixels).
+- Harness-only O(N^2) spawn fix: `animation-bench-webgpu/main.gd` appends
+  sequential `_avatar_players` entries instead of resizing every avatar; this
+  removes the apparent multi-minute 50K/100K startup stall.
+- Still open from section 26: rigid prop/equipment batching, full explicit
+  ownership state machine and CrowdBaked state without per-entity
+  `Skeleton3D` update for due CPU-mask cases, render CPU/GPU optimization and
+  draw-call reduction, spatial culling/LOD chunks with GDR constraints, stable
+  slot pool, CPU pose queries/reconstruction, full 10K-100K camera matrix and
+  Stage 3-5 promotion/demotion/procedural/IK/physics work. Results recorded in
+  `tests/bonevat/engine_vat/results_stage0_passive_vat_10k.json`.
+
+---

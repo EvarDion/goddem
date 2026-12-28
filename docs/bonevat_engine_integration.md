@@ -198,6 +198,47 @@ remain on the exact M8 per-node path. No script API change is required.
   benchmark matrix and Stage 3+ promotion work remain open. Defaults remain
   legacy and pinned releases are unchanged.
 
+## Passive VAT timeline driver (2026-12-28, working tree, runtime validated)
+
+- Eligible linear-loop VAT `AnimationPlayer`s now register in a central passive
+  list after a successful GDR animation-LOD skip and disable their per-node
+  internal process callback. `SceneTree::process()` calls one central
+  `AnimationPlayer::advance_passive_vat_players(p_time)` pass before node
+  processing, removing per-avatar `AnimationMixer`/SceneTree callback overhead
+  for all four benchmark models, including the CPU attachment-mask case.
+- Passive players are woken by play/stop/seek/queue/speed/section/advance,
+  animation edits, exit-tree/destruction and skeleton exit/resolver/asset
+  changes; central validation also falls back on any state/cache/generation
+  mismatch. Shared batch rendering continues to be driven by the shader
+  `timeline_time` uniform; skipped passive frames update only timeline query
+  fields, with no per-skeleton batch/topology work. Due frames use a
+  lightweight skeleton GPU queue path with cached clip index and frame-cached
+  LOD profile/max-level/snapshot epoch. CPU attachment-chain tracks are
+  sampled through the extracted
+  `AnimationMixer::_apply_fast_single_animation_cpu_tracks()` helper on due
+  frames so human-priest smoke-prop bone transforms stay exact.
+- Benchmark (10K avatars, 4 models, Walk, 1280x720 Vulkan Forward+, GDR
+  enabled, terrain, shadows, SAT, no region chunking):
+  - working-tree VAT **69.34 FPS avg / 14.42 ms avg / 13.14 ms median /
+    15.11 ms p95 / 67.49 ms p99** (repeat: 68.64 FPS, 14.57 ms avg,
+    13.12 ms median), 17,564 draws, 5.48M primitives, 336.3 MB VRAM;
+  - previous working-tree VAT before passive driver: 50.55 FPS / 19.78 ms;
+  - same-build non-VAT GDR `main.tscn`: **39.18 FPS / 25.53 ms avg / 22.58 ms
+    median / 26.39 ms p95**, 100,031 draws, 23.24M primitives, 4,117.2 MB VRAM.
+- Validation: mixed 4-model M10 GDR-enabled run
+  `ENGINE_M10_SUMMARY ok=1 validation_ok=1 sat_bound=4 temporal_bound=4
+  avatars=4 checks=5776 failures=0 max_phase_error=0.000023`; mixed 4-model
+  GDR-disabled run `checks=6235 failures=0 max_phase_error=0.000025`;
+  `--prop_check=1` passed (`moved_origin=0.88190 moved_basis=1.05697
+  gpu_owned=true cpu_bones=0`); frozen phase-0.5 VAT screenshot remained
+  pixel-identical to legacy (0 changed pixels; 172,202 changed pixels between
+  phase 0 and phase 0.5).
+- Harness-only fix: `animation-bench-webgpu/main.gd` now appends sequential
+  `_avatar_players` entries instead of resizing the array every avatar;
+  removing an O(N^2) setup cost that made 50K/100K scene construction appear
+  stalled for many minutes. This is not an engine change and is outside the
+  `goddem` repository.
+
 ## Attachment prop correctness note (2026-12-28)
 
 VAT animation can run with GDR stages disabled/unready, but BoneAttachment prop
