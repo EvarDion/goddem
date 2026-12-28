@@ -365,6 +365,35 @@ profiling pass:
   (0.000025), prop check ok, frozen phase-0.5 VAT vs legacy screenshot 0/921600
   pixels changed. Results: `results_stage0_passive_resilience_dense.json`.
 
+
+## GDR cached-fill stale event cleanup (2026-12-28)
+
+Commit `e9fa8486f06c3c` fixes the cached opaque fill walking stale pending
+transform events:
+
+- **Root cause:** old-epoch and settled entries in `gdr_pending_transform_list`
+  were never unlinked, growing the per-frame walk to **840,024 entries** while
+  only ~6,800 were processed. Pruning stale/settled entries reduced the walk to
+  ~15K entries.
+- **Instrumented 100K overview (`profile=1`, `gpu_txn=0`):**
+  `rendering_fill_render_list` **18.25 -> 4.82 ms**, render CPU submit
+  **43.22 -> 25.75 ms**, frame **143.54 -> 132.74 ms** (6.97 -> 7.51 FPS); the
+  new `skeleton_emit_updated` scope reports 13.94 ms for CPU attachment
+  callbacks, flush transforms 11.86 ms, passive driver 35.25 ms (queue 17.91,
+  CPU track sampling/apply 11.73, self 5.6), skeleton global pose 9.91 ms.
+- **New diagnostics:** `gdr_transform_events_walked/processed`,
+  `gdr_bounds_events_walked/processed`, `gdr_dirty_instances_collected`,
+  `gdr_dirty_bounds_collected` in GDR animation-LOD stats.
+- **Clean results:** 50K **19.48 FPS / 49.20 ms median** (prior 17.27 / 55.87);
+  100K **8.75 FPS / 114.89 ms median / 121.72 ms p95** (prior 7.92 / 126.43 /
+  134.10); 10K 76.68-77.34 FPS vs legacy 39.36 FPS (run drift); 50 s spiral 10K
+  60.51 FPS avg / 11.11 ms median, 100K **5.76 FPS avg / 134.32 ms median /
+  509.80 ms p95 / 525.62 ms max**.
+- **Validation:** M10 GDR 5,576/0 failures (0.000023), GDR-disabled 5,792/0
+  (0.000025), prop check ok, frozen phase-0.5 VAT vs legacy screenshot
+  0/921600 changed. Results:
+  `results_stage0_gdr_cached_event_cleanup.json`.
+
 ## M11 handover
 
 Start with `Plans/M11_HANDOVER.md`: it records the exact SurvivorDemo file

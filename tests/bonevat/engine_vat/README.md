@@ -182,7 +182,7 @@ Defaults and pinned release unchanged.
   on flyby phase changes (`profile=1`).
 - Results: `results_stage0_passive_vat_10k.json`,
   `results_stage0_passive_scheduler_10k.json`,
-  `results_stage0_50k_100k_scale.json`, `results_stage0_profile_10k_100k.json`, `results_stage0_passive_resilience_dense.json`;
+  `results_stage0_50k_100k_scale.json`, `results_stage0_profile_10k_100k.json`, `results_stage0_passive_resilience_dense.json`, `results_stage0_gdr_cached_event_cleanup.json`;
   raw profile logs/traces in
   `W:\Work\Godot\.tmp\profile-10k-100k-2026-12-28\`.
 - Validation: M10 GDR 5,756 checks / 0 failures (0.000023), GDR-disabled 5,927
@@ -210,8 +210,27 @@ Commit `3e6a8dc576f68d` (defaults legacy; pin `2026-12-28` unchanged):
 - Validation: M10 GDR 6,086 checks / 0 failures (max phase error 0.000023),
   GDR-disabled 6,365 / 0 (0.000025), prop check ok, frozen phase-0.5 VAT vs
   legacy screenshot 0/921600 changed. Results:
-  `results_stage0_passive_resilience_dense.json`; raw logs
+  `results_stage0_passive_resilience_dense.json`, `results_stage0_gdr_cached_event_cleanup.json`; raw logs
   `W:\Work\Godot\.tmp\slice2_*`.
+
+## GDR cached-fill stale event cleanup (2026-12-28)
+
+Commit `e9fa8486f06c3c` (defaults legacy; pin `2026-12-28` unchanged):
+
+- Pruned stale old-epoch/settled entries from `gdr_pending_transform_list` and
+  bounds list; 100K per-frame walk dropped **840,024 -> 14,972** entries,
+  `rendering_fill_render_list` **18.25 -> 4.82 ms**, render CPU submit
+  **43.22 -> 25.75 ms**.
+- Added GDR cached event/dirty counters to animation-LOD stats and
+  `skeleton_emit_updated` profiling on the GPU-active skeleton path.
+- Clean results: 50K **19.48 FPS / 49.20 ms median**; 100K **8.75 FPS /
+  114.89 ms median / 121.72 ms p95**; 10K 76.68-77.34 FPS vs legacy 39.36 FPS.
+  50 s spiral: 10K 60.51 FPS avg / 11.11 ms median; 100K **5.76 FPS avg /
+  134.32 ms median / 509.80 ms p95 / 525.62 ms max**.
+- Validation: M10 GDR 5,576/0 failures (0.000023), GDR-disabled 5,792/0
+  (0.000025), prop check ok, frozen phase-0.5 VAT vs legacy 0/921600 changed.
+  Results: `results_stage0_gdr_cached_event_cleanup.json`; raw logs
+  `W:\\Work\\Godot\\.tmp\\slice3_*`.
 
 ## Known limitations / stop point
 

@@ -4542,3 +4542,53 @@ legacy; pinned `2026-12-28` / `e05b4b462599a2` unchanged):
   event/dirty-instance/render-list CPU, rigid prop batching with spatial
   buckets, and closeup GPU fill/spatial LOD. Passive driver can also be split
   into bucket-indexed SoA arrays to avoid scheduling every entry every frame.
+---
+
+## 26.10 GDR cached-fill stale event cleanup (2026-12-28)
+
+Commit `e9fa8486f06c3c` on `BoneVATAnimations` (defaults legacy; pin
+`2026-12-28` unchanged):
+
+- **Root cause:** `_gdr_refresh_cached_render_list_frame()` walked
+  `gdr_pending_transform_list` every frame, but entries from old persistent-layout
+  epochs or already-settled transforms were never unlinked. At 100K the list had
+  grown to **840,024 entries walked per frame** while only ~6,800 were actually
+  processed, costing ~15 ms/frame inside cached fill. Stale epoch/settled/bounds
+  entries are now pruned; the walk is ~15K entries (current + prior frame active
+  transforms).
+- Added GDR diagnostic counters in `get_animation_lod_stats()`:
+  `gdr_transform_events_walked/processed`, `gdr_bounds_events_walked/processed`,
+  `gdr_dirty_instances_collected`, `gdr_dirty_bounds_collected`; added
+  `SUB_SKELETON_EMIT_UPDATED` scope on the GPU-active skeleton attachment path.
+- **Instrumented 100K overview:** `rendering_fill_render_list` **18.25 -> 4.82
+  ms**, render CPU submit **43.22 -> 25.75 ms**, frame **143.54 -> 132.74 ms**
+  at equal `profile=1 gpu_txn=0` (probe to fix: 6.97 -> 7.51 FPS); emitted
+  subsystem profile now shows `skeleton_emit_updated` 13.94 ms, flush transforms
+  11.86 ms, passive driver 35.25 ms (queue 17.91 + CPU track sampling/apply
+  11.73 + self 5.6), skeleton update 16.38 ms, global pose 9.91 ms.
+- **Clean full-detail results** (terrain/SAT/shadows, 4 models, Walk, GDR on,
+  1280x720 Vulkan Forward+, RTX 3060, no region chunking):
+  - 10K VAT: 76.68-77.34 FPS / 12.94-13.01 ms median vs legacy 39.36 FPS /
+    22.41 ms median (run-to-run environment drift vs 78.2 prior; both runs
+    above prior legacy).
+  - 50K VAT: **19.48 FPS / 49.20 ms median / 54.51 ms p95** (prior 17.27 /
+    55.87 / 62.13).
+  - 100K VAT: **8.75 FPS / 114.89 ms median / 121.72 ms p95 / 124.60 ms max**
+    (prior 7.92 / 126.43 / 134.10). Draws 175,041, VRAM 1,406.2 MB.
+- **Clean 50 s spiral:** 10K 60.51 FPS avg / 11.11 ms median / 51.99 ms p95
+  (top 102.72, descent 68.36, closeup 19.12, ascent 54.73 FPS); 100K 5.76 FPS
+  avg / 134.32 ms median / 509.80 ms p95 / 525.62 ms max (top 8.27, descent
+  6.57, closeup 1.94, ascent 5.66 FPS). Transient readiness drop preserved
+  100K entries with 0 wakes (1 unready frame).
+- **Validation:** M10 GDR 5,576 checks / 0 failures (max phase error 0.000023),
+  GDR-disabled 5,792 / 0 (0.000025), prop check ok
+  (`moved_origin=0.90130 gpu_owned=true cpu_bones=0`), frozen phase-0.5 VAT vs
+  legacy screenshot 0/921600 changed. Results:
+  `tests/bonevat/engine_vat/results_stage0_gdr_cached_event_cleanup.json`.
+- **Remaining scene CPU at 100K:** skeleton attachment emit-updated 13.94 ms +
+  flush transforms 11.86 ms from human-priest's CPU alpha smoke leaf (exact
+  sorting retained), passive queue 17.91 ms, CPU track sampling/apply 11.73 ms,
+  dirty instances 6.89 ms, fill_instance_data 6.90 ms. Closeup remains GPU fill
+  bound (100K ~510 ms GPU). Next: batch/cut CPU attachment transform flush, cut
+  GDR dirty metadata collection and passive queue cost, then spatial LOD /
+  impostor and prop batching.

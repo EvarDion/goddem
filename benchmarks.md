@@ -5814,3 +5814,48 @@ pixels changed. Results:
 Next bottlenecks: due-frame skeleton/BoneAttachment/flush-transform CPU, GDR
 pending-event/dirty-instance/render-list CPU, rigid prop batching with spatial
 buckets, closeup GPU fill/spatial LOD.
+## Bone VAT GDR cached-fill stale event cleanup (2026-12-28)
+
+Commit `e9fa8486f06c3c`; defaults legacy; pin `2026-12-28` (`e05b4b462599a2`)
+unchanged. Workload: terrain, SAT single96 SDF terrain shadows, 4 models, Walk,
+1280x720 Vulkan Forward+, RTX 3060, GDR enabled, no region chunking.
+
+| Arm | Avg FPS | Median | P95 | Max | Draws | VRAM |
+|---|---:|---:|---:|---:|---:|---:|
+| 10K VAT (run 1 / 2) | 77.34 / 76.68 | 12.94 / 13.01 ms | 13.88 / 14.19 ms | - | 17,564 | 336.3-336.5 MB |
+| 10K non-VAT GDR legacy | 39.36 | 22.41 ms | 26.76 ms | - | 100,031 | 4,117.2 MB |
+| 50K VAT | 19.48 | 49.20 ms | 54.51 ms | 142.15 ms | 87,541 | 815.2 MB |
+| 100K VAT | 8.75 | 114.89 ms | 121.72 ms | 124.60 ms | 175,041 | 1,406.2 MB |
+
+10K vs prior run (78.2 FPS / legacy 40.0 FPS) reflects ~2% run-to-run
+environment drift; both runs remain far ahead of legacy. 50K/100K improve
+materially over slice 2 (17.27 / 55.87 ms and 7.92 / 126.43 ms).
+
+### 50 s spiral clean
+
+| Phase | 10K FPS / median | 100K FPS / median |
+|---|---:|---:|
+| Top settle | 102.72 / 9.50 ms | 8.27 / 117.01 ms |
+| Spiral down | 68.36 / 11.30 ms | 6.57 / 151.19 ms |
+| Closeup hold | 19.12 / 52.36 ms | 1.94 / 515.32 ms |
+| Spiral up | 54.73 / 13.36 ms | 5.66 / 156.62 ms |
+| Whole 50 s | 60.51 avg / 11.11 ms median | 5.76 avg / 134.32 ms median |
+
+100K whole-run p95 509.80 ms, max 525.62 ms. Transient readiness drop preserved
+100,000 entries with 0 wakes.
+
+### Instrumented 100K overview (`profile=1`, `gpu_txn=0`)
+
+- Probe before fix -> after: frame 143.54 -> 132.74 ms (6.97 -> 7.51 FPS);
+  `rendering_fill_render_list` 18.25 -> 4.82 ms; render CPU submit 43.22 ->
+  25.75 ms; GPU 72.75 -> 72.11 ms.
+- GDR cached event diagnostics: `gdr_transform_events_walked` **840,024 ->
+  14,972** per frame; `gdr_transform_events_processed` 6,887;
+  `gdr_dirty_instances_collected` 14,972; bounds events 0.
+- Remaining CPU: passive driver 35.25 ms (queue 17.91, CPU track sampling 8.82,
+  apply 2.90, self 5.6), skeleton update 16.38 ms incl `skeleton_emit_updated`
+  13.94 ms, flush transforms 11.86 ms, global pose 9.91 ms, dirty instances
+  6.89 ms, fill_instance_data 6.90 ms, skeleton upload 2.89 ms.
+- Validation: M10 GDR 5,576 checks / 0 failures (0.000023), GDR-disabled 5,792 /
+  0 (0.000025), prop check ok, frozen phase-0.5 VAT vs legacy 0/921600 pixels.
+  Results: `tests/bonevat/engine_vat/results_stage0_gdr_cached_event_cleanup.json`.

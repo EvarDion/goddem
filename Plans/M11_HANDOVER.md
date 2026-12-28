@@ -7,7 +7,7 @@ durable M10 logs and surveyed SurvivorDemo read-only; no SurvivorDemo file was
 modified. **Latest working-tree update (2026-12-28):** the active course since
 this readiness pass is the BoneVAT performance/instrumentation recovery
 (10K 70+ FPS, 50K/100K scale, Tracy/RuntimeProfiler profiling); see section 0
-and `Plans/BoneVATAnimationSystem.MD` sections 26.5-26.9 before starting new
+and `Plans/BoneVATAnimationSystem.MD` sections 26.5-26.10 before starting new
 work. Pinned release remains `2026-12-28` / `e05b4b462599a2`; performance fixes
 after that are working-tree/committed on `BoneVATAnimations` and not pinned.
 
@@ -41,35 +41,31 @@ after that are working-tree/committed on `BoneVATAnimations` and not pinned.
 
 ## 0. Latest working-tree performance/instrumentation status (2026-12-28)
 
-- Branch `BoneVATAnimations`, latest `goddem` HEAD `3e6a8dc576f68d`
-  (`perf(bonevat): harden passive driver and compact hot loop`). Pinned release
-  `2026-12-28` (`e05b4b462599a2`, b54) is intentionally unchanged; commits after
-  the pin are not part of it.
-- Passive driver commits after pin: `23f9eda66f6d7f` (central driver),
-  `67c168d2491cf0` (fast scheduler/validation), `2fccb2b0401aa0` (profiler
-  snapshot + scopes), `3e6a8dc576f68d` (readiness resilience + compact dense
-  entry-local state with lazy object sync and wake reasons).
+- Branch `BoneVATAnimations`, latest `goddem` HEAD `e9fa8486f06c3c`
+  (`perf(gdr): prune stale cached transform events`). Pinned release
+  `2026-12-28` (`e05b4b462599a2`, b54) intentionally unchanged.
+- Performance commits after pin: `23f9eda66f6d7f`, `67c168d2491cf0`,
+  `2fccb2b0401aa0`, `3e6a8dc576f68d` (passive readiness resilience + compact
+  dense driver), `e9fa8486f06c3c` (GDR stale cached-event cleanup).
 - Clean results (terrain/SAT/shadows, 4 models, Walk, GDR on, 1280x720 Vulkan):
-  10K **78.16-78.20 FPS / 12.75 ms median** vs legacy 40.04 / 21.94 ms; 50K
-  **17.27 FPS / 55.87 ms median**; 100K **7.92 FPS / 126.43 ms median /
-  134.10 ms p95 / 135.87 ms max**. 50 s spiral: 10K 60.10 FPS avg / 11.23 ms
-  median; 100K **5.51 FPS avg / 139.61 ms median / 509.05 ms p95 / 517.71 ms
-  max** (descent 6.42 FPS from 0.49; prior max 5004.57 ms).
-- Instrumented 100K overview: frame 148.32 ms (CPU 148.28, GPU 72.75), passive
-  VAT driver 35.03 ms (was 65.21), queue 17.31 ms, scene groups 57.48 ms,
-  render CPU submit 43.22 ms, fill_render_list 18.25 ms. Transient GDR readiness
-  loss preserves all 100K passive entries (0 wakes; prior wake-all storm ~9 s).
-- Next bottlenecks: due-frame skeleton/BoneAttachment/flush-transform CPU,
-  GDR pending-event/dirty-instance/render-list CPU, bucket-indexed SoA passive
-  driver, closeup GPU fill/spatial LOD, rigid prop batching with spatial
-  buckets.
-- Validation: M10 GDR 6,086 checks / 0 failures (0.000023), GDR-disabled 6,365
+  10K **76.68-77.34 FPS / 12.94-13.01 ms median** vs legacy 39.36 / 22.41 ms;
+  50K **19.48 FPS / 49.20 ms median**; 100K **8.75 FPS / 114.89 ms median /
+  121.72 ms p95**. 50 s spiral: 10K 60.51 FPS avg / 11.11 ms median; 100K
+  **5.76 FPS avg / 134.32 ms median / 509.80 ms p95 / 525.62 ms max**.
+- Instrumented 100K overview (`profile=1 gpu_txn=0`): frame 132.74 ms, GPU
+  72.11 ms, render CPU submit 25.75 ms, fill_render_list 4.82 ms, passive driver
+  35.25 ms, skeleton_emit_updated 13.94 ms, flush transforms 11.86 ms, global
+  pose 9.91 ms. GDR cached transform event walk 840,024 -> 14,972 entries/frame.
+- Next bottlenecks: CPU smoke attachment emit/flush, passive due-frame queue and
+  masked-track sampling, GDR dirty/fill-instance metadata, closeup GPU fill /
+  spatial LOD, rigid prop batching with spatial buckets.
+- Validation: M10 GDR 5,576 checks / 0 failures (0.000023), GDR-disabled 5,792
   / 0 (0.000025), prop check ok, frozen phase-0.5 VAT vs legacy screenshot
-  pixel-identical (0/921600). Results:
-  `tests/bonevat/engine_vat/results_stage0_passive_resilience_dense.json`.
-- Clean engine binary rebuilt from current source. Tracy binary needs rebuild
-  after `3e6a8dc576f68d` before Tracy profiling. M11 SurvivorDemo adoption remains
-  not started; no SurvivorDemo files changed.
+  0/921600 changed. Results:
+  `tests/bonevat/engine_vat/results_stage0_gdr_cached_event_cleanup.json` and
+  `results_stage0_passive_resilience_dense.json`.
+- Clean binary rebuilt current; Tracy binary needs rebuild after `e9fa8486f06c3c`.
+  M11 SurvivorDemo adoption remains not started.
 
 ## 1. Branches, commits, binaries, artifacts
 
