@@ -1,53 +1,55 @@
 ﻿# Goddem Handover (2026-12-27, updated 2026-12-28)
 
-> **CURRENT HANDOFF (2026-12-28, BoneVAT passive driver + GDR cached-fill cleanup):**
-> Read `Plans/BoneVATAnimationSystem.MD` sections 26.9-26.10 and
+> **CURRENT HANDOFF (2026-12-28, BoneVAT cached CPU attachment fast path):**
+> Read `Plans/BoneVATAnimationSystem.MD` sections 26.9-26.11 and
 > `docs/bonevat_engine_integration.md` sections "Passive readiness resilience +
-> compact dense driver" and "GDR cached-fill stale event cleanup". `goddem`
-> branch `BoneVATAnimations` HEAD `2ddb3c7cceff84`
-> (`perf(gdr): prune stale cached transform events`); preceding commits
-> `3e6a8dc576f68d` (passive resilience + compact dense driver) and
-> `aca5d2eecf6913` (docs). Defaults legacy; pinned release `2026-12-28`
-> (`e05b4b462599a2` / b54) unchanged. Clean engine binary is rebuilt from current
-> source; Tracy binary needs rebuild before Tracy profiling. SurvivorDemo and
-> external harness untouched.
+> compact dense driver", "GDR cached-fill stale event cleanup" and "Cached CPU
+> attachment fast path and bulk transform upload". `goddem` branch
+> `BoneVATAnimations` HEAD `13b32b9977bec2`
+> (`perf(bonevat): batch CPU attachment transform updates`); preceding commits
+> `e9fa8486f06c3c` (GDR cached-event cleanup), `3e6a8dc576f68d` (passive
+> resilience + dense driver), `aca5d2eecf6913`, `2ddb3c7cceff84`, `f18ddcdbb239f0`.
+> Defaults legacy; pinned release `2026-12-28` (`e05b4b462599a2` / b54)
+> unchanged. Clean engine binary is rebuilt from current source; Tracy binary
+> needs rebuild before Tracy profiling. SurvivorDemo and external harness
+> untouched.
 >
 > **Current clean results** (terrain/SAT/shadows, 4 models, Walk, 1280x720
-> Vulkan Forward+, GDR, no region chunking): 10K **76.68-77.34 FPS /
-> 12.94-13.01 ms median** vs legacy 39.36 FPS / 22.41 ms; 50K **19.48 FPS /
-> 49.20 ms median / 54.51 ms p95**; 100K **8.75 FPS / 114.89 ms median /
-> 121.72 ms p95 / 124.60 ms max**. 50 s spiral clean: 10K **60.51 FPS avg /
-> 11.11 ms median / 51.99 ms p95**; 100K **5.76 FPS avg / 134.32 ms median /
-> 509.80 ms p95 / 525.62 ms max** (top 8.27, descent 6.57, closeup 1.94,
-> ascent 5.66 FPS).
-> Instrumented 100K overview (`profile=1 gpu_txn=0`): frame 132.74 ms, GPU
-> 72.11 ms, render CPU submit 25.75 ms, fill_render_list 4.82 ms (was 18.25),
-> passive driver 35.25 ms (queue 17.91, CPU track sampling/apply 11.73, self
-> 5.6), skeleton update 16.38 ms incl skeleton_emit_updated 13.94 ms, flush
-> transforms 11.86 ms, global pose 9.91 ms, dirty instances 6.89 ms,
-> fill_instance_data 6.90 ms. GDR cached transform event walk reduced
-> 840,024 -> 14,972 entries/frame. Transient readiness loss preserves all 100K
-> passive entries with 0 wakes.
+> Vulkan Forward+, GDR, no region chunking): 10K **77.47-77.49 FPS /
+> 12.86-12.92 ms median** vs legacy 39.77 FPS / 22.04 ms; 50K **20.63 FPS /
+> 46.07 ms median / 49.80 ms p95**; 100K final **9.31 FPS / 107.13 ms median /
+> 115.98 ms p95** (earlier same-slice 9.52 / 105.39 / 112.12). 50 s spiral
+> clean: 10K **60.97 FPS avg / 11.01 ms median / 52.14 ms p95**; 100K **6.22
+> FPS avg / 119.91 ms median / 512.12 ms p95 / 527.07 ms max** (top 9.10,
+> descent 7.15, closeup 1.94, ascent 6.09 FPS).
+> Instrumented 100K overview (`profile=1 gpu_txn=0`): frame **126.73 ms**, GPU
+> 72.55 ms, render CPU submit 26.39 ms, fill_render_list ~5.3 ms, passive driver
+> 35.69 ms (queue 18.39), `skeleton_emit_updated` 17.52 ms, flush transforms
+> 2.28 ms (was 11.86; combined emit+flush 25.80 -> 19.80), skeleton update
+> 20.06 ms, global pose 10.37 ms, dirty instances 6.75 ms, fill_instance_data
+> 7.55 ms, skeleton upload 3.07 ms. GDR cached transform event walk ~15K/frame.
+> Transient readiness loss preserves all 100K passive entries with 0 wakes.
 >
-> **Next session course:** (1) attack remaining scene CPU: human-priest CPU
-> alpha-smoke attachment chain (~14 ms emit + ~12 ms flush transforms, exact
-> sorting retained), passive due-frame queue ~18 ms, CPU masked-track sampling
-> ~12 ms; (2) cut GDR dirty-instance/fill-instance metadata (~14 ms) and
+> **Next session course:** (1) attack remaining scene CPU: passive due-frame
+> queue ~18 ms and CPU masked-track sampling/apply, skeleton emit/global pose;
+> (2) cut GDR dirty-instance/fill-instance metadata (~14 ms combined) and
 > skeleton upload; (3) closeup GPU fill/spatial LOD/impostor/occlusion and
 > moving-camera SAT tiers; (4) revisit rigid prop batching with spatial buckets;
-> (5) bucket-indexed SoA passive scheduler if driver self/shared overhead
-> remains material. Run GPU jobs only via `gpu-lock --access exclusive`. M11
-> SurvivorDemo integration remains pending.
+> (5) bucket-indexed SoA passive scheduler if driver/shared overhead remains
+> material. Run GPU jobs only via `gpu-lock --access exclusive`. M11 SurvivorDemo
+> integration remains pending.
 >
-> **Artifacts:** `tests/bonevat/engine_vat/results_stage0_gdr_cached_event_cleanup.json`,
+> **Artifacts:** `tests/bonevat/engine_vat/results_stage0_attachment_chain_fast_path.json`,
+> `results_stage0_gdr_cached_event_cleanup.json`,
 > `results_stage0_passive_resilience_dense.json`, `results_stage0_profile_10k_100k.json`,
-> `results_stage0_50k_100k_scale.json`; raw logs `W:\\Work\\Godot\\.tmp\\slice3_*`
-> and `slice2_*`. Validation: M10 GDR 5,576 checks / 0 failures (0.000023),
-> GDR-disabled 5,792 / 0 (0.000025), prop check ok, frozen phase-0.5 VAT vs
+> `results_stage0_50k_100k_scale.json`; raw logs `W:\\\\Work\\\\Godot\\\\.tmp\\\\slice4_*`, `slice3_*`, `slice2_*`.
+> Validation (final binary): M10 GDR 5,722 checks / 0 failures (0.000023),
+> GDR-disabled 5,885 / 0 (0.000025), prop check ok, frozen phase-0.5 VAT vs
 > legacy screenshot 0/921600 changed. Commits after pin: `82fe098e96faab`,
 > `23f9eda66f6d7f`, `67c168d2491cf0`, `e05fc069d9fcba`, `4627a1e1d1693d`,
 > `d6618d0063e131`, `2fccb2b0401aa0`, `8cb8a4679f98c5`, `4c59c459bfbf0c`,
-> `3e6a8dc576f68d`, `aca5d2eecf6913`, `e9fa8486f06c3c`.
+> `3e6a8dc576f68d`, `aca5d2eecf6913`, `e9fa8486f06c3c`, `2ddb3c7cceff84`,
+> `13b32b9977bec2`.
 
 > **M11 handover reference (still pending; current active course is BoneVAT
 > performance above):** read `Plans/M11_HANDOVER.md` before starting SurvivorDemo

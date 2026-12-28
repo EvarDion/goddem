@@ -5859,3 +5859,48 @@ materially over slice 2 (17.27 / 55.87 ms and 7.92 / 126.43 ms).
 - Validation: M10 GDR 5,576 checks / 0 failures (0.000023), GDR-disabled 5,792 /
   0 (0.000025), prop check ok, frozen phase-0.5 VAT vs legacy 0/921600 pixels.
   Results: `tests/bonevat/engine_vat/results_stage0_gdr_cached_event_cleanup.json`.
+## Bone VAT cached CPU attachment fast path + bulk transform upload (2026-12-28)
+
+Commit `13b32b9977bec2`; defaults legacy; pin `2026-12-28` (`e05b4b462599a2`)
+unchanged. Workload: terrain, SAT single96 SDF terrain shadows, 4 models, Walk,
+1280x720 Vulkan Forward+, RTX 3060, GDR enabled, no region chunking.
+
+| Arm | Avg FPS | Median | P95 | Max | Draws | VRAM |
+|---|---:|---:|---:|---:|---:|---:|
+| 10K VAT (run 1 / 2) | 77.47 / 77.49 | 12.86 / 12.92 ms | 13.76 / 13.80 ms | - | 17,564 | 336.5 MB |
+| 10K non-VAT GDR legacy | 39.77 | 22.04 ms | 34.53 ms | - | 100,031 | 4,117.2 MB |
+| 50K VAT | 20.63 | 46.07 ms | 49.80 ms | 155.77 ms | 87,541 | 815.2 MB |
+| 100K VAT (final / run 1) | 9.31 / 9.52 | 107.13 / 105.39 ms | 115.98 / 112.12 ms | 117.35 / 114.26 ms | 175,041 | 1,406.2 MB |
+
+10K remains GPU bound versus legacy; 50K/100K improve over slice 3 (19.48 /
+49.20 ms and 8.75 / 114.89 ms). Full history keeps prior slice 3 commit
+`e9fa8486f06c3c`.
+
+### 50 s spiral clean
+
+| Phase | 10K FPS / median | 100K FPS / median |
+|---|---:|---:|
+| Top settle | 104.41 / 9.42 ms | 9.10 / 106.50 ms |
+| Spiral down | 68.78 / 11.27 ms | 7.15 / 142.36 ms |
+| Closeup hold | 19.04 / 52.49 ms | 1.94 / 517.23 ms |
+| Spiral up | 54.90 / 13.23 ms | 6.09 / 144.10 ms |
+| Whole 50 s | 60.97 avg / 11.01 ms median | 6.22 avg / 119.91 ms median |
+
+100K whole-run p95 512.12 ms, max 527.07 ms (closeup remains GPU fill bound).
+Transient readiness loss preserved 100,000 entries with 0 wakes.
+
+### Instrumented 100K overview (`profile=1`, `gpu_txn=0`)
+
+- Frame 132.74 -> 126.73 ms; CPU 132.69 -> 126.69 ms; GPU 72.11 -> 72.55 ms;
+  render CPU submit 25.75 -> 26.39 ms.
+- `skeleton_emit_updated` 13.94 -> 17.52 ms (now includes direct leaf
+  composition + batch queueing); `scene_tree_flush_transforms` 11.86 -> 2.28
+  ms; combined 25.80 -> 19.80 ms.
+- Remaining CPU: passive driver 35.69 ms (queue 18.39 ms + track sampling/
+  apply + self), skeleton update 20.06 ms incl emit 17.52 ms, global pose
+  10.37 ms, dirty instances 6.75 ms, fill_instance_data 7.55 ms, skeleton
+  upload 3.07 ms.
+- Validation (final binary): M10 GDR 5,722 checks / 0 failures (0.000023),
+  GDR-disabled 5,885 / 0 (0.000025), prop check ok, frozen phase-0.5 VAT vs
+  legacy 0/921600 pixels. Results:
+  `tests/bonevat/engine_vat/results_stage0_attachment_chain_fast_path.json`.

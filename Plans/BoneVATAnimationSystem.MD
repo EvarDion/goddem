@@ -4592,3 +4592,65 @@ Commit `e9fa8486f06c3c` on `BoneVATAnimations` (defaults legacy; pin
   bound (100K ~510 ms GPU). Next: batch/cut CPU attachment transform flush, cut
   GDR dirty metadata collection and passive queue cost, then spatial LOD /
   impostor and prop batching.
+---
+
+## 26.11 Cached CPU attachment fast path and bulk transform upload (2026-12-28)
+
+Commit `13b32b9977bec2` on `BoneVATAnimations` (defaults legacy; pin
+`2026-12-28` unchanged):
+
+- **Root cause:** GPU-active mixed BoneAttachments (human-priest RightHand with
+  an alpha-blended smoke leaf) routed every due frame through generic
+  `Node3D::set_transform` propagation, queued the smoke MeshInstance3D in
+  SceneTree's transform-change list, and then flushed one
+  `instance_set_transform` command per smoke (25-50K leaves/frame) on the render
+  command queue. Instrumented 100K framing was `skeleton_emit_updated` 13.94 ms
+  plus `flush_transforms` 11.86 ms = 25.80 ms.
+- **Cached composed plan:** `BoneAttachment3D` now builds and caches a plan of
+  exact script-free Node3D wrappers and MeshInstance3D leaves only. Each entry
+  stores its composed transform from the attachment and local-mutation serial.
+  Per update, CPU-only visual leaves compute
+  `skeleton_world * bone_pose * composed_local` directly and publish the exact
+  cached global, while wrappers/GPU-owned leaves are only marked globally
+  dirty. Script/subclass/editor-gizmo/scale-disabled nodes fall back to exact
+  generic propagation. Descendant local changes invalidate through the serial;
+  child-order/tree-exiting changes invalidate through signal connections.
+- **Bulk upload:** collected visible leaf transforms are packed into a
+  double-buffered 12-float-per-instance batch and submitted with one
+  `RenderingServer::instance_set_transforms_bulk()` call from
+  `SceneTree::flush_transform_notifications()` before the generic
+  notification list. Later generic transform edits in the same frame still
+  flush afterwards and win. Node3D local-transform serials are bumped by every
+  local setter (`set_transform`, position/rotation/scale/quaternion/order/edit
+  mode) so unobserved wrapper/leaf edits are detected exactly.
+- **Instrumented 100K overview (`profile=1 gpu_txn=0`):** frame **132.74 ->
+  126.73 ms**; `skeleton_emit_updated` **13.94 -> 17.52 ms** (now includes
+  direct leaf composition and batch queueing); `flush_transforms` **11.86 ->
+  2.28 ms**; combined emit+flush **25.80 -> 19.80 ms** (6.0 ms saved); render
+  CPU submit 25.75 -> 26.39 ms; GPU 72.11 -> 72.55 ms.
+- **Clean full-detail results** (terrain/SAT/shadows, 4 models, Walk, GDR on,
+  1280x720 Vulkan Forward+, RTX 3060, no region chunking):
+  - 10K VAT: 77.47-77.49 FPS / 12.86-12.92 ms median vs same-build legacy
+    39.77 FPS / 22.04 ms median (10K stays near GPU bound; prior 76.68-77.34).
+  - 50K VAT: **20.63 FPS / 46.07 ms median / 49.80 ms p95** (prior 19.48 /
+    49.20 / 54.51).
+  - 100K VAT: final **9.31 FPS / 107.13 ms median / 115.98 ms p95**; earlier
+    same-slice run 9.52 / 105.39 / 112.12 (prior 8.75 / 114.89 / 121.72).
+    Draws 175,041, VRAM 1,406.2 MB.
+- **Clean 50 s spiral:** 10K 60.97 FPS avg / 11.01 ms median / 52.14 ms p95
+  (prior 60.51 / 11.11 / 51.99); 100K **6.22 FPS avg / 119.91 ms median /
+  512.12 ms p95 / 527.07 ms max** (prior 5.76 / 134.32 / 509.80 / 525.62;
+  top 9.10, descent 7.15, closeup 1.94, ascent 6.09 FPS). Closeup remains GPU
+  fill bound at ~517 ms; transient readiness loss still preserved entries with
+  0 wakes.
+- **Validation (final binary):** M10 GDR 5,722 checks / 0 failures (max phase
+  error 0.000023), GDR-disabled 5,885 / 0 (0.000025), prop check ok
+  (`moved_origin=0.90145 gpu_owned=true cpu_bones=0`), frozen phase-0.5 VAT vs
+  legacy screenshot **0/921600 changed**. Results:
+  `tests/bonevat/engine_vat/results_stage0_attachment_chain_fast_path.json`.
+- **Remaining CPU at 100K:** passive driver ~35.7 ms (due queue 18.4 ms +
+  track sampling/apply), `skeleton_emit_updated` 17.5 ms, skeleton global pose
+  10.4 ms, GDR dirty instances ~6.7 ms + fill_instance_data ~7.6 ms, skeleton
+  upload ~3.0 ms. Closeup remains ~512 ms GPU fill. Next: passive due-frame
+  queue/CPU masked tracks, GDR dirty metadata/fill, then spatial LOD/impostor
+  and moving-camera SAT tier culling.

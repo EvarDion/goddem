@@ -394,6 +394,41 @@ transform events:
   0/921600 changed. Results:
   `results_stage0_gdr_cached_event_cleanup.json`.
 
+## Cached CPU attachment fast path and bulk transform upload (2026-12-28)
+
+Commit `13b32b9977bec2` removes the generic two-pass transform chain for
+GPU-active mixed BoneAttachments:
+
+- **Plan + composition:** exact script-free Node3D wrappers and MeshInstance3D
+  leaves are cached with their composed attachment-local transform and a
+  local-mutation serial. CPU-only visual leaves (human-priest alpha smoke)
+  compute `skeleton_world * bone_pose * composed_local` directly and publish the
+  exact cached global; wrappers/GPU-owned leaves are marked globally dirty.
+  Descendant local edits invalidate via the serial, child-order/tree-exiting
+  via signal connections; unsupported/scripted/gizmo subtrees fall back to the
+  generic path.
+- **Bulk submission:** visible leaf transforms are packed into a
+  double-buffered 12-float batch and submitted with one
+  `instance_set_transforms_bulk()` call from
+  `SceneTree::flush_transform_notifications()` before the normal notification
+  list so later generic transform edits still win.
+- **Instrumented 100K overview (`profile=1`, `gpu_txn=0`):** frame
+  **132.74 -> 126.73 ms**; `skeleton_emit_updated` **13.94 -> 17.52 ms** (now
+  includes leaf composition + queueing); `flush_transforms` **11.86 -> 2.28
+  ms**; combined emit+flush **25.80 -> 19.80 ms**. GPU 72.55 ms, render CPU
+  submit 26.39 ms.
+- **Clean results:** 100K final **9.31 FPS / 107.13 ms median / 115.98 ms p95**
+  (earlier 9.52 / 105.39; prior 8.75 / 114.89 / 121.72); 50K **20.63 FPS /
+  46.07 ms median / 49.80 ms p95** (prior 19.48 / 49.20 / 54.51); 10K
+  77.47-77.49 FPS / 12.86-12.92 ms vs legacy 39.77 / 22.04 ms.
+- **50 s spiral:** 10K 60.97 FPS avg / 11.01 ms median / 52.14 ms p95; 100K
+  **6.22 FPS avg / 119.91 ms median / 512.12 ms p95 / 527.07 ms max** (top
+  9.10, descent 7.15, closeup 1.94, ascent 6.09 FPS).
+- **Validation:** M10 GDR 5,722 checks / 0 failures (0.000023), GDR-disabled
+  5,885 / 0 (0.000025), prop check ok, frozen phase-0.5 VAT vs legacy screenshot
+  **0/921600 changed**. Results:
+  `results_stage0_attachment_chain_fast_path.json`.
+
 ## M11 handover
 
 Start with `Plans/M11_HANDOVER.md`: it records the exact SurvivorDemo file

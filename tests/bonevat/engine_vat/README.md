@@ -182,7 +182,7 @@ Defaults and pinned release unchanged.
   on flyby phase changes (`profile=1`).
 - Results: `results_stage0_passive_vat_10k.json`,
   `results_stage0_passive_scheduler_10k.json`,
-  `results_stage0_50k_100k_scale.json`, `results_stage0_profile_10k_100k.json`, `results_stage0_passive_resilience_dense.json`, `results_stage0_gdr_cached_event_cleanup.json`;
+  `results_stage0_50k_100k_scale.json`, `results_stage0_profile_10k_100k.json`, `results_stage0_passive_resilience_dense.json`, `results_stage0_gdr_cached_event_cleanup.json`, `results_stage0_attachment_chain_fast_path.json`;
   raw profile logs/traces in
   `W:\Work\Godot\.tmp\profile-10k-100k-2026-12-28\`.
 - Validation: M10 GDR 5,756 checks / 0 failures (0.000023), GDR-disabled 5,927
@@ -210,7 +210,7 @@ Commit `3e6a8dc576f68d` (defaults legacy; pin `2026-12-28` unchanged):
 - Validation: M10 GDR 6,086 checks / 0 failures (max phase error 0.000023),
   GDR-disabled 6,365 / 0 (0.000025), prop check ok, frozen phase-0.5 VAT vs
   legacy screenshot 0/921600 changed. Results:
-  `results_stage0_passive_resilience_dense.json`, `results_stage0_gdr_cached_event_cleanup.json`; raw logs
+  `results_stage0_passive_resilience_dense.json`, `results_stage0_gdr_cached_event_cleanup.json`, `results_stage0_attachment_chain_fast_path.json`; raw logs
   `W:\Work\Godot\.tmp\slice2_*`.
 
 ## GDR cached-fill stale event cleanup (2026-12-28)
@@ -231,6 +231,33 @@ Commit `e9fa8486f06c3c` (defaults legacy; pin `2026-12-28` unchanged):
   (0.000025), prop check ok, frozen phase-0.5 VAT vs legacy 0/921600 changed.
   Results: `results_stage0_gdr_cached_event_cleanup.json`; raw logs
   `W:\\Work\\Godot\\.tmp\\slice3_*`.
+
+## Cached CPU attachment fast path + bulk transform upload (2026-12-28)
+
+Commit `13b32b9977bec2` (defaults legacy; pin `2026-12-28` unchanged):
+
+- Cached exact-class Node3D descendant plan with composed attachment-local
+  transforms and local-mutation serials; CPU-only visual leaves (human-priest
+  alpha smoke) update directly from the bone pose instead of generic
+  propagation + deferred notifications. Unsupported/scripted/gizmo/structurally
+  changed subtrees fall back to generic.
+- Visible leaf transforms batch into one double-buffered
+  `instance_set_transforms_bulk()` call from
+  `SceneTree::flush_transform_notifications()` before the generic notification
+  list.
+- Instrumented 100K: frame **132.74 -> 126.73 ms**, `skeleton_emit_updated`
+  13.94 -> 17.52 ms, `flush_transforms` 11.86 -> 2.28 ms, combined emit+flush
+  **25.80 -> 19.80 ms**.
+- Clean results: 100K final **9.31 FPS / 107.13 ms median / 115.98 ms p95**
+  (earlier 9.52 / 105.39; prior 8.75 / 114.89); 50K **20.63 FPS / 46.07 ms
+  median / 49.80 ms p95**; 10K 77.47-77.49 FPS / 12.86-12.92 ms vs legacy
+  39.77 / 22.04 ms. 50 s spiral: 10K 60.97 FPS avg / 11.01 ms median; 100K
+  **6.22 FPS avg / 119.91 ms median / 512.12 ms p95 / 527.07 ms max**.
+- Validation (final binary): M10 GDR 5,722/0 failures (0.000023),
+  GDR-disabled 5,885/0 (0.000025), prop check ok, frozen phase-0.5 VAT vs
+  legacy 0/921600 changed. Results:
+  `results_stage0_attachment_chain_fast_path.json`; raw logs
+  `W:\\\\Work\\\\Godot\\\\.tmp\\\\slice4_*`.
 
 ## Known limitations / stop point
 
