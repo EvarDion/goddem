@@ -1216,11 +1216,15 @@ remain later stages; benchmark project files live outside the engine git repo.
 
 ## 15. MVP 50K/100K baseline and dynamic GPU skinning cache investigation (2026-12-29)
 
-Status: investigation active; no cache subsystem committed yet. Baseline evidence is
-committed in `benchmarks.md` and
+Status: investigation complete; no cache subsystem committed yet. Baseline evidence
+is committed in `benchmarks.md` and
 `tests/bonevat/engine_vat/results_multimesh_animator_50k_100k_baseline.json`
-(baseline commit `b676baacb6a69d`, code `480202dfd72de7`). The goal of this slice
-is to isolate the exact top processing costs before committing a cache design.
+(baseline commit `b676baacb6a69d`, code `480202dfd72de7`). The audit, diagnostic
+matrix and top-5 processing breakdown are committed in `d92d58964a873c` and
+`tests/bonevat/engine_vat/results_multimesh_animator_skinning_audit.json`. The
+next implementation slice is the bounded pre-skinned body vertex cache prototype
+described in section 15.7; keep `docs/bonevat_engine_integration.md` and
+`benchmarks.md` updated when cache measurements land.
 
 ### 15.1 Measured baseline (50 s spiral flyby, 50K / 100K, RTX 3060)
 
@@ -1416,3 +1420,13 @@ cache and pursue spatial shards/culling for the ~53% non-skinning geometry floor
 and attachments. Dynamic compute skinning (Architecture C) is deferred because
 the existing 64-bucket palette cache already provides immutable unique poses and
 would add dispatch/synchronization cost without reducing per-instance pass work.
+
+
+### 15.8 Handover
+
+See `Plans/handover.md` for the current baseline, measured numbers, artifacts,
+file map, commands and the next-session checklist for the pre-skinned cache
+prototype. Temporary profiling toggles were reverted; engine source is clean at
+`480202dfd72de7` / docs at `d92d58964a873c`. Rebuild a clean standard binary
+before benchmarking because the current `.exe` may still contain the temporary
+diagnostic env switches from the audit build.
