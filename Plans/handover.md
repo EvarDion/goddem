@@ -1,7 +1,56 @@
-﻿# Goddem Handover (2026-12-27)
+﻿# Goddem Handover (2026-12-27, updated 2026-12-28)
 
-> **M11 START HERE (2026-12-28):** read `Plans/M11_HANDOVER.md` first. Engine
-> M8 runtime + M9/M10 first slices are pinned as release **`2026-12-28`**:
+> **CURRENT HANDOFF (2026-12-28, BoneVAT performance/instrumentation course):**
+> Read `Plans/BoneVATAnimationSystem.MD` sections 26.5-26.8 and
+> `docs/bonevat_engine_integration.md` section "10K/100K Tracy + RuntimeProfiler
+> instrumentation findings". `goddem` branch `BoneVATAnimations` HEAD
+> `8cb8a4679f98c5` (clean tracked tree), runtime commit `2fccb2b0401aa0`
+> (`perf(profiler): snapshot published subsystems and add VAT scopes`).
+> Defaults remain legacy; pinned release `2026-12-28` (`e05b4b462599a2` / b54)
+> was not changed. Working engine binary `goddem/bin/godot.windows.editor.x86_64.mono*.exe`
+> and Tracy binary `...tracy_prof.mono*.exe` are rebuilt from current source;
+> `2dogMT` unchanged with only pre-existing dirty AGENTS files; no SurvivorDemo
+> files modified. External harness `animation-bench-webgpu/main.gd` now emits
+> per-phase RuntimeProfiler snapshots during `flyby=1 profile=1` and keeps its
+> sequential `_avatar_players` append cleanup.
+>
+> **Current results:** clean 10K terrain/SAT/shadows VAT 70.25-70.74 FPS /
+> 12.93-12.96 ms median vs same-build legacy 38.85 FPS / 22.64 ms; 50K
+> 14.23 FPS / 67.86 ms median; 100K 6.46 FPS / 153.97 ms median / 163.59 ms
+> p95. 50 s spiral clean: 10K 52.39 FPS avg / 13.31 ms median / 52.11 ms p95;
+> 100K 3.28 FPS avg / 168.10 ms median / 515.64 ms p95 / 5004.57 ms max.
+> Closeup is GPU fill-bound (10K 52.5 ms GPU, 100K 510.7 ms GPU). Instrumented
+> 100K overview is CPU-bound (174 ms CPU vs 71 ms GPU): passive VAT driver
+> 65.2 ms (~55 ms loop/validation/scheduler, 10.2 ms queue+sync), scene groups
+> 55.5 ms, render CPU submit 42 ms (GDR pending events ~17.4 ms, dirty
+> instances ~10.6 ms). 100K descent collapse is a transient GDR readiness/layout
+> drop that wakes all 100K passive players into 5 full-rate AnimationMixer
+> frames (~9 s total), not SAT rebuild.
+>
+> **Next session course:** (1) preserve passive entries across transient
+> readiness/layout loss and eliminate wake-all/re-registration storms; (2)
+> compact dense passive driver state/iteration to cut the 65 ms 100K cost;
+> (3) reduce due-frame skeleton/BoneAttachment/flush-transform CPU; (4)
+> optimize GDR pending-event/dirty-instance/render-list CPU; (5) engine spatial
+> LOD/impostor/occlusion for closeup GPU fill and moving-camera SAT tiers;
+> (6) revisit rigid prop batching with spatial LOD buckets. Run benchmarks and
+> GPU jobs only through `gpu-lock --access exclusive`. M11 handover remains
+> pending below when SurvivorDemo adoption is scheduled.
+>
+> **Latest artifacts/commits:** `tests/bonevat/engine_vat/results_stage0_passive_vat_10k.json`,
+> `results_stage0_passive_scheduler_10k.json`, `results_stage0_50k_100k_scale.json`,
+> `results_stage0_profile_10k_100k.json`; raw logs/traces in
+> `W:\Work\Godot\.tmp\profile-10k-100k-2026-12-28\`; commits
+> `82fe098e96faab`, `23f9eda66f6d7f`, `67c168d2491cf0`, `e05fc069d9fcba`,
+> `4627a1e1d1693d`, `d6618d0063e131`, `2fccb2b0401aa0`, `8cb8a4679f98c5`.
+> Validation: M10 GDR 5,756 checks / 0 failures (0.000023), GDR-disabled 5,927
+> checks / 0 failures (0.000025), prop check ok, frozen phase-0.5 VAT
+> screenshot pixel-identical to legacy (0/921600 changed).
+
+> **M11 handover reference (still pending; current active course is BoneVAT
+> performance above):** read `Plans/M11_HANDOVER.md` before starting SurvivorDemo
+> integration. Engine M8 runtime + M9/M10 first slices are pinned as release
+> **`2026-12-28`**:
 > tag `goddem-vat-2026-12-28`, commit `e05b4b462599a2`, version
 > `4.8.stable.mono.2dog.b54.e05b4b462`, pin dir
 > `W:\Work\Godot\pinned\goddem-gdr\2026-12-28\`, `current` junction
@@ -11,6 +60,7 @@
 > longer freezes when GDR is disabled/unready). M9/M10 remain partial; default
 > backend remains legacy; M11 SurvivorDemo integration/validation remains to
 > be done; no SurvivorDemo files were modified.
+
 
 > **Active experimental workstream (2026-12-27): `BoneVATAnimations` - Milestones 1-6 complete + 10K benchmark prototype + attribution/crossover; Option A engine-native dual-path VAT plan adopted (2026-12-28).**
 > Branches `BoneVATAnimations` in `goddem` and `2dogMT` (from `SATShadows` HEAD

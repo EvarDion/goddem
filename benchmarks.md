@@ -5671,3 +5671,98 @@ under-plane. Captures: `W:\temp\terrain_plane_lowsun.png`,
 `W:\Work\Godot\.tmp\terrain-vs-flat-sat10k-2026-12-27\`,
 `W:\Work\Godot\.tmp\terrain-vs-flat-std10k-2026-12-27\`,
 `W:\Work\Godot\.tmp\terrain-vs-flat-10k-2026-12-27\`.
+
+## Bone VAT engine performance recovery and 10K/50K/100K profiling (2026-12-28)
+
+Working tree `BoneVATAnimations` (default backend legacy; pinned release
+`2026-12-28` at `e05b4b462599a2` / b54 untouched). Workload unless noted:
+1280x720 Vulkan Forward+, NVIDIA RTX 3060, GDR enabled with GPU LOD/culling,
+4 avatar models, Walk, procedural terrain, SAT single96 SDF terrain shadows,
+no app-side region chunking.
+
+### Clean fixed-overview results
+
+| Arm | Avg FPS | Avg frame | Median | P95 | Draws | VRAM |
+|---|---:|---:|---:|---:|---:|---:|
+| 10K VAT (run 1 / run 2) | 70.74 / 70.25 | 14.14 / 14.24 ms | 12.93 / 12.96 ms | 14.72 / 14.98 ms | 17,564 | 336.5 MB |
+| 10K non-VAT GDR legacy | 38.85 | 25.74 ms | 22.64 ms | 30.00 ms | 100,031 | 4,117.2 MB |
+| 50K VAT | 14.23 | 70.27 ms | 67.86 ms | 72.00 ms | 87,564 | 813.3 MB |
+| 100K VAT | 6.46 | 154.83 ms | 153.97 ms | 163.59 ms | 175,064 | 1,410.8 MB |
+
+Earlier same-day 10K runs measured 71.98-72.36 FPS; 50K/100K scale runs
+measured 14.23 / 6.67 FPS respectively. 100K setup + 3 s sample now completes
+in ~98-112 s after fixing `Animation::set_loop_mode()` O(N^2) `changed`
+signal fan-out during spawn. The 100K engine path is slightly ahead of the
+historical ~5.98 FPS standalone full-detail prototype overview while keeping
+full engine scene, terrain, shadows and SAT.
+
+### Instrumented overview and scaling (profile=1, gpu_txn=1, 3 s sample)
+
+| Metric | 10K | 100K | Scaling |
+|---|---:|---:|---:|
+| Frame | 13.99 ms | 174.48 ms | 12.5x |
+| CPU process | 13.98 ms | 174.44 ms | 12.5x |
+| GPU frame | 12.58 ms | 71.36 ms | 5.7x |
+| Passive VAT driver | 4.82 ms | 65.21 ms | 13.5x |
+| Scene process groups | 4.62 ms | 55.49 ms | 12.0x |
+| Render CPU submit | 3.71 ms | 41.99 ms | 11.3x |
+| Fill render list | 1.45 ms | 17.84 ms | 12.3x |
+| Fill instance data | 0.48 ms | 6.96 ms | 14.5x |
+| Skeleton global pose/flush | 1.15 ms | 10.88 ms | 9.5x |
+| Flush transforms | 0.82 ms | 11.74 ms | 14.3x |
+| BoneVatBatch::flush | 0.02 ms | 0.03 ms | ~linear, negligible |
+
+GPU overview stages 10K -> 100K: depth 4.36 -> 24.12 ms, opaque
+7.41 -> 40.79 ms, transparent 0.41 -> 3.51 ms, setup 0.31 -> 2.85 ms.
+Tracy 100K confirms CPU process ~116 ms (passive driver ~60.6 ms, scene
+groups ~43.1 ms, render draw ~48.3 ms) with `GDR refresh cached pending
+events` ~17.4 ms, dirty instances ~10.6 ms, BoneAttachment callbacks ~14.8 ms,
+flush transforms ~12.4 ms. `BoneVatBatch::flush` is ~0.03 ms in steady state.
+100K is CPU-bound at ~2.4x the GPU frame; GPU scaling is sublinear (~5.7x)
+while CPU scales ~11-13.5x.
+
+### 50 s spiral fly-by (8 s settle / 14 s descent / 8 s closeup / 20 s ascent)
+
+| Phase | 10K clean FPS / median | 100K clean FPS / median |
+|---|---:|---:|
+| Top settle | 74.14 / 12.54 ms | 5.67 / 155.46 ms |
+| Spiral down | 60.79 / 13.06 ms | 0.49 / 1508.82 ms |
+| Closeup hold | 19.13 / 52.27 ms | 1.96 / 509.75 ms |
+| Spiral up | 51.22 / 14.39 ms | 4.80 / 193.45 ms |
+| Whole 50 s | 52.39 avg / 13.31 ms median | 3.28 avg / 168.10 ms median |
+
+100K whole-run p95 515.64 ms, p99 3267 ms, max 5004.57 ms. Closeup is pure
+GPU fill: 10K GPU 52.54 ms (depth 19.52 + opaque 32.34); 100K GPU 510.71 ms
+(depth 189.53 + opaque 316.07), ~9.7x linear. 100K descent collapse is a
+transient GDR GPU-animation readiness/layout drop at camera-motion start that
+wakes all 100K passive players: five following full-rate AnimationMixer
+re-registration frames cost 4.04 + 2.31 + 1.70 + 0.52 + 0.29 s (~299K
+callbacks, ~29.7 us each). Moving-camera SAT tier updates are ~10-18 ms/frame
+at 100K; the 1.79 s initial SAT rebuild is setup, not recurring.
+
+### Current bottleneck priorities / next course
+
+1. Keep passive VAT entries authoritative across transient GDR readiness/layout
+   loss; do not wake all players into per-node AnimationMixer callbacks.
+2. Move the passive driver to compact dense/SoA state and remove per-entry
+   AnimationPlayer/Skeleton validation + scheduler calls (65 ms at 100K, ~55 ms
+   non-queue loop overhead).
+3. Reduce due-frame skeleton/attachment/flush CPU (BoneAttachment callbacks,
+   flush transforms, skeleton global pose).
+4. Cut render CPU pending-event/dirty-instance work (`GDR refresh cached
+   pending events` ~17.4 ms, dirty instances ~10.6 ms, fill render list
+   ~17.8 ms at 100K) and batch rigid props with spatial LOD buckets.
+5. Add engine spatial LOD/impostor/occlusion for closeup GPU fill and
+   moving-camera SAT tier culling; reduce 100K draws/indirect commands.
+
+Instrumentation fix included in this course: `RuntimeProfiler::publish_frame()`
+now snapshots the complete subsystem table (mid-frame blob queries previously
+lost process-side rows), and durable scopes were added for passive driver,
+passive GPU queue, `BoneVatBatch::sync_skeleton` and `BoneVatBatch::flush`.
+Full per-angle bins, phase blobs and logs are in
+`tests/bonevat/engine_vat/results_stage0_profile_10k_100k.json` and
+`tests/bonevat/engine_vat/results_stage0_50k_100k_scale.json`; raw profiles in
+`W:\Work\Godot\.tmp\profile-10k-100k-2026-12-28\`. Validation after
+instrumentation: M10 GDR 5,756 checks / 0 failures (max phase error 0.000023),
+GDR-disabled 5,927 checks / 0 failures (0.000025), prop check ok, frozen
+phase-0.5 VAT screenshot pixel-identical to legacy (0/921600 changed).

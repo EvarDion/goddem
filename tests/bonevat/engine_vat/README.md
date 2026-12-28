@@ -149,6 +149,46 @@ interpolation shader/renderer path, multi-clip temporal bindings, stop/reset
 timeline clearing and full M11 SurvivorDemo integration/pin remain open.
 Defaults and pinned release unchanged.
 
+## Stage 0 performance recovery and profiling artifacts (2026-12-28)
+
+- Clean full-detail overview (4 models, Walk, terrain, SAT SDF terrain shadows,
+  1280x720 Vulkan Forward+, RTX 3060, GDR enabled, no region chunking):
+  - 10K VAT: **70.25-70.74 FPS avg / 12.93-12.96 ms median / 14.72-14.98 ms
+    p95**, 17,564 draws, 336.5 MB VRAM; same-build non-VAT GDR legacy 38.85 FPS
+    / 22.64 ms median, 100,031 draws, 4,117.2 MB VRAM.
+  - 50K VAT: **14.23 FPS / 67.86 ms median / 72.00 ms p95**, 87,564 draws,
+    813.3 MB VRAM.
+  - 100K VAT: **6.46 FPS / 153.97 ms median / 163.59 ms p95**, 175,064 draws,
+    1,410.8 MB VRAM (earlier 50K/100K scale run 14.23 / 6.67 FPS).
+- Instrumented overview (profile=1, gpu_txn=1) shows 100K is CPU-bound:
+  174.5 ms frame with 174.4 ms CPU process vs 71.4 ms GPU. Passive VAT driver
+  65.2 ms (~55 ms non-queue loop/validation/scheduler, 10.2 ms queue+sync);
+  scene groups 55.5 ms; render CPU submit 42.0 ms. Tracy 100K confirms GDR
+  refresh cached pending events ~17.4 ms, dirty instances ~10.6 ms, fill render
+  list ~19.5 ms, BoneAttachment callbacks ~14.8 ms, flush transforms ~12.4 ms.
+  `BoneVatBatch::flush` is ~0.03 ms in steady state. GPU stages 10K -> 100K:
+  depth 4.36 -> 24.12 ms, opaque 7.41 -> 40.79 ms, transparent 0.41 -> 3.51 ms,
+  setup 0.31 -> 2.85 ms.
+- 50 s spiral clean: 10K 52.39 FPS avg / 13.31 ms median / 52.11 ms p95 (top
+  74.14, descent 60.79, closeup 19.13, ascent 51.22); 100K 3.28 FPS avg /
+  168.10 ms median / 515.64 ms p95 / 5004.57 ms max (top 5.67, descent 0.49,
+  closeup 1.96, ascent 4.80). Closeup is GPU fill-bound: 10K 52.54 ms GPU,
+  100K 510.71 ms GPU (~9.7x). 100K descent collapse is a transient GDR
+  readiness/layout drop waking all 100K passive players into five full-rate
+  AnimationMixer re-registration frames (~9 s total), not SAT rebuild.
+- RuntimeProfiler now snapshots the complete subsystem table at
+  `publish_frame()` and has durable scopes for passive driver, passive GPU
+  queue, batch sync and batch flush. Harness emits per-phase profile snapshots
+  on flyby phase changes (`profile=1`).
+- Results: `results_stage0_passive_vat_10k.json`,
+  `results_stage0_passive_scheduler_10k.json`,
+  `results_stage0_50k_100k_scale.json`, `results_stage0_profile_10k_100k.json`;
+  raw profile logs/traces in
+  `W:\Work\Godot\.tmp\profile-10k-100k-2026-12-28\`.
+- Validation: M10 GDR 5,756 checks / 0 failures (0.000023), GDR-disabled 5,927
+  checks / 0 failures (0.000025), prop check ok, frozen phase-0.5 VAT
+  screenshot pixel-identical to legacy (0/921600 changed).
+
 ## Known limitations / stop point
 
 - **M9 batch slice is partial.** Engine-owned MultiMesh/palette batching is
@@ -175,7 +215,9 @@ Defaults and pinned release unchanged.
   ragdolls automatically use legacy.
 - WebGPU/mobile fallback is legacy; only Vulkan Forward+ desktop validated.
 - No production defaults changed; global backend default remains legacy
-  (`goddem/animation/backend=0`). Pinned release `2026-12-27.1` unchanged.
+  (`goddem/animation/backend=0`). Current pinned release `2026-12-28`
+  (`e05b4b462599a2`, b54) remains unchanged; newer performance/instrumentation
+  commits are working-tree/unpinned.
 
 ## Attachment prop check
 

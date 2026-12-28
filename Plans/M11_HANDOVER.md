@@ -4,7 +4,12 @@
 M10 first SAT/temporal/shared-timeline slice are committed and ready for
 another agent to begin M11. This readiness pass only updated docs, snapshotted
 durable M10 logs and surveyed SurvivorDemo read-only; no SurvivorDemo file was
-modified.
+modified. **Latest working-tree update (2026-12-28):** the active course since
+this readiness pass is the BoneVAT performance/instrumentation recovery
+(10K 70+ FPS, 50K/100K scale, Tracy/RuntimeProfiler profiling); see section 0
+and `Plans/BoneVATAnimationSystem.MD` sections 26.5-26.8 before starting new
+work. Pinned release remains `2026-12-28` / `e05b4b462599a2`; performance fixes
+after that are working-tree/committed on `BoneVATAnimations` and not pinned.
 
 **Read first:**
 - `goddem/Plans/BoneVATAnimationSystem.MD`:
@@ -34,6 +39,50 @@ modified.
   `demos/mtdemo/AGENTS.md`) or in the SurvivorDemo repo (it currently has
   unrelated dirty files from other workstreams).
 
+## 0. Latest working-tree performance/instrumentation status (2026-12-28)
+
+- Branch `BoneVATAnimations`, latest `goddem` HEAD `8cb8a4679f98c5` (clean
+  tracked tree at handoff); runtime instrumentation commit `2fccb2b0401aa0`.
+  Pinned release `2026-12-28` (`e05b4b462599a2`, b54) is intentionally
+  unchanged; the commits after the pin are not part of it.
+- Engine cleanup/performance/fix commits after pin:
+  `82fe098e96faab` (GDR MultiMesh LOD + shared batch timeline),
+  `23f9eda66f6d7f` (passive VAT timeline driver),
+  `67c168d2491cf0` (passive fast scheduler/validation),
+  `4627a1e1d1693d` (loop_mode redundant changed-emission fix),
+  `d6618d0063e131` (50K/100K scale docs), `2fccb2b0401aa0` (profiler snapshot
+  fix + VAT scopes), `8cb8a4679f98c5` (10K/100K profiling docs).
+- Clean results: 10K terrain/SAT/shadows VAT 70.25-70.74 FPS / 12.93-12.96 ms
+  median vs legacy 38.85 FPS / 22.64 ms; 50K 14.23 FPS / 67.86 ms median;
+  100K 6.46 FPS / 153.97 ms median / 163.59 ms p95. 50 s spiral: 10K 52.39 FPS
+  avg / 13.31 ms median; 100K 3.28 FPS avg / 168.10 ms median / 515.64 ms p95
+  / 5004.57 ms max.
+- Profiling conclusions: 100K overview is CPU-bound (174 ms CPU vs 71 ms GPU);
+  passive driver 65.2 ms (~55 ms loop/validation/scheduler, 10.2 ms queue+sync),
+  scene groups 55.5 ms, render CPU 42 ms (GDR refresh cached pending events
+  ~17.4 ms, dirty instances ~10.6 ms, fill render list ~17.8 ms). Closeup is
+  GPU fill-bound: 10K 52.5 ms GPU / 100K 510.7 ms GPU. 100K descent collapse
+  is a transient GDR readiness/layout drop waking all 100K passive players into
+  five full-rate AnimationMixer re-registration frames (~9 s total), not SAT
+  rebuild. `RuntimeProfiler::publish_frame()` now snapshots the full subsystem
+  table; harness has per-phase profile snapshots during flyby.
+- Next optimization course (details in plan 26.8): keep passive entries across
+  readiness/layout transients; compact dense passive driver; reduce due-frame
+  skeleton/BoneAttachment/flush-transform CPU; cut GDR pending-event/dirty/
+  render-list CPU; engine spatial LOD/impostor/occlusion for closeup GPU and
+  moving-camera SAT tiers; revisit rigid prop batching with spatial buckets.
+- Validation after instrumentation: M10 GDR 5,756 checks / 0 failures
+  (max phase error 0.000023), GDR-disabled 5,927 checks / 0 failures
+  (0.000025), prop check ok, frozen phase-0.5 VAT screenshot pixel-identical
+  to legacy (0/921600). Durable results:
+  `tests/bonevat/engine_vat/results_stage0_passive_vat_10k.json`,
+  `results_stage0_passive_scheduler_10k.json`,
+  `results_stage0_50k_100k_scale.json`, `results_stage0_profile_10k_100k.json`.
+  Raw profiles: `W:\Work\Godot\.tmp\profile-10k-100k-2026-12-28\`.
+- Working binaries rebuilt current: `goddem/bin/godot.windows.editor.x86_64.mono*.exe`
+  and `...tracy_prof.mono*.exe` (with Tracy + RuntimeProfiler snapshot/scopes).
+  M11 SurvivorDemo adoption remains not started; no SurvivorDemo files changed.
+
 ## 1. Branches, commits, binaries, artifacts
 
 - `goddem` branch `BoneVATAnimations`, pinned release commit/tag
@@ -62,9 +111,10 @@ modified.
   git checkout -- build_number.txt
   ```
 - Tracy binary `goddem/bin/godot.windows.editor.x86_64.tracy_prof.mono*.exe`
-  is older (built 06:38, before late M9/M10 changes). Rebuild with
-  `profiler=tracy profiler_path="W:\Work\Godot\.tmp\tracy" debug_symbols=yes extra_suffix=tracy_prof`
-  before profiling.
+  was rebuilt 2026-12-28 from current source (includes RuntimeProfiler snapshot
+  fix + VAT scopes); rebuild with
+  `profiler=tracy profiler_path="W:\Work\Godot\.tmp\tracy" extra_suffix=tracy_prof`
+  after further code changes before profiling.
 - Durable engine validation artifacts:
   - `goddem/tests/bonevat/engine_vat/results_engine_vat.json` (M8)
   - `goddem/tests/bonevat/engine_vat/results_m9_batch_slice.json` (M9 slice)
