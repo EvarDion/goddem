@@ -1,15 +1,20 @@
 ﻿# Bone VAT engine integration (Option A, experimental)
 
-**Status:** Option A M8 runtime + M9 first batch slice + M10 first SAT/temporal
-+ shared timeline slice implemented and pinned as release **`2026-12-28`**
-(tag `goddem-vat-2026-12-28`, commit `e05b4b462599a2`, version
-`4.8.stable.mono.2dog.b54.e05b4b462`, pin dir
-`W:\Work\Godot\pinned\goddem-gdr\2026-12-28\`; old `2026-12-27.1`
-preserved). M9/M10 remain partial; M11 SurvivorDemo integration is next (see
-`Plans/M11_HANDOVER.md`, `Plans/BoneVATAnimationSystem.MD` sections
-24.6/24.9/24.10/24.11/24.12 and `tests/bonevat/engine_vat/README.md`).
-Defaults remain legacy (`goddem/animation/backend=0`). The pin includes the
-VAT attachment prop CPU fallback fix (`dba4d820c35e3a`).
+**Status:** Option A M8 runtime + M9 batch slice + M10 SAT/temporal/timeline
+remain available; current release **`2026-12-29`** (tag `goddem-mma-2026-12-29`,
+code commit `4b4442db5bb76c`, version `4.8.stable.mono.2dog.b55.4b4442db5`,
+pin dir `W:\Work\Godot\pinned\goddem-gdr\2026-12-29\`) adds the complete
+Level 0 **MultiMeshAnimator3D** implementation (shared rig/palette, lazy
+body+attachment skin cache, spatial shards with configurable 38 m default cell
+size, moving bulk transforms/cached bounds, C# API generation). Predecessor
+`2026-12-28.2` (`goddem-vat-2026-12-28.2`, `177509c8e4cc56`) is preserved
+unchanged; earlier pin history `2026-12-28` / `2026-12-27.1` remains intact.
+Defaults remain legacy (`goddem/animation/backend=0`). Usage guide:
+`docs/MultiMeshAnimator3D.md`; see also `Plans/MultiMeshAnimator3D.MD` sections
+15.13-15.15, `Plans/M11_HANDOVER.md`,
+`Plans/BoneVATAnimationSystem.MD` sections 24.6/24.9/24.10/24.11/24.12 and
+`tests/bonevat/engine_vat/README.md`. M9/M10 remain partial; M11 SurvivorDemo
+integration is next; promotion/SAT/physics/ragdoll stay later stages.
 
 ## What is implemented
 

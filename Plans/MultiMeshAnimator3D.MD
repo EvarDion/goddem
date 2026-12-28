@@ -1,15 +1,22 @@
 ﻿# Goddem - MultiMeshAnimator3D Engine Plan
 
-**Status:** Proposed plan (planning only). No engine code, production default,
-stable pin, release binary, or benchmark result is changed by this document.
-**Date:** 2026-12-28
+**Status:** Implemented Level 0 renderer and pinned as release `2026-12-29`
+(tag `goddem-mma-2026-12-29`, code commit `4b4442db5bb76c`, version
+`4.8.stable.mono.2dog.b55.4b4442db5`, pin dir
+`W:\Work\Godot\pinned\goddem-gdr\2026-12-29\`; predecessor `2026-12-28.2`
+preserved). Promotion/static/SAT/physics/ragdoll stages remain later work; stock
+legacy defaults remain unchanged.
+**Date:** 2026-12-28 (updated through 2026-12-29 release pin)
 **Stable baseline at time of planning:** pin `2026-12-28.2`, tag
 `goddem-vat-2026-12-28.2`, code commit `177509c8e4cc56`, docs commit
 `2efb951ee7d62c`, version `4.8.stable.mono.2dog.b53.177509c8e`.
+**Current release pin:** `2026-12-29`, tag `goddem-mma-2026-12-29`, code commit
+`4b4442db5bb76c`, version `4.8.stable.mono.2dog.b55.4b4442db5`.
 **Related documents:**
 
 - `Plans/BoneVATAnimationSystem.MD` sections 25 and 26 (unified pose
   architecture, Level 0 population renderer requirements, performance recovery plan)
+- `docs/MultiMeshAnimator3D.md` (user/API usage guide)
 - `docs/bonevat_engine_integration.md`
 - `docs/memory_usage_report.md` and `docs/ram_allocation_audit_10k.md`
 - `Plans/SATShadowsOptimizationPlan.MD`
@@ -1646,3 +1653,32 @@ Full-detail 10K gate: legacy new 67.17/67.23 vs pinned 67.13/67.36 FPS, median
 identical, static 1485.2 vs 1485.1 MB, sys RAM noise; MMA 10K arm 82.99 vs 72.73 FPS
 cache on/off, 1025 shards/1056 draws, VRAM 191.2 vs 120.9 MB, static 153.6 vs 153.6 MB.
 Evidence: `tests/bonevat/engine_vat/results_multimesh_animator_bulk_cell_tuning.json`.
+
+
+### 15.15 Release pin 2026-12-29 (2026-12-29)
+
+Owner requested checking in the completed MultiMeshAnimator3D work, pinning the
+release place, and writing user documentation.
+
+- Release line/tag: `goddem-mma-2026-12-29`
+- Pin label: `2026-12-29`
+- Code commit: `4b4442db5bb76c` (`perf(multimesh): bulk moving updates,
+  dense-slot trim and tuned shard cells`)
+- Version: `4.8.stable.mono.2dog.b55.4b4442db5`
+- Pin dir: `W:\Work\Godot\pinned\goddem-gdr\2026-12-29\`
+- `pinned\goddem-gdr\current` junction repointed to `2026-12-29`; predecessor
+  `2026-12-28.2` preserved unchanged.
+- Native payload: `godot.windows.editor.x86_64.mono.exe`, `.console.exe`,
+  `GodotSharp\` (Debug/Release API rebuilt with `MultiMeshAnimator3D`,
+  `MultiMeshAnimatorRig`, `SpatialShardCellSize` property and
+  `SetEntityTransforms` C# bindings, plus Tools).
+- Docs copies in pin and repo: `docs/MultiMeshAnimator3D.md` (new usage/API
+  guide), `docs/bonevat_engine_integration.md`, plan section 15.15, handover,
+  `benchmarks.md`, `tests/bonevat/engine_vat/README.md`, `PIN.txt` in the pin.
+- Validation: pinned binary `--version` reports
+  `4.8.stable.mono.2dog.b55.4b4442db5`; full-detail 10K legacy gate on the
+  pinned binary remains within noise of predecessor `2026-12-28.2` (see
+  `tests/bonevat/engine_vat/results_multimesh_animator_bulk_cell_tuning.json`
+  and `Plans/handover.md`); `MMA_STAGE3_VISUAL_OK`,
+  `MMA_STAGE3_MATERIAL_VISUAL_OK`, `mma_anim_change_nosat` 8/8,
+  `MMA_BULK_CELL_OK`. No SurvivorDemo changes; defaults remain legacy.

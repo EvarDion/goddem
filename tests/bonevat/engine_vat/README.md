@@ -514,3 +514,18 @@ vs pinned (67.20/67.21 vs 67.37/67.41 FPS, 314.4 MB identical); MMA 10K arm
   vs pinned 67.13/67.36 FPS, VRAM 314.4 MB identical, static 1485.2 vs 1485.1 MB, sys
   RAM noise; MMA 10K arm 82.99 vs 72.73 FPS cache on/off, 1025 shards/1056 draws.
   Evidence: `results_multimesh_animator_bulk_cell_tuning.json`.
+
+
+## MultiMeshAnimator3D release pin 2026-12-29 and usage guide
+
+- Release line/tag `goddem-mma-2026-12-29`, pin label `2026-12-29`, pin dir
+  `W:\Work\Godot\pinned\goddem-gdr\2026-12-29\` (`current` repointed; predecessor
+  `2026-12-28.2` preserved). Code commit `4b4442db5bb76c`, binary version
+  `4.8.stable.mono.2dog.b55.4b4442db5`.
+- New user/API guide: `docs/MultiMeshAnimator3D.md` (GDScript + C# quick start,
+  full bound API/stats reference, moving bulk transform layout, spatial shard
+  cell-size configuration default 38 m, material/fallback limits, troubleshooting).
+- Pin carries updated native binaries and GodotSharp assemblies generated with
+  `MultiMeshAnimator3D` / `MultiMeshAnimatorRig` C# bindings; full-detail 10K
+  legacy gate on pinned binary matches predecessor within noise; visual/clip/bulk
+  validation remains green (see `Plans/handover.md` and `PIN.txt` in the pin).

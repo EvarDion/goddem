@@ -5,20 +5,23 @@
 - Engine branch: `BoneVATAnimations`; engine code base `480202dfd72de7`.
 - Committed history: `797ee28a3df225` (eager body cache), `4a31bfbd94af2e`
   (lazy active-clip body cache), `e7cf3042de1628` (attachment cache),
-  `0519fa9e279faf` (spatial shards on 256 m cells).
-- Current change on top of `0519fa9e279faf` (all validated, commit pending):
-  moving-population bulk transforms/cached bounds, per-rig dense-slot static trim,
-  `_deactivate_dense` fix + empty-shard reuse, and configurable/tuned 38 m spatial
-  shard cell size with verified C# API. Files: `scene/3d/multimesh_animator_renderer.{h,cpp}`,
-  `scene/3d/multimesh_animator_3d.{h,cpp}` plus docs/results.
+  `0519fa9e279faf` (spatial shards on 256 m cells), `4b4442db5bb76c`
+  (moving-population bulk transforms/cached bounds, per-rig dense-slot static trim,
+  `_deactivate_dense` fix + empty-shard reuse, configurable/tuned 38 m spatial
+  shard cell size with verified C# API).
+- New release pin: label `2026-12-29`, tag `goddem-mma-2026-12-29`, code commit
+  `4b4442db5bb76c`, version `4.8.stable.mono.2dog.b55.4b4442db5`, pin dir
+  `W:\Work\Godot\pinned\goddem-gdr\2026-12-29\`; `current` junction repointed
+  to `2026-12-29`; predecessor `2026-12-28.2` (`goddem-vat-2026-12-28.2`, code
+  `177509c8e4cc56`) preserved unchanged. Pin carries rebuilt native binaries and
+  GodotSharp Debug/Release APIs generated with `MultiMeshAnimator3D` bindings.
 - Evidence: `tests/bonevat/engine_vat/results_multimesh_animator_bulk_cell_tuning.json`;
-  earlier `results_multimesh_animator_skin_cache.json` and
-  `results_multimesh_animator_spatial_shards.json`.
-- Docs updated: `benchmarks.md`, `Plans/MultiMeshAnimator3D.MD` sections 15.13-15.14,
-  `docs/bonevat_engine_integration.md`, `tests/bonevat/engine_vat/README.md`.
-- Stable pin remains `2026-12-28.2` (`goddem-vat-2026-12-28.2`, code
-  `177509c8e4cc56`, dir `W:\Work\Godot\pinned\goddem-gdr\2026-12-28.2`); defaults
-  remain legacy; no SurvivorDemo files touched.
+  earlier `results_multimesh_animator_skin_cache.json`,
+  `results_multimesh_animator_spatial_shards.json` and baseline/audit JSONs.
+- Docs updated: new `docs/MultiMeshAnimator3D.md` usage/API guide,
+  `benchmarks.md`, `Plans/MultiMeshAnimator3D.MD` sections 15.13-15.15,
+  `docs/bonevat_engine_integration.md`, `tests/bonevat/engine_vat/README.md`,
+  `PIN.txt` in pin. Defaults remain legacy; no SurvivorDemo files touched.
 - Standard binary built clean from current source; `build_number.txt` auto-incremented
   by scons (revert before commit). `tracy_prof` not rebuilt.
 - Build command: `scons platform=windows target=editor arch=x86_64 module_mono_enabled=yes accesskit=no d3d12=no -j24 c_compiler_launcher=ccache import_env_vars=LOCALAPPDATA,APPDATA`
