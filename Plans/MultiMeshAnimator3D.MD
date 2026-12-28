@@ -1080,3 +1080,67 @@ promotion/static/ragdoll proxies and physics proxies remain later slices.
   `BaseMaterial3D` skinned body parts. Rigid props/attachments, textured/alpha/
   custom materials, engine-internal spatial shards, SAT shadow rendering and
   promotion/static/ragdoll/physics proxies remain next slices.
+
+
+### Stage 3 - batched rigid props/attachments, GPU attachment transforms and expanded material coverage (2026-12-29, working tree)
+
+Implemented:
+
+- `MultiMeshAnimatorRig` now captures local-skeleton `BoneAttachment3D`
+  subtree props (`capture_attachments_from_skeleton()`): bone index/name,
+  non-skinned mesh, active material, composed bone-local transform and
+  cast-shadow setting; `compile()` validates/compiles immutable
+  `AttachmentPart` records; `capture_from_skeleton()` captures body parts and
+  attachments together. Rig mutation setters invalidate compiled caches.
+- Shared RGBAF palette expanded from 3 to 6 texels per bone per phase bucket:
+  bone global pose rows plus skin-matrix rows. Body shader reads the skin
+  offset; attachment shader derives prop transforms on GPU from palette bone
+  global poses, per-batch attachment-local rows and the entity MultiMesh
+  transform. No per-entity `Skeleton3D`/`AnimationPlayer`/atlas state and no
+  per-frame all-avatar attachment-time uploads.
+- `MultiMeshAnimatorRenderer` builds attachment MultiMesh batches alongside body
+  batches. Generalized BaseMaterial3D shader variants cover opaque, alpha
+  blend, alpha scissor and depth-prepass alpha; vertex colour (including sRGB
+  conversion); albedo/emission/normal textures; emission; UV scale/offset;
+  roughness/metallic/specular; unshaded/shaded; cull back/front/disabled; cast
+  shadows preserved. Normal-map tangent/binormal transforms are included.
+- Unsupported custom `ShaderMaterial` and exotic BaseMaterial3D flags/features/
+  textures/modes are rejected explicitly with clear errors rather than hiding
+  or flattening geometry/materials. Explicit promoted fallback remains Stage 4.
+- Conservative per-batch custom AABB (multimesh + instance) from shared palette
+  bone bounds, mesh AABB and attachment local bounds prevents false culling of
+  GPU-animated body/attachment vertices; bounds update only on topology,
+  transform or visibility changes.
+- `MultiMeshAnimator3D::query_entity_attachment_transform()` provides
+  CPU-authoritative exact-VAT attachment world/entity-local transforms for
+  gameplay queries without GPU readback. Renderer statistics now break out
+  `body_batches`, `attachment_batches`, attachment entries and shader variants.
+
+Validation:
+
+- Headless: `MMA_STAGE3_TEST OK` (4 models: 33 body parts + 8 attachments
+  [1/2/1/4]; 41 batches; attachment query/seek/visibility checks; explicit
+  custom-material rejection; generalized material variant batches); Stage 1
+  regression `MMA_STAGE1_TEST OK`.
+- Visual: all 4 models and 8 props visible, 42 draws, 23,986 primitives,
+  `MMA_STAGE3_VISUAL_OK`, screenshot `.tmp/mma_stage3_visual.png`.
+- Material visual: albedo/normal/emission textures + cull_front, unshaded +
+  alpha scissor + cull_front, alpha blend + cull_disabled and stock depth-prepass
+  alpha smoke rendered with 5 shader variants, no shader errors,
+  `MMA_STAGE3_MATERIAL_VISUAL_OK`, screenshot `.tmp/mma_stage3_material.png`.
+- Synthetic body+props 10K: 10,000 entities, 41 batches, 102,500 entries
+  (20,000 attachments), 4 palettes, 132.11 MB static peak, 55.77 MB VRAM,
+  93.86 FPS avg / 10.57 ms median; not full-detail (no terrain/SAT), informational
+  only. Log `.tmp/mma_stage3_10k_final.log`.
+- Full-detail 10K gate: new runs 67.14-67.53 FPS, median 15.03-15.17 ms, p95
+  16.28-16.64 ms, VRAM 314.4 MB, static peak 1,478.2 MB; pinned control in the
+  same session 67.19-67.23 FPS, median 15.09-15.16 ms, p95 16.34-16.51 ms,
+  VRAM 314.4 MB, static peak 1,478.1-1,478.2 MB; system RAM within noise.
+  Evidence: `tests/bonevat/engine_vat/results_multimesh_animator_stage3.json`.
+
+Limitations of this slice: single-surface meshes only; BaseMaterial3D core
+subset only (unsupported custom/exotic materials rejected explicitly);
+local-skeleton `BoneAttachment3D` subtrees with static descendant transforms;
+no spatial shards yet (conservative whole-batch custom AABB); SAT shadow mode
+still orthogonal/unwired to engine SAT rendering; no promotion/demotion,
+IK, physics/ragdoll or static proxies yet.

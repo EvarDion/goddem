@@ -891,6 +891,39 @@ Transform3D MultiMeshAnimator3D::query_entity_bone_transform(EntityID p_entity, 
 	return _transform_from_affine(rows);
 }
 
+Transform3D MultiMeshAnimator3D::query_entity_attachment_transform(EntityID p_entity, int p_attachment_index, bool p_world_space) const {
+	uint32_t slot;
+	if (!_decode_entity(p_entity, slot)) {
+		ERR_FAIL_V_MSG(Transform3D(), "MultiMeshAnimator3D: query_entity_attachment_transform received an invalid or stale EntityID.");
+	}
+	const uint32_t rig_index = entity_rig_indices[slot];
+	if (rig_index >= rigs.size()) {
+		ERR_FAIL_V_MSG(Transform3D(), "MultiMeshAnimator3D: entity has no rig.");
+	}
+	const MultiMeshAnimatorRig *rig = rigs[rig_index].ptr();
+	if (rig == nullptr) {
+		ERR_FAIL_V_MSG(Transform3D(), "MultiMeshAnimator3D: entity rig is unavailable.");
+	}
+	const LocalVector<MultiMeshAnimatorRig::AttachmentPart> &attachments = rig->get_compiled_attachment_parts();
+	if (p_attachment_index < 0 || p_attachment_index >= int(attachments.size())) {
+		ERR_FAIL_V_MSG(Transform3D(), vformat("MultiMeshAnimator3D: attachment index %d is out of range (attachment_count=%d).",
+				p_attachment_index, int(attachments.size())));
+	}
+	const MultiMeshAnimatorRig::AttachmentPart &attachment = attachments[p_attachment_index];
+	Vector<float> local_pose;
+	Vector<float> global_pose;
+	Vector<float> skin_matrices;
+	if (!_evaluate_entity_pose(slot, local_pose, global_pose, skin_matrices)) {
+		ERR_FAIL_V_MSG(Transform3D(), "MultiMeshAnimator3D: rig is not valid for attachment pose evaluation.");
+	}
+	const Transform3D bone_global = _transform_from_affine(global_pose.ptr() + attachment.bone_index * 12);
+	const Transform3D attachment_entity_local = bone_global * attachment.local_transform;
+	if (!p_world_space) {
+		return attachment_entity_local;
+	}
+	return entity_transforms[slot] * attachment_entity_local;
+}
+
 Dictionary MultiMeshAnimator3D::query_entity_pose(EntityID p_entity) const {
 	Dictionary result;
 	uint32_t slot;
@@ -987,6 +1020,7 @@ void MultiMeshAnimator3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_entity_interactive", "entity", "enabled"), &MultiMeshAnimator3D::set_entity_interactive);
 	ClassDB::bind_method(D_METHOD("set_entity_physics_enabled", "entity", "enabled"), &MultiMeshAnimator3D::set_entity_physics_enabled);
 	ClassDB::bind_method(D_METHOD("query_entity_bone_transform", "entity", "bone", "global_space"), &MultiMeshAnimator3D::query_entity_bone_transform, DEFVAL(true));
+	ClassDB::bind_method(D_METHOD("query_entity_attachment_transform", "entity", "attachment_index", "world_space"), &MultiMeshAnimator3D::query_entity_attachment_transform, DEFVAL(true));
 	ClassDB::bind_method(D_METHOD("query_entity_pose", "entity"), &MultiMeshAnimator3D::query_entity_pose);
 	ClassDB::bind_method(D_METHOD("get_population_statistics"), &MultiMeshAnimator3D::get_population_statistics);
 

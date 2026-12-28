@@ -3071,3 +3071,32 @@ and `26ca9815679de5` (Stage 2A Level 0 body renderer):
 - `docs/code_review.md`: new files recorded.
 - Gate evidence: `tests/bonevat/engine_vat/results_multimesh_animator_stage1.json`
   and `tests/bonevat/engine_vat/results_multimesh_animator_stage2a.json`.
+
+
+## MultiMeshAnimator3D Stage 3 (2026-12-29, working tree)
+
+Implemented batched rigid props/attachments and expanded full-detail
+BaseMaterial3D coverage. `MultiMeshAnimatorRig` captures `BoneAttachment3D`
+subtree props (bone/mesh/material/local-transform/cast shadows) into compiled
+`AttachmentPart` definitions. Shared palette expanded to 6 RGBAF texels per bone
+(bone global pose + skin matrix); attachment MultiMesh shader derives prop
+transforms on GPU from palette global poses, per-batch attachment-local rows
+and entity transform, without per-entity skeleton/atlas state or per-frame
+attachment-time uploads. General BaseMaterial3D batch shader variants cover
+opaque/alpha blend/alpha scissor/depth-prepass alpha, vertex colour, albedo/
+emission/normal textures, emission, UV transform, unshaded/shaded, cull
+back/front/disabled and cast shadows; custom/exotic materials are explicitly
+rejected. Conservative per-batch custom AABB prevents false culling of
+GPU-animated body/attachment vertices. `query_entity_attachment_transform()`
+provides CPU-authoritative attachment queries.
+
+Validation: `MMA_STAGE3_TEST OK` (4 models, 33 body parts + 8 attachments, 41
+batches); visual `MMA_STAGE3_VISUAL_OK` (42 draws, 23,986 primitives, all 8 props
+visible); material visual `MMA_STAGE3_MATERIAL_VISUAL_OK` (5 shader variants, no
+shader errors); synthetic body+props 10K: 132.11 MB static peak, 55.77 MB VRAM,
+93.86 FPS avg / 10.57 ms median (not full-detail). Full-detail 10K gate:
+67.14-67.53 FPS vs pinned 67.19-67.23; VRAM 314.4 MB identical; static peak
+1,478.2 MB equal to pinned 1,478.1-1,478.2; sys RAM within noise. Evidence:
+`tests/bonevat/engine_vat/results_multimesh_animator_stage3.json`. Spatial
+shards, SAT engine rendering, promotion/demotion proxies and physics/ragdoll
+remain next stages.

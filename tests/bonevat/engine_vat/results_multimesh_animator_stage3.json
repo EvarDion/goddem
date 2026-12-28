@@ -1,0 +1,119 @@
+﻿{
+  "date": "2026-12-29",
+  "stage": "MultiMeshAnimator3D Stage 3 - batched rigid props/attachments, GPU attachment transforms and expanded BaseMaterial3D coverage",
+  "status": "validated working tree; stock benchmark path unchanged; full-detail 10K gate passed",
+  "changes": [
+    "MultiMeshAnimatorRig captures rigid non-skinned MeshInstance3D props under BoneAttachment3D subtrees via capture_attachments_from_skeleton(), storing bone index/name, mesh, material, composed bone-local transform and cast-shadow setting; compile() validates and compiles immutable AttachmentPart definitions; capture_from_skeleton() now captures body parts and attachments",
+    "Shared RGBAF palette expanded from 3 to 6 texels per bone per phase bucket: bone global pose rows plus skin-matrix rows; body shader reads the skin-matrix offset, attachment shader reads the bone global pose rows and applies per-batch attachment local rows",
+    "MultiMeshAnimatorRenderer creates engine MultiMesh batches for attachment mesh parts; attachment transforms are derived on GPU from shared palette data and per-entity phase/clip/rate custom data with the entity MultiMesh transform applied by the engine, with no per-entity Skeleton3D/AnimationPlayer/atlas state and no per-frame attachment-time uploads",
+    "Generalized BaseMaterial3D batch shader variants cover opaque, alpha blend, alpha scissor and depth-prepass alpha; vertex colour including sRGB conversion; albedo/emission/normal textures; emission; UV scale/offset; roughness/metallic/specular; unshaded and shaded; cull back/front/disabled; cast shadows preserved; normal-map tangent/binormal transforms implemented",
+    "Unsupported custom ShaderMaterial and exotic BaseMaterial3D features/modes/textures are rejected explicitly with clear errors instead of hiding or flattening props/materials; no silent fallback yet (explicit promoted fallback remains Stage 4)",
+    "Conservative per-batch custom AABB (multimesh and instance) computed from shared palette bone bounds, mesh AABB and attachment local bounds so GPU-animated body/attachment vertices are not falsely culled; bounds recompute only on topology/transform/visibility changes",
+    "MultiMeshAnimator3D exposes query_entity_attachment_transform(entity, attachment_index, world_space=true) using exact CPU VAT reconstruction plus entity transform for gameplay queries without GPU readback",
+    "get_population_statistics() render block now reports body_batches, attachment_batches, attachment_batch_entries, active_attachment_batch_entries and shader_variants in addition to total batch/entry/palette statistics"
+  ],
+  "limitations": [
+    "Batches require single-surface meshes; multi-surface extraction/splitting is not implemented yet",
+    "Supported material subset is BaseMaterial3D only with the documented core feature set; custom ShaderMaterial and unsupported BaseMaterial3D flags/features/textures/modes are rejected explicitly; promoted fallback is not implemented until Stage 4",
+    "Attachment capture handles local-skeleton BoneAttachment3D subtrees with static descendant transforms; nested prop-node animations/scripts and external-skeleton attachments are not evaluated",
+    "Spatial shards are not implemented yet; each attachment batch uses a conservative whole-batch custom AABB (correct culling, potentially coarse at large scale)",
+    "SAT shadow mode remains orthogonal and unwired to an engine SAT shadow renderer (existing SAT rendering remains partial/consumer-side); per-source cast_shadows settings are preserved",
+    "Palette poses remain quantised to 64 phase buckets per clip, so body and attachment GPU poses match each other at palette quality; CPU attachment queries use exact VAT sampling",
+    "Promotion/demotion, IK, physics/ragdoll, interaction proxies and static proxies remain Stage 4 work"
+  ],
+  "validation": {
+    "headless_log": ".tmp/mma_stage3_headless_final.log",
+    "headless_result": "MMA_STAGE3_TEST OK; 4 models captured 33 body parts and 8 attachments (1/2/1/4); 3 AttachmentBone3D subtrees; 41 batches (33 body + 8 attachment); attachment world/local CPU query consistency; seek updates attachment pose; visibility toggles active attachment entries 8->7->8; unsupported ShaderMaterial rejected with entity_count=0; generalized material rig created 8 body + 2 attachment batches with 3 shader variants; Stage 1 regression MMA_STAGE1_TEST OK",
+    "visual_log": ".tmp/mma_stage3_visual_final.log",
+    "visual_result": "MMA_STAGE3_VISUAL_OK; 4 entities, 8 props visible (bow, shield, maul, greataxe, strand, ring-handle, censer-body, smoke), 41 batches, 42 draws, 23,986 primitives, sampled_non_bg=1865; screenshot .tmp/mma_stage3_visual.png",
+    "material_visual_log": ".tmp/mma_stage3_material_visual_final.log",
+    "material_visual_result": "MMA_STAGE3_MATERIAL_VISUAL_OK; human-priest with 4 props using albedo/normal/emission textures + cull_front, unshaded + alpha scissor + cull_front, alpha blend + cull_disabled, and stock depth-prepass alpha smoke; 5 shader variants, 10 batches (6 body + 4 attachment), 11 draws, sampled_non_bg=838; no shader errors; screenshot .tmp/mma_stage3_material.png",
+    "attachment_parity_note": "CPU attachment transforms were compared against legacy template BoneAttachment3D transforms at matching animation time; elf bow/berserker axe/human-priest attachments match within VAT interpolation tolerance. Dwarf-knight LeftHand legacy animation has a single-key static track while the shared human-priest_all VAT asset drives the animated pose; the MultiMeshAnimator attachment follows the shared VAT pose consistently with its body, while stock VAT uses the same shared asset.",
+    "synthetic_10k_log": ".tmp/mma_stage3_10k_final.log",
+    "synthetic_10k": {
+      "entities": 10000,
+      "models": 4,
+      "add_entity_ms": 31.134,
+      "batches": 41,
+      "body_batches": 33,
+      "attachment_batches": 8,
+      "batch_entries": 102500,
+      "attachment_batch_entries": 20000,
+      "palette_textures": 4,
+      "shader_variants": 3,
+      "avg_fps": 93.86,
+      "median_frame_ms": 10.57,
+      "p95_frame_ms": 10.99,
+      "static_peak_mb": 132.11,
+      "vram_peak_mb": 55.77,
+      "draws": 42,
+      "primitives": 2046023,
+      "note": "body+props synthetic scene, NOT full-detail benchmark (no terrain/SAT); informational only, not a replacement gate result"
+    },
+    "visual_note": "Display-harness runs emit the pre-existing project-level shutdown RD warning 'Attempted to free invalid ID: 377957122058' also reproduced by an empty scene without MultiMeshAnimator3D; not introduced by this slice."
+  },
+  "gate_10k_full_detail": {
+    "workload": "10000 avatars, 4 models, Walk, terrain, SAT single96 SDF shadows, shadows on, GDR enabled, Vulkan Forward+, 1280x720, no region chunking",
+    "logs": [
+      ".tmp/mma_stage3_10k_clean1.log",
+      ".tmp/mma_stage3_10k_clean2.log",
+      ".tmp/mma_stage3_10k_clean3.log",
+      ".tmp/mma_stage3_10k_clean4.log",
+      ".tmp/mma_stage3_pin_clean1.log",
+      ".tmp/mma_stage3_pin_clean2.log"
+    ],
+    "new_runs": [
+      {
+        "avg_fps": 67.53,
+        "median_frame_ms": 15.03,
+        "p95_frame_ms": 16.64,
+        "vram_delta_mb": 314.4,
+        "static_peak_mb": 1478.2,
+        "sys_ram_delta_mb": 1745.9
+      },
+      {
+        "avg_fps": 67.34,
+        "median_frame_ms": 15.11,
+        "p95_frame_ms": 16.62,
+        "vram_delta_mb": 314.4,
+        "static_peak_mb": 1478.2,
+        "sys_ram_delta_mb": 1801.1
+      },
+      {
+        "avg_fps": 67.14,
+        "median_frame_ms": 15.14,
+        "p95_frame_ms": 16.39,
+        "vram_delta_mb": 314.4,
+        "static_peak_mb": 1478.2,
+        "sys_ram_delta_mb": 1732.1
+      },
+      {
+        "avg_fps": 67.15,
+        "median_frame_ms": 15.17,
+        "p95_frame_ms": 16.28,
+        "vram_delta_mb": 314.4,
+        "static_peak_mb": 1478.2,
+        "sys_ram_delta_mb": 1664.7
+      }
+    ],
+    "pinned_control_runs": [
+      {
+        "avg_fps": 67.23,
+        "median_frame_ms": 15.09,
+        "p95_frame_ms": 16.34,
+        "vram_delta_mb": 314.4,
+        "static_peak_mb": 1478.1,
+        "sys_ram_delta_mb": 1715.5
+      },
+      {
+        "avg_fps": 67.19,
+        "median_frame_ms": 15.16,
+        "p95_frame_ms": 16.51,
+        "vram_delta_mb": 314.4,
+        "static_peak_mb": 1478.2,
+        "sys_ram_delta_mb": 1684.3
+      }
+    ],
+    "assessment": "FPS/median/p95 overlap pinned control in the same run session; VRAM identical 314.4 MB; static peak identical to pinned control 1478.2 MB (both builds show the same +~3.2 MB absolute session/project-side shift versus earlier Stage 2A logs, so no relative regression); system RAM delta within system-wide noise. Stock benchmark path does not instantiate MultiMeshAnimator3D; existing paths unchanged."
+  }
+}

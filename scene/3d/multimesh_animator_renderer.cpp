@@ -17,53 +17,98 @@
 namespace {
 
 constexpr int PHASE_BUCKETS = 64;
+constexpr int PALETTE_TEXELS_PER_BONE = 6;
+constexpr int PALETTE_SKIN_TEXEL_OFFSET = 3;
 
-const char *BATCH_SHADER_CODE = R"(
+enum AlphaMode {
+	ALPHA_MODE_NONE = 0,
+	ALPHA_MODE_BLEND = 1,
+	ALPHA_MODE_SCISSOR = 2,
+	ALPHA_MODE_DEPTH_PRE_PASS = 3,
+};
+
+const char *BATCH_SHADER_TEMPLATE = R"(
 shader_type spatial;
-render_mode __CULL_MODE__;
+render_mode __CULL_MODE____RENDER_MODE_EXTRA__;
 
 uniform sampler2D palette_tex : filter_nearest, repeat_disable;
 uniform int phase_buckets = 64;
 uniform float timeline_time = 0.0;
-uniform vec3 tint : source_color = vec3(1.0);
+uniform vec4 albedo_color : source_color = vec4(1.0);
+uniform sampler2D albedo_tex : source_color, filter_linear_mipmap, repeat_enable;
+uniform bool has_albedo_tex = false;
+uniform bool use_vertex_color = false;
+uniform bool srgb_vertex_color = false;
 uniform float roughness : hint_range(0.0, 1.0) = 0.85;
 uniform float metallic : hint_range(0.0, 1.0) = 0.0;
 uniform float specular : hint_range(0.0, 1.0) = 0.5;
+uniform vec3 emission_color : source_color = vec3(0.0);
+uniform sampler2D emission_tex : source_color, filter_linear_mipmap, repeat_enable;
+uniform bool has_emission_tex = false;
+uniform bool emission_enabled = false;
+uniform float emission_energy = 1.0;
+uniform sampler2D normal_tex : hint_normal, filter_linear_mipmap, repeat_enable;
+uniform bool has_normal_tex = false;
+uniform float normal_scale = 1.0;
+uniform float alpha_scissor_threshold = 0.5;
+uniform vec3 uv1_scale = vec3(1.0);
+uniform vec3 uv1_offset = vec3(0.0);
+uniform int attachment_bone = 0;
+uniform vec4 attachment_row0 = vec4(1.0, 0.0, 0.0, 0.0);
+uniform vec4 attachment_row1 = vec4(0.0, 1.0, 0.0, 0.0);
+uniform vec4 attachment_row2 = vec4(0.0, 0.0, 1.0, 0.0);
+
+vec3 apply_rows3(vec4 r0, vec4 r1, vec4 r2, vec3 v) {
+	return vec3(dot(r0.xyz, v), dot(r1.xyz, v), dot(r2.xyz, v));
+}
+
+vec3 apply_rows4(vec4 r0, vec4 r1, vec4 r2, vec3 v) {
+	return apply_rows3(r0, r1, r2, v) + vec3(r0.w, r1.w, r2.w);
+}
 
 void vertex() {
 	float phase = fract(INSTANCE_CUSTOM.x + timeline_time * INSTANCE_CUSTOM.z);
 	float clip_row = floor(INSTANCE_CUSTOM.y + 0.5);
 	int bucket = int(floor(phase * float(phase_buckets) + 0.5)) % phase_buckets;
 	int palette_row = int(clip_row) * phase_buckets + bucket;
-	uvec4 bones = BONE_INDICES;
-	vec4 weights = BONE_WEIGHTS;
-	vec4 r0 = vec4(0.0);
-	vec4 r1 = vec4(0.0);
-	vec4 r2 = vec4(0.0);
-	for (int i = 0; i < 4; i++) {
-		float weight = weights[i];
-		if (weight <= 0.0) {
-			continue;
-		}
-		uint bone = bones[i];
-		int base_x = int(bone) * 3;
-		r0 += texelFetch(palette_tex, ivec2(base_x + 0, palette_row), 0) * weight;
-		r1 += texelFetch(palette_tex, ivec2(base_x + 1, palette_row), 0) * weight;
-		r2 += texelFetch(palette_tex, ivec2(base_x + 2, palette_row), 0) * weight;
+__VERTEX_TRANSFORM__
+	UV = UV * uv1_scale.xy + uv1_offset.xy;
+	if (srgb_vertex_color && !OUTPUT_IS_SRGB) {
+		COLOR.rgb = mix(
+				pow((COLOR.rgb + vec3(0.055)) * (1.0 / 1.055), vec3(2.4)),
+				COLOR.rgb * (1.0 / 12.92),
+				lessThan(COLOR.rgb, vec3(0.04045)));
 	}
-	vec4 point = vec4(VERTEX, 1.0);
-	VERTEX = vec3(dot(r0, point), dot(r1, point), dot(r2, point));
-	NORMAL = normalize(vec3(dot(r0.xyz, NORMAL), dot(r1.xyz, NORMAL), dot(r2.xyz, NORMAL)));
 }
 
 void fragment() {
+	vec4 albedo_texel = vec4(1.0);
+	if (has_albedo_tex) {
+		albedo_texel = texture(albedo_tex, UV);
+	}
+	if (use_vertex_color) {
+		albedo_texel *= COLOR;
+	}
+	vec4 albedo = albedo_color * albedo_texel;
 	if (!FRONT_FACING) {
 		NORMAL = -NORMAL;
 	}
-	ALBEDO = COLOR.rgb * tint;
+	ALBEDO = albedo.rgb;
 	ROUGHNESS = roughness;
 	METALLIC = metallic;
 	SPECULAR = specular;
+	if (emission_enabled) {
+		vec3 emission_rgb = emission_color.rgb;
+		if (has_emission_tex) {
+			emission_rgb += texture(emission_tex, UV).rgb;
+		}
+		EMISSION = emission_rgb * emission_energy;
+	}
+	if (has_normal_tex) {
+		NORMAL_MAP = texture(normal_tex, UV).rgb;
+		NORMAL_MAP_DEPTH = normal_scale;
+	}
+__FRAGMENT_ALPHA__
 }
 )";
 
@@ -267,21 +312,31 @@ void _build_palette_clip_rows(const BoneVAT::BoneVatAsset &p_asset, const BoneVA
 		}
 		const int palette_row = p_clip_index * PHASE_BUCKETS + bucket;
 		for (int b = 0; b < p_bone_count; b++) {
+			const float *global = global_rows.ptr() + b * 12;
+			const int global_base = b * PALETTE_TEXELS_PER_BONE;
+			for (int row = 0; row < 3; row++) {
+				float *global_texel = p_out + ((palette_row * p_width + global_base + row) * 4);
+				global_texel[0] = global[row * 4 + 0];
+				global_texel[1] = global[row * 4 + 1];
+				global_texel[2] = global[row * 4 + 2];
+				global_texel[3] = global[row * 4 + 3];
+			}
 			const float *bind = p_bind_pose.ptr() + b * 12;
 			float skin[12];
-			_compose_affine(global_rows.ptr() + b * 12, bind, skin);
+			_compose_affine(global, bind, skin);
+			const int skin_base = global_base + PALETTE_SKIN_TEXEL_OFFSET;
 			for (int row = 0; row < 3; row++) {
-				float *texel = p_out + ((palette_row * p_width + b * 3 + row) * 4);
-				texel[0] = skin[row * 4 + 0];
-				texel[1] = skin[row * 4 + 1];
-				texel[2] = skin[row * 4 + 2];
-				texel[3] = skin[row * 4 + 3];
+				float *skin_texel = p_out + ((palette_row * p_width + skin_base + row) * 4);
+				skin_texel[0] = skin[row * 4 + 0];
+				skin_texel[1] = skin[row * 4 + 1];
+				skin_texel[2] = skin[row * 4 + 2];
+				skin_texel[3] = skin[row * 4 + 3];
 			}
 		}
 	}
 }
 
-Ref<Texture2D> _build_palette_texture(const MultiMeshAnimatorRig &p_rig, String &r_error) {
+Ref<Texture2D> _build_palette_texture(const MultiMeshAnimatorRig &p_rig, float &r_max_bone_origin, float &r_max_bone_scale, String &r_error) {
 	const Ref<BoneVAT::BoneVatAsset> &asset_ref = p_rig.get_vat_asset_data();
 	const PackedInt32Array &parents = p_rig.get_bone_parents_data();
 	const PackedFloat32Array &rest_pose = p_rig.get_rest_pose_data();
@@ -292,7 +347,7 @@ Ref<Texture2D> _build_palette_texture(const MultiMeshAnimatorRig &p_rig, String 
 		r_error = "rig has no valid VAT asset/clips for palette construction";
 		return Ref<Texture2D>();
 	}
-	const int width = bone_count * 3;
+	const int width = bone_count * PALETTE_TEXELS_PER_BONE;
 	const int height = asset_ref->clips.size() * PHASE_BUCKETS;
 	Vector<uint8_t> data;
 	data.resize(width * height * 16);
@@ -301,6 +356,21 @@ Ref<Texture2D> _build_palette_texture(const MultiMeshAnimatorRig &p_rig, String 
 	for (int clip_index = 0; clip_index < asset.clips.size(); clip_index++) {
 		_build_palette_clip_rows(asset, asset.clips[clip_index], clip_index, bone_count,
 				parents, rest_pose, bind_pose, width, out);
+	}
+	r_max_bone_origin = 0.0f;
+	r_max_bone_scale = 1.0f;
+	for (int palette_row = 0; palette_row < height; palette_row++) {
+		for (int bone = 0; bone < bone_count; bone++) {
+			const float *row0 = out + ((palette_row * width + bone * PALETTE_TEXELS_PER_BONE) * 4);
+			const float *row1 = row0 + 4;
+			const float *row2 = row1 + 4;
+			const Vector3 origin(row0[3], row1[3], row2[3]);
+			r_max_bone_origin = MAX(r_max_bone_origin, origin.length());
+			const Vector3 axis_x(row0[0], row0[1], row0[2]);
+			const Vector3 axis_y(row1[0], row1[1], row1[2]);
+			const Vector3 axis_z(row2[0], row2[1], row2[2]);
+			r_max_bone_scale = MAX(r_max_bone_scale, MAX(axis_x.length(), MAX(axis_y.length(), axis_z.length())));
+		}
 	}
 	Ref<Image> image = Image::create_from_data(width, height, false, Image::FORMAT_RGBAF, data);
 	if (image.is_null()) {
@@ -314,13 +384,196 @@ Ref<Texture2D> _build_palette_texture(const MultiMeshAnimatorRig &p_rig, String 
 	return texture;
 }
 
-bool _resolve_batch_material(const Ref<Mesh> &p_mesh, const Ref<Material> &p_material, Ref<BaseMaterial3D> &r_base, String &r_error) {
+float _aabb_max_origin_radius(const AABB &p_aabb) {
+	const Vector3 start = p_aabb.position;
+	const Vector3 end = p_aabb.position + p_aabb.size;
+	float max_radius_squared = 0.0f;
+	for (int corner = 0; corner < 8; corner++) {
+		const Vector3 point(
+				(corner & 1) ? end.x : start.x,
+				(corner & 2) ? end.y : start.y,
+				(corner & 4) ? end.z : start.z);
+		max_radius_squared = MAX(max_radius_squared, point.length_squared());
+	}
+	return Math::sqrt(max_radius_squared);
+}
+
+float _transform_max_scale(const Transform3D &p_transform) {
+	const Basis &basis = p_transform.basis;
+	float squared_sum = 0.0f;
+	for (int column = 0; column < 3; column++) {
+		for (int row = 0; row < 3; row++) {
+			const float value = basis.rows[row][column];
+			squared_sum += value * value;
+		}
+	}
+	return Math::sqrt(squared_sum);
+}
+
+void _compute_bind_bounds(const PackedFloat32Array &p_bind_pose, float &r_max_origin, float &r_max_scale) {
+	r_max_origin = 0.0f;
+	r_max_scale = 1.0f;
+	const int bone_count = p_bind_pose.size() / 12;
+	for (int bone = 0; bone < bone_count; bone++) {
+		const float *rows = p_bind_pose.ptr() + bone * 12;
+		const Vector3 origin(rows[3], rows[7], rows[11]);
+		r_max_origin = MAX(r_max_origin, origin.length());
+		const Vector3 row0(rows[0], rows[1], rows[2]);
+		const Vector3 row1(rows[4], rows[5], rows[6]);
+		const Vector3 row2(rows[8], rows[9], rows[10]);
+		r_max_scale = MAX(r_max_scale, MAX(row0.length(), MAX(row1.length(), row2.length())));
+	}
+}
+
+struct MaterialSpec {
+	Ref<BaseMaterial3D> source;
+	int cull_mode = BaseMaterial3D::CULL_BACK;
+	int alpha_mode = ALPHA_MODE_NONE;
+	bool unshaded = false;
+	bool vertex_color = false;
+	bool srgb_vertex_color = false;
+	bool has_albedo_tex = false;
+	bool has_emission_tex = false;
+	bool has_normal_tex = false;
+	bool emission_enabled = false;
+	float alpha_scissor_threshold = 0.5f;
+	Ref<Texture2D> albedo_tex;
+	Ref<Texture2D> emission_tex;
+	Ref<Texture2D> normal_tex;
+	Vector3 uv1_scale = Vector3(1.0, 1.0, 1.0);
+	Vector3 uv1_offset;
+};
+
+bool _is_allowed_material_flag(BaseMaterial3D::Flags p_flag) {
+	if (p_flag == BaseMaterial3D::FLAG_ALBEDO_FROM_VERTEX_COLOR) {
+		return true;
+	}
+	if (p_flag == BaseMaterial3D::FLAG_SRGB_VERTEX_COLOR) {
+		return true;
+	}
+	return p_flag == BaseMaterial3D::FLAG_USE_TEXTURE_REPEAT;
+}
+
+bool _is_allowed_material_feature(BaseMaterial3D::Feature p_feature) {
+	return p_feature == BaseMaterial3D::FEATURE_EMISSION || p_feature == BaseMaterial3D::FEATURE_NORMAL_MAPPING;
+}
+
+bool _is_allowed_material_texture(int p_texture) {
+	return p_texture == BaseMaterial3D::TEXTURE_ALBEDO ||
+			p_texture == BaseMaterial3D::TEXTURE_EMISSION ||
+			p_texture == BaseMaterial3D::TEXTURE_NORMAL;
+}
+
+bool _validate_material_mode(const Ref<BaseMaterial3D> &p_base, String &r_error) {
+	const BaseMaterial3D::Transparency transparency = p_base->get_transparency();
+	if (transparency == BaseMaterial3D::TRANSPARENCY_ALPHA_HASH) {
+		r_error = "alpha-hash materials are unsupported by Stage 3 batches";
+		return false;
+	}
+	const BaseMaterial3D::ShadingMode shading_mode = p_base->get_shading_mode();
+	if (shading_mode == BaseMaterial3D::SHADING_MODE_PER_VERTEX) {
+		r_error = "per-vertex lighting materials are unsupported by Stage 3 batches";
+		return false;
+	}
+	if (p_base->get_blend_mode() != BaseMaterial3D::BLEND_MODE_MIX) {
+		r_error = "non-mix blend modes are unsupported by Stage 3 batches";
+		return false;
+	}
+	if (p_base->get_depth_draw_mode() != BaseMaterial3D::DEPTH_DRAW_OPAQUE_ONLY) {
+		r_error = "custom depth-draw modes are unsupported by Stage 3 batches";
+		return false;
+	}
+	if (p_base->get_depth_test() != BaseMaterial3D::DEPTH_TEST_DEFAULT) {
+		r_error = "custom depth-test modes are unsupported by Stage 3 batches";
+		return false;
+	}
+	if (p_base->get_diffuse_mode() != BaseMaterial3D::DIFFUSE_BURLEY) {
+		r_error = "non-Burley diffuse modes are unsupported by Stage 3 batches";
+		return false;
+	}
+	if (p_base->get_specular_mode() != BaseMaterial3D::SPECULAR_SCHLICK_GGX) {
+		r_error = "non-GGX specular modes are unsupported by Stage 3 batches";
+		return false;
+	}
+	if (p_base->get_alpha_antialiasing() != BaseMaterial3D::ALPHA_ANTIALIASING_OFF) {
+		r_error = "alpha-antialiasing materials are unsupported by Stage 3 batches";
+		return false;
+	}
+	if (p_base->get_billboard_mode() != BaseMaterial3D::BILLBOARD_DISABLED) {
+		r_error = "billboard materials are unsupported by Stage 3 batches";
+		return false;
+	}
+	if (p_base->get_distance_fade() != BaseMaterial3D::DISTANCE_FADE_DISABLED) {
+		r_error = "distance-fade materials are unsupported by Stage 3 batches";
+		return false;
+	}
+	if (p_base->is_proximity_fade_enabled()) {
+		r_error = "proximity-fade materials are unsupported by Stage 3 batches";
+		return false;
+	}
+	if (p_base->is_grow_enabled()) {
+		r_error = "grown materials are unsupported by Stage 3 batches";
+		return false;
+	}
+	if (p_base->get_stencil_mode() != BaseMaterial3D::STENCIL_MODE_DISABLED) {
+		r_error = "stencil materials are unsupported by Stage 3 batches";
+		return false;
+	}
+	if (p_base->get_emission_operator() != BaseMaterial3D::EMISSION_OP_ADD) {
+		r_error = "emission multiply operator is unsupported by Stage 3 batches";
+		return false;
+	}
+	return true;
+}
+
+bool _validate_material_flags_and_features(const Ref<BaseMaterial3D> &p_base, String &r_error) {
+	for (int flag = 0; flag < BaseMaterial3D::FLAG_MAX; flag++) {
+		const BaseMaterial3D::Flags material_flag = BaseMaterial3D::Flags(flag);
+		if (p_base->get_flag(material_flag) && !_is_allowed_material_flag(material_flag)) {
+			r_error = vformat("unsupported BaseMaterial3D flag %d", flag);
+			return false;
+		}
+	}
+	for (int feature = 0; feature < BaseMaterial3D::FEATURE_MAX; feature++) {
+		const BaseMaterial3D::Feature material_feature = BaseMaterial3D::Feature(feature);
+		if (p_base->get_feature(material_feature) && !_is_allowed_material_feature(material_feature)) {
+			r_error = vformat("unsupported BaseMaterial3D feature %d", feature);
+			return false;
+		}
+	}
+	bool uses_textures = false;
+	for (int texture = 0; texture < BaseMaterial3D::TEXTURE_MAX; texture++) {
+		const BaseMaterial3D::TextureParam texture_param = BaseMaterial3D::TextureParam(texture);
+		if (p_base->get_texture(texture_param).is_null()) {
+			continue;
+		}
+		uses_textures = true;
+		if (!_is_allowed_material_texture(texture)) {
+			r_error = vformat("unsupported BaseMaterial3D texture slot %d", texture);
+			return false;
+		}
+	}
+	if (!uses_textures) {
+		return true;
+	}
+	if (p_base->get_texture_filter() != BaseMaterial3D::TEXTURE_FILTER_LINEAR_WITH_MIPMAPS) {
+		r_error = "textured Stage 3 batches require linear-with-mipmaps texture filtering";
+		return false;
+	}
+	if (!p_base->get_flag(BaseMaterial3D::FLAG_USE_TEXTURE_REPEAT)) {
+		r_error = "textured Stage 3 batches require repeat texture addressing";
+		return false;
+	}
+	return true;
+}
+
+bool _resolve_batch_material(const Ref<Mesh> &p_mesh, const Ref<Material> &p_material, MaterialSpec &r_spec, String &r_error) {
 	if (p_mesh.is_null()) {
 		r_error = "mesh part has no mesh";
 		return false;
 	}
 	if (p_mesh->get_surface_count() != 1) {
-		r_error = "Stage 2A body batches require single-surface meshes";
+		r_error = "Stage 3 batches require single-surface meshes";
 		return false;
 	}
 	Ref<Material> material = p_material;
@@ -329,43 +582,85 @@ bool _resolve_batch_material(const Ref<Mesh> &p_mesh, const Ref<Material> &p_mat
 	}
 	Ref<BaseMaterial3D> base = material;
 	if (base.is_null()) {
-		r_error = "mesh part material is not a BaseMaterial3D";
+		r_error = "mesh part material is not a BaseMaterial3D (custom/unsupported materials require explicit promoted fallback)";
 		return false;
 	}
-	if (base->get_cull_mode() == BaseMaterial3D::CULL_FRONT) {
-		r_error = "back-face/front-only materials are unsupported in Stage 2A";
+	if (!_validate_material_mode(base, r_error) || !_validate_material_flags_and_features(base, r_error)) {
 		return false;
 	}
-	if (!base->get_flag(BaseMaterial3D::FLAG_ALBEDO_FROM_VERTEX_COLOR) || base->get_texture(BaseMaterial3D::TEXTURE_ALBEDO).is_valid()) {
-		r_error = "Stage 2A batches require opaque vertex-colour materials without albedo textures";
-		return false;
+	const BaseMaterial3D::Transparency transparency = base->get_transparency();
+	MaterialSpec spec;
+	spec.source = base;
+	spec.cull_mode = int(base->get_cull_mode());
+	if (transparency == BaseMaterial3D::TRANSPARENCY_ALPHA) {
+		spec.alpha_mode = ALPHA_MODE_BLEND;
+	} else if (transparency == BaseMaterial3D::TRANSPARENCY_ALPHA_SCISSOR) {
+		spec.alpha_mode = ALPHA_MODE_SCISSOR;
+	} else if (transparency == BaseMaterial3D::TRANSPARENCY_ALPHA_DEPTH_PRE_PASS) {
+		spec.alpha_mode = ALPHA_MODE_DEPTH_PRE_PASS;
 	}
-	if (base->get_transparency() != BaseMaterial3D::TRANSPARENCY_DISABLED) {
-		r_error = "Stage 2A batches do not support transparent materials";
-		return false;
-	}
-	if (base->get_shading_mode() == BaseMaterial3D::SHADING_MODE_UNSHADED) {
-		r_error = "Stage 2A batches do not support unshaded materials";
-		return false;
-	}
-	r_base = base;
+	spec.unshaded = base->get_shading_mode() == BaseMaterial3D::SHADING_MODE_UNSHADED;
+	spec.vertex_color = base->get_flag(BaseMaterial3D::FLAG_ALBEDO_FROM_VERTEX_COLOR);
+	spec.srgb_vertex_color = base->get_flag(BaseMaterial3D::FLAG_SRGB_VERTEX_COLOR);
+	spec.albedo_tex = base->get_texture(BaseMaterial3D::TEXTURE_ALBEDO);
+	spec.emission_tex = base->get_texture(BaseMaterial3D::TEXTURE_EMISSION);
+	spec.normal_tex = base->get_texture(BaseMaterial3D::TEXTURE_NORMAL);
+	spec.has_albedo_tex = spec.albedo_tex.is_valid();
+	spec.has_emission_tex = spec.emission_tex.is_valid();
+	spec.has_normal_tex = spec.normal_tex.is_valid();
+	spec.emission_enabled = base->get_feature(BaseMaterial3D::FEATURE_EMISSION);
+	spec.alpha_scissor_threshold = base->get_alpha_scissor_threshold();
+	spec.uv1_scale = base->get_uv1_scale();
+	spec.uv1_offset = base->get_uv1_offset();
+	r_spec = spec;
 	return true;
 }
 
-Ref<ShaderMaterial> _create_batch_material(const Ref<BaseMaterial3D> &p_source, const Ref<Texture2D> &p_palette, const Ref<Shader> &p_shader) {
-	if (p_source.is_null() || p_palette.is_null() || p_shader.is_null()) {
+Ref<ShaderMaterial> _create_batch_material(const MaterialSpec &p_spec, const Ref<Texture2D> &p_palette, const Ref<Shader> &p_shader,
+		int p_attachment_bone, const Transform3D &p_attachment_transform) {
+	if (p_spec.source.is_null() || p_palette.is_null() || p_shader.is_null()) {
 		return Ref<ShaderMaterial>();
 	}
+	const Ref<BaseMaterial3D> &source = p_spec.source;
 	Ref<ShaderMaterial> material;
 	material.instantiate();
 	material->set_shader(p_shader);
 	material->set_shader_parameter("palette_tex", p_palette);
 	material->set_shader_parameter("phase_buckets", PHASE_BUCKETS);
 	material->set_shader_parameter("timeline_time", 0.0);
-	material->set_shader_parameter("tint", p_source->get_albedo());
-	material->set_shader_parameter("roughness", p_source->get_roughness());
-	material->set_shader_parameter("metallic", p_source->get_metallic());
-	material->set_shader_parameter("specular", p_source->get_specular());
+	material->set_shader_parameter("albedo_color", source->get_albedo());
+	material->set_shader_parameter("has_albedo_tex", p_spec.has_albedo_tex);
+	if (p_spec.has_albedo_tex) {
+		material->set_shader_parameter("albedo_tex", p_spec.albedo_tex);
+	}
+	material->set_shader_parameter("use_vertex_color", p_spec.vertex_color);
+	material->set_shader_parameter("srgb_vertex_color", p_spec.srgb_vertex_color);
+	material->set_shader_parameter("roughness", source->get_roughness());
+	material->set_shader_parameter("metallic", source->get_metallic());
+	material->set_shader_parameter("specular", source->get_specular());
+	material->set_shader_parameter("emission_enabled", p_spec.emission_enabled);
+	material->set_shader_parameter("emission_color", source->get_emission());
+	material->set_shader_parameter("emission_energy", source->get_emission_energy_multiplier());
+	material->set_shader_parameter("has_emission_tex", p_spec.has_emission_tex);
+	if (p_spec.has_emission_tex) {
+		material->set_shader_parameter("emission_tex", p_spec.emission_tex);
+	}
+	material->set_shader_parameter("has_normal_tex", p_spec.has_normal_tex);
+	if (p_spec.has_normal_tex) {
+		material->set_shader_parameter("normal_tex", p_spec.normal_tex);
+		material->set_shader_parameter("normal_scale", source->get_normal_scale());
+	}
+	material->set_shader_parameter("alpha_scissor_threshold", p_spec.alpha_scissor_threshold);
+	material->set_shader_parameter("uv1_scale", p_spec.uv1_scale);
+	material->set_shader_parameter("uv1_offset", p_spec.uv1_offset);
+	if (p_attachment_bone >= 0) {
+		const Basis &basis = p_attachment_transform.basis;
+		const Vector3 &origin = p_attachment_transform.origin;
+		material->set_shader_parameter("attachment_bone", p_attachment_bone);
+		material->set_shader_parameter("attachment_row0", Vector4(basis.rows[0][0], basis.rows[0][1], basis.rows[0][2], origin.x));
+		material->set_shader_parameter("attachment_row1", Vector4(basis.rows[1][0], basis.rows[1][1], basis.rows[1][2], origin.y));
+		material->set_shader_parameter("attachment_row2", Vector4(basis.rows[2][0], basis.rows[2][1], basis.rows[2][2], origin.z));
+	}
 	return material;
 }
 
@@ -379,15 +674,84 @@ MultiMeshAnimatorRenderer::~MultiMeshAnimatorRenderer() {
 	shutdown();
 }
 
-void MultiMeshAnimatorRenderer::_ensure_shaders() {
-	if (shader_cull_back.is_valid() && shader_double_sided.is_valid()) {
-		return;
+Ref<Shader> MultiMeshAnimatorRenderer::_get_shader_variant(bool p_attachment, int p_cull_mode, bool p_unshaded, int p_alpha_mode, bool p_normal_map) {
+	const String key = vformat("%d|%d|%d|%d|%d", p_attachment ? 1 : 0, p_cull_mode, p_unshaded ? 1 : 0, p_alpha_mode, p_normal_map ? 1 : 0);
+	Ref<Shader> *found = shader_variants.getptr(key);
+	if (found != nullptr) {
+		return *found;
 	}
-	const String base_code = String(BATCH_SHADER_CODE);
-	shader_cull_back.instantiate();
-	shader_cull_back->set_code(base_code.replace("__CULL_MODE__", "cull_back"));
-	shader_double_sided.instantiate();
-	shader_double_sided->set_code(base_code.replace("__CULL_MODE__", "cull_disabled"));
+	String code = String(BATCH_SHADER_TEMPLATE);
+	String cull_mode = "cull_back";
+	if (p_cull_mode == BaseMaterial3D::CULL_FRONT) {
+		cull_mode = "cull_front";
+	} else if (p_cull_mode == BaseMaterial3D::CULL_DISABLED) {
+		cull_mode = "cull_disabled";
+	}
+	code = code.replace("__CULL_MODE__", cull_mode);
+	String render_mode_extra;
+	if (p_unshaded) {
+		render_mode_extra += ", unshaded";
+	}
+	if (p_alpha_mode == ALPHA_MODE_DEPTH_PRE_PASS) {
+		render_mode_extra += ", depth_prepass_alpha";
+	}
+	code = code.replace("__RENDER_MODE_EXTRA__", render_mode_extra);
+	String vertex_transform;
+	if (p_attachment) {
+		vertex_transform += "\tint base_x = attachment_bone * 6;\n";
+		vertex_transform += "\tvec4 g0 = texelFetch(palette_tex, ivec2(base_x + 0, palette_row), 0);\n";
+		vertex_transform += "\tvec4 g1 = texelFetch(palette_tex, ivec2(base_x + 1, palette_row), 0);\n";
+		vertex_transform += "\tvec4 g2 = texelFetch(palette_tex, ivec2(base_x + 2, palette_row), 0);\n";
+		vertex_transform += "\tvec3 bone_position = apply_rows4(attachment_row0, attachment_row1, attachment_row2, VERTEX);\n";
+		vertex_transform += "\tvec3 bone_normal = apply_rows3(attachment_row0, attachment_row1, attachment_row2, NORMAL);\n";
+		if (p_normal_map) {
+			vertex_transform += "\tvec3 bone_tangent = apply_rows3(attachment_row0, attachment_row1, attachment_row2, TANGENT);\n";
+			vertex_transform += "\tvec3 bone_binormal = apply_rows3(attachment_row0, attachment_row1, attachment_row2, BINORMAL);\n";
+		}
+		vertex_transform += "\tVERTEX = apply_rows4(g0, g1, g2, bone_position);\n";
+		vertex_transform += "\tNORMAL = normalize(apply_rows3(g0, g1, g2, bone_normal));\n";
+		if (p_normal_map) {
+			vertex_transform += "\tTANGENT = normalize(apply_rows3(g0, g1, g2, bone_tangent));\n";
+			vertex_transform += "\tBINORMAL = normalize(apply_rows3(g0, g1, g2, bone_binormal));\n";
+		}
+	} else {
+		vertex_transform += "\tuvec4 bones = BONE_INDICES;\n";
+		vertex_transform += "\tvec4 weights = BONE_WEIGHTS;\n";
+		vertex_transform += "\tvec4 r0 = vec4(0.0);\n";
+		vertex_transform += "\tvec4 r1 = vec4(0.0);\n";
+		vertex_transform += "\tvec4 r2 = vec4(0.0);\n";
+		vertex_transform += "\tfor (int i = 0; i < 4; i++) {\n";
+		vertex_transform += "\t\tfloat weight = weights[i];\n";
+		vertex_transform += "\t\tif (weight <= 0.0) {\n";
+		vertex_transform += "\t\t\tcontinue;\n";
+		vertex_transform += "\t\t}\n";
+		vertex_transform += "\t\tuint bone = bones[i];\n";
+		vertex_transform += "\t\tint base_x = int(bone) * 6 + 3;\n";
+		vertex_transform += "\t\tr0 += texelFetch(palette_tex, ivec2(base_x + 0, palette_row), 0) * weight;\n";
+		vertex_transform += "\t\tr1 += texelFetch(palette_tex, ivec2(base_x + 1, palette_row), 0) * weight;\n";
+		vertex_transform += "\t\tr2 += texelFetch(palette_tex, ivec2(base_x + 2, palette_row), 0) * weight;\n";
+		vertex_transform += "\t}\n";
+		vertex_transform += "\tVERTEX = apply_rows4(r0, r1, r2, VERTEX);\n";
+		vertex_transform += "\tNORMAL = normalize(apply_rows3(r0, r1, r2, NORMAL));\n";
+		if (p_normal_map) {
+			vertex_transform += "\tTANGENT = normalize(apply_rows3(r0, r1, r2, TANGENT));\n";
+			vertex_transform += "\tBINORMAL = normalize(apply_rows3(r0, r1, r2, BINORMAL));\n";
+		}
+	}
+	code = code.replace("__VERTEX_TRANSFORM__", vertex_transform);
+	String fragment_alpha;
+	if (p_alpha_mode != ALPHA_MODE_NONE) {
+		fragment_alpha += "\tALPHA *= albedo.a;\n";
+	}
+	if (p_alpha_mode == ALPHA_MODE_SCISSOR) {
+		fragment_alpha += "\tALPHA_SCISSOR_THRESHOLD = alpha_scissor_threshold;\n";
+	}
+	code = code.replace("__FRAGMENT_ALPHA__", fragment_alpha);
+	Ref<Shader> shader;
+	shader.instantiate();
+	shader->set_code(code);
+	shader_variants[key] = shader;
+	return shader;
 }
 
 MultiMeshAnimatorRenderer::RigState *MultiMeshAnimatorRenderer::_get_state(ObjectID p_rig_id) const {
@@ -412,6 +776,56 @@ RID MultiMeshAnimatorRenderer::_create_batch_instance(const Batch &p_batch) cons
 	return instance;
 }
 
+bool MultiMeshAnimatorRenderer::_create_and_add_batch(RigState *p_state, RenderingServer *p_rs, const Ref<Mesh> &p_mesh,
+		const Ref<Material> &p_material, const Transform3D &p_local_transform, int p_cast_shadows, bool p_attachment,
+		int p_attachment_bone, const Transform3D &p_attachment_transform, String &r_error) {
+	MaterialSpec spec;
+	if (!_resolve_batch_material(p_mesh, p_material, spec, r_error)) {
+		return false;
+	}
+	Ref<Shader> shader = _get_shader_variant(p_attachment, spec.cull_mode, spec.unshaded, spec.alpha_mode, spec.has_normal_tex);
+	if (shader.is_null()) {
+		r_error = "failed to create batch shader variant";
+		return false;
+	}
+	const AABB mesh_aabb = p_mesh->get_aabb();
+	float local_radius = 0.0f;
+	if (p_attachment) {
+		local_radius = _aabb_max_origin_radius(p_attachment_transform.xform(mesh_aabb));
+	} else {
+		float max_bind_origin = 0.0f;
+		float max_bind_scale = 1.0f;
+		_compute_bind_bounds(p_state->rig->get_bind_pose_data(), max_bind_origin, max_bind_scale);
+		local_radius = max_bind_origin + max_bind_scale * _aabb_max_origin_radius(mesh_aabb);
+	}
+	Batch batch;
+	batch.mesh_rid = p_mesh->get_rid();
+	batch.local_transform = p_attachment ? Transform3D() : p_local_transform;
+	batch.cast_shadows = p_cast_shadows;
+	batch.is_attachment = p_attachment;
+	batch.attachment_bone = p_attachment_bone;
+	batch.cull_radius = p_state->max_bone_origin + p_state->max_bone_scale * local_radius + 0.05f;
+	batch.material = _create_batch_material(spec, p_state->palette, shader,
+			p_attachment ? p_attachment_bone : -1, p_attachment ? p_attachment_transform : Transform3D());
+	if (batch.material.is_null()) {
+		r_error = "failed to create batch material";
+		return false;
+	}
+	batch.multimesh = p_rs->multimesh_create();
+	if (!batch.multimesh.is_valid()) {
+		r_error = "failed to create MultiMesh";
+		return false;
+	}
+	batch.instance = _create_batch_instance(batch);
+	if (!batch.instance.is_valid()) {
+		p_rs->free_rid(batch.multimesh);
+		r_error = "failed to create MultiMesh instance";
+		return false;
+	}
+	p_state->batches.push_back(batch);
+	return true;
+}
+
 bool MultiMeshAnimatorRenderer::acquire_rig(ObjectID p_rig_id, const Ref<MultiMeshAnimatorRig> &p_rig, String &r_error) {
 	if (p_rig.is_null()) {
 		r_error = "rig is null";
@@ -423,14 +837,14 @@ bool MultiMeshAnimatorRenderer::acquire_rig(ObjectID p_rig_id, const Ref<MultiMe
 	RigState *state = memnew(RigState);
 	state->rig_id = p_rig_id;
 	state->rig = p_rig;
-	const LocalVector<MultiMeshAnimatorRig::MeshPart> &parts = p_rig->get_compiled_mesh_parts();
-	if (parts.is_empty()) {
+	const LocalVector<MultiMeshAnimatorRig::MeshPart> &body_parts = p_rig->get_compiled_mesh_parts();
+	const LocalVector<MultiMeshAnimatorRig::AttachmentPart> &attachment_parts = p_rig->get_compiled_attachment_parts();
+	if (body_parts.is_empty() && attachment_parts.is_empty()) {
 		rig_states[p_rig_id] = state;
 		rig_state_list.push_back(state);
 		return true;
 	}
-	_ensure_shaders();
-	state->palette = _build_palette_texture(*p_rig.ptr(), r_error);
+	state->palette = _build_palette_texture(*p_rig.ptr(), state->max_bone_origin, state->max_bone_scale, r_error);
 	if (state->palette.is_null()) {
 		memdelete(state);
 		return false;
@@ -441,40 +855,23 @@ bool MultiMeshAnimatorRenderer::acquire_rig(ObjectID p_rig_id, const Ref<MultiMe
 		_free_state(state);
 		return false;
 	}
-	for (uint32_t i = 0; i < parts.size(); i++) {
-		const MultiMeshAnimatorRig::MeshPart &part = parts[i];
-		Ref<BaseMaterial3D> base;
-		String part_error;
-		if (!_resolve_batch_material(part.mesh, part.material, base, part_error)) {
-			r_error = vformat("mesh part '%s': %s", String(part.name), part_error);
+	for (uint32_t i = 0; i < body_parts.size(); i++) {
+		const MultiMeshAnimatorRig::MeshPart &part = body_parts[i];
+		if (!_create_and_add_batch(state, rs, part.mesh, part.material, part.local_transform, part.cast_shadows,
+					false, -1, Transform3D(), r_error)) {
+			r_error = vformat("body mesh part '%s': %s", String(part.name), r_error);
 			_free_state(state);
 			return false;
 		}
-		const bool double_sided = base->get_cull_mode() == BaseMaterial3D::CULL_DISABLED;
-		Batch batch;
-		batch.mesh_rid = part.mesh->get_rid();
-		batch.local_transform = part.local_transform;
-		batch.cast_shadows = part.cast_shadows;
-		batch.material = _create_batch_material(base, state->palette, double_sided ? shader_double_sided : shader_cull_back);
-		if (batch.material.is_null()) {
-			r_error = vformat("mesh part '%s': failed to create batch material", String(part.name));
+	}
+	for (uint32_t i = 0; i < attachment_parts.size(); i++) {
+		const MultiMeshAnimatorRig::AttachmentPart &part = attachment_parts[i];
+		if (!_create_and_add_batch(state, rs, part.mesh, part.material, Transform3D(), part.cast_shadows,
+					true, part.bone_index, part.local_transform, r_error)) {
+			r_error = vformat("attachment mesh part '%s': %s", String(part.name), r_error);
 			_free_state(state);
 			return false;
 		}
-		batch.multimesh = rs->multimesh_create();
-		if (!batch.multimesh.is_valid()) {
-			r_error = "failed to create MultiMesh";
-			_free_state(state);
-			return false;
-		}
-		batch.instance = _create_batch_instance(batch);
-		if (!batch.instance.is_valid()) {
-			rs->free_rid(batch.multimesh);
-			r_error = "failed to create MultiMesh instance";
-			_free_state(state);
-			return false;
-		}
-		state->batches.push_back(batch);
 	}
 	rig_states[p_rig_id] = state;
 	rig_state_list.push_back(state);
@@ -559,6 +956,7 @@ void MultiMeshAnimatorRenderer::_activate_dense(Batch &r_batch, int32_t p_dense)
 	r_batch.active_count++;
 	r_batch.visible_count_dirty = true;
 	r_batch.buffer_dirty = true;
+	r_batch.bounds_dirty = true;
 }
 
 void MultiMeshAnimatorRenderer::_deactivate_dense(Batch &r_batch, int32_t p_dense) {
@@ -580,6 +978,7 @@ void MultiMeshAnimatorRenderer::_deactivate_dense(Batch &r_batch, int32_t p_dens
 	r_batch.active_count--;
 	r_batch.visible_count_dirty = true;
 	r_batch.buffer_dirty = true;
+	r_batch.bounds_dirty = true;
 }
 
 void MultiMeshAnimatorRenderer::_remove_entry_dense(Batch &r_batch, uint32_t p_local_index) {
@@ -664,6 +1063,7 @@ void MultiMeshAnimatorRenderer::set_entity_transform(ObjectID p_rig_id, uint32_t
 		}
 		batch.entries[dense].transform = p_transform * batch.local_transform;
 		batch.buffer_dirty = true;
+		batch.bounds_dirty = true;
 	}
 }
 
@@ -761,7 +1161,32 @@ void MultiMeshAnimatorRenderer::_flush_batch(Batch &r_batch, double p_timeline_t
 		rs->instance_set_visible(r_batch.instance, active);
 		r_batch.topology_dirty = false;
 		r_batch.visible_count_dirty = true;
+		r_batch.bounds_dirty = true;
 		r_batch.buffer_dirty = true;
+	}
+	if (r_batch.bounds_dirty) {
+		if (r_batch.active_count <= 0) {
+			rs->multimesh_set_custom_aabb(r_batch.multimesh, AABB());
+			rs->instance_set_custom_aabb(r_batch.instance, AABB());
+		} else {
+			bool has_bounds = false;
+			AABB bounds;
+			for (int i = 0; i < r_batch.active_count; i++) {
+				const Transform3D &transform = r_batch.entries[i].transform;
+				const float radius = r_batch.cull_radius * _transform_max_scale(transform);
+				const Vector3 extent(radius, radius, radius);
+				const AABB instance_bounds(transform.origin - extent, extent * 2.0f);
+				if (!has_bounds) {
+					bounds = instance_bounds;
+					has_bounds = true;
+				} else {
+					bounds.merge_with(instance_bounds);
+				}
+			}
+			rs->multimesh_set_custom_aabb(r_batch.multimesh, bounds);
+			rs->instance_set_custom_aabb(r_batch.instance, bounds);
+		}
+		r_batch.bounds_dirty = false;
 	}
 	if (r_batch.visible_count_dirty) {
 		rs->multimesh_set_visible_instances(r_batch.multimesh, r_batch.active_count);
@@ -818,9 +1243,13 @@ void MultiMeshAnimatorRenderer::flush(double p_timeline_time) {
 Dictionary MultiMeshAnimatorRenderer::get_statistics() const {
 	Dictionary stats;
 	int batch_count = 0;
+	int body_batch_count = 0;
+	int attachment_batch_count = 0;
 	int palette_count = 0;
 	int entry_count = 0;
 	int active_entry_count = 0;
+	int attachment_entry_count = 0;
+	int active_attachment_entry_count = 0;
 	int upload_bytes = 0;
 	int dirty_batches = 0;
 	for (uint32_t i = 0; i < rig_state_list.size(); i++) {
@@ -837,13 +1266,25 @@ Dictionary MultiMeshAnimatorRenderer::get_statistics() const {
 			if (batch.buffer_dirty) {
 				dirty_batches++;
 			}
+			if (batch.is_attachment) {
+				attachment_batch_count++;
+				attachment_entry_count += int(batch.entries.size());
+				active_attachment_entry_count += batch.active_count;
+			} else {
+				body_batch_count++;
+			}
 		}
 	}
 	stats["rig_states"] = int(rig_state_list.size());
 	stats["palette_textures"] = palette_count;
+	stats["shader_variants"] = int(shader_variants.size());
 	stats["batches"] = batch_count;
+	stats["body_batches"] = body_batch_count;
+	stats["attachment_batches"] = attachment_batch_count;
 	stats["batch_entries"] = entry_count;
 	stats["active_batch_entries"] = active_entry_count;
+	stats["attachment_batch_entries"] = attachment_entry_count;
+	stats["active_attachment_batch_entries"] = active_attachment_entry_count;
 	stats["batch_buffer_bytes"] = upload_bytes;
 	stats["dirty_batches"] = dirty_batches;
 	return stats;
@@ -855,6 +1296,5 @@ void MultiMeshAnimatorRenderer::shutdown() {
 	}
 	rig_state_list.clear();
 	rig_states.clear();
-	shader_cull_back.unref();
-	shader_double_sided.unref();
+	shader_variants.clear();
 }

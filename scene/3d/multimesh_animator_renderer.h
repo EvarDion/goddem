@@ -17,6 +17,7 @@
 #include "scene/resources/texture.h"
 
 class MultiMeshAnimatorRig;
+class RenderingServer;
 
 /**
  * Population renderer for MultiMeshAnimator3D Stage 2.
@@ -32,10 +33,12 @@ class MultiMeshAnimatorRig;
  * ShaderMaterial/ImageTexture resources; flushes dirty buffers once per frame.
  * Thread safety: Main thread only.
  * Performance: Per-rig shared palette cache; per-batch buffers; no per-frame
- * buffer rebuild during static/linear playback.
- * Limitations: Stage 2A supports opaque single-surface vertex-colour
- * BaseMaterial3D skinned body parts; props/attachments, alpha/textured/custom
- * materials, spatial shards and promotion proxies are later slices. Palette
+ * buffer rebuild during static/linear playback or attachment updates.
+ * Limitations: Supports single-surface BaseMaterial3D parts (opaque, alpha,
+ * alpha-scissor, depth-prepass alpha, vertex colour, albedo/emission/normal
+ * textures, unshaded/shaded, cull back/front/disabled). Custom ShaderMaterial
+ * and exotic BaseMaterial3D features are rejected explicitly rather than
+ * flattened. Spatial shards and promotion proxies are later slices. Palette
  * poses are quantised to 64 phase buckets per clip (matching M9).
  */
 class MultiMeshAnimatorRenderer {
@@ -75,13 +78,17 @@ private:
 		RID instance;
 		Ref<ShaderMaterial> material;
 		RID mesh_rid;
-		Transform3D local_transform;
+		Transform3D local_transform; ///< Body-only part transform; attachments use shader uniform.
 		int cast_shadows = 1;
+		bool is_attachment = false;
+		int attachment_bone = -1;
+		float cull_radius = 1.0f; ///< Conservative entity-local bound radius for GPU-animated vertices.
 		LocalVector<BatchEntry> entries;
 		LocalVector<int32_t> local_to_dense;
 		int active_count = 0;
 		bool topology_dirty = true;
 		bool buffer_dirty = true;
+		bool bounds_dirty = true;
 		bool visible_count_dirty = true;
 		Vector<float> buffer;
 	};
@@ -90,6 +97,8 @@ private:
 		ObjectID rig_id;
 		Ref<MultiMeshAnimatorRig> rig;
 		Ref<Texture2D> palette;
+		float max_bone_origin = 0.0f;
+		float max_bone_scale = 1.0f;
 		LocalVector<Batch> batches;
 		LocalVector<uint32_t> free_local_indices;
 		uint32_t next_local_index = 0;
@@ -97,12 +106,14 @@ private:
 
 	HashMap<ObjectID, RigState *> rig_states;
 	LocalVector<RigState *> rig_state_list;
-	Ref<Shader> shader_cull_back;
-	Ref<Shader> shader_double_sided;
+	HashMap<String, Ref<Shader>> shader_variants;
 	RID scenario;
 	bool active = true;
 
-	void _ensure_shaders();
+	Ref<Shader> _get_shader_variant(bool p_attachment, int p_cull_mode, bool p_unshaded, int p_alpha_mode, bool p_normal_map);
+	bool _create_and_add_batch(RigState *p_state, RenderingServer *p_rs, const Ref<Mesh> &p_mesh, const Ref<Material> &p_material,
+			const Transform3D &p_local_transform, int p_cast_shadows, bool p_attachment, int p_attachment_bone,
+			const Transform3D &p_attachment_transform, String &r_error);
 	RigState *_get_state(ObjectID p_rig_id) const;
 	void _free_state(RigState *p_state);
 	void _ensure_local_capacity(Batch &r_batch, uint32_t p_local_index);

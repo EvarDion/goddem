@@ -33,8 +33,9 @@ class Skeleton3D;
  * Thread safety: Main-thread API for mutation/compile; immutable data can be
  * read from main-thread population code. Do not mutate a registered rig.
  * Performance: Shared data only; one compile per rig profile, never per entity.
- * Limitations: Stage 1 stores core rig/animation data and visual definition
- * arrays; population rendering consumes the visual arrays in Stage 2.
+ * Limitations: Stores shared rig/animation/body/attachment definitions only;
+ * population batching, material variants and promotion proxies live outside
+ * this immutable resource.
  */
 class MultiMeshAnimatorRig : public Resource {
 	GDCLASS(MultiMeshAnimatorRig, Resource);
@@ -51,6 +52,17 @@ public:
 		int cast_shadows = 1; ///< GeometryInstance3D shadow-casting setting.
 	};
 
+	/** Immutable rigid attachment definition compiled from attachment_definitions. */
+	struct AttachmentPart {
+		StringName name;
+		StringName bone_name;
+		int bone_index = -1; ///< Resolved parent skeleton bone index.
+		Ref<Mesh> mesh;
+		Ref<Material> material; ///< Active material captured from the attachment MeshInstance3D.
+		Transform3D local_transform; ///< Composed transform from the attached bone to the mesh.
+		int cast_shadows = 1; ///< GeometryInstance3D shadow-casting setting.
+	};
+
 private:
 	String profile_id;
 	String vat_asset_path;
@@ -64,6 +76,7 @@ private:
 	Array mesh_parts;
 	Array attachment_definitions;
 	LocalVector<MeshPart> compiled_mesh_parts;
+	LocalVector<AttachmentPart> compiled_attachment_parts;
 
 	bool compiled = false;
 	bool valid = false;
@@ -74,6 +87,7 @@ private:
 	void _invalidate_compilation();
 	bool _validate_rig_data(String &r_error) const;
 	bool _validate_vat_asset(String &r_error);
+	bool _parse_attachment_parts(String &r_error);
 	void _write_skeleton_signature();
 
 protected:
@@ -117,6 +131,9 @@ public:
 
 	const LocalVector<MeshPart> &get_compiled_mesh_parts() const { return compiled_mesh_parts; }
 	int get_mesh_part_count() const { return int(compiled_mesh_parts.size()); }
+	const LocalVector<AttachmentPart> &get_compiled_attachment_parts() const { return compiled_attachment_parts; }
+	int get_attachment_count() const { return int(compiled_attachment_parts.size()); }
+	StringName get_attachment_name(int p_attachment_index) const;
 
 	// Internal immutable data accessors for renderer/palette builders (not script-bound).
 	const Ref<BoneVAT::BoneVatAsset> &get_vat_asset_data() const { return vat_asset; }
@@ -133,10 +150,28 @@ public:
 	 * Side effects: Replaces mesh_parts/compiled_mesh_parts and invalidates
 	 * compiled validation until compile() runs again.
 	 * Thread safety: Main thread only.
-	 * Limitations: Captures skinned parts only; rigid props/attachments are a
-	 * separate plan stage.
+	 * Limitations: Captures skinned body parts only; rigid props/attachments are
+	 * captured separately by capture_attachments_from_skeleton().
 	 */
 	int capture_mesh_parts_from_skeleton(const Skeleton3D *p_skeleton);
+
+	/**
+	 * Captures rigid MeshInstance3D props under BoneAttachment3D nodes.
+	 * Purpose: Records shared attachment geometry/material/bone/local-transform
+	 * definitions so Level 0 batches can derive prop transforms from the shared
+	 * palette without per-entity scene nodes or per-frame attachment uploads.
+	 * Parameters: p_skeleton - template skeleton containing BoneAttachment3D
+	 * subtrees with non-skinned MeshInstance3D leaves.
+	 * Returns: Number of captured attachment mesh parts.
+	 * Side effects: Replaces attachment_definitions and invalidates compiled
+	 * validation until compile() runs again.
+	 * Thread safety: Main thread only.
+	 * Performance: One-time template walk per rig profile.
+	 * Limitations: Captures local-skeleton BoneAttachment3D subtrees with static
+	 * descendant transforms; nested animation/scripts on prop nodes and external
+	 * skeletons are not evaluated here.
+	 */
+	int capture_attachments_from_skeleton(const Skeleton3D *p_skeleton);
 
 	/**
 	 * Captures immutable rig arrays from a conventional template skeleton/skin.

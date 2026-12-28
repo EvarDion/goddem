@@ -30,8 +30,9 @@
  * thread-safe immutable slot state under main-thread ownership; no GPU readback.
  * Performance: Contiguous SoA slot arrays; O(1) handle validation; no
  * per-entity heap allocation for base entities.
- * Limitations: Stage 1 does not yet create Level 0 MultiMesh batches, visual
- * proxies, shadows or promoted IK/physics nodes; those are later plan stages.
+ * Limitations: Level 0 body/attachment batches render through the population
+ * renderer; promoted visual/IK/physics/ragdoll proxies and SAT rendering remain
+ * later plan stages.
  */
 class MultiMeshAnimatorRenderer;
 
@@ -153,6 +154,8 @@ public:
 
 	Transform3D query_entity_bone_transform(EntityID p_entity, int p_bone,
 			bool p_global_space = true) const;
+	Transform3D query_entity_attachment_transform(EntityID p_entity, int p_attachment_index,
+			bool p_world_space = true) const;
 	Dictionary query_entity_pose(EntityID p_entity) const;
 
 	Dictionary get_population_statistics() const;
