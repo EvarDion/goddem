@@ -182,7 +182,7 @@ Defaults and pinned release unchanged.
   on flyby phase changes (`profile=1`).
 - Results: `results_stage0_passive_vat_10k.json`,
   `results_stage0_passive_scheduler_10k.json`,
-  `results_stage0_50k_100k_scale.json`, `results_stage0_profile_10k_100k.json`, `results_stage0_passive_resilience_dense.json`, `results_stage0_gdr_cached_event_cleanup.json`, `results_stage0_attachment_chain_fast_path.json`;
+  `results_stage0_50k_100k_scale.json`, `results_stage0_profile_10k_100k.json`, `results_stage0_passive_resilience_dense.json`, `results_stage0_gdr_cached_event_cleanup.json`, `results_stage0_attachment_chain_fast_path.json`, `results_stage0_multimesh_batch_draw_fix_and_passive_direct.json`;
   raw profile logs/traces in
   `W:\Work\Godot\.tmp\profile-10k-100k-2026-12-28\`.
 - Validation: M10 GDR 5,756 checks / 0 failures (0.000023), GDR-disabled 5,927
@@ -210,7 +210,7 @@ Commit `3e6a8dc576f68d` (defaults legacy; pin `2026-12-28` unchanged):
 - Validation: M10 GDR 6,086 checks / 0 failures (max phase error 0.000023),
   GDR-disabled 6,365 / 0 (0.000025), prop check ok, frozen phase-0.5 VAT vs
   legacy screenshot 0/921600 changed. Results:
-  `results_stage0_passive_resilience_dense.json`, `results_stage0_gdr_cached_event_cleanup.json`, `results_stage0_attachment_chain_fast_path.json`; raw logs
+  `results_stage0_passive_resilience_dense.json`, `results_stage0_gdr_cached_event_cleanup.json`, `results_stage0_attachment_chain_fast_path.json`, `results_stage0_multimesh_batch_draw_fix_and_passive_direct.json`; raw logs
   `W:\Work\Godot\.tmp\slice2_*`.
 
 ## GDR cached-fill stale event cleanup (2026-12-28)
@@ -258,6 +258,35 @@ Commit `13b32b9977bec2` (defaults legacy; pin `2026-12-28` unchanged):
   legacy 0/921600 changed. Results:
   `results_stage0_attachment_chain_fast_path.json`; raw logs
   `W:\\\\Work\\\\Godot\\\\.tmp\\\\slice4_*`.
+
+## GDR MultiMesh batch draw fix + direct passive GPU completion (2026-12-28)
+
+Commits `27b7732e1b51a3` and `9856a31c0afc0c` (defaults legacy; pin `2026-12-28`
+unchanged):
+
+- **Correction:** animated BoneVatBatch avatars were omitted from the GDR
+  color/shadow stream after `82fe098e96faab` (MultiMesh indirect commands used
+  element base_index as `first_instance`; cached element/bin paths used repeat
+  instead of owner instance count). Fixed in `27b7732e1b51a3`; animated overview
+  and flyby recordings now show all bodies/props/shadows. Prior slice 3/4
+  numbers (100K 8.75-9.52 FPS) measured without animated avatars and are invalid
+  full-detail baselines.
+- **Passive direct completion:** `9856a31c0afc0c` emits CPU attachment updates
+  synchronously after batch GPU evaluation/chain globals, avoiding one deferred
+  skeleton notification per due skeleton; attachment GPU readiness is frame-cached.
+- Corrected clean results: 10K **64.15-64.12 FPS / 15.59-15.58 ms median** vs
+  legacy 39.90 / 22.18 ms; 50K **19.43 FPS / 49.91 ms / 56.38 ms p95**; 100K
+  **9.75 FPS / 103.40 ms / 107.60 ms p95**; 50 s spiral 10K 54.22 FPS avg /
+  13.12 ms median, 100K **6.33 FPS avg / 114.27 ms median / 509.60 ms p95 /
+  523.92 ms max**.
+- Instrumented 100K: frame 122.30 ms, GPU 83.10 ms (avatars now rendered),
+  passive driver 35.83 ms (queue 18.01), skeleton global pose 29.79 ms incl
+  emit 18.59 ms, flush transforms 2.10 ms, dirty instances 8.90 ms,
+  fill_instance_data 7.07 ms.
+- Validation: M10 GDR 5,653/0 failures (0.000023), GDR-disabled 5,867/0
+  (0.000025), prop check ok, frozen phase-0.5 VAT vs legacy 0/921600 changed.
+  Results: `results_stage0_multimesh_batch_draw_fix_and_passive_direct.json`;
+  corrected raw logs `W:\\\\Work\\\\Godot\\\\.tmp\\\\slice6_*`.
 
 ## Known limitations / stop point
 

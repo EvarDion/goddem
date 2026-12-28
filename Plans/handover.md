@@ -1,55 +1,68 @@
 ﻿# Goddem Handover (2026-12-27, updated 2026-12-28)
 
-> **CURRENT HANDOFF (2026-12-28, BoneVAT cached CPU attachment fast path):**
-> Read `Plans/BoneVATAnimationSystem.MD` sections 26.9-26.11 and
-> `docs/bonevat_engine_integration.md` sections "Passive readiness resilience +
-> compact dense driver", "GDR cached-fill stale event cleanup" and "Cached CPU
-> attachment fast path and bulk transform upload". `goddem` branch
-> `BoneVATAnimations` HEAD `44f7a9a2ff44a6`
-> (`perf(bonevat): batch CPU attachment transform updates`); preceding commits
-> `e9fa8486f06c3c` (GDR cached-event cleanup), `3e6a8dc576f68d` (passive
-> resilience + dense driver), `aca5d2eecf6913`, `2ddb3c7cceff84`, `f18ddcdbb239f0`.
+> **CURRENT HANDOFF (2026-12-28, corrected full-detail baseline + breadcrumb fix):**
+> Read `Plans/BoneVATAnimationSystem.MD` sections 26.9-26.12 and
+> `docs/bonevat_engine_integration.md` sections through "GDR MultiMesh batch
+> draw fix and direct passive GPU completion". `goddem` branch
+> `BoneVATAnimations` HEAD `9856a31c0afc0c`
+> (`perf(bonevat): complete passive GPU attachment updates directly`); preceding
+> `27b7732e1b51a3` (`fix(gdr): keep MultiMesh batch draw instance range`),
+> `14f3c9b6038358`, `13b32b9977bec2`, `e9fa8486f06c3c`, `3e6a8dc576f68d`.
 > Defaults legacy; pinned release `2026-12-28` (`e05b4b462599a2` / b54)
 > unchanged. Clean engine binary is rebuilt from current source; Tracy binary
 > needs rebuild before Tracy profiling. SurvivorDemo and external harness
 > untouched.
 >
-> **Current clean results** (terrain/SAT/shadows, 4 models, Walk, 1280x720
-> Vulkan Forward+, GDR, no region chunking): 10K **77.47-77.49 FPS /
-> 12.86-12.92 ms median** vs legacy 39.77 FPS / 22.04 ms; 50K **20.63 FPS /
-> 46.07 ms median / 49.80 ms p95**; 100K final **9.31 FPS / 107.13 ms median /
-> 115.98 ms p95** (earlier same-slice 9.52 / 105.39 / 112.12). 50 s spiral
-> clean: 10K **60.97 FPS avg / 11.01 ms median / 52.14 ms p95**; 100K **6.22
-> FPS avg / 119.91 ms median / 512.12 ms p95 / 527.07 ms max** (top 9.10,
-> descent 7.15, closeup 1.94, ascent 6.09 FPS).
-> Instrumented 100K overview (`profile=1 gpu_txn=0`): frame **126.73 ms**, GPU
-> 72.55 ms, render CPU submit 26.39 ms, fill_render_list ~5.3 ms, passive driver
-> 35.69 ms (queue 18.39), `skeleton_emit_updated` 17.52 ms, flush transforms
-> 2.28 ms (was 11.86; combined emit+flush 25.80 -> 19.80), skeleton update
-> 20.06 ms, global pose 10.37 ms, dirty instances 6.75 ms, fill_instance_data
-> 7.55 ms, skeleton upload 3.07 ms. GDR cached transform event walk ~15K/frame.
-> Transient readiness loss preserves all 100K passive entries with 0 wakes.
+> **CRITICAL CORRECTION:** animated BoneVatBatch avatars were missing from the
+> GDR color/shadow stream from commit `82fe098e96faab` until fixed by
+> `27b7732e1b51a3` (MultiMesh indirect commands used element base_index as
+> first_instance and repeat=1 as instance_count on fast paths). Frozen anim=0
+> screenshots used source mesh instances and missed it. Prior slice 3/4 numbers
+> (100K 8.75-9.52 FPS / 105-115 ms, 50K ~20 FPS) were measured without animated
+> avatars rendered and are INVALID as full-detail baselines. Animated overview
+> and spiral recordings now show all avatar bodies/props/shadows.
 >
-> **Next session course:** (1) attack remaining scene CPU: passive due-frame
-> queue ~18 ms and CPU masked-track sampling/apply, skeleton emit/global pose;
-> (2) cut GDR dirty-instance/fill-instance metadata (~14 ms combined) and
-> skeleton upload; (3) closeup GPU fill/spatial LOD/impostor/occlusion and
-> moving-camera SAT tiers; (4) revisit rigid prop batching with spatial buckets;
-> (5) bucket-indexed SoA passive scheduler if driver/shared overhead remains
-> material. Run GPU jobs only via `gpu-lock --access exclusive`. M11 SurvivorDemo
+> **Corrected clean results** (terrain/SAT/shadows, 4 models, Walk, animated
+> VAT avatars+props, 1280x720 Vulkan Forward+, GDR, RTX 3060, no region
+> chunking): 10K **64.15-64.12 FPS / 15.59-15.58 ms median / 16.42-16.45 ms
+> p95** vs same-build legacy 39.90 FPS / 22.18 ms median / 26.67 ms p95; 50K
+> **19.43 FPS / 49.91 ms median / 56.38 ms p95**; 100K **9.75 FPS / 103.40 ms
+> median / 107.60 ms p95 / 107.76 ms max**. 50 s spiral clean: 10K **54.22 FPS
+> avg / 13.12 ms median / 52.21 ms p95**; 100K **6.33 FPS avg / 114.27 ms
+> median / 509.60 ms p95 / 523.92 ms max** (top 9.21, descent 7.42, closeup
+> 1.94, ascent 6.26 FPS).
+> Instrumented 100K overview (`profile=1 gpu_txn=0`): frame **122.30 ms**, GPU
+> **83.10 ms** (up ~11 ms because avatars now drawn), render CPU submit 30.93
+> ms, fill_render_list 4.33 ms, passive driver 35.83 ms (queue 18.01), skeleton
+> global pose 29.79 ms incl `skeleton_emit_updated` 18.59 ms + direct attachment
+> emit, flush transforms 2.10 ms, dirty instances 8.90 ms, fill_instance_data
+> 7.07 ms, skeleton upload 2.97 ms. Transient readiness loss preserves all 100K
+> passive entries with 0 wakes.
+>
+> **Next session course:** (1) continue CPU: passive due-frame queue ~18 ms and
+> masked CPU tracks/loop, skeleton attachment emit ~18.6 ms + global pose;
+> (2) GDR dirty/fill-instance metadata ~16 ms combined and skeleton upload
+> ~3 ms; (3) closeup GPU fill/spatial LOD/impostor/occlusion and moving-camera
+> SAT tiers; (4) rigid prop batching with spatial buckets; (5) bucket-indexed
+> SoA passive scheduler. Also keep animated visual regression checks in the
+> validation matrix so batch draw omissions cannot hide behind frozen shots.
+> Run GPU jobs only via `gpu-lock --access exclusive`. M11 SurvivorDemo
 > integration remains pending.
 >
-> **Artifacts:** `tests/bonevat/engine_vat/results_stage0_attachment_chain_fast_path.json`,
-> `results_stage0_gdr_cached_event_cleanup.json`,
-> `results_stage0_passive_resilience_dense.json`, `results_stage0_profile_10k_100k.json`,
-> `results_stage0_50k_100k_scale.json`; raw logs `W:\\\\Work\\\\Godot\\\\.tmp\\\\slice4_*`, `slice3_*`, `slice2_*`.
-> Validation (final binary): M10 GDR 5,722 checks / 0 failures (0.000023),
-> GDR-disabled 5,885 / 0 (0.000025), prop check ok, frozen phase-0.5 VAT vs
+> **Artifacts:** `tests/bonevat/engine_vat/results_stage0_multimesh_batch_draw_fix_and_passive_direct.json`,
+> `results_stage0_attachment_chain_fast_path.json` (correctness of frozen
+> capture only; numbers pre-correction), `results_stage0_gdr_cached_event_cleanup.json`
+> (pre-correction), `results_stage0_passive_resilience_dense.json`; raw corrected
+> logs `W:\\\\Work\\\\Godot\\\\.tmp\\\\slice6_*`, fixed visual `anim_check6.png` /
+> `spiral_shots_fixed`, prior logs `slice5_*`, `slice4_*`, `slice3_*`. Validation
+> (corrected binaries): M10 GDR 5,653 checks / 0 failures (0.000023),
+> GDR-disabled 5,867 / 0 (0.000025), prop check ok, frozen phase-0.5 VAT vs
 > legacy screenshot 0/921600 changed. Commits after pin: `82fe098e96faab`,
 > `23f9eda66f6d7f`, `67c168d2491cf0`, `e05fc069d9fcba`, `4627a1e1d1693d`,
 > `d6618d0063e131`, `2fccb2b0401aa0`, `8cb8a4679f98c5`, `4c59c459bfbf0c`,
 > `3e6a8dc576f68d`, `aca5d2eecf6913`, `e9fa8486f06c3c`, `2ddb3c7cceff84`,
-> `13b32b9977bec2`.
+> `13b32b9977bec2`, `44f7a9a2ff44a6`, `14f3c9b6038358`, `27b7732e1b51a3`,
+> `9856a31c0afc0c`.
 
 > **M11 handover reference (still pending; current active course is BoneVAT
 > performance above):** read `Plans/M11_HANDOVER.md` before starting SurvivorDemo

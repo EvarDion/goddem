@@ -5904,3 +5904,54 @@ Transient readiness loss preserved 100,000 entries with 0 wakes.
   GDR-disabled 5,885 / 0 (0.000025), prop check ok, frozen phase-0.5 VAT vs
   legacy 0/921600 pixels. Results:
   `tests/bonevat/engine_vat/results_stage0_attachment_chain_fast_path.json`.
+## Bone VAT corrected full-detail baseline: GDR MultiMesh batch draw fix + passive direct completion (2026-12-28)
+
+Commits `27b7732e1b51a3` and `9856a31c0afc0c`; defaults legacy; pin
+`2026-12-28` (`e05b4b462599a2`) unchanged. Workload: terrain, SAT single96 SDF
+terrain shadows, 4 models, Walk, animated VAT avatars and attachment props
+rendered, 1280x720 Vulkan Forward+, RTX 3060, GDR enabled, no region chunking.
+
+> **Correction:** commits after the pin (starting with `82fe098e96faab`) had a
+> GDR MultiMesh indirect-draw bug that omitted animated BoneVatBatch avatars
+> from the color/shadow draw stream while leaving props visible. Frozen
+> `anim=0` validation screenshots used source mesh instances and missed it.
+> The slice 3/4 tables above (100K 8.75-9.52 FPS / 105-115 ms, 50K ~20 FPS)
+> therefore measured a workload without rendered animated avatars and are not
+> valid full-detail baselines. The corrected tables below include all avatar
+> bodies, props and shadows.
+
+| Arm | Avg FPS | Median | P95 | Max | Draws | VRAM |
+|---|---:|---:|---:|---:|---:|---:|
+| 10K VAT (run 1 / 2) | 64.15 / 64.12 | 15.59 / 15.58 ms | 16.42 / 16.45 ms | - | 17,564 | 336.3 MB |
+| 10K non-VAT GDR legacy | 39.90 | 22.18 ms | 26.67 ms | - | 100,031 | 4,149.2 MB |
+| 50K VAT | 19.43 | 49.91 ms | 56.38 ms | 139.60 ms | 87,541 | 815.2 MB |
+| 100K VAT | 9.75 | 103.40 ms | 107.60 ms | 107.76 ms | 175,041 | 1,406.2 MB |
+
+50K max is a single outlier frame; median/ p95 are the steady-state figures.
+
+### Corrected 50 s spiral clean
+
+| Phase | 10K FPS / median | 100K FPS / median |
+|---|---:|---:|
+| Top settle | 89.33 / 11.15 ms | 9.21 / 104.46 ms |
+| Spiral down | 60.79 / 13.31 ms | 7.42 / 138.84 ms |
+| Closeup hold | 19.05 / 52.54 ms | 1.94 / 516.18 ms |
+| Spiral up | 49.72 / 15.34 ms | 6.26 / 142.31 ms |
+| Whole 50 s | 54.22 avg / 13.12 ms median | 6.33 avg / 114.27 ms median |
+
+10K 50 s: p95 52.21 ms / max 56.28 ms. 100K 50 s: p95 509.60 ms / max
+523.92 ms. Closeup remains GPU fill bound.
+
+### Corrected instrumented 100K overview (`profile=1`, `gpu_txn=0`)
+
+- Frame 122.30 ms (CPU 122.23), GPU **83.10 ms** (was 71.86 ms with animated
+  batched avatars omitted), render CPU submit 30.93 ms.
+- `scene_tree_process_groups` 56.39 ms; `skeleton_global_pose` 29.79 ms (now
+  includes direct CPU attachment emit after chain globals); `skeleton_emit_updated`
+  18.59 ms; `flush_transforms` 2.10 ms; passive driver 35.83 ms (queue 18.01 ms);
+  animation blend process 8.78 ms + apply 3.06 ms; dirty instances 8.90 ms,
+  fill_instance_data 7.07 ms, skeleton upload 2.97 ms.
+- Validation: M10 GDR 5,653 checks / 0 failures (0.000023), GDR-disabled 5,867
+  / 0 (0.000025), prop check ok, frozen phase-0.5 VAT vs legacy 0/921600
+  pixels. Visual check: animated shot/spiral sequence show avatars. Results:
+  `tests/bonevat/engine_vat/results_stage0_multimesh_batch_draw_fix_and_passive_direct.json`.

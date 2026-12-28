@@ -4654,3 +4654,70 @@ Commit `13b32b9977bec2` on `BoneVATAnimations` (defaults legacy; pin
   upload ~3.0 ms. Closeup remains ~512 ms GPU fill. Next: passive due-frame
   queue/CPU masked tracks, GDR dirty metadata/fill, then spatial LOD/impostor
   and moving-camera SAT tier culling.
+---
+
+## 26.12 GDR MultiMesh batch draw correction and direct passive GPU attachment completion (2026-12-28)
+
+Commits `27b7732e1b51a3` (`fix(gdr): keep MultiMesh batch draw instance
+range`) and `9856a31c0afc0c` (`perf(bonevat): complete passive GPU attachment
+updates directly`) on `BoneVATAnimations` (defaults legacy; pin `2026-12-28` /
+`e05b4b462599a2` unchanged):
+
+- **Correctness correction (invalidates prior animated full-detail numbers):**
+  Animated BoneVatBatch avatars were missing from the GDR color/shadow draw
+  stream after the MultiMesh indirect-draw change (`82fe098e96faab`), while
+  non-batched attachment props remained visible. Frozen `anim=0` screenshots
+  used source MeshInstance3D draws and did not expose it. Prior slice 3/4
+  reported 8.75-9.52 FPS / 105-115 ms at 100K and ~20 FPS at 50K were collected
+  with animated batched avatars omitted from the GDR color pass and MUST NOT be
+  used as full-detail avatar-rendered baselines.
+  - Root cause: regular MultiMesh indirect commands were appended with the
+    element base index as `first_instance`, and the cached element/opaque-bin
+    fast paths passed `repeat` (usually 1) as `instance_count` instead of the
+    batch visible count. The nonzero first_instance offset the MultiMesh
+    transform lookup and collapsed the batch to one/zero valid instance.
+  - Fix: `_gdr_append_indirect_item` takes an `is_multimesh` flag and forces
+    `first_instance = 0` for regular MultiMesh batches while retaining culling
+    templates; all three indirect append paths now use
+    `_compute_draw_instance_count(owner)` for MultiMesh instance count.
+  - Visual verification: animated overview screenshot (`anim_check6.png`) and
+    10 s flyby PNG sequence (`spiral_shots_fixed`) render all avatar bodies and
+    shadows, not only props. Instrumented 100K GPU frame rose 71.86 -> 83.10 ms
+    because the missing batched avatars are now actually drawn.
+- **Passive direct GPU completion:** passive entries mark
+  `gdr_gpu_update_direct_pending` and complete GPU animation + CPU
+  attachment-chain emits synchronously in `flush_pending_pose_updates()` after
+  GPU evaluation and chain globals instead of queueing one deferred skeleton
+  notification per due skeleton. VAT attachment GPU readiness is frame-cached
+  once per passive driver pass instead of per skeleton.
+- **Corrected clean full-detail results** (terrain/SAT/shadows, 4 models, Walk,
+  animated VAT avatars+props rendered, GDR on, 1280x720 Vulkan Forward+,
+  RTX 3060, no region chunking):
+  - 10K VAT: **64.15 / 64.12 FPS, 15.59 / 15.58 ms median, 16.42 / 16.45 ms
+    p95** vs same-build legacy 39.90 FPS / 22.18 ms median / 26.67 ms p95.
+    Draws 17,564, VRAM 336.3 MB.
+  - 50K VAT: **19.43 FPS / 49.91 ms median / 56.38 ms p95** (max 139.60 ms
+    outlier, 59 frames), 87,541 draws, 815.2 MB VRAM.
+  - 100K VAT: **9.75 FPS / 103.40 ms median / 107.60 ms p95 / 107.76 ms max**,
+    175,041 draws, 1,406.2 MB VRAM.
+- **Corrected clean 50 s spiral:** 10K **54.22 FPS avg / 13.12 ms median /
+  52.21 ms p95 / 56.28 ms max** (top 89.33, descent 60.79, closeup 19.05,
+  ascent 49.72 FPS); 100K **6.33 FPS avg / 114.27 ms median / 509.60 ms p95 /
+  523.92 ms max** (top 9.21, descent 7.42, closeup 1.94, ascent 6.26 FPS).
+- **Instrumented 100K overview (`profile=1 gpu_txn=0`):** frame 122.30 ms, CPU
+  122.23 ms, GPU **83.10 ms**, render CPU submit 30.93 ms, `scene_tree_process_groups`
+  56.39 ms, `skeleton_global_pose` 29.79 ms (includes direct attachment emit),
+  `skeleton_emit_updated` 18.59 ms, `flush_transforms` 2.10 ms, passive driver
+  35.83 ms (queue 18.01 ms), `rendering_dirty_instances` 8.90 ms,
+  `fill_instance_data` 7.07 ms, skeleton upload 2.97 ms, animation blend
+  process 8.78 ms + apply 3.06 ms. Direct passive completion saved ~3 ms CPU
+  versus pre-fix instrumented CPU (GPU grew only because avatars are now drawn).
+- **Validation (corrected binaries):** M10 GDR 5,653 checks / 0 failures (max
+  phase error 0.000023), GDR-disabled 5,867 / 0 (0.000025), prop check ok
+  (`moved_origin=0.90141 gpu_owned=true cpu_bones=0`), frozen phase-0.5 VAT vs
+  legacy screenshot **0/921600 changed**. Results:
+  `tests/bonevat/engine_vat/results_stage0_multimesh_batch_draw_fix_and_passive_direct.json`.
+- **Next bottlenecks (corrected):** passive driver 35.8 ms (queue 18.0 + masked
+  CPU tracks ~12 + loop), skeleton emit/global pose ~30 ms, GDR dirty/fill
+  metadata ~16 ms, closeup GPU fill ~510 ms (100K), spatial LOD/impostor/SAT
+  moving-camera tiers. M11 SurvivorDemo integration remains pending.

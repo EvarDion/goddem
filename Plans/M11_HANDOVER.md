@@ -7,7 +7,7 @@ durable M10 logs and surveyed SurvivorDemo read-only; no SurvivorDemo file was
 modified. **Latest working-tree update (2026-12-28):** the active course since
 this readiness pass is the BoneVAT performance/instrumentation recovery
 (10K 70+ FPS, 50K/100K scale, Tracy/RuntimeProfiler profiling); see section 0
-and `Plans/BoneVATAnimationSystem.MD` sections 26.5-26.11 before starting new
+and `Plans/BoneVATAnimationSystem.MD` sections 26.5-26.12 before starting new
 work. Pinned release remains `2026-12-28` / `e05b4b462599a2`; performance fixes
 after that are working-tree/committed on `BoneVATAnimations` and not pinned.
 
@@ -41,33 +41,39 @@ after that are working-tree/committed on `BoneVATAnimations` and not pinned.
 
 ## 0. Latest working-tree performance/instrumentation status (2026-12-28)
 
-- Branch `BoneVATAnimations`, latest `goddem` HEAD `44f7a9a2ff44a6`
-  (`perf(bonevat): batch CPU attachment transform updates`). Pinned release
-  `2026-12-28` (`e05b4b462599a2`, b54) intentionally unchanged.
-- Performance commits after pin: `23f9eda66f6d7f`, `67c168d2491cf0`,
-  `2fccb2b0401aa0`, `3e6a8dc576f68d` (passive readiness resilience + compact
-  dense driver), `e9fa8486f06c3c` (GDR stale cached-event cleanup),
-  `13b32b9977bec2` (cached CPU attachment fast path + bulk transform upload).
-- Clean results (terrain/SAT/shadows, 4 models, Walk, GDR on, 1280x720 Vulkan):
-  10K **77.47-77.49 FPS / 12.86-12.92 ms median** vs legacy 39.77 / 22.04 ms;
-  50K **20.63 FPS / 46.07 ms median / 49.80 ms p95**; 100K **9.31 FPS /
-  107.13 ms median / 115.98 ms p95** (earlier same-slice 9.52 / 105.39 / 112.12).
-  50 s spiral: 10K 60.97 FPS avg / 11.01 ms median; 100K **6.22 FPS avg /
-  119.91 ms median / 512.12 ms p95 / 527.07 ms max**.
-- Instrumented 100K overview (`profile=1 gpu_txn=0`): frame 126.73 ms, GPU
-  72.55 ms, render CPU submit 26.39 ms, fill_render_list 5.27 ms, passive driver
-  35.69 ms (queue 18.39), skeleton_emit_updated 17.52 ms, flush transforms
-  2.28 ms (combined emit+flush 25.80 -> 19.80), skeleton update 20.06 ms,
-  global pose 10.37 ms, dirty instances 6.75 ms, fill_instance_data 7.55 ms.
-- Next bottlenecks: passive due-frame queue and CPU masked tracks, GDR dirty/
-  fill-instance metadata, closeup GPU fill / spatial LOD, rigid prop batching
-  with spatial buckets.
-- Validation (final binary): M10 GDR 5,722 checks / 0 failures (0.000023),
-  GDR-disabled 5,885 / 0 (0.000025), prop check ok, frozen phase-0.5 VAT vs
-  legacy screenshot 0/921600 changed. Results:
-  `tests/bonevat/engine_vat/results_stage0_attachment_chain_fast_path.json`.
+- Branch `BoneVATAnimations`, latest `goddem` HEAD `9856a31c0afc0c`
+  (`perf(bonevat): complete passive GPU attachment updates directly`), with
+  preceding `27b7732e1b51a3` (`fix(gdr): keep MultiMesh batch draw instance
+  range`). Pinned release `2026-12-28` (`e05b4b462599a2`, b54) intentionally
+  unchanged.
+- **Correctness correction:** animated BoneVatBatch avatars were missing from
+  the GDR color/shadow stream from `82fe098e96faab` until `27b7732e1b51a3`
+  (MultiMesh indirect first_instance/instance_count bug; props stayed visible;
+  frozen anim=0 shots missed it). Prior slice 3/4 numbers without animated
+  avatars (100K 8.75-9.52 FPS) are invalid full-detail baselines. Animated
+  overview/flyby visual checks now show bodies, props and shadows.
+- Corrected clean results (terrain/SAT/shadows, 4 models, Walk, animated VAT
+  avatars+props, GDR on, 1280x720 Vulkan): 10K **64.15-64.12 FPS / 15.59-15.58
+  ms median / 16.42-16.45 ms p95** vs same-build legacy 39.90 / 22.18 ms; 50K
+  **19.43 FPS / 49.91 ms median / 56.38 ms p95**; 100K **9.75 FPS / 103.40 ms
+  median / 107.60 ms p95 / 107.76 ms max**. 50 s spiral: 10K 54.22 FPS avg /
+  13.12 ms median; 100K **6.33 FPS avg / 114.27 ms median / 509.60 ms p95 /
+  523.92 ms max**.
+- Instrumented 100K overview (`profile=1 gpu_txn=0`): frame 122.30 ms, CPU
+  122.23 ms, GPU 83.10 ms, render CPU submit 30.93 ms, fill_render_list 4.33 ms,
+  passive driver 35.83 ms (queue 18.01), skeleton global pose 29.79 ms incl
+  emit_updated 18.59 ms + direct attachment emit, flush transforms 2.10 ms,
+  dirty instances 8.90 ms, fill_instance_data 7.07 ms, skeleton upload 2.97 ms.
+- Next bottlenecks: passive queue/masked CPU tracks, skeleton attachment emit/
+  global pose, GDR dirty/fill metadata, closeup GPU fill/spatial LOD, rigid prop
+  batching with spatial buckets. Keep animated batch visibility checks in the
+  validation matrix.
+- Validation (corrected binaries): M10 GDR 5,653 checks / 0 failures (0.000023),
+  GDR-disabled 5,867 / 0 (0.000025), prop check ok (`moved_origin=0.90141`),
+  frozen phase-0.5 VAT vs legacy screenshot 0/921600 changed. Results:
+  `tests/bonevat/engine_vat/results_stage0_multimesh_batch_draw_fix_and_passive_direct.json`.
 - Clean binary rebuilt current; Tracy binary needs rebuild after
-  `13b32b9977bec2`. M11 SurvivorDemo adoption remains not started.
+  `9856a31c0afc0c`. M11 SurvivorDemo adoption remains not started.
 
 ## 1. Branches, commits, binaries, artifacts
 
