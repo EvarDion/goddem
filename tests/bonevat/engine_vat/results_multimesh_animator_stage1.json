@@ -1,0 +1,93 @@
+﻿{
+  "date": "2026-12-29",
+  "stage": "MultiMeshAnimator3D Stage 1 - shared rig resource, entity slots, CPU VAT pose queries",
+  "status": "working tree validated; engine classes registered; stock benchmark path unused",
+  "changes": [
+    "Added MultiMeshAnimatorRig Resource with capture_from_skeleton, compile validation and shared external VAT asset cache",
+    "Added MultiMeshAnimator3D Node3D with generation-tagged EntityIDs, compact SoA slots, rig refcache, animation state and CPU-authoritative VAT pose reconstruction",
+    "Registered MultiMeshAnimatorRig and MultiMeshAnimator3D in scene/register_scene_types.cpp",
+    "Plan renamed shared resource to MultiMeshAnimatorRig and broadened scope beyond characters to buildings/trees/props/inanimate objects"
+  ],
+  "headless_validation": {
+    "log": ".tmp/mma_stage1_test.log",
+    "result": "MMA_STAGE1_TEST OK",
+    "capture": "true valid=true bones=22 clips=3 signature=bvat-sk-v1:0f0e25d22a7d1847592f48b63425f2c2086e1369d008e1eacf915c2220f04257",
+    "checks": "entity add/remove/transform/seek/phase/shadow/visibility/stats, stale handle generation, static empty rig"
+  },
+  "gate_10k": {
+    "workload": "10000 avatars, 4 models, Walk, terrain, SAT single96 SDF shadows, shadows on, GDR enabled, Vulkan Forward+, 1280x720, no region chunking",
+    "logs": [
+      ".tmp/mma_stage1_pin_clean1.log",
+      ".tmp/mma_stage1_pin_clean2.log",
+      ".tmp/mma_stage1_10k_clean1.log",
+      ".tmp/mma_stage1_10k_clean2.log",
+      ".tmp/mma_stage1_10k_clean3.log",
+      ".tmp/mma_stage1_10k_clean4.log"
+    ],
+    "pinned_control_runs": [
+      {
+        "avg_fps": 67.14,
+        "median_frame_ms": 15.09,
+        "p95_frame_ms": 16.33,
+        "vram_delta_mb": 314.4,
+        "static_peak_mb": 1475.0,
+        "static_start_bytes": 88426148,
+        "static_peak_bytes": 1546684918,
+        "sys_ram_delta_mb": 1703.3
+      },
+      {
+        "avg_fps": 67.36,
+        "median_frame_ms": 15.18,
+        "p95_frame_ms": 16.44,
+        "vram_delta_mb": 314.4,
+        "static_peak_mb": 1475.0,
+        "static_start_bytes": 88426148,
+        "static_peak_bytes": 1546685090,
+        "sys_ram_delta_mb": 1676.4
+      }
+    ],
+    "stage1_runs": [
+      {
+        "avg_fps": 67.1,
+        "median_frame_ms": 15.18,
+        "p95_frame_ms": 16.45,
+        "vram_delta_mb": 314.4,
+        "static_peak_mb": 1475.1,
+        "static_start_bytes": 88509004,
+        "static_peak_bytes": 1546767914,
+        "sys_ram_delta_mb": 1643.4
+      },
+      {
+        "avg_fps": 67.01,
+        "median_frame_ms": 15.24,
+        "p95_frame_ms": 16.28,
+        "vram_delta_mb": 314.4,
+        "static_peak_mb": 1475.1,
+        "static_start_bytes": 88508908,
+        "static_peak_bytes": 1546748882,
+        "sys_ram_delta_mb": 1705.7
+      },
+      {
+        "avg_fps": 67.25,
+        "median_frame_ms": 15.1,
+        "p95_frame_ms": 16.46,
+        "vram_delta_mb": 314.4,
+        "static_peak_mb": 1475.1,
+        "static_start_bytes": 88508908,
+        "static_peak_bytes": 1546758278,
+        "sys_ram_delta_mb": 1726.5
+      },
+      {
+        "avg_fps": 67.33,
+        "median_frame_ms": 15.22,
+        "p95_frame_ms": 16.19,
+        "vram_delta_mb": 314.4,
+        "static_peak_mb": 1475.1,
+        "static_start_bytes": 88508908,
+        "static_peak_bytes": 1546758326,
+        "sys_ram_delta_mb": 1982.7
+      }
+    ],
+    "assessment": "FPS/median/p95 overlap pinned control range; VRAM identical 314.4 MB; static runtime delta unchanged (+~0.6 KB) but static peak +~73-83 KB from new class registration metadata (accepted by owner to proceed); sys RAM within noisy system-wide range; new node not used by stock benchmark path."
+  }
+}

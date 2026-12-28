@@ -1,0 +1,879 @@
+﻿/**************************************************************************/
+/*  multimesh_animator_3d.cpp                                            */
+/**************************************************************************/
+/* Project Goddem - MultiMeshAnimator population node.                    */
+/* MIT licensed, see LICENSE.txt.                                         */
+/**************************************************************************/
+
+#include "scene/3d/multimesh_animator_3d.h"
+
+#include "core/goddem/gdr/gdr.h"
+#include "core/object/class_db.h"
+#include "core/math/math_funcs.h"
+
+#include <cmath>
+
+namespace {
+
+constexpr int MAX_ANIM_BONES = int(GDR::ANIMATION_MAX_BONES);
+
+float _sample_vat_texel(const BoneVAT::BoneVatAsset &p_asset, int p_x, int p_y, int p_component) {
+	const int index = (p_y * p_asset.width + p_x) * 4 + p_component;
+	if (index < 0 || index >= p_asset.texels.size()) {
+		return 0.0f;
+	}
+	return p_asset.texels[index];
+}
+
+void _normalize_quat(float r_q[4]) {
+	const float len = Math::sqrt(r_q[0] * r_q[0] + r_q[1] * r_q[1] + r_q[2] * r_q[2] + r_q[3] * r_q[3]);
+	if (len <= 1e-8f) {
+		return;
+	}
+	const float inv = 1.0f / len;
+	for (int i = 0; i < 4; i++) {
+		r_q[i] *= inv;
+	}
+}
+
+void _quat_mul(const float p_a[4], const float p_b[4], float r_out[4]) {
+	const float ax = p_a[0];
+	const float ay = p_a[1];
+	const float az = p_a[2];
+	const float aw = p_a[3];
+	const float bx = p_b[0];
+	const float by = p_b[1];
+	const float bz = p_b[2];
+	const float bw = p_b[3];
+	r_out[0] = aw * bx + ax * bw + ay * bz - az * by;
+	r_out[1] = aw * by - ax * bz + ay * bw + az * bx;
+	r_out[2] = aw * bz + ax * by - ay * bx + az * bw;
+	r_out[3] = aw * bw - ax * bx - ay * by - az * bz;
+}
+
+void _build_local_affine(const Vector3 &p_pos, const float p_q[4], const Vector3 &p_scale, float r_rows[12]) {
+	const float qx = p_q[0];
+	const float qy = p_q[1];
+	const float qz = p_q[2];
+	const float qw = p_q[3];
+	const float d = qx * qx + qy * qy + qz * qz + qw * qw;
+	const float quat_scale = d > 1e-8f ? 2.0f / d : 0.0f;
+	const float xs = qx * quat_scale;
+	const float ys = qy * quat_scale;
+	const float zs = qz * quat_scale;
+	const float wx = qw * xs;
+	const float wy = qw * ys;
+	const float wz = qw * zs;
+	const float xx = qx * xs;
+	const float xy = qx * ys;
+	const float xz = qx * zs;
+	const float yy = qy * ys;
+	const float yz = qy * zs;
+	const float zz = qz * zs;
+	r_rows[0] = (1.0f - (yy + zz)) * p_scale.x;
+	r_rows[1] = (xy - wz) * p_scale.y;
+	r_rows[2] = (xz + wy) * p_scale.z;
+	r_rows[3] = p_pos.x;
+	r_rows[4] = (xy + wz) * p_scale.x;
+	r_rows[5] = (1.0f - (xx + zz)) * p_scale.y;
+	r_rows[6] = (yz - wx) * p_scale.z;
+	r_rows[7] = p_pos.y;
+	r_rows[8] = (xz - wy) * p_scale.x;
+	r_rows[9] = (yz + wx) * p_scale.y;
+	r_rows[10] = (1.0f - (xx + yy)) * p_scale.z;
+	r_rows[11] = p_pos.z;
+}
+
+void _compose_affine(const float p_a[12], const float p_b[12], float r_out[12]) {
+	r_out[0] = (p_a[0] * p_b[0] + p_a[1] * p_b[4]) + p_a[2] * p_b[8];
+	r_out[1] = (p_a[0] * p_b[1] + p_a[1] * p_b[5]) + p_a[2] * p_b[9];
+	r_out[2] = (p_a[0] * p_b[2] + p_a[1] * p_b[6]) + p_a[2] * p_b[10];
+	r_out[3] = ((p_a[0] * p_b[3] + p_a[1] * p_b[7]) + p_a[2] * p_b[11]) + p_a[3];
+	r_out[4] = (p_a[4] * p_b[0] + p_a[5] * p_b[4]) + p_a[6] * p_b[8];
+	r_out[5] = (p_a[4] * p_b[1] + p_a[5] * p_b[5]) + p_a[6] * p_b[9];
+	r_out[6] = (p_a[4] * p_b[2] + p_a[5] * p_b[6]) + p_a[6] * p_b[10];
+	r_out[7] = ((p_a[4] * p_b[3] + p_a[5] * p_b[7]) + p_a[6] * p_b[11]) + p_a[7];
+	r_out[8] = (p_a[8] * p_b[0] + p_a[9] * p_b[4]) + p_a[10] * p_b[8];
+	r_out[9] = (p_a[8] * p_b[1] + p_a[9] * p_b[5]) + p_a[10] * p_b[9];
+	r_out[10] = (p_a[8] * p_b[2] + p_a[9] * p_b[6]) + p_a[10] * p_b[10];
+	r_out[11] = ((p_a[8] * p_b[3] + p_a[9] * p_b[7]) + p_a[10] * p_b[11]) + p_a[11];
+}
+
+void _clip_sample_rows(const BoneVAT::Clip &p_clip, float p_sample_rate, double p_time, int &r_row0, int &r_row1, float &r_alpha) {
+	const float frame_count = float(p_clip.frame_count);
+	const float position = float(p_time) * p_sample_rate;
+	if (p_clip.looping) {
+		const float wrapped = position - Math::floor(position / frame_count) * frame_count;
+		int index0 = int(Math::floor(wrapped));
+		if (index0 >= p_clip.frame_count) {
+			index0 = 0;
+		}
+		if (index0 < 0) {
+			index0 = 0;
+		}
+		const int index1 = (index0 + 1) % p_clip.frame_count;
+		r_row0 = p_clip.row_offset + index0;
+		r_row1 = p_clip.row_offset + index1;
+		r_alpha = wrapped - Math::floor(wrapped);
+		return;
+	}
+	const float clamped = CLAMP(position, 0.0f, MAX(frame_count - 1.0f, 0.0f));
+	const int index0 = CLAMP(int(Math::floor(clamped)), 0, MAX(p_clip.frame_count - 1, 0));
+	const int index1 = MIN(index0 + 1, MAX(p_clip.frame_count - 1, 0));
+	r_row0 = p_clip.row_offset + index0;
+	r_row1 = p_clip.row_offset + index1;
+	r_alpha = clamped - Math::floor(clamped);
+}
+
+void _sample_vat_delta(const BoneVAT::BoneVatAsset &p_asset, int p_row0, int p_row1, float p_alpha, int p_bone,
+		float r_delta_rot[4], Vector3 &r_delta_pos, float &r_delta_scale) {
+	const int base_x = p_bone * 2;
+	float q0[4];
+	float q1[4];
+	for (int c = 0; c < 4; c++) {
+		q0[c] = _sample_vat_texel(p_asset, base_x, p_row0, c);
+		q1[c] = _sample_vat_texel(p_asset, base_x, p_row1, c);
+	}
+	const float dot = q0[0] * q1[0] + q0[1] * q1[1] + q0[2] * q1[2] + q0[3] * q1[3];
+	if (dot < 0.0f) {
+		for (int c = 0; c < 4; c++) {
+			q1[c] = -q1[c];
+		}
+	}
+	for (int c = 0; c < 4; c++) {
+		r_delta_rot[c] = q0[c] + (q1[c] - q0[c]) * p_alpha;
+	}
+	_normalize_quat(r_delta_rot);
+	const float trs0x = _sample_vat_texel(p_asset, base_x + 1, p_row0, 0);
+	const float trs0y = _sample_vat_texel(p_asset, base_x + 1, p_row0, 1);
+	const float trs0z = _sample_vat_texel(p_asset, base_x + 1, p_row0, 2);
+	const float trs0w = _sample_vat_texel(p_asset, base_x + 1, p_row0, 3);
+	const float trs1x = _sample_vat_texel(p_asset, base_x + 1, p_row1, 0);
+	const float trs1y = _sample_vat_texel(p_asset, base_x + 1, p_row1, 1);
+	const float trs1z = _sample_vat_texel(p_asset, base_x + 1, p_row1, 2);
+	const float trs1w = _sample_vat_texel(p_asset, base_x + 1, p_row1, 3);
+	r_delta_pos = Vector3(trs0x + (trs1x - trs0x) * p_alpha, trs0y + (trs1y - trs0y) * p_alpha, trs0z + (trs1z - trs0z) * p_alpha);
+	r_delta_scale = trs0w + (trs1w - trs0w) * p_alpha;
+}
+
+Transform3D _transform_from_affine(const float p_rows[12]) {
+	Transform3D result;
+	result.basis.rows[0][0] = p_rows[0];
+	result.basis.rows[0][1] = p_rows[1];
+	result.basis.rows[0][2] = p_rows[2];
+	result.origin.x = p_rows[3];
+	result.basis.rows[1][0] = p_rows[4];
+	result.basis.rows[1][1] = p_rows[5];
+	result.basis.rows[1][2] = p_rows[6];
+	result.origin.y = p_rows[7];
+	result.basis.rows[2][0] = p_rows[8];
+	result.basis.rows[2][1] = p_rows[9];
+	result.basis.rows[2][2] = p_rows[10];
+	result.origin.z = p_rows[11];
+	return result;
+}
+
+void _write_local_affine_from_pose(const float p_pose[10], float r_rows[12]) {
+	const Vector3 position(p_pose[0], p_pose[1], p_pose[2]);
+	float rotation[4] = { p_pose[3], p_pose[4], p_pose[5], p_pose[6] };
+	_normalize_quat(rotation);
+	const Vector3 scale(p_pose[7], p_pose[8], p_pose[9]);
+	_build_local_affine(position, rotation, scale, r_rows);
+}
+
+} // namespace
+
+MultiMeshAnimator3D::MultiMeshAnimator3D() {
+	set_process_internal(false);
+}
+
+bool MultiMeshAnimator3D::_decode_entity(EntityID p_entity, uint32_t &r_slot) const {
+	if (p_entity <= 0) {
+		return false;
+	}
+	const uint64_t raw = uint64_t(p_entity);
+	const uint32_t slot = uint32_t(raw & 0xFFFFFFFFu);
+	const uint32_t generation = uint32_t(raw >> 32u);
+	if (slot >= entity_alive.size()) {
+		return false;
+	}
+	if (!entity_alive[slot]) {
+		return false;
+	}
+	if (entity_generations[slot] != generation) {
+		return false;
+	}
+	r_slot = slot;
+	return true;
+}
+
+void MultiMeshAnimator3D::_initialize_entity_slot(uint32_t p_slot) {
+	entity_transforms[p_slot] = Transform3D();
+	entity_velocities[p_slot] = Vector3();
+	entity_times[p_slot] = 0.0;
+	entity_durations[p_slot] = 0.0;
+	entity_speeds[p_slot] = 1.0f;
+	entity_animation_ids[p_slot] = -1;
+	entity_rig_indices[p_slot] = UINT32_MAX;
+	entity_representations[p_slot] = REPRESENTATION_BONEVAT_BATCH;
+	entity_shadow_modes[p_slot] = SHADOW_MODE_FULL_GEOMETRY;
+	entity_visible[p_slot] = 1;
+	entity_playing[p_slot] = 0;
+	entity_interactive[p_slot] = 0;
+	entity_physics[p_slot] = 0;
+	entity_capabilities[p_slot] = 0;
+	entity_alive[p_slot] = 0;
+}
+
+void MultiMeshAnimator3D::_resize_entity_arrays(uint32_t p_new_size) {
+	const uint32_t old_size = entity_alive.size();
+	entity_transforms.resize(p_new_size);
+	entity_velocities.resize(p_new_size);
+	entity_times.resize(p_new_size);
+	entity_durations.resize(p_new_size);
+	entity_speeds.resize(p_new_size);
+	entity_animation_ids.resize(p_new_size);
+	entity_rig_indices.resize(p_new_size);
+	entity_generations.resize(p_new_size);
+	entity_representations.resize(p_new_size);
+	entity_shadow_modes.resize(p_new_size);
+	entity_visible.resize(p_new_size);
+	entity_playing.resize(p_new_size);
+	entity_interactive.resize(p_new_size);
+	entity_physics.resize(p_new_size);
+	entity_capabilities.resize(p_new_size);
+	entity_alive.resize(p_new_size);
+	for (uint32_t i = old_size; i < p_new_size; i++) {
+		_initialize_entity_slot(i);
+		entity_generations[i] = 0;
+	}
+}
+
+uint32_t MultiMeshAnimator3D::_allocate_entity_slot() {
+	uint32_t slot = UINT32_MAX;
+	if (!free_slots.is_empty()) {
+		slot = free_slots[free_slots.size() - 1];
+		free_slots.resize(free_slots.size() - 1);
+	} else {
+		const uint32_t new_size = entity_alive.size() + 1;
+		_resize_entity_arrays(new_size);
+		slot = new_size - 1;
+	}
+	_initialize_entity_slot(slot);
+	uint32_t generation = entity_generations[slot] + 1;
+	if (generation == 0 || generation > 0x7FFFFFFFu) {
+		generation = 1;
+	}
+	entity_generations[slot] = generation;
+	entity_alive[slot] = 1;
+	return slot;
+}
+
+uint32_t MultiMeshAnimator3D::_acquire_rig(const Ref<MultiMeshAnimatorRig> &p_rig, String &r_error) {
+	if (p_rig.is_null()) {
+		r_error = "rig is null";
+		return UINT32_MAX;
+	}
+	if (!p_rig->is_valid()) {
+		r_error = p_rig->get_validation_error();
+		return UINT32_MAX;
+	}
+	const ObjectID rig_id = p_rig->get_instance_id();
+	uint32_t *existing = rig_lookup.getptr(rig_id);
+	if (existing != nullptr) {
+		rig_ref_counts[*existing]++;
+		return *existing;
+	}
+	const uint32_t index = rigs.size();
+	rigs.push_back(p_rig);
+	rig_ref_counts.push_back(1);
+	rig_object_ids.push_back(rig_id);
+	rig_lookup[rig_id] = index;
+	return index;
+}
+
+void MultiMeshAnimator3D::_release_rig(uint32_t p_rig_index) {
+	if (p_rig_index >= rigs.size()) {
+		return;
+	}
+	if (rig_ref_counts[p_rig_index] > 1) {
+		rig_ref_counts[p_rig_index]--;
+		return;
+	}
+	const uint32_t last = rigs.size() - 1;
+	const ObjectID removed_id = rig_object_ids[p_rig_index];
+	rig_lookup.erase(removed_id);
+	if (p_rig_index != last) {
+		const ObjectID moved_id = rig_object_ids[last];
+		rigs[p_rig_index] = rigs[last];
+		rig_ref_counts[p_rig_index] = rig_ref_counts[last];
+		rig_object_ids[p_rig_index] = moved_id;
+		rig_lookup[moved_id] = p_rig_index;
+		for (uint32_t i = 0; i < entity_alive.size(); i++) {
+			if (entity_alive[i] && entity_rig_indices[i] == last) {
+				entity_rig_indices[i] = p_rig_index;
+			}
+		}
+	}
+	rigs.resize(last);
+	rig_ref_counts.resize(last);
+	rig_object_ids.resize(last);
+}
+
+void MultiMeshAnimator3D::_notification(int p_what) {
+	switch (p_what) {
+		case NOTIFICATION_ENTER_TREE: {
+			set_process_internal(true);
+		} break;
+		case NOTIFICATION_EXIT_TREE: {
+			set_process_internal(false);
+		} break;
+		case NOTIFICATION_INTERNAL_PROCESS: {
+			_advance_population(get_process_delta_time());
+		} break;
+	}
+}
+
+void MultiMeshAnimator3D::_advance_population(double p_delta) {
+	if (p_delta <= 0.0 || entity_alive.is_empty()) {
+		return;
+	}
+	for (uint32_t i = 0; i < entity_alive.size(); i++) {
+		if (!entity_alive[i] || !entity_playing[i]) {
+			continue;
+		}
+		const uint32_t rig_index = entity_rig_indices[i];
+		if (rig_index >= rigs.size()) {
+			continue;
+		}
+		const int32_t animation_id = entity_animation_ids[i];
+		if (animation_id < 0) {
+			continue;
+		}
+		const double duration = entity_durations[i];
+		if (duration <= 0.0) {
+			continue;
+		}
+		const double advanced = entity_times[i] + p_delta * double(entity_speeds[i]);
+		const MultiMeshAnimatorRig *rig = rigs[rig_index].ptr();
+		if (rig != nullptr && rig->is_animation_looping(animation_id)) {
+			entity_times[i] = Math::fposmod(advanced, duration);
+		} else {
+			entity_times[i] = CLAMP(advanced, 0.0, duration);
+		}
+	}
+}
+
+MultiMeshAnimator3D::EntityID MultiMeshAnimator3D::add_entity(const Transform3D &p_transform, Ref<MultiMeshAnimatorRig> p_rig, int p_animation_id) {
+	if (p_rig.is_null()) {
+		ERR_PRINT("MultiMeshAnimator3D: add_entity requires a non-null MultiMeshAnimatorRig.");
+		return 0;
+	}
+	if (!p_rig->compile()) {
+		ERR_PRINT(vformat("MultiMeshAnimator3D: rig validation failed: %s", p_rig->get_validation_error()));
+		return 0;
+	}
+	if (p_animation_id < -1) {
+		ERR_PRINT(vformat("MultiMeshAnimator3D: invalid animation_id %d.", p_animation_id));
+		return 0;
+	}
+	const int animation_count = p_rig->get_animation_count();
+	if (p_animation_id >= animation_count) {
+		ERR_PRINT(vformat("MultiMeshAnimator3D: animation_id %d is out of range for rig '%s' (%d clips).", p_animation_id, p_rig->get_profile_id(), animation_count));
+		return 0;
+	}
+	String rig_error;
+	const uint32_t rig_index = _acquire_rig(p_rig, rig_error);
+	if (rig_index == UINT32_MAX) {
+		ERR_PRINT(vformat("MultiMeshAnimator3D: could not acquire rig: %s", rig_error));
+		return 0;
+	}
+	const uint32_t slot = _allocate_entity_slot();
+	entity_transforms[slot] = p_transform;
+	entity_animation_ids[slot] = p_animation_id;
+	entity_rig_indices[slot] = rig_index;
+	if (p_animation_id >= 0) {
+		entity_durations[slot] = p_rig->get_animation_duration(p_animation_id);
+		entity_times[slot] = 0.0;
+		entity_playing[slot] = 1;
+	}
+	entity_speeds[slot] = 1.0f;
+	entity_shadow_modes[slot] = SHADOW_MODE_FULL_GEOMETRY;
+	entity_representations[slot] = REPRESENTATION_BONEVAT_BATCH;
+	entity_visible[slot] = 1;
+	entity_count++;
+	const uint64_t raw = (uint64_t(entity_generations[slot]) << 32u) | uint64_t(slot);
+	return EntityID(raw);
+}
+
+void MultiMeshAnimator3D::remove_entity(EntityID p_entity) {
+	uint32_t slot;
+	if (!_decode_entity(p_entity, slot)) {
+		ERR_PRINT("MultiMeshAnimator3D: remove_entity received an invalid or stale EntityID.");
+		return;
+	}
+	const uint32_t rig_index = entity_rig_indices[slot];
+	entity_alive[slot] = 0;
+	entity_count--;
+	free_slots.push_back(slot);
+	if (rig_index != UINT32_MAX) {
+		entity_rig_indices[slot] = UINT32_MAX;
+		_release_rig(rig_index);
+	}
+}
+
+bool MultiMeshAnimator3D::has_entity(EntityID p_entity) const {
+	uint32_t slot;
+	return _decode_entity(p_entity, slot);
+}
+
+void MultiMeshAnimator3D::set_entity_transform(EntityID p_entity, const Transform3D &p_transform) {
+	uint32_t slot;
+	if (!_decode_entity(p_entity, slot)) {
+		ERR_PRINT("MultiMeshAnimator3D: set_entity_transform received an invalid or stale EntityID.");
+		return;
+	}
+	entity_transforms[slot] = p_transform;
+}
+
+Transform3D MultiMeshAnimator3D::get_entity_transform(EntityID p_entity) const {
+	uint32_t slot;
+	if (!_decode_entity(p_entity, slot)) {
+		ERR_FAIL_V_MSG(Transform3D(), "MultiMeshAnimator3D: get_entity_transform received an invalid or stale EntityID.");
+	}
+	return entity_transforms[slot];
+}
+
+void MultiMeshAnimator3D::set_entity_velocity(EntityID p_entity, const Vector3 &p_velocity) {
+	uint32_t slot;
+	if (!_decode_entity(p_entity, slot)) {
+		ERR_PRINT("MultiMeshAnimator3D: set_entity_velocity received an invalid or stale EntityID.");
+		return;
+	}
+	entity_velocities[slot] = p_velocity;
+}
+
+Vector3 MultiMeshAnimator3D::get_entity_velocity(EntityID p_entity) const {
+	uint32_t slot;
+	if (!_decode_entity(p_entity, slot)) {
+		ERR_FAIL_V_MSG(Vector3(), "MultiMeshAnimator3D: get_entity_velocity received an invalid or stale EntityID.");
+	}
+	return entity_velocities[slot];
+}
+
+void MultiMeshAnimator3D::play(EntityID p_entity, int p_animation_id) {
+	uint32_t slot;
+	if (!_decode_entity(p_entity, slot)) {
+		ERR_PRINT("MultiMeshAnimator3D: play received an invalid or stale EntityID.");
+		return;
+	}
+	const uint32_t rig_index = entity_rig_indices[slot];
+	if (rig_index >= rigs.size()) {
+		ERR_PRINT("MultiMeshAnimator3D: play has no valid rig for entity.");
+		return;
+	}
+	const Ref<MultiMeshAnimatorRig> &rig = rigs[rig_index];
+	const int animation_count = rig->get_animation_count();
+	if (p_animation_id < 0 || p_animation_id >= animation_count) {
+		ERR_PRINT(vformat("MultiMeshAnimator3D: play animation_id %d is out of range (rig clips=%d).", p_animation_id, animation_count));
+		return;
+	}
+	entity_animation_ids[slot] = p_animation_id;
+	entity_durations[slot] = rig->get_animation_duration(p_animation_id);
+	entity_times[slot] = 0.0;
+	entity_playing[slot] = 1;
+}
+
+void MultiMeshAnimator3D::stop(EntityID p_entity) {
+	uint32_t slot;
+	if (!_decode_entity(p_entity, slot)) {
+		ERR_PRINT("MultiMeshAnimator3D: stop received an invalid or stale EntityID.");
+		return;
+	}
+	entity_playing[slot] = 0;
+}
+
+void MultiMeshAnimator3D::seek(EntityID p_entity, double p_time) {
+	uint32_t slot;
+	if (!_decode_entity(p_entity, slot)) {
+		ERR_PRINT("MultiMeshAnimator3D: seek received an invalid or stale EntityID.");
+		return;
+	}
+	entity_times[slot] = p_time;
+}
+
+void MultiMeshAnimator3D::set_animation_speed(EntityID p_entity, float p_speed) {
+	uint32_t slot;
+	if (!_decode_entity(p_entity, slot)) {
+		ERR_PRINT("MultiMeshAnimator3D: set_animation_speed received an invalid or stale EntityID.");
+		return;
+	}
+	if (!std::isfinite(p_speed)) {
+		ERR_PRINT("MultiMeshAnimator3D: set_animation_speed received a non-finite speed.");
+		return;
+	}
+	entity_speeds[slot] = p_speed;
+}
+
+void MultiMeshAnimator3D::set_animation_phase(EntityID p_entity, float p_phase) {
+	uint32_t slot;
+	if (!_decode_entity(p_entity, slot)) {
+		ERR_PRINT("MultiMeshAnimator3D: set_animation_phase received an invalid or stale EntityID.");
+		return;
+	}
+	const uint32_t rig_index = entity_rig_indices[slot];
+	if (rig_index >= rigs.size()) {
+		ERR_PRINT("MultiMeshAnimator3D: set_animation_phase has no valid rig for entity.");
+		return;
+	}
+	const int32_t animation_id = entity_animation_ids[slot];
+	const double duration = rigs[rig_index]->get_animation_duration(animation_id);
+	if (animation_id < 0 || duration <= 0.0) {
+		ERR_PRINT("MultiMeshAnimator3D: set_animation_phase requires an active animation clip.");
+		return;
+	}
+	const double phase = Math::fposmod(double(p_phase), 1.0);
+	entity_times[slot] = phase * duration;
+}
+
+void MultiMeshAnimator3D::set_entity_visible(EntityID p_entity, bool p_visible) {
+	uint32_t slot;
+	if (!_decode_entity(p_entity, slot)) {
+		ERR_PRINT("MultiMeshAnimator3D: set_entity_visible received an invalid or stale EntityID.");
+		return;
+	}
+	entity_visible[slot] = p_visible ? 1 : 0;
+}
+
+bool MultiMeshAnimator3D::is_entity_visible(EntityID p_entity) const {
+	uint32_t slot;
+	if (!_decode_entity(p_entity, slot)) {
+		return false;
+	}
+	return entity_visible[slot] != 0;
+}
+
+void MultiMeshAnimator3D::set_entity_representation(EntityID p_entity, Representation p_representation) {
+	uint32_t slot;
+	if (!_decode_entity(p_entity, slot)) {
+		ERR_PRINT("MultiMeshAnimator3D: set_entity_representation received an invalid or stale EntityID.");
+		return;
+	}
+	if (p_representation != REPRESENTATION_BONEVAT_BATCH) {
+		ERR_PRINT("MultiMeshAnimator3D: promoted/static representations are not implemented in Stage 1; only REPRESENTATION_BONEVAT_BATCH is available.");
+		return;
+	}
+	entity_representations[slot] = uint8_t(p_representation);
+}
+
+MultiMeshAnimator3D::Representation MultiMeshAnimator3D::get_entity_representation(EntityID p_entity) const {
+	uint32_t slot;
+	if (!_decode_entity(p_entity, slot)) {
+		ERR_FAIL_V_MSG(REPRESENTATION_BONEVAT_BATCH, "MultiMeshAnimator3D: get_entity_representation received an invalid or stale EntityID.");
+	}
+	return Representation(entity_representations[slot]);
+}
+
+void MultiMeshAnimator3D::set_entity_shadow_mode(EntityID p_entity, ShadowMode p_mode) {
+	uint32_t slot;
+	if (!_decode_entity(p_entity, slot)) {
+		ERR_PRINT("MultiMeshAnimator3D: set_entity_shadow_mode received an invalid or stale EntityID.");
+		return;
+	}
+	if (p_mode < SHADOW_MODE_FULL_GEOMETRY || p_mode > SHADOW_MODE_NONE) {
+		ERR_PRINT(vformat("MultiMeshAnimator3D: invalid shadow mode %d.", int(p_mode)));
+		return;
+	}
+	entity_shadow_modes[slot] = uint8_t(p_mode);
+}
+
+MultiMeshAnimator3D::ShadowMode MultiMeshAnimator3D::get_entity_shadow_mode(EntityID p_entity) const {
+	uint32_t slot;
+	if (!_decode_entity(p_entity, slot)) {
+		ERR_FAIL_V_MSG(SHADOW_MODE_FULL_GEOMETRY, "MultiMeshAnimator3D: get_entity_shadow_mode received an invalid or stale EntityID.");
+	}
+	return ShadowMode(entity_shadow_modes[slot]);
+}
+
+void MultiMeshAnimator3D::promote_entity(EntityID p_entity, uint32_t p_reason_flags) {
+	uint32_t slot;
+	if (!_decode_entity(p_entity, slot)) {
+		ERR_PRINT("MultiMeshAnimator3D: promote_entity received an invalid or stale EntityID.");
+		return;
+	}
+	if (p_reason_flags == 0) {
+		ERR_PRINT("MultiMeshAnimator3D: promote_entity requires at least one capability/reason flag.");
+		return;
+	}
+	ERR_PRINT("MultiMeshAnimator3D: promotion/proxy materialization is not implemented in Stage 1.");
+}
+
+void MultiMeshAnimator3D::demote_entity(EntityID p_entity) {
+	uint32_t slot;
+	if (!_decode_entity(p_entity, slot)) {
+		ERR_PRINT("MultiMeshAnimator3D: demote_entity received an invalid or stale EntityID.");
+		return;
+	}
+	if (entity_representations[slot] == REPRESENTATION_BONEVAT_BATCH) {
+		return;
+	}
+	ERR_PRINT("MultiMeshAnimator3D: demotion is not implemented in Stage 1.");
+}
+
+void MultiMeshAnimator3D::set_entity_interactive(EntityID p_entity, bool p_enabled) {
+	uint32_t slot;
+	if (!_decode_entity(p_entity, slot)) {
+		ERR_PRINT("MultiMeshAnimator3D: set_entity_interactive received an invalid or stale EntityID.");
+		return;
+	}
+	entity_interactive[slot] = p_enabled ? 1 : 0;
+}
+
+void MultiMeshAnimator3D::set_entity_physics_enabled(EntityID p_entity, bool p_enabled) {
+	uint32_t slot;
+	if (!_decode_entity(p_entity, slot)) {
+		ERR_PRINT("MultiMeshAnimator3D: set_entity_physics_enabled received an invalid or stale EntityID.");
+		return;
+	}
+	entity_physics[slot] = p_enabled ? 1 : 0;
+}
+
+bool MultiMeshAnimator3D::_evaluate_entity_pose(uint32_t p_slot, Vector<float> &r_local_pose,
+		Vector<float> &r_global_pose, Vector<float> &r_skin_matrices) const {
+	const uint32_t rig_index = entity_rig_indices[p_slot];
+	if (rig_index >= rigs.size()) {
+		return false;
+	}
+	const MultiMeshAnimatorRig *rig = rigs[rig_index].ptr();
+	if (rig == nullptr || !rig->is_valid()) {
+		return false;
+	}
+	const int bone_count = int(rig->bone_parents.size());
+	r_local_pose.resize(bone_count * 10);
+	r_global_pose.resize(bone_count * 12);
+	r_skin_matrices.resize(bone_count * 12);
+	if (bone_count == 0) {
+		return true;
+	}
+	const Ref<BoneVAT::BoneVatAsset> &vat_asset = rig->vat_asset;
+	const int32_t animation_id = entity_animation_ids[p_slot];
+	const bool use_vat = vat_asset.is_valid() && animation_id >= 0 && animation_id < vat_asset->clips.size();
+	int row0 = 0;
+	int row1 = 0;
+	float alpha = 0.0f;
+	if (use_vat) {
+		const BoneVAT::BoneVatAsset &asset = *vat_asset.ptr();
+		const BoneVAT::Clip &clip = asset.clips[animation_id];
+		const float sample_rate = float(clip.sample_rate > 0.0 ? clip.sample_rate : asset.sample_rate);
+		_clip_sample_rows(clip, sample_rate, entity_times[p_slot], row0, row1, alpha);
+	}
+	LocalVector<float> local_affines;
+	local_affines.resize(bone_count * 12);
+	const float *rest = rig->rest_pose.ptr();
+	const float *bind = rig->bind_pose.ptr();
+	const int32_t *parents = rig->bone_parents.ptr();
+	for (int b = 0; b < bone_count; b++) {
+		const int rest_base = b * 10;
+		Vector3 position(rest[rest_base + 0], rest[rest_base + 1], rest[rest_base + 2]);
+		float rotation[4] = { rest[rest_base + 3], rest[rest_base + 4], rest[rest_base + 5], rest[rest_base + 6] };
+		Vector3 scale(rest[rest_base + 7], rest[rest_base + 8], rest[rest_base + 9]);
+		if (use_vat) {
+			float delta_rot[4];
+			Vector3 delta_pos;
+			float delta_scale = 1.0f;
+			_sample_vat_delta(*vat_asset.ptr(), row0, row1, alpha, b, delta_rot, delta_pos, delta_scale);
+			float animated_rot[4];
+			_quat_mul(rotation, delta_rot, animated_rot);
+			_normalize_quat(animated_rot);
+			for (int i = 0; i < 4; i++) {
+				rotation[i] = animated_rot[i];
+			}
+			position += delta_pos;
+			scale *= delta_scale;
+		}
+		float *local_pose = r_local_pose.ptrw() + b * 10;
+		local_pose[0] = position.x;
+		local_pose[1] = position.y;
+		local_pose[2] = position.z;
+		local_pose[3] = rotation[0];
+		local_pose[4] = rotation[1];
+		local_pose[5] = rotation[2];
+		local_pose[6] = rotation[3];
+		local_pose[7] = scale.x;
+		local_pose[8] = scale.y;
+		local_pose[9] = scale.z;
+		_build_local_affine(position, rotation, scale, local_affines.ptr() + b * 12);
+	}
+	const float *local_data = local_affines.ptr();
+	for (int b = 0; b < bone_count; b++) {
+		int chain[MAX_ANIM_BONES];
+		int chain_len = 0;
+		int current = b;
+		while (current >= 0 && current < bone_count && chain_len < MAX_ANIM_BONES) {
+			chain[chain_len++] = current;
+			current = parents[current];
+		}
+		float global_rows[12] = {};
+		if (chain_len > 0) {
+			const float *root_local = local_data + chain[chain_len - 1] * 12;
+			for (int i = 0; i < 12; i++) {
+				global_rows[i] = root_local[i];
+			}
+			for (int c = chain_len - 1; c > 0; c--) {
+				const float *child_local = local_data + chain[c - 1] * 12;
+				float next_rows[12];
+				_compose_affine(global_rows, child_local, next_rows);
+				for (int i = 0; i < 12; i++) {
+					global_rows[i] = next_rows[i];
+				}
+			}
+		}
+		float skin_rows[12];
+		_compose_affine(global_rows, bind + b * 12, skin_rows);
+		for (int i = 0; i < 12; i++) {
+			r_global_pose.ptrw()[b * 12 + i] = global_rows[i];
+			r_skin_matrices.ptrw()[b * 12 + i] = skin_rows[i];
+		}
+	}
+	return true;
+}
+
+Transform3D MultiMeshAnimator3D::query_entity_bone_transform(EntityID p_entity, int p_bone, bool p_global_space) const {
+	uint32_t slot;
+	if (!_decode_entity(p_entity, slot)) {
+		ERR_FAIL_V_MSG(Transform3D(), "MultiMeshAnimator3D: query_entity_bone_transform received an invalid or stale EntityID.");
+	}
+	const uint32_t rig_index = entity_rig_indices[slot];
+	if (rig_index >= rigs.size()) {
+		ERR_FAIL_V_MSG(Transform3D(), "MultiMeshAnimator3D: entity has no rig.");
+	}
+	const int bone_count = rigs[rig_index]->get_bone_count();
+	if (p_bone < 0 || p_bone >= bone_count) {
+		ERR_FAIL_V_MSG(Transform3D(), vformat("MultiMeshAnimator3D: bone index %d is out of range (bone_count=%d).", p_bone, bone_count));
+	}
+	Vector<float> local_pose;
+	Vector<float> global_pose;
+	Vector<float> skin_matrices;
+	if (!_evaluate_entity_pose(slot, local_pose, global_pose, skin_matrices)) {
+		ERR_FAIL_V_MSG(Transform3D(), "MultiMeshAnimator3D: rig is not valid for pose evaluation.");
+	}
+	if (p_global_space) {
+		return _transform_from_affine(global_pose.ptr() + p_bone * 12);
+	}
+	float rows[12];
+	_write_local_affine_from_pose(local_pose.ptr() + p_bone * 10, rows);
+	return _transform_from_affine(rows);
+}
+
+Dictionary MultiMeshAnimator3D::query_entity_pose(EntityID p_entity) const {
+	Dictionary result;
+	uint32_t slot;
+	if (!_decode_entity(p_entity, slot)) {
+		result["valid"] = false;
+		return result;
+	}
+	Vector<float> local_pose;
+	Vector<float> global_pose;
+	Vector<float> skin_matrices;
+	if (!_evaluate_entity_pose(slot, local_pose, global_pose, skin_matrices)) {
+		result["valid"] = false;
+		return result;
+	}
+	result["valid"] = true;
+	result["bone_count"] = int(rigs[entity_rig_indices[slot]]->get_bone_count());
+	result["local_pose"] = local_pose;
+	result["global_pose"] = global_pose;
+	result["skin_matrices"] = skin_matrices;
+	return result;
+}
+
+Dictionary MultiMeshAnimator3D::get_population_statistics() const {
+	Dictionary stats;
+	stats["entity_count"] = entity_count;
+	stats["slot_capacity"] = int(entity_alive.size());
+	stats["rig_count"] = int(rigs.size());
+	Dictionary representation_counts;
+	Dictionary shadow_mode_counts;
+	int visible_count = 0;
+	int playing_count = 0;
+	int promoted_count = 0;
+	int interactive_count = 0;
+	int physics_count = 0;
+	for (uint32_t i = 0; i < entity_alive.size(); i++) {
+		if (!entity_alive[i]) {
+			continue;
+		}
+		const String repr_key = itos(int(entity_representations[i]));
+		representation_counts[repr_key] = int(representation_counts.get(repr_key, 0)) + 1;
+		const String shadow_key = itos(int(entity_shadow_modes[i]));
+		shadow_mode_counts[shadow_key] = int(shadow_mode_counts.get(shadow_key, 0)) + 1;
+		if (entity_visible[i]) {
+			visible_count++;
+		}
+		if (entity_playing[i]) {
+			playing_count++;
+		}
+		if (entity_representations[i] != REPRESENTATION_BONEVAT_BATCH) {
+			promoted_count++;
+		}
+		if (entity_interactive[i]) {
+			interactive_count++;
+		}
+		if (entity_physics[i]) {
+			physics_count++;
+		}
+	}
+	stats["visible_count"] = visible_count;
+	stats["playing_count"] = playing_count;
+	stats["promoted_count"] = promoted_count;
+	stats["interactive_count"] = interactive_count;
+	stats["physics_count"] = physics_count;
+	stats["representation_counts"] = representation_counts;
+	stats["shadow_mode_counts"] = shadow_mode_counts;
+	return stats;
+}
+
+void MultiMeshAnimator3D::_bind_methods() {
+	ClassDB::bind_method(D_METHOD("add_entity", "transform", "rig", "animation_id"), &MultiMeshAnimator3D::add_entity);
+	ClassDB::bind_method(D_METHOD("remove_entity", "entity"), &MultiMeshAnimator3D::remove_entity);
+	ClassDB::bind_method(D_METHOD("has_entity", "entity"), &MultiMeshAnimator3D::has_entity);
+	ClassDB::bind_method(D_METHOD("get_entity_count"), &MultiMeshAnimator3D::get_entity_count);
+	ClassDB::bind_method(D_METHOD("set_entity_transform", "entity", "transform"), &MultiMeshAnimator3D::set_entity_transform);
+	ClassDB::bind_method(D_METHOD("get_entity_transform", "entity"), &MultiMeshAnimator3D::get_entity_transform);
+	ClassDB::bind_method(D_METHOD("set_entity_velocity", "entity", "velocity"), &MultiMeshAnimator3D::set_entity_velocity);
+	ClassDB::bind_method(D_METHOD("get_entity_velocity", "entity"), &MultiMeshAnimator3D::get_entity_velocity);
+	ClassDB::bind_method(D_METHOD("play", "entity", "animation_id"), &MultiMeshAnimator3D::play);
+	ClassDB::bind_method(D_METHOD("stop", "entity"), &MultiMeshAnimator3D::stop);
+	ClassDB::bind_method(D_METHOD("seek", "entity", "time"), &MultiMeshAnimator3D::seek);
+	ClassDB::bind_method(D_METHOD("set_animation_speed", "entity", "speed"), &MultiMeshAnimator3D::set_animation_speed);
+	ClassDB::bind_method(D_METHOD("set_animation_phase", "entity", "phase"), &MultiMeshAnimator3D::set_animation_phase);
+	ClassDB::bind_method(D_METHOD("set_entity_visible", "entity", "visible"), &MultiMeshAnimator3D::set_entity_visible);
+	ClassDB::bind_method(D_METHOD("is_entity_visible", "entity"), &MultiMeshAnimator3D::is_entity_visible);
+	ClassDB::bind_method(D_METHOD("set_entity_representation", "entity", "representation"), &MultiMeshAnimator3D::set_entity_representation);
+	ClassDB::bind_method(D_METHOD("get_entity_representation", "entity"), &MultiMeshAnimator3D::get_entity_representation);
+	ClassDB::bind_method(D_METHOD("set_entity_shadow_mode", "entity", "mode"), &MultiMeshAnimator3D::set_entity_shadow_mode);
+	ClassDB::bind_method(D_METHOD("get_entity_shadow_mode", "entity"), &MultiMeshAnimator3D::get_entity_shadow_mode);
+	ClassDB::bind_method(D_METHOD("promote_entity", "entity", "reason_flags"), &MultiMeshAnimator3D::promote_entity);
+	ClassDB::bind_method(D_METHOD("demote_entity", "entity"), &MultiMeshAnimator3D::demote_entity);
+	ClassDB::bind_method(D_METHOD("set_entity_interactive", "entity", "enabled"), &MultiMeshAnimator3D::set_entity_interactive);
+	ClassDB::bind_method(D_METHOD("set_entity_physics_enabled", "entity", "enabled"), &MultiMeshAnimator3D::set_entity_physics_enabled);
+	ClassDB::bind_method(D_METHOD("query_entity_bone_transform", "entity", "bone", "global_space"), &MultiMeshAnimator3D::query_entity_bone_transform, DEFVAL(true));
+	ClassDB::bind_method(D_METHOD("query_entity_pose", "entity"), &MultiMeshAnimator3D::query_entity_pose);
+	ClassDB::bind_method(D_METHOD("get_population_statistics"), &MultiMeshAnimator3D::get_population_statistics);
+
+	BIND_ENUM_CONSTANT(REPRESENTATION_BONEVAT_BATCH);
+	BIND_ENUM_CONSTANT(REPRESENTATION_GPU_SKELETAL);
+	BIND_ENUM_CONSTANT(REPRESENTATION_CPU_SKELETAL);
+	BIND_ENUM_CONSTANT(REPRESENTATION_STATIC_MESH);
+	BIND_ENUM_CONSTANT(REPRESENTATION_RAGDOLL);
+
+	BIND_ENUM_CONSTANT(SHADOW_MODE_FULL_GEOMETRY);
+	BIND_ENUM_CONSTANT(SHADOW_MODE_SAT);
+	BIND_ENUM_CONSTANT(SHADOW_MODE_NONE);
+
+	BIND_BITFIELD_FLAG(PROMOTION_GAMEPLAY_QUERY);
+	BIND_BITFIELD_FLAG(PROMOTION_PROCEDURAL);
+	BIND_BITFIELD_FLAG(PROMOTION_IK);
+	BIND_BITFIELD_FLAG(PROMOTION_PHYSICS);
+	BIND_BITFIELD_FLAG(PROMOTION_RAGDOLL);
+}

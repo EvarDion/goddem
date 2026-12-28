@@ -3025,3 +3025,17 @@ movement shaders out of scope):**
 
 **Docs:** report §5.4, §8, §9.10-9.11 and file map; plan §9.2, §9.4, §9.10.4,
 §9.11-9.12; this handover; `benchmarks.md`; `Plans/projectplan.md`.
+
+
+## MultiMeshAnimator3D Stage 1 (2026-12-29, working tree)
+
+Added `MultiMeshAnimatorRig` (Resource) and `MultiMeshAnimator3D` (Node3D)
+foundation for population-wide multi-mesh animation; plan in
+`Plans/MultiMeshAnimator3D.MD`, validation/gate evidence in
+`tests/bonevat/engine_vat/results_multimesh_animator_stage1.json`. Shared rig
+resource captures skeleton/skin/VAT data and compiles once; node stores compact
+SoA entity slots with generation handles and CPU-authoritative VAT pose queries.
+Stock benchmark path unchanged; 10K gate: FPS/median/p95 overlap pinned control,
+VRAM 314.4 MB identical, static peak +~0.08 MB class-registration metadata,
+runtime static delta unchanged. Headless validation `MMA_STAGE1_TEST OK`.
+No production defaults or pinned releases changed.

@@ -1,0 +1,1024 @@
+﻿# Goddem - MultiMeshAnimator3D Engine Plan
+
+**Status:** Proposed plan (planning only). No engine code, production default,
+stable pin, release binary, or benchmark result is changed by this document.
+**Date:** 2026-12-28
+**Stable baseline at time of planning:** pin `2026-12-28.2`, tag
+`goddem-vat-2026-12-28.2`, code commit `177509c8e4cc56`, docs commit
+`2efb951ee7d62c`, version `4.8.stable.mono.2dog.b53.177509c8e`.
+**Related documents:**
+
+- `Plans/BoneVATAnimationSystem.MD` sections 25 and 26 (unified pose
+  architecture, Level 0 population renderer requirements, performance recovery plan)
+- `docs/bonevat_engine_integration.md`
+- `docs/memory_usage_report.md` and `docs/ram_allocation_audit_10k.md`
+- `Plans/SATShadowsOptimizationPlan.MD`
+- `Plans/UnifiedAnimationLODPlan.md`
+- `AGENTS.md` mandatory 10K full-detail regression gate
+- `docs/GodemCodingStandard.md` (coding standard)
+
+---
+
+## 1. Objective
+
+Implement a new native Godot 4.8 node named `MultiMeshAnimator3D`.
+
+The node manages large populations of independently animated entities through
+shared resources, compact per-entity data, GPU-driven animation and rendering,
+and dynamically allocated higher-fidelity animation capabilities.
+
+The system must support populations ranging from hundreds to 100,000+ entities,
+with the architecture designed to scale beyond that where hardware permits.
+
+The primary objective is to eliminate the need to instantiate a complete Godot
+scene hierarchy for every animated character.
+
+A conventional character may contain:
+
+- Character root `Node3D`
+- `Skeleton3D`
+- `AnimationPlayer`
+- `MeshInstance3D` nodes
+- `BoneAttachment3D` nodes
+- `AnimationMixer`
+- Additional animation and interaction nodes
+
+`MultiMeshAnimator3D` must provide an alternative in which these objects are
+replaced by compact population data and shared resources.
+
+Individual entities must retain independent transforms, animation states,
+animation phases, movement, visibility, interaction state and representation
+selection.
+
+The system must not sacrifice the ability to promote individual entities to
+conventional skeletal animation, IK, procedural animation or ragdoll when
+required.
+
+**Scope is not limited to characters or creatures.** Entities may be characters,
+creatures, buildings, trees, props, vehicles, equipment or other animate and
+inanimate objects. Animation may be skeletal Bone VAT, rigid/static, procedural,
+physics, or future object representations; a `MultiMeshAnimatorRig` describes a
+shared rig/profile for any supported object type, not only a humanoid skeleton.
+
+**Adopted interpretation:** entity identity and population state are never
+stored in ordinary Godot scene nodes. Conventional nodes are a lazily
+materialized *proxy representation* for promoted entities only; creating or
+recycling that proxy must not destroy/recreate the entity identity or reset its
+transform, animation state, movement state, simulation state or gameplay
+references.
+
+---
+
+## 2. Core architectural principles
+
+### 2.1 Separate entity identity from visual representation
+
+An entity must have a persistent identity independent of its current rendering
+or animation representation.
+
+The same entity must be able to transition between:
+
+- Bone VAT
+- SAT shadow representation (see correction in section 4: SAT is an orthogonal
+  shadow mode in the current engine, not yet a full visible-body representation)
+- Conventional GPU skeletal animation
+- CPU skeletal animation
+- Static mesh representation
+- Ragdoll / physics representation
+- Future animation and rendering representations
+
+Changing representation must not require destroying and recreating the entity.
+Its transform, animation state, movement state, simulation identity and gameplay
+references must remain intact.
+
+### 2.2 Shared immutable resources
+
+All data that can be shared between entities must be stored once.
+
+Examples include:
+
+- Meshes
+- Materials
+- Skins
+- Skeleton hierarchy
+- Bone parent indices
+- Rest poses
+- Bind poses
+- Bone names and indices
+- Animation clips
+- VAT animation data
+- SAT capture data
+- Animation metadata
+- Shared GPU animation palettes
+- Attachment definitions
+
+Do not duplicate immutable rig or animation data for every entity.
+
+### 2.3 Sparse expensive state
+
+Expensive animation and renderer state must only exist when an entity actually
+requires it.
+
+A normal VAT-rendered entity must not require:
+
+- A `Skeleton3D` scene node
+- An `AnimationPlayer` scene node
+- A full CPU bone hierarchy per entity
+- Individual renderer skeleton atlas allocations
+- Individual animation mixer state
+- Conventional `MeshInstance3D` nodes for every mesh component
+
+Entities requiring additional capabilities must be able to acquire them
+dynamically. Promoting an entity may lazily materialize conventional Godot
+nodes for that entity (reusing a pooled proxy where possible); it must not pay
+that cost for the whole population.
+
+### 2.4 Data-oriented implementation
+
+The internal architecture must favour contiguous data buffers, predictable
+memory access, SIMD-friendly processing and bulk GPU uploads.
+
+Avoid per-entity heap allocations, unnecessary reference counting, excessive
+virtual dispatch and large numbers of small renderer objects.
+
+Use SoA or hybrid AoSoA layouts where beneficial. Do not assume an AoS layout is
+optimal merely because it is convenient.
+
+At the public Godot API boundary, `Ref<>`, `Variant`, `Dictionary` and scene
+resources are allowed. Inside the population hot path, use contiguous vectors
+and index-based records; do not store per-entity `Ref<>` or `Node*` ownership.
+
+---
+
+## 3. Public node: `MultiMeshAnimator3D` (adjusted API)
+
+Implement as a native `Node3D`-derived engine class. The original specification's
+public method set is preserved below, with code-validated type/naming
+adjustments.
+
+### 3.1 Class placement and registration
+
+- Header/source: `scene/3d/multimesh_animator_3d.h` and
+  `scene/3d/multimesh_animator_3d.cpp`.
+- Register `MultiMeshAnimatorRig` in `scene/register_scene_types.cpp` alongside
+  `Skin`/other 3D resources (for example near `GDREGISTER_CLASS(Skin)`).
+- Register `MultiMeshAnimator3D` with `GDREGISTER_CLASS(MultiMeshAnimator3D)` in
+  `scene/register_scene_types.cpp` near the other 3D nodes (for example near
+  `MultiMeshInstance3D` and `Skeleton3D`).
+- `scene/SCsub` already adds all `scene/*.cpp` and chains `3d/SCsub`, which adds
+  all `scene/3d/*.cpp`; resources live under `scene/resources/3d` and follow its
+  existing SCsub inclusion. No special build list is needed for the proposed
+  file locations.
+- `MultiMeshInstance3D` is a `GeometryInstance3D`, not a `Node3D`; this new node
+  is a population manager and does not replace or inherit `MultiMeshInstance3D`.
+- No `MultiMeshAnimator3D` class or symbol currently exists in the engine tree.
+- Use the Godot property/method binding style (`_bind_methods`, `ClassDB::bind_method`,
+  documented public methods, enums via `BIND_ENUM_CONSTANT`). Scripts and C# use
+  the normal engine wrapper-generation workflow; do not add hand-written C#
+  wrappers inside the engine.
+
+### 3.2 Adjusted C++ surface
+
+`EntityID` is an opaque 64-bit integer handle. `0` is invalid. Pack a slot index
+in the low 32 bits and a generation counter in the high 32 bits so stale handles
+after removal/reuse are rejected. Use `int64_t` at the binding boundary because
+Godot script `int` maps to `int64_t`; do not expose `uint64_t` to GDScript/C#
+bindings.
+
+```cpp
+class MultiMeshAnimator3D : public Node3D {
+    GDCLASS(MultiMeshAnimator3D, Node3D);
+
+public:
+    using EntityID = int64_t;
+
+    /** Body/pose representation for one entity. */
+    enum Representation {
+        REPRESENTATION_BONEVAT_BATCH = 0, ///< Level 0 shared VAT palette MultiMesh.
+        REPRESENTATION_GPU_SKELETAL = 1,  ///< Promoted conventional GPU skeleton proxy.
+        REPRESENTATION_CPU_SKELETAL = 2,  ///< Promoted CPU skeletal/procedural/IK proxy.
+        REPRESENTATION_STATIC_MESH = 3,   ///< Promoted or explicit static visual.
+        REPRESENTATION_RAGDOLL = 4,       ///< Promoted physics/ragdoll proxy.
+    };
+
+    /** Orthogonal shadow-caster mode; SAT is a shadow tier, not a body mesh. */
+    enum ShadowMode {
+        SHADOW_MODE_FULL_GEOMETRY = 0,
+        SHADOW_MODE_SAT = 1,
+        SHADOW_MODE_NONE = 2,
+    };
+
+    /** Independent capability bits; callers may combine reasons. */
+    enum PromotionReason {
+        PROMOTION_GAMEPLAY_QUERY = 1 << 0,
+        PROMOTION_PROCEDURAL = 1 << 1,
+        PROMOTION_IK = 1 << 2,
+        PROMOTION_PHYSICS = 1 << 3,
+        PROMOTION_RAGDOLL = 1 << 4,
+    };
+
+    // Population management
+    EntityID add_entity(const Transform3D &transform,
+            Ref<MultiMeshAnimatorRig> rig,
+            int animation_id);
+    void remove_entity(EntityID entity);
+    bool has_entity(EntityID entity) const;
+    int get_entity_count() const;
+
+    // Transform and movement
+    void set_entity_transform(EntityID entity, const Transform3D &transform);
+    Transform3D get_entity_transform(EntityID entity) const;
+    void set_entity_velocity(EntityID entity, const Vector3 &velocity);
+    Vector3 get_entity_velocity(EntityID entity) const;
+
+    // Animation
+    void play(EntityID entity, int animation_id);
+    void stop(EntityID entity);
+    void seek(EntityID entity, double time);
+    void set_animation_speed(EntityID entity, float speed);
+    void set_animation_phase(EntityID entity, float phase);
+
+    // Visibility and representation
+    void set_entity_visible(EntityID entity, bool visible);
+    bool is_entity_visible(EntityID entity) const;
+    void set_entity_representation(EntityID entity, Representation representation);
+    Representation get_entity_representation(EntityID entity) const;
+    void set_entity_shadow_mode(EntityID entity, ShadowMode mode);
+    ShadowMode get_entity_shadow_mode(EntityID entity) const;
+
+    // Live capabilities
+    void promote_entity(EntityID entity, uint32_t reason_flags);
+    void demote_entity(EntityID entity);
+
+    // Interaction
+    void set_entity_interactive(EntityID entity, bool enabled);
+    void set_entity_physics_enabled(EntityID entity, bool enabled);
+
+    // Gameplay pose queries (CPU authoritative; no GPU readback)
+    Transform3D query_entity_bone_transform(EntityID entity, int bone,
+            bool global_space = true) const;
+    /** Returns {valid, local_pose, global_pose, skin_matrices} packed arrays. */
+    Dictionary query_entity_pose(EntityID entity) const;
+
+    // Diagnostics
+    Dictionary get_population_statistics() const;
+
+protected:
+    static void _bind_methods();
+};
+```
+
+**API adjustments from the supplied specification:**
+
+1. `PromotionReason` is a bitfield reason set passed as `uint32_t reason_flags`
+   (bound as `int`), because procedural/IK/physics/gameplay capabilities are
+   independent per section 25.1 and section 26.1; a single non-combinable enum
+   would force an unnecessary ladder of states.
+2. `set_entity_shadow_mode` is separate from body `Representation`. Current SAT
+   is a distant shadow representation that replaces directional shadow casters
+   with SAT ground quads while the body still renders; it is not an alternative
+   full-body skinned mesh path. If a future SAT-only visible-body mode is
+   approved, add it explicitly with a renderer implementation and consumer; do
+   not silently pretend `REPRESENTATION_SAT` already renders a body.
+3. Visibility and CPU bone-query entry points are added because the supplied
+   objective/responsibilities require visibility and gameplay queries, and
+   section 25 requires no routine GPU-to-CPU pose readback. These do not change
+   the original management/animation/representation/promotion API.
+4. `MultiMeshAnimatorRig` is a new `Resource` class. It does not exist in the tree
+   today; see section 4.
+5. The node must reject invalid `EntityID`, invalid `animation_id`, null/invalid
+   rigs and unsupported representation transitions with normal Godot
+   `ERR_FAIL_*` diagnostics; no crash or orphan state on failure.
+6. Public mutators are main-thread APIs (like `Node3D`/`RenderingServer`
+   scene-side APIs). Internal worker-thread tasks may be used for CPU pose
+   queries/builds where safe; GPU submission still goes through
+   `RenderingServer`/the renderer command queue. No GPU readback is required by
+   public gameplay queries.
+7. `set_entity_velocity` stores velocity in the compact entity slot. It is used
+   for optional deterministic auto-movement (when enabled) and as the velocity
+   input for motion vectors/physics handoff. Default ownership is explicit:
+   either external gameplay calls `set_entity_transform`, or the animator
+   integrates velocity; never both in one tick. Root motion applied by the
+   active pose source must be counted exactly once.
+8. `query_entity_bone_transform` / `query_entity_pose` reconstruct from CPU
+   authoritative clip data/rig data (or from an active promoted proxy's actual
+   pose) without GPU readback. They must return local/global/skin data using the
+   same conventions as `Skeleton3D`/`gdr_animation.glsl` where applicable.
+
+### 3.3 Responsibilities (adopted)
+
+`MultiMeshAnimator3D` owns or coordinates:
+
+- Entity registration and removal
+- Entity identity and compact state
+- Shared rig references and compiled shared animation/rig data
+- Shared animation libraries
+- Animation scheduling
+- Animation phase and playback state
+- GPU animation data
+- BoneVAT batch management
+- SAT representation management (shadow mode and shared SAT/timeline assets)
+- Visibility and representation selection
+- Live skeleton allocation / promoted proxy pooling
+- Dynamic promotion and demotion
+- Attachment processing (including batched props/equipment)
+- Interaction and physics integration (lazy per-entity proxies)
+- Population-wide updates
+- Debug instrumentation and profiling
+
+The node must not internally create one conventional Godot node hierarchy per
+entity. Conventional hierarchy proxies exist only for promoted entities and are
+pooled/reused where safe.
+
+---
+
+## 4. Code-validation of assumptions and required corrections
+
+The following assumptions in the supplied specification were checked against
+the current engine tree. This section is the authoritative "fits the code"
+correction list.
+
+### 4.1 Assumption validation table
+
+| # | Assumption in supplied specification | Current-code evidence | Correction / plan decision |
+|---|---|---|---|
+| 1 | `MultiMeshAnimator3D` is a new native `Node3D` node | No such class exists in `scene/`; `MultiMeshInstance3D` exists but derives from `GeometryInstance3D`; `MultiMesh` exists as a `Resource`; `scene/3d/*` is automatically built and registered in `scene/register_scene_types.cpp` | Add `scene/3d/multimesh_animator_3d.{h,cpp}`, register class in `scene/register_scene_types.cpp`; keep stock `MultiMeshInstance3D` untouched |
+| 2 | A `MultiMeshAnimatorRig` can be referenced directly | No `MultiMeshAnimatorRig` exists. Existing VAT data is `BoneVAT::BoneVatAsset : RefCounted` loaded from external `bvat_animation_v1` JSON + RGBA16F DDS and cached by path. `Skin` is a `Resource` with bind poses; `Animation`/`AnimationLibrary` are `Resource`s; `Skeleton3D` owns rest/parents as node fields | Introduce a new `MultiMeshAnimatorRig : Resource` that references/compiles immutable rig data and external VAT/SAT assets. Keep `BoneVatAsset` as the existing loader/cache; do not replace or duplicate it |
+| 3 | `EntityID`, `Representation`, `PromotionReason` already fit existing API conventions | None of these identifiers exist in engine code. Godot script integers are 64-bit; scene classes use `GDCLASS` and bound methods | Define them in `MultiMeshAnimator3D`; expose opaque `int64_t` generation handles; use body `Representation` plus orthogonal `ShadowMode`; pass promotion capability bits as `uint32_t` |
+| 4 | Normal VAT entities can avoid `Skeleton3D`/`AnimationPlayer`/per-renderer-atlas state | Current `BoneVatBatch` keeps every `Skeleton3D`, `AnimationPlayer`, prop/body `MeshInstance3D` and per-skeleton renderer skeleton/atlas/global state; only source `MeshInstance3D` draws are hidden | True only for the new population node. The new node must not instantiate those nodes at Level 0 and must not allocate per-entity GDR animation setup/atlas/global buffers; existing stock batch path remains unchanged |
+| 5 | VAT is currently fully GPU-driven with CPU only changing clips | Current engine has shared VAT texel upload once per path, GPU palette body vertex skinning, GPU `gdr_animation.glsl` per-skeleton compute and GPU `gdr_attachment_pose.glsl`; but the passive driver advances all 10K player clocks each frame, queues ~1/4 of skeletons per frame for full-skeleton GPU compute, uploads ~40 KB/frame attachment times and ~40 KB/frame batch items at 10K, and retains per-avatar setup/atlas/global memory | New node must make Level 0 a true compact population path: shared palette body skinning, no per-entity setup/atlas/global, no per-frame all-avatar attachment-time upload, and per-entity offsets/rates/clip rows updated only when state changes |
+| 6 | Current batching supports full-detail PBR/textured/transparent avatars and props | `BoneVatBatch` first slice supports only single-surface skinned meshes with an opaque vertex-colour `BaseMaterial3D` (`scene/3d/bonevat_batch.h`). Rigid props remain per-node draws; the 10K benchmark has 17,541 draws, mostly props. Palette body poses are quantised to 64 phase buckets | Extend/batch all required full-detail visual parts in this plan; do not assume M9 is complete. Add material-group strategy, batched props/attachments, and explicit quality/quantisation decisions; no hidden props or flat-render shortcuts as equivalence |
+| 7 | SAT can be used as a full entity representation | Engine has SAT/temporal loaders (`core/goddem/bonevat/bonevat_sat.*`) and `Skeleton3D` binding/timeline query APIs, but docs state engine-managed SAT shadow mesh rendering remains open/consumer-side. SAT plan defines SAT as distant shadow-caster replacement (ground quads) while body remains rendered | Treat SAT as an orthogonal `ShadowMode`, not a body `Representation`; plan SAT asset ownership/timeline in rig/population but gate rendered SAT shadow integration on the SAT workstream/approved engine renderer. Do not claim `Simulator` SAT body rendering exists |
+| 8 | Promotion can preserve full skeletal/IK/ragdoll capability without nodes | Stock `Skeleton3D`, `Skin`, `AnimationPlayer`/`AnimationMixer`, `MeshInstance3D`, `BoneAttachment3D` and physics/ragdoll systems exist; modifiers/skinning and physics need live nodes | Adopt pooled/lazily materialized conventional proxy subtrees for promoted entities; entity slot/ID and authoritative state stay population-side. Promotion/demotion preserves transform/animation phase/simulation state; expensive nodes exist only while promoted |
+| 9 | One MultiMesh per rig naturally gives correct full-detail culling/LOD at 100K | GDR supports regular indexed MultiMesh elements with one GPU-selected LOD and whole-batch AABB cull; `Plans/BoneVATAnimationSystem.MD` records that one large AABB hurts LOD/culling and that tiny MultiMesh node counts can stress GDR; region chunking is disallowed by workload | Use engine-internal spatial shards/bounded buckets (and benchmark bucket size/bound limits) rather than one global MultiMesh or app-side regions. Batch key is complete rig/mesh/material/pose-profile based; all clips live in shared palette, clip changes update row selection |
+| 10 | "100,000+ scale" can be validated immediately | Current stable pin is validated at full-detail 10K: 67.18-67.31 FPS, 15.11-15.15 ms median, 314.4 MB VRAM, 1,475 MB static peak. Historical stage0 100K: 1,410.8 MB VRAM, 12,995 MB static peak. Mandatory AGENTS gate is full-detail 10K | Design architecture for 100K+, but immediate commit gate is full-detail 10K only. Do not run 50K/100K runtime benchmarks without explicit owner approval/scope change; use 10K-derived budgets only for projection until authorized |
+| 11 | Per-entity interactivity/physics can be done directly without extra state | Stock physics engine and `Skeleton3D`/`PhysicalBoneSimulator3D` exist; ordinary bodies/nodes are required for physics/interaction | Store interaction/physics capability flags in compact slots; lazily create/reuse physics bodies/collision proxies and promoted ragdoll skeleton trees only for entities requesting them; do not create per-population physics nodes by default |
+| 12 | GPU data needs no per-entity expensive state | Memory audit: 10K uses 41 unique meshes/4 skins/12 animations (assets shared); ~644 MB scene objects; ~269 MB core renderer per-mesh structures; ~117 MB animation caches; per-avatar skeleton atlas/global + setup tables grow ~0.5 GB from 10K to 100K VRAM | New node removes per-entity scene hierarchy and per-entity VAT animation setup/atlas/global from the normal path; renderer per-batch objects and compact GPU buffers scale with batches/shaders, not 100K full scene nodes. Still require full-detail rendering and 10K gate, not just reduced draws/VRAM |
+| 13 | `SAT` and `BoneVAT` can be switched as duplicate pose systems | Existing party systems are separate: BoneVAT palette vertex skinning, per-skeleton GPU VAT compute, GPU attachment pass, SAT shadow consumer; GDR has its own MultiMesh cull/LOD constraints | Explicit ownership modes: one active pose source and one visible draw path per entity; do not run two animation sources or visible + proxy simultaneously. Transition handoff snapshots authoritative state and atomically activates the new representation |
+
+### 4.2 Key corrections in plain terms
+
+1. **`MultiMeshAnimatorRig` is new.** The plan introduces it as a shared immutable
+   rig description. Existing `BoneVAT::BoneVatAsset` remains the external baked
+   VAT loader (`bvat_animation_v1`, RGBA16F DDS, shared cache); existing
+   `Skin`, `Mesh`, `Material`, `Animation`, `AnimationLibrary` resources are
+   referenced by the rig resource/rig cache. The VAT loader currently converts
+   DDS texels to float32 and caches assets globally on the main thread; the rig
+   resource should reference the asset path/metadata and use the existing
+   cache/renderer asset RID sharing rather than re-loading or copying texels per
+   entity.
+2. **Every entity is not required to have a `Skeleton3D`.** For Level 0 body
+   rendering, shared rig arrays + palette textures + compact per-entity slots
+   replace the scene hierarchy. For promoted GPU/CPU skeletal or ragdoll
+   entities, a conventional proxy hierarchy is created/reused only for those
+   entities.
+3. **SAT is shadow-only in current engine scope.** Do not make SAT a mutually
+   exclusive visible-body `Representation`. Expose `ShadowMode` independently
+   from body representation and coordinate with `SATShadowsOptimizationPlan.MD`.
+4. **Existing M9 `BoneVatBatch` is a partial bridge, not the final population
+   implementation.** It is tied to `Skeleton3D`/`MeshInstance3D` nodes and only
+   handles single-surface opaque vertex-colour `BaseMaterial3D` skinned meshes.
+   The new node will own population-level batching; it may share palette
+   construction/shader concepts and the existing VAT asset data, but it must not
+   depend on a hidden `MeshInstance3D` per component.
+5. **The supplied API needs entity generation handles and bitflag promotion
+   reasons.** Godot script integers are `int64_t`; generation bits protect
+   against stale references after removal/reuse. Promotion capabilities are
+   independent flags, not a rigid four-level enum.
+6. **Full-detail parity is a hard requirement.** Current VAT batching hides
+   source meshes and only supports a narrow material subset; props remain 20K
+   per-node draws. The plan must include material-group batching, props and
+   attachments, and SAT/shadow integration before claiming full-detail
+   equivalence. Draws/VRAM reductions alone are not acceptance.
+7. **Scale validation rule.** Current mandatory gate is 10K full-detail; 100K+
+   is an architecture target, not an immediately executable benchmark matrix
+   under the current scope. Any wider scale runs need owner approval.
+
+---
+
+## 5. Shared resource model
+
+### 5.1 `MultiMeshAnimatorRig` (new `Resource`)
+
+Proposed file: `scene/resources/3d/multimesh_animator_rig.h/.cpp` (or a nearby
+scene resource location), registered with `GDREGISTER_CLASS(MultiMeshAnimatorRig)`
+in `scene/register_scene_types.cpp` alongside `Skin`/`AnimationLibrary`.
+
+It represents one immutable shared rig/profile and is intended to be shared by
+thousands of entities. It must not contain per-entity state. Initial fields:
+
+- Identity/validation:
+  - `StringName profile_id` / optional display name
+  - `int bone_count`
+  - `String skeleton_signature`
+  - canonical parent indices, rest pose, bind pose, bone-name table (or
+    compiled arrays derived from a template skeleton/skin)
+- Source assets:
+  - `String vat_asset_path` (external `.bvat.json`; DDS handled by
+    `BoneVAT::load_asset` cache)
+  - external SAT/temporal SAT asset paths per clip or profile
+  - `Ref<AnimationLibrary>` or clip metadata table mapping local animation IDs
+    to clip names/rows/durations/looping; VR resources are the existing
+    `Animation` resources where needed for promoted legacy/proxy evaluation
+- Visual definitions:
+  - body mesh parts: `Ref<Mesh>` + surface/material binding groups; cast-shadow
+    setting; optional surface overrides; LOD-capable mesh resources
+  - skin reference (`Ref<Skin>`) and skeleton reference data for promoted paths
+  - attachment/equipment definitions: bone index/name, mesh, material, local
+    transform, cast-shadow/transparency behavior, whether batched in the
+    population renderer; full-detail props are required, not hidden/flat
+    substitutes
+  - optional render layer/category metadata needed by the animator/batch policy
+
+Validation rules:
+- bone count <= `GDR::ANIMATION_MAX_BONES` (64) for current GPU animation
+  conventions; check VAT asset signature matches ordered bone names/parents and
+  bone count.
+- verify parent graph acyclic/in-range, rest/bind array sizes match exact
+  conventions (`rest_pose` 10 floats/bone = translation+quaternion+scale;
+  `bind_pose` 12 floats/bone affine), skin bind indices/names resolve to
+  expected bones.
+- reject or mark unsupported rigs at compile time; unsupported rigs fall back
+  to promoted conventional/legacy paths rather than silently corrupting.
+- resource mutation after registration must invalidate/rebuild caches or be
+  rejected (prefer treating compiled rig as immutable).
+
+Rig compilation is a one-time shared CPU step per rig/profile; do not repeat it
+per entity. CPU palette arrays/rest/bind data are shared. GPU palette textures,
+batch buffers, renderer assets and shader materials live in a main-thread
+render cache keyed by rig/shared-asset identity (with reference counts across
+animators); `Resource` destructors must not free renderer RIDs from arbitrary
+threads.
+
+### 5.2 What is shared vs allocated
+
+| Data | Shared per rig/profile | Per entity |
+|---|---:|---:|
+| Skeleton hierarchy, parents, rest/bind/name tables | Yes | No |
+| Meshes, materials, skins, animation resources | Yes | No |
+| VAT clip texels and clip metadata | Yes (`BoneVatAsset` + shared renderer asset) | No |
+| SAT/temporal assets and timeline math | Yes (existing caches) | No |
+| RGBAF shared animation palettes | Yes (cached per rig/profile, all clips) | No |
+| Attachment mesh/material definitions | Yes | No |
+| Transform/velocity/flags/phase/playback/visibility | No | Compact slot |
+| Per-batch MultiMesh transform/custom data | Batch-level GPU buffer | 64 B logical entry (8.25 skinned parts average in 10K benchmark) |
+| Promoted proxy nodes/skeleton/atlas/animation mixer | No | Only promoted entities |
+| Physics body/collision proxy/ragdoll nodes | No | Only interactive/physics entities |
+
+---
+
+## 6. Entity identity and data-oriented storage
+
+### 6.1 Handles and slots
+
+- `EntityID` = `(uint64_t(generation) << 32) | slot_index` exposed as `int64_t`.
+- Each animator owns a slot table (`LocalVector<EntitySlot>`), a free-index
+  stack, and per-slot generation.
+- `add_entity` returns a nonzero handle; `remove_entity` clears the slot,
+  rejects stale handles, releases/recycles batch/proxy/physics state and pushes
+  the slot onto the free list.
+- Entity slot identity is stable across representation changes. Batch draw
+  slots may be dense/packed per batch separately, with entity-slot <-> draw-slot
+  mapping; swap/reorder occurs only when an entity is activated/deactivated,
+  changes batch, or changes visibility/representation, not during normal
+  playback. This keeps the entity identity stable while allowing GDR/MultiMesh
+  buffers to stay packed and avoid zero-scale inactive processing; measure this
+  against stable-slot options in the benchmark.
+- No `Node`, `Object`, `Ref<>` or heap allocation per base entity slot.
+
+### 6.2 Compact slot fields (SoA / hybrid AoSoA)
+
+Initial slot data should be contiguous arrays grouped for hot iteration:
+
+- transform row (12 floats) + optional previous transform row for motion
+  vectors/interpolation;
+- velocity (3 floats);
+- rig/profile index (`uint32_t`), clip id (`int32_t`), playback time/phase
+  (`float`/`double` as needed), speed, phase offset/rate for palette path;
+- flags/visibility/representation/capability bitfields (`uint8_t`/`uint32_t`);
+- batch mapping: batch id + dense slot index;
+- promoted proxy id (pool index), physics/interaction proxy id;
+- dirty bits / batch dirty membership.
+
+Animation state is CPU-authoritative. The GPU palette/batch path consumes
+compact phase/time/custom data; no per-entity CPU animation mixer cache and no
+per-entity skeleton arrays exist at Level 0.
+
+### 6.3 Memory target relative to current baseline
+
+Current 10K audit baseline (stable `2026-12-28.2`):
+
+- static peak **1,475.0 MB**, VRAM **314.4 MB**;
+- 200,000 scene nodes under avatars (~644 MB scene object state);
+- 10,000 `AnimationPlayer`s (~117 MB animation cache/setup);
+- per-avatar skeleton atlas/global + setup GPU state (~0.5 GB of 10K->100K VRAM
+  growth);
+- 102,500 renderer mesh instances (~269 MB core renderer structures) even
+  though 82,500 source meshes are hidden by current batching.
+
+`MultiMeshAnimator3D` at Level 0 should eliminate per-entity scene nodes,
+`AnimationPlayer` mixers, `Skeleton3D`s, per-entity renderer-mesh/skeleton
+objects and per-avatar animation setup/atlas buffers for the population. The
+remaining memory should scale with:
+
+- entity compact slots (tens to low hundreds of bytes per entity, not kilobytes
+  of scene/renderer objects),
+- batch MultiMesh buffers (64 B per batched component entry),
+- batch/GDR per-batch objects,
+- shared rig/palette/mesh assets,
+- promoted entities only.
+
+This is an architectural budget target; each slice still must pass the full-
+detail 10K FPS/VRAM/RAM regression gate before commit.
+
+---
+
+## 7. Representation, shadow mode, promotion and demotion
+
+### 7.1 Orthogonal state
+
+- **Body/pose representation:** `Representation` enum in section 3.2.
+  `REPRESENTATION_BONEVAT_BATCH` is the normal Level 0 population representation.
+- **Shadow representation:** `ShadowMode` (`FULL_GEOMETRY`, `SAT`, `NONE`) is
+  independent of body representation. SAT currently targets distant shadow
+  casters as ground-projected quads; it does not replace the body mesh.
+- **Capabilities:** independent flags for gameplay pose query, procedural, IK,
+  physics, ragdoll, interaction. Equivalent to the conceptual levels in section
+  25.1, but flags are authoritative; do not force every entity through a rigid
+  four-level ladder.
+- **Ownership invariant:** exactly one active pose source and one visible
+  rendering ownership per entity. Never draw both batch and promoted proxy; never
+  apply root motion twice.
+
+### 7.2 Promotion path
+
+When `promote_entity(entity, reason_flags)` requests capabilities beyond Level
+0:
+
+1. Resolve the entity slot (validate handle/generation).
+2. Read authoritative CPU state: world transform, clip/animation state, phase,
+   speed, visibility, movement state, gameplay identity. Never read back GPU
+   poses.
+3. Reconstruct the required current base/attachment pose on CPU from the shared
+   VAT/rig data at the current time. Support arbitrary simulation time; do not
+   restart the clip from zero. Only selected bone hierarchies are required for
+   selected-bone IK/queries where practical.
+4. Acquire/reuse a pooled proxy subtree under the animator (or a configured
+   proxy root) containing the conventional nodes required by the requested
+   capability: e.g. `Skeleton3D` + `Skin` binding + `AnimationPlayer`/mixer +
+   `MeshInstance3D` parts + `BoneAttachment3D` props for dynamic skeletal/IK;
+   physics body/collision proxies and `PhysicalBoneSimulator3D`/ragdoll nodes for
+   physics/ragdoll. Pool nodes per rig/profile where possible; do not allocate
+   per-entity proxy state for Level 0 entities.
+5. Initialize proxy transform, skeleton pose, animation clip/phase/seek, root
+   motion, attachments and physics state from the authoritative snapshot.
+6. Enable requested modifiers/IK/physics; activate the new representation and
+   deactivate the old visible batch/draw slot atomically in the same population
+   tick/batch flush so there is no double draw or pop.
+7. Update `Representation` and capability stats; emit diagnostics/signals if
+   added.
+
+Delegate the proxy's pose/IK/modifiers to existing engine systems
+(`Skeleton3D`, `AnimationPlayer`/`AnimationMixer`, `MeshInstance3D`,
+`BoneAttachment3D`, physics/ragdoll). The population node remains the identity
+and scheduling manager; promoted cost is proportional to the promoted entity's
+capabilities, not to population size.
+
+### 7.3 Demotion path
+
+When `demote_entity(entity)` returns an entity to Level 0 or a lower capability
+set:
+
+1. Read the promoted proxy's current resulting pose, transform, animation
+   phase/playback state, root motion and movement/simulation state.
+2. If the resulting pose is representable by the base VAT animation (no active
+   modifications), sync the entity slot's clip/phase/speed/time to the proxy's
+   authoritative playback state and return to the shared palette batch with a
+   continuous handoff.
+3. If procedural/IK/physics modifications cannot be represented by base VAT,
+   blend them out or transition to a compatible baked clip as specified in
+   section 25.1/26; do not snap to rest pose or restart from frame 0.
+4. For physics/ragdoll recovery: stop/settle body simulation, preserve world
+   transform/root motion, copy authoritative gameplay state back to the compact
+   slot, then recycle or destroy lazy physics/ragdoll nodes.
+5. Deactivate/hide/recycle the proxy; restore the entity's batch slot and
+   visibility/representation atomically. Keep the `EntityID` unchanged and do
+   not free/recreate gameplay references.
+
+### 7.4 CPU/GPU pose and root motion
+
+- CPU is authoritative for transforms, animation identity/time/phase/speed,
+  gameplay, collision/physics, promotion/demotion and queries.
+- GPU derives visual poses/palettes/skinning/attachments/rendering.
+- CPU reconstruction must produce equivalent VAT poses within defined numeric
+  tolerances; the CPU path must be time-addressable directly from baked data
+  without replaying earlier frames or GPU readback.
+- Root motion is owned/split explicitly between animation source and gameplay
+  movement; transition code must snapshot/adjust transform exactly once.
+- Attachments follow final relevant bone transforms (base pose + modifiers/IK/
+  physics on promoted entities). Gameplay-critical attachment queries use CPU
+  pose queries; visual props use GPU/batch attachment transforms.
+
+---
+
+## 8. GPU animation and rendering architecture (Level 0 and batches)
+
+### 8.1 Level 0 animation path
+
+Use shared immutable rig/VAT data and shared palette textures, not per-avatar
+`Skeleton3D`/`GDRAnimInstance`/atlas/global state.
+
+- Shared VAT asset: upload texels once via existing `BoneVatAsset` /
+  `bonevat_asset` renderer cache path. Keep existing `.bvat.json` + DDS format;
+  do not bake VAT inside the engine.
+- Shared palette: precompute/cached per `(rig/profile, VAT asset, clip set,
+  quantisation policy)` once, shared by every entity using that profile. Current
+  `BoneVatBatch` proves the 64-phase-bucket RGBAF palette approach:
+  width = `bone_count * 3`, height = `clip_count * 64`, 3 RGBAF texels (3x4
+  floats) per bone per bucket. The new node should reuse the concept/cache key
+  rules (canonical rig+asset identity, not entity count), but own the cache
+  lifecycle independent of `Skeleton3D` nodes.
+- Batched body parts: one engine-owned `RenderingServer` MultiMesh per
+  `(rig profile, mesh/surface, material group, batch shard)`; per-entity entry
+  stores MultiMesh transform (12 floats) + custom data (phase offset, clip row,
+  normalized phase rate, padding) = 64 B currently. Vertex shader does GPU
+  skinning from per-vertex bone indices/weights and shared palette texels.
+- Playback: shared batch timeline uniform (`timeline_time`) advances the
+  population; each entity's phase offset, clip row and rate live in its custom
+  data. Normal linear playback should not rebuild/upload MultiMesh buffers every
+  frame, and there is no per-entity VAT texel upload.
+- Clip switch/seek/speed/phase change updates only affected entities' custom
+  data; palette already contains all clips. Rebuild/upload affected batch
+  buffers once; coalesce changes per frame. Quality note: current palette path
+  quantises body pose to 64 buckets per clip (nearest bucket, no inter-bucket
+  interpolation). Validate full-detail visual parity; if a quality mode needs
+  smooth interpolation or exact-time props, specify/ship an approved mode
+  rather than silently diverging from legacy appearance.
+
+### 8.2 Exact-time / high-fidelity option
+
+The existing `gdr_animation.glsl` path computes exact VAT row0/row1/alpha
+interpolation, FK, global poses and skin matrices on GPU, but the current
+per-skeleton version allocates per-avatar setup/atlas/global state and is
+CPU-scheduled per skeleton. A future population-level exact path may use a
+shared GPU compute/batch pipeline keyed by rig/profile with compact entity
+records and shared outputs; do not reintroduce per-avatar skeleton atlas/global
+buffers for Level 0. Decide whether Level 0/full-detail benchmark needs exact
+body/prop interpolation or whether 64-bucket palette parity is acceptable,
+based on visual/phase tests and the 10K gate.
+
+### 8.3 Attachments, equipment and batched props
+
+Current engine:
+- 20,000 rigid prop `MeshInstance3D` nodes remain per-node drawn at 10K; the
+  benchmark has ~17.5K draws mostly from props/attachments.
+- `gdr_attachment_pose.glsl` updates masked `BoneAttachment3D` bones every frame
+  into per-skeleton `skeleton_global`; GDR `gdr_anim_aabb.glsl` derives prop
+  transforms/bounds.
+- `BoneVatBatch` does not batch props; earlier one-MultiMesh rigid-prop approach
+  had whole-batch AABB/LOD problems.
+
+Plan:
+- Add population-level batched props/attachments grouped by shared attachment
+  geometry/material/profile/shader; do not create a unique character mesh per
+  equipment combination.
+- Derive visual prop transforms on GPU from shared rig/VAT/palette data (or a
+  shared population attachment compute path) without per-entity skeleton atlas
+  state or per-frame CPU upload of all attachment times. Options to evaluate:
+  (a) attachment/global-pose rows in the shared palette + per-entry custom data
+  (phase/clip/offset/rate/bone/local transform), transformed in a batched prop
+  vertex shader; (b) population-level GPU compute writing compact per-prop
+  transforms for GDR batch entries.
+- Exact prop quality must match requirements (current attachment pass samples
+  exact VAT frame interpolation every frame; evaluate palette vs exact-time
+  quality and perf for props).
+- Spatial batching: prop batches need bounded spatial shards/AABB buckets to
+  keep culling/LOD effective. Do not accept whole-population AABB or hide props
+  as a full-detail shortcut.
+
+### 8.4 Material and mesh coverage
+
+The current M9 batch shader is partial: single-surface skinned meshes, opaque
+vertex-colour `BaseMaterial3D` only (no textured/custom/transparent materials),
+and props are not batched. The population renderer must cover full-detail base
+models and equipment:
+
+- Batch grouping key includes rig/profile, mesh/surface, complete material
+  state/shader/texture binding group, LOD/surface config; do not merge
+  incompatible materials silently.
+- For full PBR/textured/custom/alpha materials, choose an explicit strategy:
+  per-material-group MultiMesh batches, an approved material atlas/feature
+  subset, or promoted conventional proxy path for unsupported exceptional
+  cases. Never replace full PBR/props with flat/untextured shortcuts and call it
+  equivalent full detail.
+- Preserve required shadow casting; support alpha/transparent props with a
+  tested path (current `BoneVatBatch` excludes them; alpha smoke props remain
+  per-node/GPU-owned in stock path).
+- Mesh surfaces/materials remain shared resources; per-entity custom data must
+  not include per-entity material copies.
+
+### 8.5 GDR, spatial shards and LOD
+
+- Use existing engine MultiMesh/GDR integration (GDR accepts indexed MultiMesh
+  elements and performs GPU LOD/indirect drawing with one GPU-selected LOD and
+  whole-batch AABB culling per MultiMesh).
+- Whole-batch culling is too coarse for a full 100K population. Partition each
+  batch into engine-internal spatial shards/buckets (population manager owns
+  policy; no app-side region chunking required by workload). Benchmark shard
+  count/size and GDR MultiMesh limits; do not create thousands of tiny
+  MultiMesh nodes blindly.
+- Batch instance count/visible-instance management and stable entity slots:
+  maintain compact active draw slots per batch; visibility changes swap within
+  the batch buffer only on events; measure inactive/zero-scale cost if required.
+  Provide batch-level AABB/shard bounds updates on movement; no full batch
+  rebuild for normal animation playback.
+- If engine GDR changes are needed for per-shard or per-instance bounds/LOD,
+  make them separate, opt-in slices with 10K regression validation; do not
+  break stock GDR behavior.
+
+### 8.6 SAT shadow integration
+
+- Keep `ShadowMode` orthogonal to body representation. The population node owns
+  per-rig/per-entity SAT/temporal asset bindings and timeline sampling/phase
+  math using existing `BoneVAT::SatSdfAsset`/`TemporalSdfAsset` and
+  `bonevat_sat` APIs.
+- Current engine SAT shadow rendering is not complete: engine validates/loads
+  assets and exposes shared timeline APIs, while official SAT shadow prototype
+  rendering lives in the benchmark/harness side. Until an approved engine SAT
+  shadow renderer exists, this plan must either coordinate integration through
+  the SAT plan or include SAT ground-quad batching as an explicit separate
+  workstream; do not claim SAT rendering is already an engine feature.
+- SAT is far-tier shadow only; near/mid tiers keep full-geometry shadow casters
+  per SAT thresholds/hysteresis. Populated shadow tiers should integrate with
+  existing mesh/animation/shadow LOD signal, not a second classifier.
+
+### 8.7 Per-frame CPU-to-GPU transfer target
+
+At steady-state Level 0 linear playback:
+
+- only shared `timeline_time` uniform updates per batch material;
+- no per-entity animation data (`setup`, atlas/global, attachment times, batch
+  items) uploaded per frame;
+- entity transforms uploaded only when moved/inserted/removed (compact dirty
+  buffer/ranges; coalesce changes);
+- clip/seek/speed/phase/visibility changes update only affected batch custom
+  data/buffers.
+
+This is the required correction to the current per-skeleton passive path, which
+still uploads ~40 KB/frame attachment times and ~40 KB/frame due-skeleton batch
+items at 10K and maintains per-avatar setup/atlas/global buffers.
+
+---
+
+## 9. Population update, interaction, physics and queries
+
+### 9.1 Clock and scheduling
+
+- The node owns a shared population clock/timeline. In-tree processing advances
+  per-entity playback state in contiguous slots (idle process or explicit
+  `step`); API-driven `play/stop/seek/speed/phase` modifies compact state and
+  marks the affected batch/entity dirty.
+- Use a shared timeline uniform for normal linear playback; use per-entity
+  custom offset/rate/clip for independent state.
+- Avoid per-entity `AnimationPlayer`/`Skeleton3D` process callbacks; a central
+  population loop replaces the current passive VAT driver registration pattern.
+- If CPU scheduling/LOD buckets are needed for promoted entities or heavy props,
+  keep them population-level and data-oriented; do not recreate one callback per
+  entity.
+
+### 9.2 Movement and velocity
+
+- Entity transform is stored in compact slot and batch transform data. Moving
+  entities should update dirty slots/buffers; optional auto-step integrates
+  `velocity * delta` when enabled. External gameplay can own transform; avoid
+  double integration.
+- Movement state/velocity survives representation promotion/demotion and root
+  motion changes; root motion applied exactly once across transitions.
+- Future optimization may compute batch transforms from compact entity buffers
+  on GPU (GDR spatial compute can help), but initial slice must have a correct
+  dirty upload path and measured movement cost.
+
+### 9.3 Visibility, interaction and physics proxies
+
+- `set_entity_visible` toggles compact visible state and batch active/visible
+  count/draw-slot mapping; renderer visibility must not create scene nodes.
+- `set_entity_interactive` / `set_entity_physics_enabled` mark capability bits
+  and lazily create/reuse stock physics/collision bodies or interaction proxies
+  only for requesting entities. Physics simulation remains standard engine
+  physics; not every population entity pays for it.
+- Ragdoll promotion uses lazy skeleton proxy + `PhysicalBoneSimulator3D` / stock
+  physics path; demotion recovers authoritative transform/animation state and
+  recycles nodes. Tested by section 25 tests (partial/full ragdoll, recovery,
+  blend/handoff continuity).
+
+### 9.4 CPU pose queries and no GPU readback
+
+- Implement a population CPU pose reconstructor over shared rig/VAT data:
+  arbitrary-time Local TRS -> global FK -> skin matrices; selected-bone chain
+  reconstruction; cache within a simulation tick; safe worker-thread execution.
+- Public `query_entity_bone_transform` / `query_entity_pose` use the compact
+  authoritative state and shared rig data at the requested time; promoted
+  entities query their active proxy's actual pose where authoritative
+  modifiers/physics have modified it. No routine GPU readback.
+- CPU/GPU equivalence tests with numeric tolerances; CPU is authoritative.
+
+---
+
+## 10. Compatibility, defaults and fallback
+
+- `MultiMeshAnimator3D` is an opt-in new node; existing stock scenes and
+  `AnimationPlayer`/`Skeleton3D`/`BoneVatBatch` behavior remain unchanged.
+- Global animation backend default stays legacy; pinned releases remain intact.
+- Existing stock `BoneVatBatch` path remains for current benchmark/integration
+  until the new node is validated/approved for adoption. Shared concepts/caches
+  may be refactored out only in isolated commits with zero behavior/default
+  change to existing paths.
+- Unsupported rigs/materials/props fall back through explicit promoted proxy or
+  existing stock renderer path; never silently hide props or flatten materials
+  as equivalent full detail.
+- External baking (`twodog.bonevat`/`twodog.sat`) remains external; engine loads
+  `.bvat.json`/DDS and SAT assets through existing loaders/caches.
+- No SurvivorDemo edits in this plan; engine and benchmark-harness work only.
+
+---
+
+## 11. Implementation stages and acceptance gates
+
+Each stage is a small independently validated engine slice; do not change
+multiple performance subsystems at once. Until owner expands scope, every engine
+commit is validated only on the mandatory full-detail **10K** regression gate
+(10,000 avatars, 4 models, Walk, terrain, SAT single96 SDF shadows, shadows on,
+GDR enabled, Vulkan Forward+, 1280x720, no region chunking): compare FPS/median/
+p95, VRAM peak/delta, static/system RAM peak/delta against stable pin
+`2026-12-28.2` baseline (67.18-67.31 FPS / 15.11-15.15 ms median, VRAM delta
+314.4 MB, static peak 1,475.0 MB, sys RAM delta ~1,647-1,716 MB). Report any
+regression; do not commit blindly.
+
+### Stage 0 - Plan baseline and test seams (no new node behavior)
+
+- Freeze current baseline facts and file seams:
+  `scene/register_scene_types.cpp`, `scene/3d/bonevat_batch.*`,
+  `scene/3d/skeleton_3d.*`, `core/goddem/bonevat/*`,
+  `servers/rendering/renderer_rd/shaders/gdr_*.glsl`,
+  `servers/rendering/renderer_rd/forward_clustered/render_forward_clustered.*`.
+- Define a benchmark/validation harness arm for future `MultiMeshAnimator3D`
+  without changing stock arms/benchmark defaults; no SurvivorDemo edits.
+- Confirm 10K gate command/log collection and stable pin; document expected
+  no-op baseline.
+
+### Stage 1 - Shared rig/resource and entity core
+
+- Add `MultiMeshAnimatorRig` and validation/compile path; shared VAT/SAT asset
+  references through existing loaders.
+- Add generation handles, compact SoA slot storage, add/remove/transform/
+  visibility/animation-state API, statistics counters; no rendering node
+  hierarchy per entity.
+- Add CPU shared rig/VAT pose reconstructor (arbitrary time, selected bones,
+  local/global/skin outputs) with unit/parity tests.
+- Add `MultiMeshAnimator3D` skeleton class registration/bindings with level-0
+  state and diagnostics; existing `BoneVatBatch` configs untouched.
+- Gate: 10K no-regression; unit tests for handles/rig validation/CPU pose.
+
+### Stage 2 - Level 0 population MultiMesh body renderer
+
+- Population-owned MultiMesh batch manager, shared palette cache per
+  rig/asset/clip set, shared timeline uniform + per-entity phase/clip/rate
+  custom data; no per-entity `Skeleton3D`/`AnimationPlayer`/atlas/global state.
+- Remove dependency on hidden per-entity `MeshInstance3D` for batched body
+  components.
+- Extend material coverage/full-detail strategy and engine-internal spatial
+  shards + GDR MultiMesh culling/LOD integration; measure shard/batch sizes.
+- Stable entity identity + dense batch slots + movement dirty updates; no
+  per-frame buffer rebuild on static linear playback.
+- Validate visuals/phase against legacy for body; 10K full-detail gate; include
+  diagnostics unique palette/batch/upload counts and compare memory to baseline.
+
+### Stage 3 - Batched props/attachments and full-detail parity
+
+- Batch attachment/equipment geometry/material groups per rig/profile;
+  population-level GPU attachment transforms from shared palette/VAT data;
+  remove per-frame all-avatar attachment time uploads for Level 0.
+- Keep full-detail props (no hidden props/flat rendering); support required
+  opaque/alpha/textured materials or explicit promoted fallback only where
+  documented.
+- Integrate shadow casting and SAT shadow mode coordination (subject to SAT
+  engine renderer availability); spatial shards for props.
+- Gate: full-detail 10K visual/phase/prop checks, 10K FPS/VRAM/RAM gate.
+
+### Stage 4 - Promotion/demotion, modifiers/IK/queries and physics/ragdoll
+
+- Pooled conventional proxy subtrees (`Skeleton3D`, `AnimationPlayer`/mixer,
+  `MeshInstance3D`, `BoneAttachment3D`) lazily for promoted entities; preserve
+  transform/phase/root motion/attachments/gameplay state.
+- CPU pose queries/cache, continuous VAT<->proxy handoff with modifiers/IK,
+  demotion blending; no GPU readback.
+- Lazy physics bodies/collision proxies and ragdoll promotion/demotion/recovery
+  tests; interaction/visibility per entity.
+- Validate section 25 tests: promotion/demotion across procedural/IK/physics,
+  shared base while one modified, root motion, attachment queries, no popping,
+  repeated transitions; verify memory scales with promoted count not population size.
+
+### Stage 5 - Scale/optimization and final acceptance
+
+- Optimize promoted-ratio processing, GPU-driven transforms/overlays where
+  validated, spatial shard/GDR tuning, exact-time vs palette quality decisions,
+  optional material/PBR batching improvements.
+- Run full-detail 10K gate for every commit; wider scale (25K/50K/100K) only
+  if owner explicitly authorizes 50K/100K runtime benchmarks. If authorized,
+  compare 10K/25K/50K/100K full-detail and promotion ratios, record CPU/GPU,
+  draws, primitives, VRAM, static/system RAM, upload volumes, unique palettes,
+  batch/shard counts, p50/p95/p99 frame times; never claim full-detail parity
+  from reduced draws/VRAM alone.
+- Final acceptance: Level 0 population has no per-entity conventional
+  animation/renderer hot path; shared palettes scale with unique rig/pose states;
+  full-detail body/props/attachments/shadows validated; promotion/demotion
+  preserves identity/pose/root motion; CPU queries need no GPU readback; stock
+  legacy/default/pins intact.
+
+---
+
+## 12. Risks and open decisions
+
+1. **Promoted proxy cost and pooling:** conventional skeletal/IK/ragdoll still
+   needs real Godot nodes; choose pool policy, max promoted cap, ownership
+   under animator vs separate proxy root, and node reuse/cleanup rules.
+2. **Exact vs quantised pose quality:** 64-bucket palette is fast and shared
+   but may not match exact VAT interpolation for close-up body/props; decide
+   quality modes and visual tolerances before full-detail acceptance.
+3. **Material batching strategy:** define full PBR/textured/alpha coverage and
+   whether exceptional materials are batched per group or forced to promoted
+   proxy; no silent simplification.
+4. **Spatial shard/GDR policy:** choose engine-internal shard cell size, max
+   batch/MultiMesh count, and whether GDR renderer changes are needed; benchmark
+   against whole-batch culling and GDR stalls.
+5. **Moving-population upload cost:** dirty buffer upload vs GPU transform
+   expansion from compact entity state for 100K moving entities; measure before
+   scaling.
+6. **SAT engine renderer dependency:** engine SAT shadow mesh rendering is
+   currently partial/consumer-side; coordinate with SAT workstream instead of
+   duplicating or claiming it. Decide whether `MultiMeshAnimator3D` batches SAT
+   ground quads or consumes an engine SAT shadow renderer.
+7. **Scale benchmark authorization:** architecture targets 100K+, but current
+   mandatory gate is 10K; wider runs require explicit owner scope approval.
+8. **Existing code reuse boundary:** decide whether shared palette/batch helpers
+   are extracted from `BoneVatBatch` now or reimplemented in the new population
+   module first; avoid regressing existing stock/bonevat paths during refactor.
+9. **Physics/root motion ownership:** define authoritative movement owner per
+   entity and handoff contract so velocity/root motion/physics never double
+   applies.
+10. **SAT/body representation model:** confirm shadow mode orthogonality with
+    owner; if a future full-body SAT impostor representation is desired, add it
+    as a separate explicit representation/renderer milestone.
+
+---
+
+## 13. Requirement traceability (supplied specification)
+
+| Supplied requirement | Plan coverage |
+|---|---|
+| New native `MultiMeshAnimator3D` Node3D manages hundreds to 100K+ entities | Sections 1, 3, 4.1, 6, 8 |
+| Eliminate full scene hierarchy per entity | Sections 1, 2.3, 4.1, 6.2, 10 |
+| Independent transforms, animation states/phases, movement, visibility, interaction, representation | Sections 3.2, 6.2, 7, 9 |
+| Promote to conventional skeletal, IK, procedural, ragdoll | Sections 2.3, 4.1, 7.2/7.3, 9.3, 10, 11 Stage 4 |
+| Separate identity from representation; transitions preserve state | Sections 2.1, 3.2, 6.1, 7 |
+| Shared immutable resources (meshes/materials/skins/rig/VAT/SAT/palette/attachments) | Sections 2.2, 4.2, 5 |
+| Sparse expensive state; normal VAT no Skeleton3D/AnimationPlayer/per-skeleton atlas/mixer/MeshInstance3D hierarchy | Sections 2.3, 4.1, 4.2, 5.2, 6.2, 8 |
+| Data-oriented contiguous buffers/SoA/avoid per-entity heap/Ref/virtual overhead | Sections 2.4, 6, 8.7, 9 |
+| Public API population/transform/animation/representation/promotion/interaction/debugging | Sections 3.2, 3.3, 4.1 |
+| GPU animation data, BoneVAT batch, SAT management, visibility/promotion/attachments/population updates | Sections 7, 8, 9, 10, 11 |
+| Full-detail parity, no hidden props/flat shortcuts, existing stock fallback/defaults/pins unchanged | Sections 4.2, 8.3/8.4, 10, 11 |
+| No routine GPU readback; CPU authoritative pose queries | Sections 3.2, 7.4, 9.4 |
+| Scale/gate discipline and tests | Sections 4.1 item 10, 11, 12 |
+
+
+---
+
+## 14. Implementation progress
+
+### Stage 1 - shared rig resource, entity core and CPU VAT pose queries (2026-12-29, working tree)
+
+Implemented:
+
+- `scene/resources/3d/multimesh_animator_rig.h/.cpp`: new
+  `MultiMeshAnimatorRig : Resource` with bone hierarchy/rest/bind arrays,
+  `capture_from_skeleton()`, compile validation, external VAT asset cache and
+  mesh-part/attachment definition placeholders.
+- `scene/3d/multimesh_animator_3d.h/.cpp`: new `MultiMeshAnimator3D : Node3D`
+  with generation-tagged `EntityID` handles, contiguous SoA entity slot arrays,
+  shared rig refcount cache, transform/velocity/animation/visibility/shadow
+  state, CPU-authoritative VAT pose reconstruction/queries and statistics.
+- Classes registered in `scene/register_scene_types.cpp`; resource source added
+  to `scene/resources/3d/SCsub`.
+- Promotion/static proxies are intentionally not implemented in Stage 1 and
+  report a clear error rather than creating a fake representation.
+
+Validation:
+
+- Headless template/VAT validation: `MMA_STAGE1_TEST OK` (22 bones, 3 clips,
+  matching signature; entity lifecycle/seek/phase/query/generation checks).
+- Full-detail 10K regression gate: FPS/median/p95 overlap pinned control range,
+  VRAM identical 314.4 MB, static runtime delta unchanged (+~0.6 KB), static
+  peak +~0.08 MB class-registration metadata documented in
+  `tests/bonevat/engine_vat/results_multimesh_animator_stage1.json`.
+- Next: Stage 2 Level 0 population MultiMesh body renderer and shared palette
+  cache.
