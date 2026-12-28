@@ -5,12 +5,13 @@
 - Engine branch: `BoneVATAnimations`.
 - Baseline/handover docs prior commit: `91801d9b5e4e2f`; implementation base
   engine code `480202dfd72de7` (MVP benchmark switch + GDR MultiMesh fix).
-- Pre-skinned RGBA16F body vertex cache committed in `797ee28a3df225`
-  (Architecture B; all clips eager). Current change refines it to build lazily
-  per active clip (section 15.10) in `scene/3d/multimesh_animator_renderer.{h,cpp}`;
-  evidence is in `tests/bonevat/engine_vat/results_multimesh_animator_skin_cache.json`
-  and `benchmarks.md` / `Plans/MultiMeshAnimator3D.MD` section 15.9-15.10 /
-  `docs/bonevat_engine_integration.md` / `tests/bonevat/engine_vat/README.md`.
+- Pre-skinned RGBA16F cache committed in `797ee28a3df225` (eager all clips),
+  refined to lazy active-clip in `4a31bfbd94af2e`, and extended to eligible
+  rigid attachment batches in current change
+  (`scene/3d/multimesh_animator_renderer.{h,cpp}`). Evidence:
+  `tests/bonevat/engine_vat/results_multimesh_animator_skin_cache.json`,
+  `benchmarks.md`, `Plans/MultiMeshAnimator3D.MD` sections 15.9-15.11,
+  `docs/bonevat_engine_integration.md`, `tests/bonevat/engine_vat/README.md`.
 - Stable pin remains `2026-12-28.2` (`goddem-vat-2026-12-28.2`, code
   `177509c8e4cc56`, pin dir `W:\Work\Godot\pinned\goddem-gdr\2026-12-28.2`).
   Defaults remain legacy; no SurvivorDemo files touched.
@@ -30,25 +31,28 @@
 - `MultiMeshAnimatorRenderer` now retains CPU palette rows in `RigState`
   (`palette_data`, `palette_width`, `palette_height`) after building the
   existing RGBAF palette texture.
-- For each eligible body batch (`!attachment`, no normal map, valid
-  single-surface arrays with 4/8-stride `ARRAY_BONES`/`ARRAY_WEIGHTS`,
-  `vertex_count * 2 <= 16384`), it builds a shared RGBA16F cache texture:
-  - width `vertex_count * 2`, height `clip_count * 64` (3 clips -> 192 rows);
-  - two texels per vertex per row: `(skinned position xyz, 0)` and
-    `(normalized skinned normal xyz, 0)`;
-  - CPU skinning mirrors the shader order (first 4 weights, skip weight <= 0,
-    palette skin rows at `palette_row * width + bone * 6 + 3..5`, normalize
-    normal), selected via `BONE_INDICES`/`BONE_WEIGHTS` arrays.
-- Body shader variant with `use_skin_cache` samples `skin_cache_tex` at
-  `(VERTEX_ID * 2, palette_row)` and `(VERTEX_ID * 2 + 1, palette_row)` and
-  sets `VERTEX`/`NORMAL`; depth prepass and opaque pass share the same cache.
-- Fallback to existing palette skinning remains for attachments, normal-map
-  body variants, invalid/missing skin arrays and oversized parts.
-- 33 body batches, 59,826 cached vertices; lazy per active clip: Walk-only 64
-  rows / 61,261,824 logical bytes / ~124-128 ms build (all 3 clips 183,785,472
-  bytes, cumulative ~759 ms). Active clip slot is written to `INSTANCE_CUSTOM.w`;
-  adding a clip appends rows and rebuilds active textures; build failure falls
-  back the batch to the palette shader.
+- Eligible body batches (no normal map, single-surface 4/8-stride skin arrays,
+  `vertex_count * 2 <= 16384`) and eligible rigid attachment batches (no normal
+  map, valid position/normal arrays, valid attachment bone) share lazily built
+  per-active-clip RGBA16F textures:
+  - width `vertex_count * 2`, height `active_cached_clips * 64`; two texels per
+    vertex per row: `(position xyz, 0)` and `(normalized normal xyz, 0)`;
+  - body CPU skinning mirrors shader order (first 4 weights, skip weight <= 0,
+    skin rows `palette_row * width + bone * 6 + 3..5`, normalize normal);
+  - attachment CPU skinning mirrors shader order (attachment-local rows applied
+    to vertex/normal, then palette global bone rows `bone * 6 + 0..2`, normalize).
+- Shader cache path computes `cache_row = slot * phase_buckets + bucket` where
+  slot is carried in `INSTANCE_CUSTOM.w` (set from `BatchEntry.skin_cache_slot`),
+  samples `skin_cache_tex` at `(VERTEX_ID * 2, cache_row)` and `+1`, and sets
+  `VERTEX`/`NORMAL`; depth prepass and opaque pass share the cache.
+- Fallback to palette skinning remains for normal-map body/attachment variants,
+  invalid/missing skin arrays, oversized parts, and lazy build failure (fallback
+  shader variant params retained in `Batch`; `_fallback_skin_cache_batch()`
+  preserves `is_attachment`).
+- Current counts: 33 body + 8 attachment = 41 cache textures, 71,958 vertices.
+  Walk-only 64 rows / 73,684,992 logical bytes / ~146 ms build; all 3 clips
+  lazily 221,054,976 bytes / cumulative ~877 ms. Active clip slot is written to
+  `INSTANCE_CUSTOM.w`; adding a clip appends rows and rebuilds active textures.
 - Temporary A/B toggle: `MMA_DISABLE_SKIN_CACHE=1` (unset = cache enabled).
   Retained for follow-up measurements; remove or expose as a setting before a
   stable pin if desired.
@@ -99,49 +103,65 @@ build 759 ms (mma_anim_change_nosat 8/8 checks). Same-binary A/B:
 - Visual: `MMA_STAGE3_VISUAL_OK`, `MMA_STAGE3_MATERIAL_VISUAL_OK`; clip switching
   `mma_anim_change_nosat` checks=8 failures=0.
 
+### Attachment cache extension (current)
+
+Eligible rigid attachments now use the lazy cache too: 8 attachment batches,
+12,132 vertices, +12,423,168 Walk bytes (41 textures / 71,958 vertices /
+73,684,992 bytes, build 146.7 ms vs 125 ms body-only); normal-map attachments
+keep palette fallback. Same-binary A/B:
+- 50K: 15.89 -> **19.54 FPS**, median 40.71 -> 37.21 ms, p95 280.21 ->
+  **173.26 ms**, closeup 281.1 -> **176.1 ms** (depth 85.8 + opaque 89.1), VRAM
+  227.4 -> **297.7 MB** (+70.3 MB), spawn 448.6 -> 628.5 ms.
+- 100K: 8.73 -> **10.99 FPS**, median 75.65 -> 65.79 ms, p95 538.33 ->
+  **336.16 ms**, closeup 563.3 -> **339.3 ms** (165.3 + 171.8), VRAM 368.9 ->
+  **437.5 MB** (+68.6 MB), spawn 863.0 -> 1049.6 ms.
+- Versus body-only lazy cache: +3.0/+4.2% avg FPS, -2.2/-4.4% p95,
+  +11.8/+11.9 MB, +~22-33 ms spawn.
+- Logs: `W:\Work\Godot\.tmp\mma-attach-cache-ab\`,
+  `mma_attach_cache_gate_*.log`; visual logs `mma_attach_cache_det_*`.
+
 ### Full-detail 10K gate
 
 Legacy engine-VAT path (new vs pinned `2026-12-28.2` control, 2 runs each,
 lazy-cache build):
-- New: 67.33 / 67.01 FPS, median 15.20 / 15.19 ms, p95 16.40 / 16.30 ms.
-- Pinned: 67.25 / 67.17 FPS, median 15.17 / 15.29 ms, p95 16.47 / 16.37 ms.
-- VRAM 314.4 MB identical; static peak 1484.9 vs 1484.8 MB; sys RAM within
+- New: 67.55 / 67.59 FPS, median 15.12 / 15.18 ms, p95 16.17 / 16.30 ms.
+- Pinned: 67.53 / 67.50 FPS, median 15.16 / 15.23 ms, p95 16.20 / 16.27 ms.
+- VRAM 314.4 MB identical; static peak 1485.1 vs 1485.0 MB; sys RAM within
   noise. Gate passed; legacy path untouched by the cache code.
 - MMA full-detail 10K arm (`--animator=mma`, same binary): cache on vs off
-  68.02 vs 61.32 FPS, median 14.51 vs 16.12 ms, p95 15.51 vs 17.34 ms,
-  VRAM 175.6 vs 117.2 MB (+58.4 MB), spawn 268.2 vs 93.7 ms, static 147.9 MB
-  unchanged, build 127.6 ms / 61,261,824 bytes.
-- Gate logs: `W:\Work\Godot\.tmp\mma_lazy_cache_gate_*.log` (eager prototype
-  gate archived as `mma_cache_gate_*.log`).
+  69.36 vs 60.78 FPS, median 14.29 vs 16.23 ms, p95 15.59 vs 17.81 ms,
+  VRAM 187.5 vs 117.2 MB (+70.3 MB), spawn 287.1 vs 91.5 ms, static 148.0 MB
+  unchanged, build 145.2 ms / 73,684,992 bytes / 41 textures.
+- Gate logs: `W:\Work\Godot\.tmp\mma_attach_cache_gate_*.log` (earlier lazy
+  and eager gates archived as `mma_lazy_cache_gate_*.log` / `mma_cache_gate_*.log`).
 
 ### Visual parity
 
 - `mma_stage3_visual_test.tscn`: `MMA_STAGE3_VISUAL_OK`.
 - `mma_stage3_material_visual_test.tscn`: `MMA_STAGE3_MATERIAL_VISUAL_OK`
-  (normal-map body part kept palette fallback; 5 shader variants, no shader
-  errors).
+  (normal-map body/attachment variants kept palette fallback; 9 cache textures
+  out of 10 batches; 5 shader variants, no shader errors).
+- Clip switching: `mma_anim_change_nosat` 8/8 checks pass (Idle/Run/Walk); 3
+  clips lazily built to 221,054,976 bytes, cumulative build 876.7 ms, no errors.
 - Deterministic frozen-phase screenshots (test copies with
   `set_animation_speed(id, 0.0)`, same binary cache on vs off):
-  - stage3: 4631 / 921600 pixels differ; 212 >= 8, 94 >= 64, max channel diff
-    216; differences predominantly +/-1 shading rounding plus silhouette edges.
-  - material: 2849 pixels differ; 91 >= 8, 52 >= 64, max 205.
+  - stage3: 4926 pixels differ; 272 >= 8, 112 >= 64 (body-only was 4631 / 212 /
+    94); material: 2854 pixels differ; 97 >= 8, 57 >= 64 (body-only 2849 / 91 /
+    52); same +/-1 shading rounding plus silhouette-edge precision pattern.
   - expected RGBA16F position/normal precision; no missing geometry/props/
-    lighting. Artifacts: `W:\Work\Godot\.tmp\mma_skin_cache_det_{visual,material}_{on,off}.png`.
-- Temporary deterministic test copies were added under
-  `W:\Work\Godot\animation-bench-webgpu\mma_skin_cache_*`; remove if they
-  clutter the harness project (original visual tests unchanged).
+    lighting. Artifacts: `W:\Work\Godot\.tmp\mma_attach_cache_det_{visual,material}_{on,off}.png`.
+- Temporary deterministic test copies were removed after runs; original visual
+  tests unchanged.
 
 ## Next likely work
 
 1. Spatial shards/culling for the remaining non-skinning geometry/raster floor
-   (~53% closeup prior audit) and attachment batches (~10-11.5%); whole-population
-   AABBs currently prevent spatial culling. This is now the dominant closeup cost
-   (~178 ms 50K / ~354 ms 100K after cache).
+   (whole-population AABBs prevent spatial culling). This is now the dominant
+   closeup cost (~176 ms 50K / ~339 ms 100K after cache); attachments raster is
+   still part of it.
 2. Moving-population bulk transform/bounds path (`move=1`) optimization and clean
-   validation.
-3. Moving population (`move=1`) bulk transform/bounds path still needs
-   optimization and clean validation; not covered by `move=0` baseline.
-4. Promotion/demotion, SAT rendering, physics/ragdoll remain later stages.
+   validation (not covered by `move=0` baseline).
+3. Promotion/demotion, SAT rendering, physics/ragdoll remain later stages.
 
 ## Benchmark harness and artifacts (outside engine git repo)
 
@@ -150,9 +170,11 @@ lazy-cache build):
 - `.tmp\run_mma_spiral_case.ps1` - 50 s/35 s spiral runner (`vat|mma`, runtime|tracy).
 - `.tmp\run_engine_bench.ps1` - 10K full-detail gate runner (add
   `-ExtraArgs "--animator=mma"` for MMA arm; env toggle for cache off).
-- `.tmp\run_mma_skin_cache_ab.ps1` / `run_mma_skin_cache_ab2.ps1` - same-binary
-  50K/100K cache off/on matrix.
-- `.tmp\run_mma_cache_gate.ps1` - legacy new/pinned + MMA cache on/off 10K gate.
+- `.tmp\run_mma_skin_cache_ab.ps1` / `ab2.ps1` (eager), `run_mma_skin_cache_lazy_ab.ps1`
+  (lazy), `run_mma_attach_cache_ab.ps1` (attachment extension) - same-binary
+  50K/100K cache off/on matrices.
+- `.tmp\run_mma_cache_gate.ps1` / `run_mma_lazy_cache_gate.ps1` /
+  `run_mma_attach_cache_gate.ps1` - legacy new/pinned + MMA cache on/off 10K gates.
 - `.tmp\run_mma_skin_cache_visuals.ps1` / `run_mma_skin_cache_off_visuals.ps1`
   and deterministic variants - visual tests.
 - Baseline/audit evidence: `results_multimesh_animator_50k_100k_baseline.json`,

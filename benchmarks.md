@@ -6147,3 +6147,42 @@ Lazy full-detail 10K gate: legacy path new 67.33 / 67.01 FPS, median 15.20 /
 median 14.51 vs 16.12 ms, p95 15.51 vs 17.34 ms, VRAM 175.6 vs 117.2 MB
 (+58.4 MB), build 127.6 ms, spawn 268.2 vs 93.7 ms, static 147.9 MB unchanged.
 Evidence updated in `results_multimesh_animator_skin_cache.json`.
+
+
+### Attachment rigid-transform cache extension (2026-12-29)
+
+Attachment batches without normal maps now use the same lazy per-active-clip
+RGBA16F cache: each attachment vertex is transformed by attachment-local rows
+and palette global bone rows (matching the shader's rigid path) and stored as
+position/normal. 8 attachment batches add 12,132 vertices and 12,423,168 logical
+bytes for Walk (41 cache textures total, 71,958 vertices, 73,684,992 bytes,
+build 146.7 ms vs 125 ms body-only; normal-map attachments keep palette
+fallback). Same-binary A/B (`.tmp\mma-attach-cache-ab`):
+
+| Scale | Cache | Avg FPS | Median | P95 | Closeup GPU (depth + opaque) | VRAM | Spawn |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 50K | off | 15.89 | 40.71 ms | 280.21 ms | 281.1 ms (107.5 + 172.1) | 227.4 MB | 448.6 ms |
+| 50K | on | **19.54** | **37.21 ms** | **173.26 ms** | **176.1 ms (85.8 + 89.1)** | 297.7 MB | 628.5 ms |
+| 100K | off | 8.73 | 75.65 ms | 538.33 ms | 563.3 ms (215.0 + 345.3) | 368.9 MB | 863.0 ms |
+| 100K | on | **10.99** | **65.79 ms** | **336.16 ms** | **339.3 ms (165.3 + 171.8)** | 437.5 MB | 1049.6 ms |
+
+Versus body-only lazy cache (50K 18.97 FPS / p95 177.16 ms / 178.2 ms closeup /
+285.9 MB; 100K 10.55 FPS / 351.69 ms / 353.7 ms / 425.6 MB), attachment cache
+raises avg FPS +3.0/+4.2%, cuts p95 -2.2/-4.4% and closeup -2.1/-4.1% (opaque
+attachment reduction outweighs small depth-pass texture-pressure increase), for
++11.8/+11.9 MB VRAM and ~+22-33 ms spawn.
+
+Validation: `MMA_STAGE3_VISUAL_OK`, `MMA_STAGE3_MATERIAL_VISUAL_OK` (normal-map
+attachment fallback exercised, 5 shader variants, no shader errors);
+`mma_anim_change_nosat` 8/8 clip-switch checks pass with 3 clips lazily built
+(221,054,976 bytes cumulative, no errors); deterministic cache on/off screenshot
+diff 4926 stage3 pixels (272 >= 8, 112 >= 64) and 2854 material pixels (97 >= 8,
+57 >= 64) with same +/-1 shading rounding/silhouette-edge pattern.
+
+Full-detail 10K gate: legacy new 67.55 / 67.59 FPS, median 15.12 / 15.18 ms, p95
+16.17 / 16.30 ms vs pinned 67.53 / 67.50 FPS, median 15.16 / 15.23 ms, p95 16.20
+/ 16.27 ms; VRAM 314.4 MB identical, static 1485.1 vs 1485.0 MB, sys RAM noise.
+MMA 10K arm cache on vs off: 69.36 vs 60.78 FPS, median 14.29 vs 16.23 ms, p95
+15.59 vs 17.81 ms, VRAM 187.5 vs 117.2 MB (+70.3 MB), spawn 287.1 vs 91.5 ms,
+build 145.2 ms / 73,684,992 bytes / 41 textures. Evidence updated in
+`results_multimesh_animator_skin_cache.json`.

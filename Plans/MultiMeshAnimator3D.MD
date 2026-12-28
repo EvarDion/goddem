@@ -1502,3 +1502,35 @@ Evidence updated in `results_multimesh_animator_skin_cache.json`.
 Next candidate: spatial shards/culling for the remaining non-skinning
 geometry/raster floor (~53% closeup prior audit) and attachment batches, then
 moving-population bulk transform/bounds optimization.
+
+
+### 15.11 Attachment rigid-transform cache extension (2026-12-29)
+
+The lazy per-active-clip cache now also covers eligible rigid attachment
+batches (single-surface, no normal map, valid position/normal arrays, valid
+attachment bone): `_build_attachment_skin_cache_texture()` mirrors the attachment
+shader (attachment-local rows applied to VERTEX/NORMAL, then palette global bone
+rows, normal normalized) into the same RGBA16F position/normal layout; normal-map
+attachments and build failures retain the palette attachment shader
+(`_fallback_skin_cache_batch()` now preserves `is_attachment` and fallback
+variant parameters). 8 attachment batches add 12,132 vertices and 12,423,168
+logical bytes for Walk (41 cache textures, 71,958 vertices, 73,684,992 bytes,
+build 146.7 ms vs 125 ms body-only; 3 clips lazy cumulative 221,054,976 bytes).
+
+50K/100K same-binary A/B: 50K 15.89 -> **19.54 FPS**, median 40.71 -> 37.21 ms,
+p95 280.21 -> **173.26 ms**, closeup 281.1 -> **176.1 ms** (depth 85.8 +
+opaque 89.1), VRAM 227.4 -> 297.7 MB (+70.3 MB total cache), spawn 448.6 ->
+628.5 ms; 100K 8.73 -> **10.99 FPS**, median 75.65 -> 65.79 ms, p95 538.33 ->
+**336.16 ms**, closeup 563.3 -> **339.3 ms** (165.3 + 171.8), VRAM 368.9 ->
+437.5 MB (+68.6 MB), spawn 863.0 -> 1049.6 ms. Versus body-only lazy cache:
++3.0/+4.2% avg FPS, -2.2/-4.4% p95, +11.8/+11.9 MB, +~22-33 ms spawn.
+
+Validation: visual tests pass; normal-map attachment fallback exercised in
+material test; clip-switch 8/8 checks pass (3 clips lazily built, no errors);
+deterministic on/off diff 4926/2854 pixels with same RGBA16F edge/precision
+pattern; legacy full-detail 10K gate unchanged vs pinned (67.55/67.59 vs
+67.53/67.50 FPS, 314.4 MB identical, static 1485.1 vs 1485.0 MB, sys noise);
+MMA 10K arm 69.36 vs 60.78 FPS, VRAM 187.5 vs 117.2 MB, spawn 287.1 vs 91.5 ms.
+Evidence updated in `results_multimesh_animator_skin_cache.json`. Remaining
+closeup cost is geometry/raster fill (body + attachment raster); next candidate
+is spatial shards/culling, then moving-population bulk transform/bounds.

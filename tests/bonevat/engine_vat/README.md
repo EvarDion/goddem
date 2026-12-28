@@ -451,3 +451,17 @@ tests pass; `mma_anim_change_nosat` 8/8 checks with Idle/Run/Walk clip switches;
 full-detail 10K legacy gate unchanged vs pinned (314.4 MB VRAM, 67.01-67.33 vs
 67.17-67.25 FPS); MMA 10K arm 68.02 vs 61.32 FPS at 175.6 vs 117.2 MB. Evidence
 updated in `results_multimesh_animator_skin_cache.json`.
+
+
+## MultiMeshAnimator3D attachment cache extension (2026-12-29)
+
+Eligible rigid attachments also use the lazy per-active-clip RGBA16F cache
+(8 attachment batches, 12,132 vertices, +12,423,168 Walk bytes; 41 cache
+textures / 71,958 vertices / 73,684,992 bytes total, build 146.7 ms; normal-map
+attachments fall back to palette). Same-binary A/B: 50K 15.89 -> 19.54 FPS,
+p95 280.21 -> 173.26 ms, closeup 281.1 -> 176.1 ms, VRAM 227.4 -> 297.7 MB;
+100K 8.73 -> 10.99 FPS, p95 538.33 -> 336.16 ms, closeup 563.3 -> 339.3 ms,
+VRAM 368.9 -> 437.5 MB. Visual/material tests pass; clip-switch 8/8; legacy 10K
+gate unchanged vs pinned (67.55/67.59 vs 67.53/67.50 FPS, 314.4 MB identical);
+MMA 10K arm 69.36 vs 60.78 FPS at 187.5 vs 117.2 MB. Evidence updated in
+`results_multimesh_animator_skin_cache.json`.

@@ -860,3 +860,24 @@ gate new 67.33/67.01 FPS vs pinned 67.25/67.17, VRAM 314.4 MB identical, static
 `lazy_full_detail_10k_gate`); raw logs in `W:\Work\Godot\.tmp\mma-skin-cache-lazy-ab`
 and `mma_lazy_cache_gate_*.log`. Next candidate: spatial shards/culling for the
 remaining non-skinning geometry/raster floor and attachment batches.
+
+
+### Attachment cache extension (2026-12-29)
+
+Eligible rigid attachment batches now use the same lazy per-active-clip RGBA16F
+position/normal cache: attachment-local rows followed by palette global bone rows
+are pre-skinned on CPU in the same order as the attachment shader. Normal-map
+attachments and failed builds keep the palette attachment shader. 8 attachment
+batches add 12,132 vertices / 12,423,168 logical bytes for Walk (41 textures,
+71,958 vertices, 73,684,992 bytes, build 146.7 ms; 3 clips lazy 221,054,976 bytes).
+50K/100K same-binary A/B: 50K 15.89 -> **19.54 FPS**, p95 280.21 -> **173.26 ms**,
+closeup 281.1 -> **176.1 ms**, VRAM 227.4 -> 297.7 MB, spawn 448.6 -> 628.5 ms;
+100K 8.73 -> **10.99 FPS**, p95 538.33 -> **336.16 ms**, closeup 563.3 ->
+**339.3 ms**, VRAM 368.9 -> 437.5 MB, spawn 863.0 -> 1049.6 ms. Versus body-only
+lazy cache: +3.0/+4.2% FPS, -2.2/-4.4% p95, +11.8/+11.9 MB VRAM, +~22-33 ms
+spawn. Validation: visual tests pass including normal-map attachment fallback;
+`mma_anim_change_nosat` 8/8 checks; deterministic on/off diff 4926/2854 pixels
+(same RGBA16F precision pattern); legacy full-detail 10K gate unchanged vs pinned
+(67.55/67.59 vs 67.53/67.50 FPS, VRAM 314.4 MB identical, static 1485.1 vs
+1485.0 MB, sys RAM noise); MMA 10K arm 69.36 vs 60.78 FPS at 187.5 vs 117.2 MB.
+Evidence updated in `results_multimesh_animator_skin_cache.json`.

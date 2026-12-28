@@ -104,6 +104,7 @@ private:
 		double skin_cache_build_ms = 0.0;
 		RID mesh_rid;
 		Transform3D local_transform; ///< Body-only part transform; attachments use shader uniform.
+		Transform3D attachment_transform; ///< Attachment-local transform retained for lazy cache builds.
 		int cast_shadows = 1;
 		bool is_attachment = false;
 		int attachment_bone = -1;
