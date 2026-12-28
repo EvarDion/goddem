@@ -1,0 +1,94 @@
+﻿{
+  "date": "2026-12-29",
+  "stage": "MultiMeshAnimator3D Stage 2A - Level 0 population MultiMesh body renderer + shared palette cache",
+  "status": "validated working tree; stock benchmark path unused; limited to compatible skinned body parts",
+  "changes": [
+    "MultiMeshAnimatorRig captures skinned MeshInstance3D body parts (mesh/material/local transform/cast shadows) via capture_mesh_parts_from_skeleton and compiles parsed part definitions with compile validation",
+    "New MultiMeshAnimatorRenderer builds shared RGBAF 64-bucket palettes per rig/VAT asset and engine-owned MultiMesh batches per rig mesh part with shared timeline uniform, stable rig-local entity indices, dense active slots, dirty buffer tracking and warm path flush",
+    "MultiMeshAnimator3D creates/advances/flushes renderer batches, derives entity phase offset/rate against shared batch timeline, handles transform/visibility/animation updates, releases render batches with rig refcount, exposes render stats in get_population_statistics",
+    "Renderer uses same shader/palette vertex skinning concept as M9 but has no Skeleton3D/AnimationPlayer/MeshInstance3D per entity and no per-entity atlas/setup state"
+  ],
+  "limitations": [
+    "Stage 2A supports single-surface opaque vertex-colour BaseMaterial3D skinned body parts only (matches current 4 benchmark bodies); textured/custom/alpha materials remain later slices",
+    "Rigid props/attachments (20K at 10K) are not batched yet",
+    "No spatial shards/shadow tile policy yet; one MultiMesh per rig mesh part",
+    "No promotion/static/ragdoll proxies, SAT shadow rendering, interaction physics proxies, or material PBR expansion yet"
+  ],
+  "validation": {
+    "headless_log": ".tmp/mma_stage2a_headless.log",
+    "headless_result": "MMA_STAGE1_TEST OK",
+    "visual_log": ".tmp/mma_stage2a_visual_final.log",
+    "visual_result": "MMA_STAGE2A_VISUAL_OK; 4 stock models captured (11/8/8/6 parts), 4 entities, 33 draw calls, 19,582 primitives, all bodies visible; screenshot .tmp/mma_stage2a_visual.png",
+    "body_only_10k_log": ".tmp/mma_stage2a_10k_final.log",
+    "body_only_10k": {
+      "entities": 10000,
+      "models": 4,
+      "add_entity_ms": 24.138,
+      "batches": 33,
+      "batch_entries": 82500,
+      "palette_textures": 4,
+      "avg_fps": 133.49,
+      "median_frame_ms": 7.42,
+      "p95_frame_ms": 8.08,
+      "static_peak_mb": 120.85,
+      "vram_peak_mb": 51.97,
+      "draws": 33,
+      "primitives": 310212,
+      "note": "body-only synthetic scene, NOT full-detail benchmark (no terrain/SAT/props); not a replacement gate result"
+    },
+    "visual_note": "Display test emits preexisting project-level shutdown RD warning 'Attempted to free invalid ID: 377957122058' also reproduced by an empty scene without MultiMeshAnimator3D; not introduced by this slice."
+  },
+  "gate_10k_full_detail": {
+    "workload": "10000 avatars, 4 models, Walk, terrain, SAT single96 SDF shadows, shadows on, GDR enabled, Vulkan Forward+, 1280x720, no region chunking",
+    "logs": [
+      ".tmp/mma_stage2a_10k_clean1.log",
+      ".tmp/mma_stage2a_10k_clean2.log",
+      ".tmp/mma_stage2a_10k_clean3.log",
+      ".tmp/mma_stage2a_10k_clean4.log",
+      ".tmp/mma_stage2a_pin_clean1.log"
+    ],
+    "new_runs": [
+      {
+        "avg_fps": 67.79,
+        "median_frame_ms": 14.96,
+        "p95_frame_ms": 16.15,
+        "vram_delta_mb": 314.4,
+        "static_peak_mb": 1475.1,
+        "sys_ram_delta_mb": 1764.0
+      },
+      {
+        "avg_fps": 67.92,
+        "median_frame_ms": 14.94,
+        "p95_frame_ms": 16.03,
+        "vram_delta_mb": 314.4,
+        "static_peak_mb": 1475.1,
+        "sys_ram_delta_mb": 1744.1
+      },
+      {
+        "avg_fps": 68.1,
+        "median_frame_ms": 14.87,
+        "p95_frame_ms": 16.12,
+        "vram_delta_mb": 314.4,
+        "static_peak_mb": 1475.1,
+        "sys_ram_delta_mb": 1724.6
+      },
+      {
+        "avg_fps": 68.07,
+        "median_frame_ms": 14.86,
+        "p95_frame_ms": 15.91,
+        "vram_delta_mb": 314.4,
+        "static_peak_mb": 1475.1,
+        "sys_ram_delta_mb": 1564.8
+      }
+    ],
+    "pinned_control": {
+      "avg_fps": 67.98,
+      "median_frame_ms": 14.83,
+      "p95_frame_ms": 16.04,
+      "vram_delta_mb": 314.4,
+      "static_peak_mb": 1475.0,
+      "sys_ram_delta_mb": 1722.8
+    },
+    "assessment": "FPS/median/p95 overlap or exceed pinned control; VRAM identical 314.4 MB; static peak unchanged from accepted Stage 1 +0.1 MB class metadata; sys RAM delta within system-wide noise range. Stock benchmark path does not instantiate MultiMeshAnimator3D; existing paths unchanged."
+  }
+}

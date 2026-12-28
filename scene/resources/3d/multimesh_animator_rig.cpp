@@ -9,9 +9,37 @@
 
 #include "core/goddem/gdr/gdr.h"
 #include "core/object/class_db.h"
+#include "scene/3d/mesh_instance_3d.h"
 #include "scene/3d/skeleton_3d.h"
 
 namespace {
+
+void _collect_skinned_meshes(Node *p_node, LocalVector<MeshInstance3D *> &r_meshes) {
+	for (int i = 0; i < p_node->get_child_count(); i++) {
+		Node *child = p_node->get_child(i);
+		MeshInstance3D *mesh_instance = Object::cast_to<MeshInstance3D>(child);
+		if (mesh_instance != nullptr && mesh_instance->get_mesh().is_valid() && mesh_instance->get_skin().is_valid()) {
+			r_meshes.push_back(mesh_instance);
+		}
+		_collect_skinned_meshes(child, r_meshes);
+	}
+}
+
+Transform3D _local_transform_to_ancestor(const Node3D *p_node, const Node *p_ancestor) {
+	Transform3D local;
+	const Node *current = p_node;
+	while (current != nullptr && current != p_ancestor) {
+		const Node3D *node_3d = Object::cast_to<Node3D>(current);
+		if (node_3d != nullptr) {
+			local = node_3d->get_transform() * local;
+		}
+		current = current->get_parent();
+	}
+	if (current != p_ancestor) {
+		return Transform3D();
+	}
+	return local;
+}
 
 constexpr int RIG_MAX_BONES = int(GDR::ANIMATION_MAX_BONES);
 
@@ -266,12 +294,34 @@ bool MultiMeshAnimatorRig::compile() {
 	validation_error.clear();
 	vat_asset.unref();
 	skeleton_signature = String();
+	compiled_mesh_parts.clear();
 
 	String error;
 	if (!_validate_rig_data(error)) {
 		validation_error = error;
 		ERR_PRINT(vformat("MultiMeshAnimatorRig: %s", validation_error));
 		return false;
+	}
+	for (int i = 0; i < mesh_parts.size(); i++) {
+		if (mesh_parts[i].get_type() != Variant::DICTIONARY) {
+			validation_error = vformat("mesh_parts[%d] is not a Dictionary", i);
+			ERR_PRINT(vformat("MultiMeshAnimatorRig: %s", validation_error));
+			return false;
+		}
+		const Dictionary part_dict = mesh_parts[i];
+		Ref<Mesh> part_mesh = part_dict.get("mesh", Ref<Mesh>());
+		if (part_mesh.is_null()) {
+			validation_error = vformat("mesh_parts[%d] has no mesh", i);
+			ERR_PRINT(vformat("MultiMeshAnimatorRig: %s", validation_error));
+			return false;
+		}
+		MeshPart part;
+		part.name = StringName(String(part_dict.get("name", "")));
+		part.mesh = part_mesh;
+		part.material = part_dict.get("material", Ref<Material>());
+		part.local_transform = part_dict.get("local_transform", Transform3D());
+		part.cast_shadows = int(part_dict.get("cast_shadows", 1));
+		compiled_mesh_parts.push_back(part);
 	}
 	_write_skeleton_signature();
 	if (!_validate_vat_asset(error)) {
@@ -281,6 +331,28 @@ bool MultiMeshAnimatorRig::compile() {
 	}
 	valid = true;
 	return true;
+}
+
+int MultiMeshAnimatorRig::capture_mesh_parts_from_skeleton(const Skeleton3D *p_skeleton) {
+	if (p_skeleton == nullptr) {
+		return 0;
+	}
+	LocalVector<MeshInstance3D *> meshes;
+	_collect_skinned_meshes(const_cast<Skeleton3D *>(p_skeleton), meshes);
+	Array parts;
+	for (uint32_t i = 0; i < meshes.size(); i++) {
+		MeshInstance3D *mesh_instance = meshes[i];
+		Dictionary part_dict;
+		part_dict["name"] = String(mesh_instance->get_name());
+		part_dict["mesh"] = mesh_instance->get_mesh();
+		part_dict["material"] = mesh_instance->get_active_material(0);
+		part_dict["local_transform"] = _local_transform_to_ancestor(mesh_instance, p_skeleton);
+		part_dict["cast_shadows"] = int(mesh_instance->get_cast_shadows_setting());
+		parts.push_back(part_dict);
+	}
+	mesh_parts = parts;
+	_invalidate_compilation();
+	return int(meshes.size());
 }
 
 bool MultiMeshAnimatorRig::capture_from_skeleton(const Skeleton3D *p_skeleton, const Ref<Skin> &p_skin, const String &p_vat_asset_path) {
@@ -324,6 +396,7 @@ bool MultiMeshAnimatorRig::capture_from_skeleton(const Skeleton3D *p_skeleton, c
 	bind_pose = bind;
 	skin = p_skin;
 	vat_asset_path = p_vat_asset_path;
+	capture_mesh_parts_from_skeleton(p_skeleton);
 	_invalidate_compilation();
 	return compile();
 }
@@ -382,6 +455,7 @@ void MultiMeshAnimatorRig::reset_state() {
 	skin.unref();
 	mesh_parts.clear();
 	attachment_definitions.clear();
+	compiled_mesh_parts.clear();
 	_invalidate_compilation();
 }
 
@@ -415,6 +489,7 @@ void MultiMeshAnimatorRig::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_validation_error"), &MultiMeshAnimatorRig::get_validation_error);
 	ClassDB::bind_method(D_METHOD("get_skeleton_signature"), &MultiMeshAnimatorRig::get_skeleton_signature);
 	ClassDB::bind_method(D_METHOD("get_bone_count"), &MultiMeshAnimatorRig::get_bone_count);
+	ClassDB::bind_method(D_METHOD("get_mesh_part_count"), &MultiMeshAnimatorRig::get_mesh_part_count);
 	ClassDB::bind_method(D_METHOD("get_animation_count"), &MultiMeshAnimatorRig::get_animation_count);
 	ClassDB::bind_method(D_METHOD("get_animation_name", "animation_id"), &MultiMeshAnimatorRig::get_animation_name);
 	ClassDB::bind_method(D_METHOD("find_animation", "name"), &MultiMeshAnimatorRig::find_animation);

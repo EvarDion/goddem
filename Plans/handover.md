@@ -3039,3 +3039,19 @@ Stock benchmark path unchanged; 10K gate: FPS/median/p95 overlap pinned control,
 VRAM 314.4 MB identical, static peak +~0.08 MB class-registration metadata,
 runtime static delta unchanged. Headless validation `MMA_STAGE1_TEST OK`.
 No production defaults or pinned releases changed.
+
+
+## MultiMeshAnimator3D Stage 2A (2026-12-29, working tree)
+
+Added `MultiMeshAnimatorRenderer` and rig mesh-part capture for Level 0
+population body rendering: shared RGBAF palettes per rig, MultiMesh batches per
+rig mesh part, shared timeline uniform + per-entity custom phase/clip/rate, no
+per-entity scene nodes or skeleton/atlas/animation setup. 4-model visual test
+rendered all bodies (33 draws); synthetic body-only 10K: 120.85 MB static peak,
+51.97 MB VRAM, 133 FPS (not full-detail; no terrain/SAT/props). Full-detail 10K
+gate unchanged vs accepted baseline (67.79-68.10 FPS vs pinned 67.98; VRAM
+314.4 MB; static peak 1,475.1 MB). Evidence:
+`tests/bonevat/engine_vat/results_multimesh_animator_stage2a.json`. Scope is
+currently opaque single-surface vertex-colour BaseMaterial3D skinned body
+parts; props/attachments, material expansion, spatial shards, SAT and promotion
+proxies remain next stages.

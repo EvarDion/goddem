@@ -33,6 +33,8 @@
  * Limitations: Stage 1 does not yet create Level 0 MultiMesh batches, visual
  * proxies, shadows or promoted IK/physics nodes; those are later plan stages.
  */
+class MultiMeshAnimatorRenderer;
+
 class MultiMeshAnimator3D : public Node3D {
 	GDCLASS(MultiMeshAnimator3D, Node3D);
 
@@ -85,9 +87,12 @@ private:
 	LocalVector<uint8_t> entity_interactive;
 	LocalVector<uint8_t> entity_physics;
 	LocalVector<uint32_t> entity_capabilities;
+	LocalVector<uint32_t> entity_render_indices;
 	LocalVector<uint8_t> entity_alive;
 	LocalVector<uint32_t> free_slots;
 	int entity_count = 0;
+	MultiMeshAnimatorRenderer *renderer = nullptr;
+	double batch_timeline_time = 0.0;
 
 	bool _decode_entity(EntityID p_entity, uint32_t &r_slot) const;
 	void _initialize_entity_slot(uint32_t p_slot);
@@ -99,6 +104,10 @@ private:
 	bool _evaluate_entity_pose(uint32_t p_slot, Vector<float> &r_local_pose,
 			Vector<float> &r_global_pose, Vector<float> &r_skin_matrices) const;
 	void _advance_population(double p_delta);
+	void _sync_entity_animation_to_renderer(uint32_t p_slot);
+	void _remove_entity_from_renderer(uint32_t p_slot);
+	float _entity_phase_offset(uint32_t p_slot, float p_phase_rate) const;
+	float _entity_phase_rate(uint32_t p_slot) const;
 
 protected:
 	void _notification(int p_what);
@@ -106,6 +115,7 @@ protected:
 
 public:
 	MultiMeshAnimator3D();
+	~MultiMeshAnimator3D() override;
 
 	EntityID add_entity(const Transform3D &p_transform,
 			Ref<MultiMeshAnimatorRig> p_rig,

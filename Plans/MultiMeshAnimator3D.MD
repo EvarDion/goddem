@@ -1022,3 +1022,47 @@ Validation:
   `tests/bonevat/engine_vat/results_multimesh_animator_stage1.json`.
 - Next: Stage 2 Level 0 population MultiMesh body renderer and shared palette
   cache.
+
+
+### Stage 2A - Level 0 population MultiMesh body renderer (2026-12-29, working tree)
+
+Implemented:
+
+- `MultiMeshAnimatorRig::capture_mesh_parts_from_skeleton()` captures skinned
+  body `MeshInstance3D` parts into shared mesh/material/local-transform/
+  cast-shadow definitions; `compile()` parses them into compiled immutable parts.
+- New `scene/3d/multimesh_animator_renderer.{h,cpp}`:
+  - shared RGBAF 64-bucket palette per rig/VAT asset (one build per rig, shared
+    across all entities of that rig),
+  - one engine-owned MultiMesh batch per rig mesh part, shared timeline uniform
+    with per-entity phase offset/clip row/rate custom data,
+  - rig-local stable entity indices, dense active slots, dirty transform/
+    animation/visibility buffers; steady linear playback only updates the
+    timeline uniform,
+  - no per-entity `Skeleton3D`, `AnimationPlayer`, `MeshInstance3D`, renderer
+    skeleton atlas or animation setup state.
+- `MultiMeshAnimator3D` now owns renderer batches through entity add/remove/
+  transform/visibility/animation/play/stop/seek/speed/phase updates, advances
+  shared batch timeline, flushes dirty batches per process frame, and exposes
+  renderer stats in `get_population_statistics()`.
+
+Validation:
+
+- Headless test: `MMA_STAGE1_TEST OK`.
+- Visual test: 4 stock models (11/8/8/6 skinned parts), 4 entities, 33 draws,
+  19,582 primitives, all bodies visible; `MMA_STAGE2A_VISUAL_OK`, screenshot
+  `.tmp/mma_stage2a_visual.png`.
+- Body-only 10K synthetic scene: 10,000 entities add in ~24 ms, 33 batches,
+  4 shared palettes, 82,500 batch entries, 120.85 MB static peak, 51.97 MB VRAM,
+  133.49 FPS avg / 7.42 ms median (not a full-detail benchmark; no terrain/SAT/
+  props; informational only).
+- Full-detail 10K gate: FPS 67.79-68.10 vs pinned control 67.98; median
+  14.86-14.96 vs 14.83; p95 15.91-16.15 vs 16.04; VRAM 314.4 MB identical;
+  static peak 1,475.1 MB unchanged from accepted Stage 1 metadata overhead;
+  sys RAM within noise. Evidence:
+  `tests/bonevat/engine_vat/results_multimesh_animator_stage2a.json`.
+
+Limitations of this slice: compatible single-surface opaque vertex-colour
+BaseMaterial3D skinned body parts only; props/attachments, textured/alpha/
+custom materials, spatial shards/GDR LOD policy tuning, SAT rendering,
+promotion/static/ragdoll proxies and physics proxies remain later slices.

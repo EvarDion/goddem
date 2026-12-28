@@ -9,8 +9,12 @@
 
 #include "core/goddem/bonevat/bonevat.h"
 #include "core/io/resource.h"
+#include "core/math/transform_3d.h"
+#include "core/templates/local_vector.h"
 #include "core/variant/variant.h"
 #include "scene/resources/3d/skin.h"
+#include "scene/resources/material.h"
+#include "scene/resources/mesh.h"
 
 class Skeleton3D;
 
@@ -35,7 +39,19 @@ class Skeleton3D;
 class MultiMeshAnimatorRig : public Resource {
 	GDCLASS(MultiMeshAnimatorRig, Resource);
 	friend class MultiMeshAnimator3D;
+	friend class MultiMeshAnimatorRenderer;
 
+public:
+	/** Immutable shared visual part definition compiled from mesh_parts. */
+	struct MeshPart {
+		StringName name;
+		Ref<Mesh> mesh;
+		Ref<Material> material; ///< Active material captured from the template; null resolves mesh surface material.
+		Transform3D local_transform; ///< Part transform relative to the entity/skeleton root.
+		int cast_shadows = 1; ///< GeometryInstance3D shadow-casting setting.
+	};
+
+private:
 	String profile_id;
 	String vat_asset_path;
 	String sat_asset_path;
@@ -47,6 +63,7 @@ class MultiMeshAnimatorRig : public Resource {
 	Ref<Skin> skin;
 	Array mesh_parts;
 	Array attachment_definitions;
+	LocalVector<MeshPart> compiled_mesh_parts;
 
 	bool compiled = false;
 	bool valid = false;
@@ -97,6 +114,29 @@ public:
 
 	void set_attachment_definitions(const Array &p_definitions);
 	Array get_attachment_definitions() const { return attachment_definitions; }
+
+	const LocalVector<MeshPart> &get_compiled_mesh_parts() const { return compiled_mesh_parts; }
+	int get_mesh_part_count() const { return int(compiled_mesh_parts.size()); }
+
+	// Internal immutable data accessors for renderer/palette builders (not script-bound).
+	const Ref<BoneVAT::BoneVatAsset> &get_vat_asset_data() const { return vat_asset; }
+	const PackedInt32Array &get_bone_parents_data() const { return bone_parents; }
+	const PackedFloat32Array &get_rest_pose_data() const { return rest_pose; }
+	const PackedFloat32Array &get_bind_pose_data() const { return bind_pose; }
+
+	/**
+	 * Captures skinned MeshInstance3D body parts from a template skeleton tree.
+	 * Purpose: Records shared mesh/material/local-transform/shadow definitions
+	 * once on the rig instead of instantiating per-entity scene nodes.
+	 * Parameters: p_skeleton - template skeleton containing skinned mesh parts.
+	 * Returns: Number of captured skinned mesh parts.
+	 * Side effects: Replaces mesh_parts/compiled_mesh_parts and invalidates
+	 * compiled validation until compile() runs again.
+	 * Thread safety: Main thread only.
+	 * Limitations: Captures skinned parts only; rigid props/attachments are a
+	 * separate plan stage.
+	 */
+	int capture_mesh_parts_from_skeleton(const Skeleton3D *p_skeleton);
 
 	/**
 	 * Captures immutable rig arrays from a conventional template skeleton/skin.

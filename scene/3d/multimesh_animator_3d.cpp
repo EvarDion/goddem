@@ -10,6 +10,8 @@
 #include "core/goddem/gdr/gdr.h"
 #include "core/object/class_db.h"
 #include "core/math/math_funcs.h"
+#include "scene/3d/multimesh_animator_renderer.h"
+#include "scene/resources/3d/world_3d.h"
 
 #include <cmath>
 
@@ -184,7 +186,15 @@ void _write_local_affine_from_pose(const float p_pose[10], float r_rows[12]) {
 } // namespace
 
 MultiMeshAnimator3D::MultiMeshAnimator3D() {
+	renderer = memnew(MultiMeshAnimatorRenderer);
 	set_process_internal(false);
+}
+
+MultiMeshAnimator3D::~MultiMeshAnimator3D() {
+	if (renderer != nullptr) {
+		memdelete(renderer);
+		renderer = nullptr;
+	}
 }
 
 bool MultiMeshAnimator3D::_decode_entity(EntityID p_entity, uint32_t &r_slot) const {
@@ -222,6 +232,7 @@ void MultiMeshAnimator3D::_initialize_entity_slot(uint32_t p_slot) {
 	entity_interactive[p_slot] = 0;
 	entity_physics[p_slot] = 0;
 	entity_capabilities[p_slot] = 0;
+	entity_render_indices[p_slot] = UINT32_MAX;
 	entity_alive[p_slot] = 0;
 }
 
@@ -242,6 +253,7 @@ void MultiMeshAnimator3D::_resize_entity_arrays(uint32_t p_new_size) {
 	entity_interactive.resize(p_new_size);
 	entity_physics.resize(p_new_size);
 	entity_capabilities.resize(p_new_size);
+	entity_render_indices.resize(p_new_size);
 	entity_alive.resize(p_new_size);
 	for (uint32_t i = old_size; i < p_new_size; i++) {
 		_initialize_entity_slot(i);
@@ -318,24 +330,89 @@ void MultiMeshAnimator3D::_release_rig(uint32_t p_rig_index) {
 	rigs.resize(last);
 	rig_ref_counts.resize(last);
 	rig_object_ids.resize(last);
+	if (renderer != nullptr) {
+		renderer->release_rig(removed_id);
+	}
 }
 
 void MultiMeshAnimator3D::_notification(int p_what) {
 	switch (p_what) {
 		case NOTIFICATION_ENTER_TREE: {
+			if (renderer != nullptr) {
+				const Ref<World3D> world = get_world_3d();
+				renderer->set_scenario(world.is_valid() ? world->get_scenario() : RID());
+				renderer->set_active(true);
+				renderer->flush(batch_timeline_time);
+			}
 			set_process_internal(true);
 		} break;
 		case NOTIFICATION_EXIT_TREE: {
 			set_process_internal(false);
+			if (renderer != nullptr) {
+				renderer->set_active(false);
+				renderer->set_scenario(RID());
+			}
 		} break;
 		case NOTIFICATION_INTERNAL_PROCESS: {
 			_advance_population(get_process_delta_time());
+			if (renderer != nullptr) {
+				renderer->flush(batch_timeline_time);
+			}
 		} break;
 	}
 }
 
+float MultiMeshAnimator3D::_entity_phase_rate(uint32_t p_slot) const {
+	if (!entity_playing[p_slot]) {
+		return 0.0f;
+	}
+	const double duration = entity_durations[p_slot];
+	if (duration <= 0.0) {
+		return 0.0f;
+	}
+	return float(double(entity_speeds[p_slot]) / duration);
+}
+
+float MultiMeshAnimator3D::_entity_phase_offset(uint32_t p_slot, float p_phase_rate) const {
+	const double duration = entity_durations[p_slot];
+	if (duration <= 0.0) {
+		return 0.0f;
+	}
+	const double phase = Math::fposmod(entity_times[p_slot] / duration, 1.0);
+	return float(Math::fposmod(phase - batch_timeline_time * double(p_phase_rate), 1.0));
+}
+
+void MultiMeshAnimator3D::_sync_entity_animation_to_renderer(uint32_t p_slot) {
+	if (renderer == nullptr || entity_render_indices[p_slot] == UINT32_MAX) {
+		return;
+	}
+	const uint32_t rig_index = entity_rig_indices[p_slot];
+	if (rig_index >= rigs.size()) {
+		return;
+	}
+	const float rate = _entity_phase_rate(p_slot);
+	const float offset = _entity_phase_offset(p_slot, rate);
+	const float clip_row = float(entity_animation_ids[p_slot]);
+	renderer->set_entity_animation(rigs[rig_index]->get_instance_id(), entity_render_indices[p_slot], offset, clip_row, rate);
+}
+
+void MultiMeshAnimator3D::_remove_entity_from_renderer(uint32_t p_slot) {
+	if (renderer == nullptr || entity_render_indices[p_slot] == UINT32_MAX) {
+		return;
+	}
+	const uint32_t rig_index = entity_rig_indices[p_slot];
+	if (rig_index < rigs.size()) {
+		renderer->remove_entity(rigs[rig_index]->get_instance_id(), entity_render_indices[p_slot]);
+	}
+	entity_render_indices[p_slot] = UINT32_MAX;
+}
+
 void MultiMeshAnimator3D::_advance_population(double p_delta) {
-	if (p_delta <= 0.0 || entity_alive.is_empty()) {
+	if (p_delta <= 0.0) {
+		return;
+	}
+	batch_timeline_time += p_delta;
+	if (entity_alive.is_empty()) {
 		return;
 	}
 	for (uint32_t i = 0; i < entity_alive.size(); i++) {
@@ -354,12 +431,18 @@ void MultiMeshAnimator3D::_advance_population(double p_delta) {
 		if (duration <= 0.0) {
 			continue;
 		}
-		const double advanced = entity_times[i] + p_delta * double(entity_speeds[i]);
+		const double speed = double(entity_speeds[i]);
+		const double advanced = entity_times[i] + p_delta * speed;
 		const MultiMeshAnimatorRig *rig = rigs[rig_index].ptr();
 		if (rig != nullptr && rig->is_animation_looping(animation_id)) {
 			entity_times[i] = Math::fposmod(advanced, duration);
-		} else {
-			entity_times[i] = CLAMP(advanced, 0.0, duration);
+			continue;
+		}
+		const bool at_end = (speed > 0.0 && advanced >= duration) || (speed < 0.0 && advanced <= 0.0);
+		entity_times[i] = CLAMP(advanced, 0.0, duration);
+		if (at_end) {
+			entity_playing[i] = 0;
+			_sync_entity_animation_to_renderer(i);
 		}
 	}
 }
@@ -382,10 +465,20 @@ MultiMeshAnimator3D::EntityID MultiMeshAnimator3D::add_entity(const Transform3D 
 		ERR_PRINT(vformat("MultiMeshAnimator3D: animation_id %d is out of range for rig '%s' (%d clips).", p_animation_id, p_rig->get_profile_id(), animation_count));
 		return 0;
 	}
+	if (p_animation_id < 0 && !p_rig->get_compiled_mesh_parts().is_empty()) {
+		ERR_PRINT(vformat("MultiMeshAnimator3D: rig '%s' has renderable mesh parts and requires a valid animation_id.", p_rig->get_profile_id()));
+		return 0;
+	}
 	String rig_error;
 	const uint32_t rig_index = _acquire_rig(p_rig, rig_error);
 	if (rig_index == UINT32_MAX) {
 		ERR_PRINT(vformat("MultiMeshAnimator3D: could not acquire rig: %s", rig_error));
+		return 0;
+	}
+	const ObjectID rig_id = p_rig->get_instance_id();
+	if (renderer != nullptr && !renderer->acquire_rig(rig_id, p_rig, rig_error)) {
+		ERR_PRINT(vformat("MultiMeshAnimator3D: could not create render batches for rig '%s': %s", p_rig->get_profile_id(), rig_error));
+		_release_rig(rig_index);
 		return 0;
 	}
 	const uint32_t slot = _allocate_entity_slot();
@@ -401,6 +494,21 @@ MultiMeshAnimator3D::EntityID MultiMeshAnimator3D::add_entity(const Transform3D 
 	entity_shadow_modes[slot] = SHADOW_MODE_FULL_GEOMETRY;
 	entity_representations[slot] = REPRESENTATION_BONEVAT_BATCH;
 	entity_visible[slot] = 1;
+	if (renderer != nullptr) {
+		const float rate = _entity_phase_rate(slot);
+		const float offset = _entity_phase_offset(slot, rate);
+		const float clip_row = float(p_animation_id);
+		const uint32_t local_index = renderer->add_entity(rig_id, p_transform, offset, clip_row, rate, true, rig_error);
+		if (local_index == UINT32_MAX) {
+			ERR_PRINT(vformat("MultiMeshAnimator3D: failed to add entity render entry: %s", rig_error));
+			entity_alive[slot] = 0;
+			_initialize_entity_slot(slot);
+			free_slots.push_back(slot);
+			_release_rig(rig_index);
+			return 0;
+		}
+		entity_render_indices[slot] = local_index;
+	}
 	entity_count++;
 	const uint64_t raw = (uint64_t(entity_generations[slot]) << 32u) | uint64_t(slot);
 	return EntityID(raw);
@@ -413,6 +521,7 @@ void MultiMeshAnimator3D::remove_entity(EntityID p_entity) {
 		return;
 	}
 	const uint32_t rig_index = entity_rig_indices[slot];
+	_remove_entity_from_renderer(slot);
 	entity_alive[slot] = 0;
 	entity_count--;
 	free_slots.push_back(slot);
@@ -434,6 +543,12 @@ void MultiMeshAnimator3D::set_entity_transform(EntityID p_entity, const Transfor
 		return;
 	}
 	entity_transforms[slot] = p_transform;
+	if (renderer != nullptr && entity_render_indices[slot] != UINT32_MAX) {
+		const uint32_t rig_index = entity_rig_indices[slot];
+		if (rig_index < rigs.size()) {
+			renderer->set_entity_transform(rigs[rig_index]->get_instance_id(), entity_render_indices[slot], p_transform);
+		}
+	}
 }
 
 Transform3D MultiMeshAnimator3D::get_entity_transform(EntityID p_entity) const {
@@ -482,6 +597,7 @@ void MultiMeshAnimator3D::play(EntityID p_entity, int p_animation_id) {
 	entity_durations[slot] = rig->get_animation_duration(p_animation_id);
 	entity_times[slot] = 0.0;
 	entity_playing[slot] = 1;
+	_sync_entity_animation_to_renderer(slot);
 }
 
 void MultiMeshAnimator3D::stop(EntityID p_entity) {
@@ -491,6 +607,7 @@ void MultiMeshAnimator3D::stop(EntityID p_entity) {
 		return;
 	}
 	entity_playing[slot] = 0;
+	_sync_entity_animation_to_renderer(slot);
 }
 
 void MultiMeshAnimator3D::seek(EntityID p_entity, double p_time) {
@@ -500,6 +617,7 @@ void MultiMeshAnimator3D::seek(EntityID p_entity, double p_time) {
 		return;
 	}
 	entity_times[slot] = p_time;
+	_sync_entity_animation_to_renderer(slot);
 }
 
 void MultiMeshAnimator3D::set_animation_speed(EntityID p_entity, float p_speed) {
@@ -513,6 +631,7 @@ void MultiMeshAnimator3D::set_animation_speed(EntityID p_entity, float p_speed) 
 		return;
 	}
 	entity_speeds[slot] = p_speed;
+	_sync_entity_animation_to_renderer(slot);
 }
 
 void MultiMeshAnimator3D::set_animation_phase(EntityID p_entity, float p_phase) {
@@ -534,6 +653,7 @@ void MultiMeshAnimator3D::set_animation_phase(EntityID p_entity, float p_phase) 
 	}
 	const double phase = Math::fposmod(double(p_phase), 1.0);
 	entity_times[slot] = phase * duration;
+	_sync_entity_animation_to_renderer(slot);
 }
 
 void MultiMeshAnimator3D::set_entity_visible(EntityID p_entity, bool p_visible) {
@@ -543,6 +663,12 @@ void MultiMeshAnimator3D::set_entity_visible(EntityID p_entity, bool p_visible) 
 		return;
 	}
 	entity_visible[slot] = p_visible ? 1 : 0;
+	if (renderer != nullptr && entity_render_indices[slot] != UINT32_MAX) {
+		const uint32_t rig_index = entity_rig_indices[slot];
+		if (rig_index < rigs.size()) {
+			renderer->set_entity_visibility(rigs[rig_index]->get_instance_id(), entity_render_indices[slot], p_visible);
+		}
+	}
 }
 
 bool MultiMeshAnimator3D::is_entity_visible(EntityID p_entity) const {
@@ -830,6 +956,9 @@ Dictionary MultiMeshAnimator3D::get_population_statistics() const {
 	stats["physics_count"] = physics_count;
 	stats["representation_counts"] = representation_counts;
 	stats["shadow_mode_counts"] = shadow_mode_counts;
+	if (renderer != nullptr) {
+		stats["render"] = renderer->get_statistics();
+	}
 	return stats;
 }
 
