@@ -41,7 +41,7 @@ after that are working-tree/committed on `BoneVATAnimations` and not pinned.
 
 ## 0. Latest working-tree performance/instrumentation status (2026-12-28)
 
-- Branch `BoneVATAnimations`, latest `goddem` HEAD `e9fa8486f06c3c`
+- Branch `BoneVATAnimations`, latest `goddem` HEAD `2ddb3c7cceff84`
   (`perf(gdr): prune stale cached transform events`). Pinned release
   `2026-12-28` (`e05b4b462599a2`, b54) intentionally unchanged.
 - Performance commits after pin: `23f9eda66f6d7f`, `67c168d2491cf0`,

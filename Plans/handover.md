@@ -4,7 +4,7 @@
 > Read `Plans/BoneVATAnimationSystem.MD` sections 26.9-26.10 and
 > `docs/bonevat_engine_integration.md` sections "Passive readiness resilience +
 > compact dense driver" and "GDR cached-fill stale event cleanup". `goddem`
-> branch `BoneVATAnimations` HEAD `e9fa8486f06c3c`
+> branch `BoneVATAnimations` HEAD `2ddb3c7cceff84`
 > (`perf(gdr): prune stale cached transform events`); preceding commits
 > `3e6a8dc576f68d` (passive resilience + compact dense driver) and
 > `aca5d2eecf6913` (docs). Defaults legacy; pinned release `2026-12-28`
