@@ -32,14 +32,18 @@ class RenderingServer;
  * Side effects: Creates/frees RenderingServer MultiMesh/instance RIDs and
  * ShaderMaterial/ImageTexture resources; flushes dirty buffers once per frame.
  * Thread safety: Main thread only.
- * Performance: Per-rig shared palette cache; per-batch buffers; no per-frame
- * buffer rebuild during static/linear playback or attachment updates.
+ * Performance: Per-rig shared palette cache plus RGBA16F pre-skinned body
+ * vertex cache (eligible body batches sample VERTEX_ID/palette_row instead of
+ * per-instance palette skinning; MMA_DISABLE_SKIN_CACHE=1 disables it for A/B);
+ * per-batch buffers; no per-frame buffer rebuild during static/linear playback
+ * or attachment updates.
  * Limitations: Supports single-surface BaseMaterial3D parts (opaque, alpha,
  * alpha-scissor, depth-prepass alpha, vertex colour, albedo/emission/normal
  * textures, unshaded/shaded, cull back/front/disabled). Custom ShaderMaterial
  * and exotic BaseMaterial3D features are rejected explicitly rather than
- * flattened. Spatial shards and promotion proxies are later slices. Palette
- * poses are quantised to 64 phase buckets per clip (matching M9).
+ * flattened. Attachments, normal-map variants and invalid/oversized skin
+ * arrays retain palette skinning. Spatial shards and promotion proxies are later
+ * slices. Palette poses are quantised to 64 phase buckets per clip (matching M9).
  */
 class MultiMeshAnimatorRenderer {
 public:
@@ -79,6 +83,10 @@ private:
 		RID multimesh;
 		RID instance;
 		Ref<ShaderMaterial> material;
+		Ref<Texture2D> skin_cache_texture; ///< Pre-skinned body VERTEX/NORMAL cache; null when using palette skinning.
+		int skin_cache_vertices = 0;
+		int skin_cache_bytes = 0;
+		double skin_cache_build_ms = 0.0;
 		RID mesh_rid;
 		Transform3D local_transform; ///< Body-only part transform; attachments use shader uniform.
 		int cast_shadows = 1;
@@ -99,6 +107,9 @@ private:
 		ObjectID rig_id;
 		Ref<MultiMeshAnimatorRig> rig;
 		Ref<Texture2D> palette;
+		Vector<uint8_t> palette_data; ///< Retained CPU palette rows used to build pre-skinned body vertex caches.
+		int palette_width = 0;
+		int palette_height = 0;
 		float max_bone_origin = 0.0f;
 		float max_bone_scale = 1.0f;
 		LocalVector<Batch> batches;
@@ -115,7 +126,7 @@ private:
 
 	int _batch_shadow_setting(const Batch &p_batch) const;
 	Ref<Shader> _get_shader_variant(bool p_attachment, int p_cull_mode, bool p_unshaded, int p_alpha_mode, bool p_normal_map,
-			bool p_has_albedo_tex, bool p_vertex_color, bool p_emission_enabled, bool p_has_emission_tex);
+			bool p_has_albedo_tex, bool p_vertex_color, bool p_emission_enabled, bool p_has_emission_tex, bool p_use_skin_cache);
 	bool _create_and_add_batch(RigState *p_state, RenderingServer *p_rs, const Ref<Mesh> &p_mesh, const Ref<Material> &p_material,
 			const Transform3D &p_local_transform, int p_cast_shadows, bool p_attachment, int p_attachment_bone,
 			const Transform3D &p_attachment_transform, String &r_error);

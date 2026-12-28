@@ -418,3 +418,21 @@ nodes) and disables the Engine VAT path. Evidence:
 `results_multimesh_animator_mvp.json` (GDR MultiMesh fix, shader specialization,
 legacy vs MMA isolated full-detail 10K comparison, mandatory 10K gate). The
 benchmark project files live outside the engine git repo.
+
+
+## MultiMeshAnimator3D pre-skinned body vertex cache (2026-12-29)
+
+Architecture B prototype for MMA body parts: RGBA16F pre-skinned position/normal
+cache (2 texels/vertex, 3 clips x 64 buckets, 33 body batches, 59,826 vertices,
+183.8 MB logical) sampled by `VERTEX_ID` + `palette_row`; attachments,
+normal-map variants and invalid/oversized skin arrays keep palette fallback.
+Same-binary A/B (`MMA_DISABLE_SKIN_CACHE=1` vs default): 50K 15.92 -> 18.98 FPS,
+closeup p95 279.45 -> 176.63 ms, closeup GPU 281.6 -> 178.0 ms; 100K 8.74 ->
+10.57 FPS, closeup p95 536.51 -> 350.15 ms, closeup GPU 560.7 -> 352.6 ms;
+VRAM +233.8/+232.1 MB and spawn +~0.4 s (one-time cache build). Visual
+`MMA_STAGE3_VISUAL_OK` / `MMA_STAGE3_MATERIAL_VISUAL_OK`; deterministic cache
+on/off screenshot diff mostly +/-1 shading rounding plus silhouette edges from
+RGBA16F precision. Full-detail 10K legacy gate unchanged vs pinned control
+(314.4 MB VRAM, 67.11-67.29 vs 67.24-67.42 FPS); MMA 10K arm 61.06 -> 67.96 FPS
+at 375.0 MB VRAM. Evidence:
+`results_multimesh_animator_skin_cache.json`.

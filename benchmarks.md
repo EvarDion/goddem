@@ -6057,3 +6057,60 @@ pinned control **65.67-66.69 FPS / 15.10-15.31 ms / 16.85-18.72 ms**; VRAM
 314.4 MB identical; static peak 1481.1 vs 1481.0 MB; system RAM within noise.
 Evidence: `tests/bonevat/engine_vat/results_multimesh_animator_50k_100k_baseline.json`;
 raw logs/traces/CSVs in `W:\Work\Godot\.tmp\mma-spiral-profile\`.
+
+
+## MultiMeshAnimator3D pre-skinned body vertex cache (2026-12-29)
+
+Prototype of Architecture B for `MultiMeshAnimator3D` on top of code base
+`480202dfd72de7`: eligible body batches (single-surface, no normal map, valid
+skin arrays) precompute skinned position/normal per palette row (3 clips x 64
+phase buckets) into shared RGBA16F textures (2 texels/vertex, width =
+`vertex_count * 2`, height = `clip_count * 64`, 33 body batches, 59,826 cached
+vertices, 183,785,472 logical bytes). The body shader samples the cache by
+`VERTEX_ID` + `palette_row`; attachments, normal-map variants, invalid/oversized
+skins and the palette path otherwise retain the previous shader. A temporary
+`MMA_DISABLE_SKIN_CACHE=1` env switch allows same-binary A/B. Evidence:
+`tests/bonevat/engine_vat/results_multimesh_animator_skin_cache.json`.
+
+### 50K/100K 50 s clean spiral A/B (two sessions, same binary)
+
+| Scale | Cache | Avg FPS | Median | P95 | P99 | Closeup GPU (depth + opaque) | VRAM delta | Spawn |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| 50K | off | 15.92-15.93 | 40.66-40.67 ms | 279.11-279.45 ms | 280.77 ms | 281.6 ms (107.1 + 172.9) | 227.4 MB | 442.9 ms |
+| 50K | on | **18.98** | **37.46-37.51 ms** | **176.63-176.87 ms** | 178.05 ms | **178.0 ms (82.7 + 93.5)** | 461.2 MB | 835.3 ms |
+| 100K | off | 8.73-8.74 | 75.65 ms | 536.51-538.37 ms | 561.72 ms | 560.7 ms (214.1 + 344.0) | 368.9 MB | 835.4 ms |
+| 100K | on | **10.55-10.57** | **68.09-68.24 ms** | **349.77-350.15 ms** | 354.48 ms | **352.6 ms (164.2 + 185.9)** | 601.0 MB | 1256.8 ms |
+
+Cache on improves whole-run avg FPS +19.2% / +20.9%, cuts closeup p95 -36.8% /
+-34.7% and closeup GPU -36.8% / -37.1% at 50K/100K; draws/primitives unchanged
+(48 / 16,655,725; 48 / 33,255,725). Cost is +233.8 / +232.1 MB VRAM and
++~370 ms cache build (+392 / +421 ms spawn). Cache texture bandwidth did not
+erase the skinning ALU savings: closeup depth dropped 107.1 -> 82.7 ms and
+opaque 172.9 -> 93.5 ms at 50K; remaining closeup cost is mostly non-skinning
+geometry/raster plus attachment batches.
+
+### Visual parity
+
+- Full visual tests pass with cache on: `MMA_STAGE3_VISUAL_OK` and
+  `MMA_STAGE3_MATERIAL_VISUAL_OK` (normal-map body variant still uses palette
+  fallback, 5 shader variants, no shader errors).
+- Deterministic frozen-phase comparison (same binary, cache on vs off): 4631 /
+  921600 pixels differ in stage3 visual (212 pixels >= 8, 94 >= 64, max 216),
+  2849 differ in material visual (91 >= 8, 52 >= 64, max 205). Differences are
+  concentrated on silhouette edges with predominantly 1/255 shading rounding,
+  consistent with RGBA16F position/normal precision; no missing props, parts,
+  textures or lighting.
+
+### Full-detail 10K gate
+
+Legacy engine-VAT full-detail 10K gate (new vs pinned `2026-12-28.2` control):
+new 67.29 / 67.11 FPS, median 15.14 / 15.19 ms, p95 16.31 / 16.68 ms vs pinned
+67.24 / 67.42 FPS, median 15.13 ms, p95 16.27 / 16.45 ms; VRAM 314.4 MB
+identical; static peak 1484.8 vs 1484.7 MB; system RAM within noise.
+
+Full-detail 10K MMA arm with cache on vs off (same binary): 67.96 vs 61.06 FPS,
+median 14.50 vs 16.36 ms, p95 15.59 vs 17.35 ms, VRAM 375.0 vs 117.2 MB,
+one-time build 379.26 ms, static 147.2 MB unchanged. The cache adds ~258 MB
+VRAM to the MMA arm (still lower than legacy 314.4 MB in this arm) and is a
+measured tradeoff; optional follow-up is lazy active-clip caching (~3x lower
+cache VRAM/build for single-clip workloads).

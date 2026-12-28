@@ -785,3 +785,48 @@ identical, static peak 1481.1 vs 1481.0 MB, system RAM within noise.
   the next optimization steps. Promotion/demotion, IK, physics/ragdoll and SAT
   engine rendering remain later stages. No 50K/100K runs were performed.
 - Evidence: `tests/bonevat/engine_vat/results_multimesh_animator_mvp.json`.
+
+
+## MultiMeshAnimator3D pre-skinned body vertex cache (2026-12-29)
+
+The MMA renderer now builds a shared pre-skinned body-vertex cache for eligible
+body batches (single-surface, no normal map, valid 4/8-stride skin arrays,
+texture width <= 16384). Per rig it retains the CPU palette rows and precomputes
+skinned position/normal for every vertex of every palette row (3 clips x 64
+phase buckets) into RGBA16F textures (2 texels per vertex: position xyz and
+normalized normal xyz). The body shader samples `skin_cache_tex` by `VERTEX_ID`
+and `palette_row` in both depth prepass and opaque pass, eliminating duplicated
+per-instance palette bone weighting. Attachments, normal-map variants, invalid
+or oversized skins keep the existing palette-skinning shader path. New
+`get_statistics()` counters: `skin_cache_textures`, `skin_cache_vertices`,
+`skin_cache_bytes`, `skin_cache_build_ms`. Temporary A/B toggle:
+`MMA_DISABLE_SKIN_CACHE=1`.
+
+Measured 50K/100K 50 s clean spiral (same binary, cache off -> on):
+- 50K: 15.92 -> **18.98 FPS**, median 40.66 -> **37.46 ms**, p95 279.45 ->
+  **176.63 ms**; closeup GPU 281.6 -> **178.0 ms** (depth 107.1 -> 82.7,
+  opaque 172.9 -> 93.5); VRAM 227.4 -> 461.2 MB; spawn 442.9 -> 835.3 ms.
+- 100K: 8.74 -> **10.57 FPS**, median 75.65 -> **68.09 ms**, p95 536.51 ->
+  **350.15 ms**; closeup GPU 560.7 -> **352.6 ms** (depth 214.1 -> 164.2,
+  opaque 344.0 -> 185.9); VRAM 368.9 -> 601.0 MB; spawn 835.4 -> 1256.8 ms.
+- 33 body batches, 59,826 cached vertices, 183,785,472 logical cache bytes,
+  ~370 ms one-time cache build; draws/primitives unchanged.
+
+Validation:
+- `MMA_STAGE3_VISUAL_OK`, `MMA_STAGE3_MATERIAL_VISUAL_OK`; normal-map body
+  variant retained palette fallback (5 shader variants, no shader errors).
+- Deterministic frozen-phase cache on vs off diff: 4631/921600 stage3 pixels
+  (mostly +/-1 shading rounding; 94 pixels >= 64 concentrated on silhouette
+  edges) and 2849 material pixels; expected RGBA16F precision, no missing
+  geometry/props/lighting.
+- Full-detail 10K gate passed on legacy path (new 67.29/67.11 FPS, median
+  15.14/15.19 ms, p95 16.31/16.68 ms vs pinned 67.24/67.42 FPS, 15.13 ms,
+  16.27/16.45 ms; VRAM 314.4 MB identical; static 1484.8 vs 1484.7 MB;
+  system RAM within noise). MMA full-detail 10K arm: 61.06 -> 67.96 FPS at
+  +257.8 MB VRAM (375.0 MB) and 147.2 MB static unchanged.
+- Evidence: `tests/bonevat/engine_vat/results_multimesh_animator_skin_cache.json`;
+  raw A/B logs in `W:\Work\Godot\.tmp\mma-skin-cache-ab` and
+  `mma-skin-cache-ab2`, gate logs `mma_cache_gate_*.log`. Optional follow-up:
+  lazy active-clip cache to reduce cache VRAM/build ~3x for single-clip
+  workloads, then spatial shards/culling for the non-skinning geometry floor
+  and attachment batches.

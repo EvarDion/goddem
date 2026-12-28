@@ -10,6 +10,7 @@
 #include "core/goddem/gdr/gdr.h"
 #include "core/io/image.h"
 #include "core/math/math_funcs.h"
+#include "core/os/os.h"
 #include "scene/resources/3d/multimesh_animator_rig.h"
 #include "scene/resources/image_texture.h"
 #include "servers/rendering/rendering_server.h"
@@ -19,6 +20,8 @@ namespace {
 constexpr int PHASE_BUCKETS = 64;
 constexpr int PALETTE_TEXELS_PER_BONE = 6;
 constexpr int PALETTE_SKIN_TEXEL_OFFSET = 3;
+constexpr int SKIN_CACHE_TEXELS_PER_VERTEX = 2;
+constexpr int SKIN_CACHE_MAX_TEXTURE_WIDTH = 16384;
 
 enum AlphaMode {
 	ALPHA_MODE_NONE = 0,
@@ -32,6 +35,7 @@ shader_type spatial;
 render_mode __CULL_MODE____RENDER_MODE_EXTRA__;
 
 uniform sampler2D palette_tex : filter_nearest, repeat_disable;
+uniform sampler2D skin_cache_tex : filter_nearest, repeat_disable;
 uniform int phase_buckets = 64;
 uniform float timeline_time = 0.0;
 uniform vec4 albedo_color : source_color = vec4(1.0);
@@ -311,7 +315,8 @@ void _build_palette_clip_rows(const BoneVAT::BoneVatAsset &p_asset, const BoneVA
 	}
 }
 
-Ref<Texture2D> _build_palette_texture(const MultiMeshAnimatorRig &p_rig, float &r_max_bone_origin, float &r_max_bone_scale, String &r_error) {
+Ref<Texture2D> _build_palette_texture(const MultiMeshAnimatorRig &p_rig, Vector<uint8_t> &r_palette_data,
+		int &r_palette_width, int &r_palette_height, float &r_max_bone_origin, float &r_max_bone_scale, String &r_error) {
 	const Ref<BoneVAT::BoneVatAsset> &asset_ref = p_rig.get_vat_asset_data();
 	const PackedInt32Array &parents = p_rig.get_bone_parents_data();
 	const PackedFloat32Array &rest_pose = p_rig.get_rest_pose_data();
@@ -324,14 +329,15 @@ Ref<Texture2D> _build_palette_texture(const MultiMeshAnimatorRig &p_rig, float &
 	}
 	const int width = bone_count * PALETTE_TEXELS_PER_BONE;
 	const int height = asset_ref->clips.size() * PHASE_BUCKETS;
-	Vector<uint8_t> data;
-	data.resize(width * height * 16);
-	float *out = reinterpret_cast<float *>(data.ptrw());
+	r_palette_data.resize(width * height * 16);
+	float *out = reinterpret_cast<float *>(r_palette_data.ptrw());
 	const BoneVAT::BoneVatAsset &asset = *asset_ref.ptr();
 	for (int clip_index = 0; clip_index < asset.clips.size(); clip_index++) {
 		_build_palette_clip_rows(asset, asset.clips[clip_index], clip_index, bone_count,
 				parents, rest_pose, bind_pose, width, out);
 	}
+	r_palette_width = width;
+	r_palette_height = height;
 	r_max_bone_origin = 0.0f;
 	r_max_bone_scale = 1.0f;
 	for (int palette_row = 0; palette_row < height; palette_row++) {
@@ -347,7 +353,7 @@ Ref<Texture2D> _build_palette_texture(const MultiMeshAnimatorRig &p_rig, float &
 			r_max_bone_scale = MAX(r_max_bone_scale, MAX(axis_x.length(), MAX(axis_y.length(), axis_z.length())));
 		}
 	}
-	Ref<Image> image = Image::create_from_data(width, height, false, Image::FORMAT_RGBAF, data);
+	Ref<Image> image = Image::create_from_data(width, height, false, Image::FORMAT_RGBAF, r_palette_data);
 	if (image.is_null()) {
 		r_error = "failed to create palette image";
 		return Ref<Texture2D>();
@@ -356,6 +362,133 @@ Ref<Texture2D> _build_palette_texture(const MultiMeshAnimatorRig &p_rig, float &
 	if (texture.is_null()) {
 		r_error = "failed to create palette texture";
 	}
+	return texture;
+}
+
+bool _extract_skin_cache_arrays(const Ref<Mesh> &p_mesh, Vector<Vector3> &r_vertices, Vector<Vector3> &r_normals,
+		Vector<int> &r_bones, Vector<float> &r_weights, int &r_stride) {
+	if (p_mesh.is_null() || p_mesh->get_surface_count() != 1) {
+		return false;
+	}
+	const Array arrays = p_mesh->surface_get_arrays(0);
+	if (arrays.is_empty()) {
+		return false;
+	}
+	r_vertices = arrays[Mesh::ARRAY_VERTEX];
+	r_normals = arrays[Mesh::ARRAY_NORMAL];
+	r_bones = arrays[Mesh::ARRAY_BONES];
+	r_weights = arrays[Mesh::ARRAY_WEIGHTS];
+	const int vertex_count = int(r_vertices.size());
+	if (vertex_count <= 0 || int(r_normals.size()) != vertex_count) {
+		return false;
+	}
+	if (int(r_bones.size()) == vertex_count * 4 && int(r_weights.size()) == vertex_count * 4) {
+		r_stride = 4;
+		return true;
+	}
+	if (int(r_bones.size()) == vertex_count * 8 && int(r_weights.size()) == vertex_count * 8) {
+		r_stride = 8;
+		return true;
+	}
+	return false;
+}
+
+void _skin_cache_vertex(const float *p_palette, int p_palette_width, int p_palette_row, int p_bone_count,
+		const int *p_bones, const float *p_weights, const Vector3 &p_vertex, const Vector3 &p_normal, uint16_t r_texels[8]) {
+	float rows[12] = {};
+	for (int i = 0; i < 4; i++) {
+		const float weight = p_weights[i];
+		if (weight <= 0.0f) {
+			continue;
+		}
+		const int bone = p_bones[i];
+		if (bone < 0 || bone >= p_bone_count) {
+			continue;
+		}
+		const int base_x = bone * PALETTE_TEXELS_PER_BONE + PALETTE_SKIN_TEXEL_OFFSET;
+		for (int row = 0; row < 3; row++) {
+			const float *texel = p_palette + ((p_palette_row * p_palette_width + base_x + row) * 4);
+			float *dst = rows + row * 4;
+			dst[0] += texel[0] * weight;
+			dst[1] += texel[1] * weight;
+			dst[2] += texel[2] * weight;
+			dst[3] += texel[3] * weight;
+		}
+	}
+	const Vector3 position(
+			rows[0] * p_vertex.x + rows[1] * p_vertex.y + rows[2] * p_vertex.z + rows[3],
+			rows[4] * p_vertex.x + rows[5] * p_vertex.y + rows[6] * p_vertex.z + rows[7],
+			rows[8] * p_vertex.x + rows[9] * p_vertex.y + rows[10] * p_vertex.z + rows[11]);
+	Vector3 normal(
+			rows[0] * p_normal.x + rows[1] * p_normal.y + rows[2] * p_normal.z,
+			rows[4] * p_normal.x + rows[5] * p_normal.y + rows[6] * p_normal.z,
+			rows[8] * p_normal.x + rows[9] * p_normal.y + rows[10] * p_normal.z);
+	if (normal.length_squared() > 1e-20f) {
+		normal.normalize();
+	} else {
+		normal = Vector3();
+	}
+	r_texels[0] = Math::make_half_float(position.x);
+	r_texels[1] = Math::make_half_float(position.y);
+	r_texels[2] = Math::make_half_float(position.z);
+	r_texels[3] = 0;
+	r_texels[4] = Math::make_half_float(normal.x);
+	r_texels[5] = Math::make_half_float(normal.y);
+	r_texels[6] = Math::make_half_float(normal.z);
+	r_texels[7] = 0;
+}
+
+Ref<Texture2D> _build_skin_cache_texture(const Vector<uint8_t> &p_palette_data, int p_palette_width, int p_palette_height,
+		const Ref<Mesh> &p_mesh, int &r_vertex_count, int &r_bytes, double &r_build_ms) {
+	Vector<Vector3> vertices;
+	Vector<Vector3> normals;
+	Vector<int> bones;
+	Vector<float> weights;
+	int stride = 0;
+	if (!_extract_skin_cache_arrays(p_mesh, vertices, normals, bones, weights, stride)) {
+		return Ref<Texture2D>();
+	}
+	const int vertex_count = int(vertices.size());
+	const int width = vertex_count * SKIN_CACHE_TEXELS_PER_VERTEX;
+	if (width > SKIN_CACHE_MAX_TEXTURE_WIDTH) {
+		return Ref<Texture2D>();
+	}
+	const int bone_count = p_palette_width / PALETTE_TEXELS_PER_BONE;
+	const int height = p_palette_height;
+	if (bone_count <= 0 || height <= 0 || int(p_palette_data.size()) != p_palette_width * p_palette_height * 16) {
+		return Ref<Texture2D>();
+	}
+	const uint64_t start_usec = OS::get_singleton()->get_ticks_usec();
+	const int bytes = width * height * 8;
+	Vector<uint8_t> data;
+	data.resize(bytes);
+	uint16_t *out = reinterpret_cast<uint16_t *>(data.ptrw());
+	const float *palette = reinterpret_cast<const float *>(p_palette_data.ptr());
+	const int *bone_ptr = bones.ptr();
+	const float *weight_ptr = weights.ptr();
+	const Vector3 *vertex_ptr = vertices.ptr();
+	const Vector3 *normal_ptr = normals.ptr();
+	for (int palette_row = 0; palette_row < height; palette_row++) {
+		uint16_t *row_out = out + palette_row * width * 4;
+		for (int vertex_index = 0; vertex_index < vertex_count; vertex_index++) {
+			uint16_t texels[8];
+			_skin_cache_vertex(palette, p_palette_width, palette_row, bone_count,
+					bone_ptr + vertex_index * stride, weight_ptr + vertex_index * stride,
+					vertex_ptr[vertex_index], normal_ptr[vertex_index], texels);
+			memcpy(row_out + vertex_index * 8, texels, sizeof(texels));
+		}
+	}
+	Ref<Image> image = Image::create_from_data(width, height, false, Image::FORMAT_RGBAH, data);
+	if (image.is_null()) {
+		return Ref<Texture2D>();
+	}
+	Ref<Texture2D> texture = ImageTexture::create_from_image(image);
+	if (texture.is_null()) {
+		return Ref<Texture2D>();
+	}
+	r_vertex_count = vertex_count;
+	r_bytes = bytes;
+	r_build_ms = double(OS::get_singleton()->get_ticks_usec() - start_usec) / 1000.0;
 	return texture;
 }
 
@@ -591,7 +724,8 @@ bool _resolve_batch_material(const Ref<Mesh> &p_mesh, const Ref<Material> &p_mat
 	return true;
 }
 
-Ref<ShaderMaterial> _create_batch_material(const MaterialSpec &p_spec, const Ref<Texture2D> &p_palette, const Ref<Shader> &p_shader,
+Ref<ShaderMaterial> _create_batch_material(const MaterialSpec &p_spec, const Ref<Texture2D> &p_palette,
+		const Ref<Texture2D> &p_skin_cache, const Ref<Shader> &p_shader,
 		int p_attachment_bone, const Transform3D &p_attachment_transform) {
 	if (p_spec.source.is_null() || p_palette.is_null() || p_shader.is_null()) {
 		return Ref<ShaderMaterial>();
@@ -601,6 +735,9 @@ Ref<ShaderMaterial> _create_batch_material(const MaterialSpec &p_spec, const Ref
 	material.instantiate();
 	material->set_shader(p_shader);
 	material->set_shader_parameter("palette_tex", p_palette);
+	if (p_skin_cache.is_valid()) {
+		material->set_shader_parameter("skin_cache_tex", p_skin_cache);
+	}
 	material->set_shader_parameter("phase_buckets", PHASE_BUCKETS);
 	material->set_shader_parameter("timeline_time", 0.0);
 	material->set_shader_parameter("albedo_color", source->get_albedo());
@@ -650,10 +787,12 @@ MultiMeshAnimatorRenderer::~MultiMeshAnimatorRenderer() {
 }
 
 Ref<Shader> MultiMeshAnimatorRenderer::_get_shader_variant(bool p_attachment, int p_cull_mode, bool p_unshaded, int p_alpha_mode, bool p_normal_map,
-		bool p_has_albedo_tex, bool p_vertex_color, bool p_emission_enabled, bool p_has_emission_tex) {
-	const String key = vformat("%d|%d|%d|%d|%d|%d|%d|%d|%d",
+		bool p_has_albedo_tex, bool p_vertex_color, bool p_emission_enabled, bool p_has_emission_tex, bool p_use_skin_cache) {
+	const bool use_skin_cache = p_use_skin_cache && !p_attachment && !p_normal_map;
+	const String key = vformat("%d|%d|%d|%d|%d|%d|%d|%d|%d|%d",
 			p_attachment ? 1 : 0, p_cull_mode, p_unshaded ? 1 : 0, p_alpha_mode, p_normal_map ? 1 : 0,
-			p_has_albedo_tex ? 1 : 0, p_vertex_color ? 1 : 0, p_emission_enabled ? 1 : 0, p_has_emission_tex ? 1 : 0);
+			p_has_albedo_tex ? 1 : 0, p_vertex_color ? 1 : 0, p_emission_enabled ? 1 : 0, p_has_emission_tex ? 1 : 0,
+			use_skin_cache ? 1 : 0);
 	Ref<Shader> *found = shader_variants.getptr(key);
 	if (found != nullptr) {
 		return *found;
@@ -675,7 +814,13 @@ Ref<Shader> MultiMeshAnimatorRenderer::_get_shader_variant(bool p_attachment, in
 	}
 	code = code.replace("__RENDER_MODE_EXTRA__", render_mode_extra);
 	String vertex_transform;
-	if (p_attachment) {
+	if (use_skin_cache) {
+		vertex_transform += "\tint skin_x = VERTEX_ID * 2;\n";
+		vertex_transform += "\tvec4 skin_position = texelFetch(skin_cache_tex, ivec2(skin_x, palette_row), 0);\n";
+		vertex_transform += "\tvec4 skin_normal = texelFetch(skin_cache_tex, ivec2(skin_x + 1, palette_row), 0);\n";
+		vertex_transform += "\tVERTEX = skin_position.xyz;\n";
+		vertex_transform += "\tNORMAL = normalize(skin_normal.xyz);\n";
+	} else if (p_attachment) {
 		vertex_transform += "\tint base_x = attachment_bone * 6;\n";
 		vertex_transform += "\tvec4 g0 = texelFetch(palette_tex, ivec2(base_x + 0, palette_row), 0);\n";
 		vertex_transform += "\tvec4 g1 = texelFetch(palette_tex, ivec2(base_x + 1, palette_row), 0);\n";
@@ -796,8 +941,19 @@ bool MultiMeshAnimatorRenderer::_create_and_add_batch(RigState *p_state, Renderi
 	if (!_resolve_batch_material(p_mesh, p_material, spec, r_error)) {
 		return false;
 	}
+	Ref<Texture2D> skin_cache_texture;
+	int skin_cache_vertices = 0;
+	int skin_cache_bytes = 0;
+	double skin_cache_build_ms = 0.0;
+	const bool allow_skin_cache = !p_attachment && !spec.has_normal_tex &&
+			OS::get_singleton()->get_environment("MMA_DISABLE_SKIN_CACHE") != "1";
+	if (allow_skin_cache) {
+		skin_cache_texture = _build_skin_cache_texture(p_state->palette_data, p_state->palette_width, p_state->palette_height,
+				p_mesh, skin_cache_vertices, skin_cache_bytes, skin_cache_build_ms);
+	}
+	const bool use_skin_cache = skin_cache_texture.is_valid();
 	Ref<Shader> shader = _get_shader_variant(p_attachment, spec.cull_mode, spec.unshaded, spec.alpha_mode, spec.has_normal_tex,
-			spec.has_albedo_tex, spec.vertex_color, spec.emission_enabled, spec.has_emission_tex);
+			spec.has_albedo_tex, spec.vertex_color, spec.emission_enabled, spec.has_emission_tex, use_skin_cache);
 	if (shader.is_null()) {
 		r_error = "failed to create batch shader variant";
 		return false;
@@ -819,7 +975,11 @@ bool MultiMeshAnimatorRenderer::_create_and_add_batch(RigState *p_state, Renderi
 	batch.is_attachment = p_attachment;
 	batch.attachment_bone = p_attachment_bone;
 	batch.cull_radius = p_state->max_bone_origin + p_state->max_bone_scale * local_radius + 0.05f;
-	batch.material = _create_batch_material(spec, p_state->palette, shader,
+	batch.skin_cache_texture = skin_cache_texture;
+	batch.skin_cache_vertices = skin_cache_vertices;
+	batch.skin_cache_bytes = skin_cache_bytes;
+	batch.skin_cache_build_ms = skin_cache_build_ms;
+	batch.material = _create_batch_material(spec, p_state->palette, skin_cache_texture, shader,
 			p_attachment ? p_attachment_bone : -1, p_attachment ? p_attachment_transform : Transform3D());
 	if (batch.material.is_null()) {
 		r_error = "failed to create batch material";
@@ -858,7 +1018,8 @@ bool MultiMeshAnimatorRenderer::acquire_rig(ObjectID p_rig_id, const Ref<MultiMe
 		rig_state_list.push_back(state);
 		return true;
 	}
-	state->palette = _build_palette_texture(*p_rig.ptr(), state->max_bone_origin, state->max_bone_scale, r_error);
+	state->palette = _build_palette_texture(*p_rig.ptr(), state->palette_data, state->palette_width, state->palette_height,
+			state->max_bone_origin, state->max_bone_scale, r_error);
 	if (state->palette.is_null()) {
 		memdelete(state);
 		return false;
@@ -1286,6 +1447,10 @@ Dictionary MultiMeshAnimatorRenderer::get_statistics() const {
 	int active_attachment_entry_count = 0;
 	int upload_bytes = 0;
 	int dirty_batches = 0;
+	int skin_cache_textures = 0;
+	int skin_cache_vertices = 0;
+	int skin_cache_bytes = 0;
+	double skin_cache_build_ms = 0.0;
 	for (uint32_t i = 0; i < rig_state_list.size(); i++) {
 		const RigState *state = rig_state_list[i];
 		if (state->palette.is_valid()) {
@@ -1299,6 +1464,12 @@ Dictionary MultiMeshAnimatorRenderer::get_statistics() const {
 			upload_bytes += int(batch.entries.size()) * 16 * int(sizeof(float));
 			if (batch.buffer_dirty) {
 				dirty_batches++;
+			}
+			if (batch.skin_cache_texture.is_valid()) {
+				skin_cache_textures++;
+				skin_cache_vertices += batch.skin_cache_vertices;
+				skin_cache_bytes += batch.skin_cache_bytes;
+				skin_cache_build_ms += batch.skin_cache_build_ms;
 			}
 			if (batch.is_attachment) {
 				attachment_batch_count++;
@@ -1321,6 +1492,10 @@ Dictionary MultiMeshAnimatorRenderer::get_statistics() const {
 	stats["active_attachment_batch_entries"] = active_attachment_entry_count;
 	stats["batch_buffer_bytes"] = upload_bytes;
 	stats["dirty_batches"] = dirty_batches;
+	stats["skin_cache_textures"] = skin_cache_textures;
+	stats["skin_cache_vertices"] = skin_cache_vertices;
+	stats["skin_cache_bytes"] = skin_cache_bytes;
+	stats["skin_cache_build_ms"] = skin_cache_build_ms;
 	stats["shadow_casting_enabled"] = shadow_casting_enabled;
 	return stats;
 }

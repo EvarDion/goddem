@@ -1430,3 +1430,38 @@ prototype. Temporary profiling toggles were reverted; engine source is clean at
 `480202dfd72de7` / docs at `d92d58964a873c`. Rebuild a clean standard binary
 before benchmarking because the current `.exe` may still contain the temporary
 diagnostic env switches from the audit build.
+
+
+### 15.9 Pre-skinned body vertex cache prototype results (2026-12-29)
+
+Implemented bounded Architecture B in `scene/3d/multimesh_animator_renderer.h/.cpp`
+(33 body batches, 59,826 vertices, RGBA16F 2 texels/vertex, 3 clips x 64
+buckets = 183,785,472 logical cache bytes; build ~370 ms; attachments,
+normal-map variants, invalid/oversized skins keep palette fallback; temporary
+`MMA_DISABLE_SKIN_CACHE=1` A/B toggle retained). Evidence:
+`tests/bonevat/engine_vat/results_multimesh_animator_skin_cache.json`.
+
+50 s clean spiral A/B (two sessions):
+
+| Scale | Cache | Avg FPS | Median | P95 | Closeup GPU | VRAM | Spawn |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 50K | off | 15.92 | 40.66 ms | 279.45 ms | 281.6 ms (107.1 + 172.9) | 227.4 MB | 442.9 ms |
+| 50K | on | **18.98** | **37.46 ms** | **176.63 ms** | **178.0 ms (82.7 + 93.5)** | 461.2 MB | 835.3 ms |
+| 100K | off | 8.74 | 75.65 ms | 536.51 ms | 560.7 ms (214.1 + 344.0) | 368.9 MB | 835.4 ms |
+| 100K | on | **10.57** | **68.09 ms** | **350.15 ms** | **352.6 ms (164.2 + 185.9)** | 601.0 MB | 1256.8 ms |
+
+Result: body skinning cache reduces closeup GPU ~37%, closeup p95 ~35-37%,
+raises avg FPS ~19-21%, and shifts closeup cost to the non-skinning
+geometry/raster + attachment floor. VRAM increases ~233 MB and spawn ~+0.4 s
+(one-time full-clip build). Visual tests pass; deterministic cached vs palette
+render differs in ~0.5% pixels, mostly +/-1 channel shading rounding plus
+silhouette edges from RGBA16F vertex precision. Full-detail 10K legacy gate
+unchanged vs pinned control (314.4 MB VRAM, 67.11-67.29 FPS vs 67.24-67.42);
+MMA 10K arm improves 61.06 -> 67.96 FPS at 375.0 MB VRAM (+257.8 MB vs cache
+off, static 147.2 MB unchanged).
+
+Decision: keep cache as default for eligible body batches; palette fallback
+remains for attachments, normal maps and odd skin layouts. Next optimization
+candidates: lazy active-clip cache if VRAM/spawn must shrink (~3x lower cache
+cost for single-clip workloads), then spatial shards/culling for the remaining
+non-skinning geometry/raster floor and attachment batches.
