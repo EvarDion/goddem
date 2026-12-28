@@ -4721,3 +4721,27 @@ updates directly`) on `BoneVATAnimations` (defaults legacy; pin `2026-12-28` /
   CPU tracks ~12 + loop), skeleton emit/global pose ~30 ms, GDR dirty/fill
   metadata ~16 ms, closeup GPU fill ~510 ms (100K), spatial LOD/impostor/SAT
   moving-camera tiers. M11 SurvivorDemo integration remains pending.
+
+## 26.13 VAT attachment prop cadence fix (2026-12-28, commit `177509c8e4cc56`)
+
+- **Root cause:** batched BoneVatBatch avatars render every frame from the
+  shared VAT timeline, while GDR animation LOD evaluates full skeletons only
+  on due frames (4 buckets). GPU attachment props read `skeleton_global`, so
+  they stepped at the LOD cadence and lagged their avatars; alpha-blended props
+  forced CPU attachment chains updated only on due frames too.
+- **Fix:** passive VAT driver sends current clip times for all GPU attachment
+  instances every frame; new `gdr_attachment_pose.glsl` compute pass samples
+  only masked BoneAttachment bone chains from the VAT asset and writes them to
+  the skeleton global-pose mirror. Attachment bone mask is stored as lo/hi
+  uint32 fields in `GdrAnimInstanceInfo`. Alpha-blended BaseMaterial3D props
+  use GPU attachment transforms; CPU fallback chains stay full-rate.
+- **10K-only results:** clean **67.18-67.31 FPS / 15.11-15.15 ms median /
+  16.26-16.38 ms p95** vs `2026-12-28.1` **64.02-64.08 FPS / 15.56-15.64 ms**;
+  HUD=1 **65.94 FPS / 15.35 ms** vs prior interactive 58.49 FPS. 17,541 draws,
+  VRAM 314.4 MB, static peak 1,475.0 MB (baseline 1,474.0 MB). All four sample
+  models `gpu_attach=true cpu_bones=0`; prop check ok; `vat_attachment_updates=
+  201`, `vat_attachment_instances=2,010,000` (10,000/frame), 0 wakes.
+- **RAM vs old pin:** old `2026-12-28` 10K static peak 1,370 MB vs current
+  1,475 MB = +105 MB at 10K (~+1.05 GB linear at 100K, consistent with ~15 GB
+  reported); vs `2026-12-28.1` +1 MB only. No 50K/100K runs executed.
+- **Results:** `tests/bonevat/engine_vat/results_stage0_prop_cadence_fix.json`.

@@ -1,6 +1,23 @@
 ﻿# Goddem Handover (2026-12-27, updated 2026-12-28)
 
-> **CURRENT HANDOFF (2026-12-28, corrected full-detail baseline + breadcrumb fix):**
+> **LATEST (2026-12-28, VAT prop cadence fix, pinned `2026-12-28.2`):**
+> `goddem` branch `BoneVATAnimations` HEAD code commit `177509c8e4cc56`
+> (`fix(bonevat): keep attachment props in sync with batched VAT avatars`).
+> Passive VAT now refreshes GPU attachment bones every frame from the VAT asset
+> via `gdr_attachment_pose.glsl`, so props move smoothly with batched avatars
+> even when full-skeleton animation LOD skips frames. Alpha-blended props use
+> the GPU attachment path; all 4 benchmark models report `gpu_attach=true
+> cpu_bones=0`. 10K-only results: clean **67.18-67.31 FPS / 15.11-15.15 ms**
+> (prior pin 64.02-64.08 FPS), HUD=1 **65.94 FPS** (prior interactive 58.49),
+> static peak 1,475.0 MB (prior pin 1,474.0 MB; old 2026-12-28 pin 1,370 MB =>
+> +105 MB/10K, ~+1.05 GB linear at 100K). Prop pass diagnostics 201 updates /
+> 2,010,000 instances for 10,000 avatars; prop check ok; 10K fly-by shows all
+> props. No 50K/100K runtime runs. Documents: `docs/bonevat_engine_integration.md`
+> section "VAT attachment prop cadence fix", plan section 26.13, artifact
+> `tests/bonevat/engine_vat/results_stage0_prop_cadence_fix.json`. Pin:
+> `W:\Work\Godot\pinned\goddem-gdr\2026-12-28.2`.
+>
+> **PREVIOUS HANDOFF (2026-12-28, corrected full-detail baseline + breadcrumb fix):**
 > Read `Plans/BoneVATAnimationSystem.MD` sections 26.9-26.12 and
 > `docs/bonevat_engine_integration.md` sections through "GDR MultiMesh batch
 > draw fix and direct passive GPU completion". `goddem` branch

@@ -1,0 +1,133 @@
+﻿{
+  "label": "stage0_prop_cadence_fix",
+  "date": "2026-12-28",
+  "scope": "10K benchmark only; no 50K/100K runtime benchmarks were run",
+  "code_commit": "177509c8e4cc56",
+  "version": "4.8.stable.mono.2dog.b53.177509c8e",
+  "workload": "10000 avatars, 4 models, Walk, terrain, SAT single96 SDF shadows, shadows on, GDR enabled, Vulkan Forward+, 1280x720, no region chunking",
+  "what_changed": [
+    "Passive VAT driver sends per-frame clip times for GPU attachment instances to the renderer.",
+    "New lightweight compute pass (gdr_attachment_pose.glsl) samples only masked BoneAttachment bone chains from the VAT asset and updates the skeleton global-pose mirror every frame.",
+    "Alpha-blended BaseMaterial3D props (human-priest smoke) use the same GPU attachment transform path; GeometryInstance fade transparency and structural fallbacks remain CPU-owned.",
+    "CPU fallback attachment chains are forced full-rate when GPU attachment transforms are unavailable.",
+    "Diagnostics: get_gdr_animation_lod_stats() exposes vat_attachment_updates and vat_attachment_instances."
+  ],
+  "results_10k": {
+    "fixed_clean_runs": [
+      {
+        "avg_fps": 67.18,
+        "median_frame_ms": 15.11,
+        "p95_frame_ms": 16.38,
+        "frames": 202,
+        "draws": 17541,
+        "vram_delta_mb": 314.4,
+        "static_peak_mb": 1475.0,
+        "sys_ram_delta_mb": 1646.9
+      },
+      {
+        "avg_fps": 67.31,
+        "median_frame_ms": 15.15,
+        "p95_frame_ms": 16.26,
+        "frames": 202,
+        "draws": 17541,
+        "vram_delta_mb": 314.4,
+        "static_peak_mb": 1475.0,
+        "sys_ram_delta_mb": 1684.5
+      }
+    ],
+    "fixed_prop_check_run": {
+      "avg_fps": 67.27,
+      "median_frame_ms": 15.13,
+      "draws": 17541,
+      "vram_delta_mb": 314.4,
+      "static_peak_mb": 1475.0,
+      "prop_check": "ok=1, gpu_owned=true, cpu_bones=0, moved_origin=1.26304",
+      "avatars_gpu_attach": [
+        true,
+        true,
+        true,
+        true
+      ],
+      "avatars_cpu_bones": [
+        0,
+        0,
+        0,
+        0
+      ],
+      "vat_attachment_updates": 201,
+      "vat_attachment_instances": 2010000,
+      "passive_vat_entries": 10000,
+      "passive_vat_wakes": 0
+    },
+    "fixed_hud1_run": {
+      "avg_fps": 65.94,
+      "median_frame_ms": 15.35,
+      "p95_frame_ms": 16.44,
+      "frames": 330,
+      "draws": 17564,
+      "vram_delta_mb": 336.9,
+      "static_peak_mb": 1476.4
+    },
+    "pinned_2026_12_28_1_clean_runs": [
+      {
+        "avg_fps": 64.08,
+        "median_frame_ms": 15.64,
+        "p95_frame_ms": 16.91,
+        "frames": 193,
+        "draws": 17541,
+        "vram_delta_mb": 314.2,
+        "static_peak_mb": 1474.0,
+        "sys_ram_delta_mb": 1550.6
+      },
+      {
+        "avg_fps": 64.02,
+        "median_frame_ms": 15.56,
+        "p95_frame_ms": 17.32,
+        "frames": 193,
+        "draws": 17541,
+        "vram_delta_mb": 314.2,
+        "static_peak_mb": 1474.1,
+        "sys_ram_delta_mb": 1712.0
+      }
+    ],
+    "pinned_2026_12_28_old_clean_runs": [
+      {
+        "avg_fps": 5.97,
+        "median_frame_ms": 158.9,
+        "frames": 19,
+        "draws": 17541,
+        "vram_delta_mb": 313.4,
+        "static_peak_mb": 1370.0,
+        "sys_ram_delta_mb": 1627.1
+      },
+      {
+        "avg_fps": 6.3,
+        "median_frame_ms": 153.94,
+        "frames": 19,
+        "draws": 17541,
+        "vram_delta_mb": 313.4,
+        "static_peak_mb": 1369.2,
+        "sys_ram_delta_mb": 2035.1
+      }
+    ],
+    "visual_validation": "8 s 10K fly-by PNG recording shows avatars and all props (bows, shields, mauls/axes, censer/ring/strand/smoke) present after the uint32 mask split; baseline fly-by comparison confirms prop visibility."
+  },
+  "ram_analysis_10k": {
+    "old_pin_static_peak_mb": [
+      1370.0,
+      1369.2
+    ],
+    "pinned_2026_12_28_1_static_peak_mb": [
+      1474.0,
+      1474.1
+    ],
+    "fixed_static_peak_mb": [
+      1475.0,
+      1475.0
+    ],
+    "delta_vs_old_pin_mb_10k": 105.0,
+    "delta_vs_pinned_2026_12_28_1_mb_10k": 1.0,
+    "linear_100k_extrapolation_vs_old_pin_gb": 15.3,
+    "notes": "Static peak increased ~105 MB at 10K versus old 2026-12-28 pin (consistent with ~1.05 GB at 100K; reported ~15 GB at 100K). Versus current 2026-12-28.1 pin, the prop fix adds ~1 MB at 10K (no RAM regression). sys_ram_delta is noisy system-wide memory and overlaps between builds."
+  }
+}

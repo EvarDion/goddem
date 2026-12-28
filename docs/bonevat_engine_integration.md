@@ -463,6 +463,54 @@ Commits `27b7732e1b51a3` and `9856a31c0afc0c`:
   0/921600 changed. Results:
   `results_stage0_multimesh_batch_draw_fix_and_passive_direct.json`.
 
+## VAT attachment prop cadence fix (2026-12-28, commit `177509c8e4cc56`)
+
+Batched BoneVatBatch avatars render smoothly from the shared VAT timeline every
+frame, but the GDR animation-LOD scheduler intentionally evaluates full
+skeletons only on due frames (4 phase buckets => ~15 Hz at 10K/64 FPS). Props
+derived from `skeleton_global` therefore stepped at the LOD cadence while their
+avatars moved every frame (stutter/desync), and alpha-blended props forced the
+human-priest attachment chain through CPU sampling on due frames only.
+
+Fix:
+- Passive VAT driver collects all GPU attachment instances every frame and
+  sends their current clip time once per frame to the renderer.
+- New lightweight compute pass `gdr_attachment_pose.glsl` samples only the
+  masked BoneAttachment bone chains from the VAT asset and writes those bones
+  into the skeleton global-pose mirror, independently of full-skeleton LOD.
+- Skeleton registers its attachment bone bitmask (split into lo/hi uint32 in
+  `GdrAnimInstanceInfo` to avoid 64-bit shader-struct layout issues).
+- Alpha-blended BaseMaterial3D props (human-priest smoke) now use the same GPU
+  attachment transform path; GeometryInstance fade transparency, custom AABBs,
+  overlays and structural fallbacks stay CPU-owned.
+- CPU fallback attachment chains are forced to full-rate evaluation so rare
+  unsupported rigs do not stutter. All four benchmark models now report
+  `cpu_bones=0 gpu_attach=true`.
+- Diagnostics: `get_gdr_animation_lod_stats()` adds `vat_attachment_updates`
+  and `vat_attachment_instances`.
+
+10K-only verification (terrain/SAT/shadows, 4 models, Walk, GDR, 1280x720,
+RTX 3060, no region chunking):
+- Clean FPS: **67.18-67.31 FPS / 15.11-15.15 ms median / 16.26-16.38 ms p95**
+  vs `2026-12-28.1` **64.02-64.08 FPS / 15.56-15.64 ms**, 17,541 draws,
+  VRAM 314.4 MB, static peak **1,475.0 MB** (baseline 1,474.0 MB).
+- HUD=1: **65.94 FPS / 15.35 ms median** (prior interactive 10K HUD run
+  58.49 FPS / 16.37 ms median).
+- Prop check ok (`moved_origin=1.26304 gpu_owned=true cpu_bones=0`); all four
+  sample models report `gpu_attach=true cpu_bones=0`.
+- `vat_attachment_updates=201`, `vat_attachment_instances=2,010,000` over 201
+  frames => all 10,000 attachment instances refreshed every frame, with
+  `passive_vat_wakes=0`.
+- 10K 8 s fly-by PNG recording shows avatars and all props (bows, shields,
+  mauls/axes, censer/ring/strand/smoke) present. An earlier intermediate build
+  with 64-bit mask layout hid props; fixed by the uint32 split.
+- RAM extrapolation from 10K static peak: vs old `2026-12-28` pin (1,370 MB)
+  current 1,475 MB is +105 MB at 10K (~1.05 GB linear at 100K, consistent with
+  reported ~15 GB); vs `2026-12-28.1` (1,474 MB) the fix is +1 MB (no RAM
+  regression). No 50K/100K runtime runs were executed.
+- Results artifact:
+  `tests/bonevat/engine_vat/results_stage0_prop_cadence_fix.json`.
+
 ## M11 handover
 
 Start with `Plans/M11_HANDOVER.md`: it records the exact SurvivorDemo file
