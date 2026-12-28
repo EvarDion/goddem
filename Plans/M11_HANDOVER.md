@@ -7,7 +7,7 @@ durable M10 logs and surveyed SurvivorDemo read-only; no SurvivorDemo file was
 modified. **Latest working-tree update (2026-12-28):** the active course since
 this readiness pass is the BoneVAT performance/instrumentation recovery
 (10K 70+ FPS, 50K/100K scale, Tracy/RuntimeProfiler profiling); see section 0
-and `Plans/BoneVATAnimationSystem.MD` sections 26.5-26.8 before starting new
+and `Plans/BoneVATAnimationSystem.MD` sections 26.5-26.9 before starting new
 work. Pinned release remains `2026-12-28` / `e05b4b462599a2`; performance fixes
 after that are working-tree/committed on `BoneVATAnimations` and not pinned.
 
@@ -41,47 +41,35 @@ after that are working-tree/committed on `BoneVATAnimations` and not pinned.
 
 ## 0. Latest working-tree performance/instrumentation status (2026-12-28)
 
-- Branch `BoneVATAnimations`, latest `goddem` HEAD `8cb8a4679f98c5` (clean
-  tracked tree at handoff); runtime instrumentation commit `2fccb2b0401aa0`.
-  Pinned release `2026-12-28` (`e05b4b462599a2`, b54) is intentionally
-  unchanged; the commits after the pin are not part of it.
-- Engine cleanup/performance/fix commits after pin:
-  `82fe098e96faab` (GDR MultiMesh LOD + shared batch timeline),
-  `23f9eda66f6d7f` (passive VAT timeline driver),
-  `67c168d2491cf0` (passive fast scheduler/validation),
-  `4627a1e1d1693d` (loop_mode redundant changed-emission fix),
-  `d6618d0063e131` (50K/100K scale docs), `2fccb2b0401aa0` (profiler snapshot
-  fix + VAT scopes), `8cb8a4679f98c5` (10K/100K profiling docs).
-- Clean results: 10K terrain/SAT/shadows VAT 70.25-70.74 FPS / 12.93-12.96 ms
-  median vs legacy 38.85 FPS / 22.64 ms; 50K 14.23 FPS / 67.86 ms median;
-  100K 6.46 FPS / 153.97 ms median / 163.59 ms p95. 50 s spiral: 10K 52.39 FPS
-  avg / 13.31 ms median; 100K 3.28 FPS avg / 168.10 ms median / 515.64 ms p95
-  / 5004.57 ms max.
-- Profiling conclusions: 100K overview is CPU-bound (174 ms CPU vs 71 ms GPU);
-  passive driver 65.2 ms (~55 ms loop/validation/scheduler, 10.2 ms queue+sync),
-  scene groups 55.5 ms, render CPU 42 ms (GDR refresh cached pending events
-  ~17.4 ms, dirty instances ~10.6 ms, fill render list ~17.8 ms). Closeup is
-  GPU fill-bound: 10K 52.5 ms GPU / 100K 510.7 ms GPU. 100K descent collapse
-  is a transient GDR readiness/layout drop waking all 100K passive players into
-  five full-rate AnimationMixer re-registration frames (~9 s total), not SAT
-  rebuild. `RuntimeProfiler::publish_frame()` now snapshots the full subsystem
-  table; harness has per-phase profile snapshots during flyby.
-- Next optimization course (details in plan 26.8): keep passive entries across
-  readiness/layout transients; compact dense passive driver; reduce due-frame
-  skeleton/BoneAttachment/flush-transform CPU; cut GDR pending-event/dirty/
-  render-list CPU; engine spatial LOD/impostor/occlusion for closeup GPU and
-  moving-camera SAT tiers; revisit rigid prop batching with spatial buckets.
-- Validation after instrumentation: M10 GDR 5,756 checks / 0 failures
-  (max phase error 0.000023), GDR-disabled 5,927 checks / 0 failures
-  (0.000025), prop check ok, frozen phase-0.5 VAT screenshot pixel-identical
-  to legacy (0/921600). Durable results:
-  `tests/bonevat/engine_vat/results_stage0_passive_vat_10k.json`,
-  `results_stage0_passive_scheduler_10k.json`,
-  `results_stage0_50k_100k_scale.json`, `results_stage0_profile_10k_100k.json`.
-  Raw profiles: `W:\Work\Godot\.tmp\profile-10k-100k-2026-12-28\`.
-- Working binaries rebuilt current: `goddem/bin/godot.windows.editor.x86_64.mono*.exe`
-  and `...tracy_prof.mono*.exe` (with Tracy + RuntimeProfiler snapshot/scopes).
-  M11 SurvivorDemo adoption remains not started; no SurvivorDemo files changed.
+- Branch `BoneVATAnimations`, latest `goddem` HEAD `3e6a8dc576f68d`
+  (`perf(bonevat): harden passive driver and compact hot loop`). Pinned release
+  `2026-12-28` (`e05b4b462599a2`, b54) is intentionally unchanged; commits after
+  the pin are not part of it.
+- Passive driver commits after pin: `23f9eda66f6d7f` (central driver),
+  `67c168d2491cf0` (fast scheduler/validation), `2fccb2b0401aa0` (profiler
+  snapshot + scopes), `3e6a8dc576f68d` (readiness resilience + compact dense
+  entry-local state with lazy object sync and wake reasons).
+- Clean results (terrain/SAT/shadows, 4 models, Walk, GDR on, 1280x720 Vulkan):
+  10K **78.16-78.20 FPS / 12.75 ms median** vs legacy 40.04 / 21.94 ms; 50K
+  **17.27 FPS / 55.87 ms median**; 100K **7.92 FPS / 126.43 ms median /
+  134.10 ms p95 / 135.87 ms max**. 50 s spiral: 10K 60.10 FPS avg / 11.23 ms
+  median; 100K **5.51 FPS avg / 139.61 ms median / 509.05 ms p95 / 517.71 ms
+  max** (descent 6.42 FPS from 0.49; prior max 5004.57 ms).
+- Instrumented 100K overview: frame 148.32 ms (CPU 148.28, GPU 72.75), passive
+  VAT driver 35.03 ms (was 65.21), queue 17.31 ms, scene groups 57.48 ms,
+  render CPU submit 43.22 ms, fill_render_list 18.25 ms. Transient GDR readiness
+  loss preserves all 100K passive entries (0 wakes; prior wake-all storm ~9 s).
+- Next bottlenecks: due-frame skeleton/BoneAttachment/flush-transform CPU,
+  GDR pending-event/dirty-instance/render-list CPU, bucket-indexed SoA passive
+  driver, closeup GPU fill/spatial LOD, rigid prop batching with spatial
+  buckets.
+- Validation: M10 GDR 6,086 checks / 0 failures (0.000023), GDR-disabled 6,365
+  / 0 (0.000025), prop check ok, frozen phase-0.5 VAT vs legacy screenshot
+  pixel-identical (0/921600). Results:
+  `tests/bonevat/engine_vat/results_stage0_passive_resilience_dense.json`.
+- Clean engine binary rebuilt from current source. Tracy binary needs rebuild
+  after `3e6a8dc576f68d` before Tracy profiling. M11 SurvivorDemo adoption remains
+  not started; no SurvivorDemo files changed.
 
 ## 1. Branches, commits, binaries, artifacts
 

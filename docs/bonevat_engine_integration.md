@@ -332,6 +332,39 @@ are unchanged.
   (0.000025), prop check ok, frozen phase-0.5 VAT screenshot pixel-identical
   to legacy (0/921600 changed).
 
+
+## Passive readiness resilience + compact dense driver (2026-12-28)
+
+Commit `3e6a8dc576f68d` addresses the two largest 100K problems from the
+profiling pass:
+
+- **No wake-all on transient readiness:** passive entries stay authoritative
+  when `is_gpu_animation_ready()` temporarily drops; playhead/timeline advance
+  continues and due GPU queueing resumes on the next ready frame. Explicit
+  stage disable, API/lifecycle changes and queue failures wake with separate
+  reasons. GDR animation-LOD stats now expose `passive_vat_entries`,
+  `passive_vat_wakes`, per-reason wake counters, `passive_vat_unready_frames`
+  and `passive_vat_unready_preserved_entries`.
+- **Compact entry-local state:** the central driver stores schedule state,
+  playhead, cached speed/duration and LOD slot/handle in each contiguous entry;
+  skipped frames do not dereference or write AnimationPlayer/Skeleton3D.
+  Playback/timeline fields synchronize lazily on wake or API query, with
+  explicit wake hooks for mixer cache/root-motion/capture/library changes,
+  skeleton structural changes and batch deactivation.
+- **Clean results** (terrain/SAT/shadows, 4 models, Walk, GDR on, 1280x720
+  Vulkan Forward+): 10K **78.2 FPS / 12.75 ms median** vs legacy 40.0 FPS /
+  21.94 ms; 50K **17.3 FPS / 55.87 ms median**; 100K **7.92 FPS / 126.43 ms
+  median / 134.10 ms p95**. 50 s spiral: 10K 60.1 FPS avg / 11.23 ms median;
+  100K **5.51 FPS avg / 139.61 ms median / 509.05 ms p95 / 517.71 ms max**
+  (descent 6.42 FPS, up from 0.49 FPS; prior max 5004.57 ms).
+- **Instrumented 100K overview:** frame 148.32 ms (prior 174.48 ms), passive
+  driver 35.03 ms (prior 65.21 ms), queue scope 17.31 ms, scene groups 57.48
+  ms, render CPU submit 43.22 ms, render GPU 72.75 ms. Instrumented median
+  145.90 ms / 6.85 FPS.
+- **Validation:** M10 GDR 6,086/0 failures (0.000023), GDR-disabled 6,365/0
+  (0.000025), prop check ok, frozen phase-0.5 VAT vs legacy screenshot 0/921600
+  pixels changed. Results: `results_stage0_passive_resilience_dense.json`.
+
 ## M11 handover
 
 Start with `Plans/M11_HANDOVER.md`: it records the exact SurvivorDemo file

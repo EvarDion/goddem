@@ -182,12 +182,36 @@ Defaults and pinned release unchanged.
   on flyby phase changes (`profile=1`).
 - Results: `results_stage0_passive_vat_10k.json`,
   `results_stage0_passive_scheduler_10k.json`,
-  `results_stage0_50k_100k_scale.json`, `results_stage0_profile_10k_100k.json`;
+  `results_stage0_50k_100k_scale.json`, `results_stage0_profile_10k_100k.json`, `results_stage0_passive_resilience_dense.json`;
   raw profile logs/traces in
   `W:\Work\Godot\.tmp\profile-10k-100k-2026-12-28\`.
 - Validation: M10 GDR 5,756 checks / 0 failures (0.000023), GDR-disabled 5,927
   checks / 0 failures (0.000025), prop check ok, frozen phase-0.5 VAT
   screenshot pixel-identical to legacy (0/921600 changed).
+
+## Passive readiness resilience + compact dense driver (2026-12-28)
+
+Commit `3e6a8dc576f68d` (defaults legacy; pin `2026-12-28` unchanged):
+
+- Passive entries survive transient GDR GPU-animation readiness/layout drops
+  without waking all players into per-node AnimationMixer callbacks; explicit
+  stage disable/lifecycle/queue failures wake with reason counters.
+- Dense entry-local state (schedule/playhead/speed/LOD slot) removes
+  per-skipped-frame object dereferences/writes; object playback/timeline fields
+  sync lazily on wake or API query. Mixer/skeleton/batch mutations wake passive
+  entries through explicit hooks.
+- Clean terrain/SAT/shadows results: 10K **78.16-78.20 FPS / 12.75 ms median**
+  vs legacy 40.04 / 21.94 ms; 50K **17.27 FPS / 55.87 ms median**; 100K
+  **7.92 FPS / 126.43 ms median / 134.10 ms p95**. 50 s spiral: 10K 60.10 FPS
+  avg / 11.23 ms median; 100K **5.51 FPS avg / 139.61 ms median / 509.05 ms p95
+  / 517.71 ms max** (descent 6.42 FPS, prior 0.49; max prior 5004.57 ms).
+  Instrumented 100K overview: 148.32 ms frame, passive driver 35.03 ms (was
+  65.21), queue 17.31 ms, scene groups 57.48 ms, render CPU submit 43.22 ms.
+- Validation: M10 GDR 6,086 checks / 0 failures (max phase error 0.000023),
+  GDR-disabled 6,365 / 0 (0.000025), prop check ok, frozen phase-0.5 VAT vs
+  legacy screenshot 0/921600 changed. Results:
+  `results_stage0_passive_resilience_dense.json`; raw logs
+  `W:\Work\Godot\.tmp\slice2_*`.
 
 ## Known limitations / stop point
 

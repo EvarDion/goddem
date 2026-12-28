@@ -4485,3 +4485,60 @@ Fixed-overview results (clean / instrumented 3 s profile+gpu_txn):
   Results in `tests/bonevat/engine_vat/results_stage0_profile_10k_100k.json`.
 
 ---
+---
+
+## 26.9 Passive readiness resilience and compact dense driver (2026-12-28)
+
+Implemented commit `3e6a8dc576f68d` on `BoneVATAnimations` (defaults remain
+legacy; pinned `2026-12-28` / `e05b4b462599a2` unchanged):
+
+- **Transient readiness resilience:** `advance_passive_vat_players()` no longer
+  wakes all passive players when GDR GPU-animation readiness drops for a frame.
+  Stage/scheduler disable, API/lifecycle changes and due-frame queue failures
+  still wake with reason counters (`PASSIVE_VAT_WAKE_DRIVER_DISABLED`,
+  `INVALID_ENTRY`, `QUEUE_FAILED`, `API`, `SKELETON`, `DESTROY`). New GDR
+  diagnostics report live passive entries, wake totals/reasons, unready frames
+  and preserved-entry count. On the 100K 50 s spiral the transient layout drop
+  preserved all 100K entries in one unready frame with 0 wakes (previously woke
+  all 100K into five AnimationMixer re-registration frames ~9 s).
+- **Compact dense driver:** passive entries now own the hot playhead, cached
+  speed/duration, GDR schedule state and LOD slot/handle. Skipped frames advance
+  contiguous entry state and call
+  `GDR::animation_scheduler_should_skip_passive_lod()` without dereferencing or
+  writing AnimationPlayer/Skeleton3D objects; due frames queue GPU work, and
+  object playback/timeline state is synchronized lazily on wake or API query.
+  AnimationMixer cache/root-motion/capture/library mutations and skeleton
+  structural/batch invalidation now wake passive entries explicitly.
+- **Clean full-detail results** (terrain, SAT, shadows, 4 models, Walk, GDR on,
+  1280x720 Vulkan Forward+, RTX 3060, no region chunking):
+  - 10K VAT: **78.16-78.20 FPS / 12.75-12.77 ms median / 13.53-13.54 ms p95**;
+    same-build legacy 40.04 FPS / 21.94 ms median. Draws 17,564 / VRAM 336.5 MB.
+  - 50K VAT: **17.27 FPS / 55.87 ms median / 62.13 ms p95**, 87,541 draws,
+    815.2 MB VRAM.
+  - 100K VAT: **7.92 FPS / 126.43 ms median / 134.10 ms p95 / 135.87 ms max**,
+    175,041 draws, 1,406.2 MB VRAM (prior 6.46 FPS / 153.97 ms median).
+- **Clean 50 s spiral:** 10K 60.10 FPS avg / 11.23 ms median / 51.65 ms p95
+  (top 99.84, descent 68.06, closeup 19.25, ascent 55.00 FPS); 100K 5.51 FPS
+  avg / 139.61 ms median / 509.05 ms p95 / 517.71 ms max (top 7.53, descent
+  6.42, closeup 1.96, ascent 5.53 FPS). Prior 100K spiral was 3.28 FPS avg /
+  168.10 ms median / 5004.57 ms max with descent 0.49 FPS.
+- **Instrumented 100K overview** (`profile=1 gpu_txn=1`): frame 148.32 ms, CPU
+  148.28 ms, render CPU submit 43.22 ms, render GPU 72.75 ms; passive VAT
+  driver **35.03 ms** (down from 65.21 ms), `bonevat_queue_gpu` 17.31 ms over
+  32,176 calls; scene process groups 57.48 ms (skeleton update 16.24 ms,
+  flush transforms 11.78 ms, blend process 8.90 ms, global pose 10.68 ms);
+  fill_render_list 18.25 ms, fill_instance_data 6.97 ms, dirty instances
+  7.08 ms, skeleton upload 2.94 ms. Frame-time median 145.90 ms / 6.85 FPS
+  (prior instrumented 174.48 ms / 5.69 FPS).
+- **Validation:** M10 GDR 6,086 checks / 0 failures (max phase error 0.000023),
+  GDR-disabled 6,365 checks / 0 failures (0.000025), prop check ok
+  (`moved_origin=0.89824 gpu_owned=true cpu_bones=0`), frozen phase-0.5 VAT
+  screenshot pixel-identical to legacy (0/921600 changed), phase-0.5 vs 0.0
+  screenshot differs as expected (172,202 pixels). Results recorded in
+  `tests/bonevat/engine_vat/results_stage0_passive_resilience_dense.json`.
+- **Next bottlenecks:** due-frame CPU now dominates (scene process groups
+  ~57 ms, render CPU submit ~44 ms at 100K); next slices target
+  BoneAttachment/skeleton update and flush-transform cost, then GDR pending
+  event/dirty-instance/render-list CPU, rigid prop batching with spatial
+  buckets, and closeup GPU fill/spatial LOD. Passive driver can also be split
+  into bucket-indexed SoA arrays to avoid scheduling every entry every frame.

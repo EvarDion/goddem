@@ -1,51 +1,47 @@
 ﻿# Goddem Handover (2026-12-27, updated 2026-12-28)
 
-> **CURRENT HANDOFF (2026-12-28, BoneVAT performance/instrumentation course):**
-> Read `Plans/BoneVATAnimationSystem.MD` sections 26.5-26.8 and
-> `docs/bonevat_engine_integration.md` section "10K/100K Tracy + RuntimeProfiler
-> instrumentation findings". `goddem` branch `BoneVATAnimations` HEAD
-> `8cb8a4679f98c5` (clean tracked tree), runtime commit `2fccb2b0401aa0`
-> (`perf(profiler): snapshot published subsystems and add VAT scopes`).
+> **CURRENT HANDOFF (2026-12-28, BoneVAT passive driver resilience/dense course):**
+> Read `Plans/BoneVATAnimationSystem.MD` sections 26.8-26.9 and
+> `docs/bonevat_engine_integration.md` section "Passive readiness resilience +
+> compact dense driver". `goddem` branch `BoneVATAnimations` HEAD
+> `3e6a8dc576f68d` (`perf(bonevat): harden passive driver and compact hot loop`).
 > Defaults remain legacy; pinned release `2026-12-28` (`e05b4b462599a2` / b54)
-> was not changed. Working engine binary `goddem/bin/godot.windows.editor.x86_64.mono*.exe`
-> and Tracy binary `...tracy_prof.mono*.exe` are rebuilt from current source;
-> `2dogMT` unchanged with only pre-existing dirty AGENTS files; no SurvivorDemo
-> files modified. External harness `animation-bench-webgpu/main.gd` now emits
-> per-phase RuntimeProfiler snapshots during `flyby=1 profile=1` and keeps its
-> sequential `_avatar_players` append cleanup.
+> unchanged. Clean engine binary is rebuilt from current source; Tracy binary
+> still needs a rebuild after this code change. External harness
+> `animation-bench-webgpu/main.gd` remains external; SurvivorDemo untouched.
 >
-> **Current results:** clean 10K terrain/SAT/shadows VAT 70.25-70.74 FPS /
-> 12.93-12.96 ms median vs same-build legacy 38.85 FPS / 22.64 ms; 50K
-> 14.23 FPS / 67.86 ms median; 100K 6.46 FPS / 153.97 ms median / 163.59 ms
-> p95. 50 s spiral clean: 10K 52.39 FPS avg / 13.31 ms median / 52.11 ms p95;
-> 100K 3.28 FPS avg / 168.10 ms median / 515.64 ms p95 / 5004.57 ms max.
-> Closeup is GPU fill-bound (10K 52.5 ms GPU, 100K 510.7 ms GPU). Instrumented
-> 100K overview is CPU-bound (174 ms CPU vs 71 ms GPU): passive VAT driver
-> 65.2 ms (~55 ms loop/validation/scheduler, 10.2 ms queue+sync), scene groups
-> 55.5 ms, render CPU submit 42 ms (GDR pending events ~17.4 ms, dirty
-> instances ~10.6 ms). 100K descent collapse is a transient GDR readiness/layout
-> drop that wakes all 100K passive players into 5 full-rate AnimationMixer
-> frames (~9 s total), not SAT rebuild.
+> **Current clean results** (terrain, SAT, shadows, 4 models, Walk, 1280x720
+> Vulkan Forward+, GDR, no region chunking): 10K VAT **78.16-78.20 FPS /
+> 12.75-12.77 ms median** vs legacy 40.04 FPS / 21.94 ms; 50K **17.27 FPS /
+> 55.87 ms median / 62.13 ms p95**; 100K **7.92 FPS / 126.43 ms median /
+> 134.10 ms p95 / 135.87 ms max**. 50 s spiral clean: 10K **60.10 FPS avg /
+> 11.23 ms median**; 100K **5.51 FPS avg / 139.61 ms median / 509.05 ms p95 /
+> 517.71 ms max** (top 7.53, descent 6.42, closeup 1.96, ascent 5.53 FPS).
+> Instrumented 100K overview: frame 148.32 ms (CPU 148.28, GPU 72.75),
+> passive VAT driver **35.03 ms** (was 65.21), queue scope 17.31 ms, scene
+> groups 57.48 ms, render CPU 43.22 ms. Transient GDR readiness/layout drop now
+> preserves all 100K passive entries with 0 wakes instead of waking all into
+> five AnimationMixer re-registration frames (~9 s).
 >
-> **Next session course:** (1) preserve passive entries across transient
-> readiness/layout loss and eliminate wake-all/re-registration storms; (2)
-> compact dense passive driver state/iteration to cut the 65 ms 100K cost;
-> (3) reduce due-frame skeleton/BoneAttachment/flush-transform CPU; (4)
-> optimize GDR pending-event/dirty-instance/render-list CPU; (5) engine spatial
+> **Next session course:** (1) reduce due-frame CPU now dominating at 100K:
+> BoneAttachment/skeleton update (~16 ms), flush transforms (~12 ms), animation
+> blend/global pose (~20 ms); (2) cut GDR render CPU pending-event/dirty/
+> render-list cost (~44 ms submit); (3) bucket-indexed SoA split of the passive
+> driver to avoid scheduling every entry every frame; (4) engine spatial
 > LOD/impostor/occlusion for closeup GPU fill and moving-camera SAT tiers;
-> (6) revisit rigid prop batching with spatial LOD buckets. Run benchmarks and
-> GPU jobs only through `gpu-lock --access exclusive`. M11 handover remains
-> pending below when SurvivorDemo adoption is scheduled.
+> (5) revisit rigid prop batching with spatial buckets. Run GPU jobs only via
+> `gpu-lock --access exclusive`. M11 SurvivorDemo integration remains pending.
 >
-> **Latest artifacts/commits:** `tests/bonevat/engine_vat/results_stage0_passive_vat_10k.json`,
-> `results_stage0_passive_scheduler_10k.json`, `results_stage0_50k_100k_scale.json`,
-> `results_stage0_profile_10k_100k.json`; raw logs/traces in
-> `W:\Work\Godot\.tmp\profile-10k-100k-2026-12-28\`; commits
-> `82fe098e96faab`, `23f9eda66f6d7f`, `67c168d2491cf0`, `e05fc069d9fcba`,
-> `4627a1e1d1693d`, `d6618d0063e131`, `2fccb2b0401aa0`, `8cb8a4679f98c5`.
-> Validation: M10 GDR 5,756 checks / 0 failures (0.000023), GDR-disabled 5,927
-> checks / 0 failures (0.000025), prop check ok, frozen phase-0.5 VAT
-> screenshot pixel-identical to legacy (0/921600 changed).
+> **Artifacts:** `tests/bonevat/engine_vat/results_stage0_passive_resilience_dense.json`
+> plus prior `results_stage0_profile_10k_100k.json`,
+> `results_stage0_50k_100k_scale.json`, `results_stage0_passive_scheduler_10k.json`,
+> `results_stage0_passive_vat_10k.json`; raw logs in `W:\Work\Godot\.tmp\slice2_*`.
+> Validation: M10 GDR 6,086 checks / 0 failures (0.000023), GDR-disabled 6,365 /
+> 0 (0.000025), prop check ok, frozen phase-0.5 VAT vs legacy screenshot
+> pixel-identical (0/921600). Commits after pin: `82fe098e96faab`,
+> `23f9eda66f6d7f`, `67c168d2491cf0`, `e05fc069d9fcba`, `4627a1e1d1693d`,
+> `d6618d0063e131`, `2fccb2b0401aa0`, `8cb8a4679f98c5`, `4c59c459bfbf0c`,
+> `3e6a8dc576f68d`.
 
 > **M11 handover reference (still pending; current active course is BoneVAT
 > performance above):** read `Plans/M11_HANDOVER.md` before starting SurvivorDemo

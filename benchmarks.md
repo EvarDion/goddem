@@ -5766,3 +5766,51 @@ Full per-angle bins, phase blobs and logs are in
 instrumentation: M10 GDR 5,756 checks / 0 failures (max phase error 0.000023),
 GDR-disabled 5,927 checks / 0 failures (0.000025), prop check ok, frozen
 phase-0.5 VAT screenshot pixel-identical to legacy (0/921600 changed).
+## Bone VAT passive resilience + compact dense driver (2026-12-28)
+
+Commit `3e6a8dc576f68d`; defaults remain legacy; pinned release `2026-12-28`
+(`e05b4b462599a2` / b54) unchanged. Workload: 4 avatar models, Walk, procedural
+terrain, SAT single96 SDF terrain shadows, 1280x720 Vulkan Forward+, RTX 3060,
+GDR enabled, no region chunking; clean = `profile=0 gpu_txn=0`.
+
+| Arm | Avg FPS | Median | P95 | Max | Draws | VRAM |
+|---|---:|---:|---:|---:|---:|---:|
+| 10K VAT (run 1 / 2) | 78.16 / 78.20 | 12.77 / 12.75 ms | 13.54 / 13.53 ms | 137.9* | 17,564 | 336.5 MB |
+| 10K non-VAT GDR legacy | 40.04 | 21.94 ms | 26.27 ms | 137.9* | 100,031 | 4,117.2 MB |
+| 50K VAT | 17.27 | 55.87 ms | 62.13 ms | 137.9 ms | 87,541 | 815.2 MB |
+| 100K VAT | 7.92 | 126.43 ms | 134.10 ms | 135.87 ms | 175,041 | 1,406.2 MB |
+
+*One readiness-layout transient frame in the 10K/50K clean samples was preserved
+in the passive driver (no wake storm); 100K overview had zero unready frames.
+
+### 50 s spiral clean (terrain enabled)
+
+| Phase | 10K FPS / median | 100K FPS / median |
+|---|---:|---:|
+| Top settle | 99.84 / 9.58 ms | 7.53 / 129.15 ms |
+| Spiral down | 68.06 / 11.35 ms | 6.42 / 158.98 ms |
+| Closeup hold | 19.25 / 52.00 ms | 1.96 / 509.61 ms |
+| Spiral up | 55.00 / 13.35 ms | 5.53 / 164.86 ms |
+| Whole 50 s | 60.10 avg / 11.23 ms median | 5.51 avg / 139.61 ms median |
+
+100K whole-run p95 509.05 ms, max 517.71 ms (prior clean 515.64 ms p95 /
+5004.57 ms max; descent 0.49 FPS -> 6.42 FPS). The transient GDR readiness
+drop preserved 100,000 passive entries with zero wakes.
+
+### Instrumented 100K overview (profile=1, gpu_txn=1)
+
+Frame 148.32 ms (CPU 148.28, GPU 72.75, render CPU submit 43.22). Passive VAT
+driver **35.03 ms** (down from 65.21 ms), `bonevat_queue_gpu` 17.31 ms over
+32,176 calls; scene process groups 57.48 ms (skeleton update 16.24, flush
+transforms 11.78, animation blend process 8.90, global pose 10.68); render CPU
+fill_render_list 18.25 ms, fill_instance_data 6.97 ms, dirty instances 7.08 ms.
+Instrumented median 145.90 ms / 6.85 FPS (prior 174.48 ms / 5.69 FPS).
+
+Validation: M10 GDR 6,086 checks / 0 failures (max phase error 0.000023),
+GDR-disabled 6,365 / 0 (0.000025), prop check ok, frozen phase-0.5 VAT vs
+legacy screenshot 0/921600 changed, phase-0.5 vs 0.0 VAT screenshot 172,202
+pixels changed. Results:
+`tests/bonevat/engine_vat/results_stage0_passive_resilience_dense.json`.
+Next bottlenecks: due-frame skeleton/BoneAttachment/flush-transform CPU, GDR
+pending-event/dirty-instance/render-list CPU, rigid prop batching with spatial
+buckets, closeup GPU fill/spatial LOD.
