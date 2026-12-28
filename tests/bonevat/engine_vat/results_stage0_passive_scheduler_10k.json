@@ -1,0 +1,85 @@
+﻿{
+  "date": "2026-12-28",
+  "stage": "Stage 0 passive VAT fast scheduler and validation trim",
+  "status": "working tree experimental; defaults legacy; pinned 2026-12-28 unchanged",
+  "workload": {
+    "resolution": "1280x720",
+    "vsync": false,
+    "renderer": "Vulkan Forward+",
+    "gdr": "enabled (all stages)",
+    "gdr_animation_lod_profile": "balanced",
+    "gdr_anim_scheduler": "phase_buckets",
+    "gdr_anim_lod_buckets": 4,
+    "gdr_anim_lod_lod0": "bucket",
+    "avatars": 10000,
+    "models": 4,
+    "clip": "Walk",
+    "terrain": true,
+    "shadows": true,
+    "sat": "sdf single96 terrain shadows",
+    "region_chunking": false,
+    "sample_seconds": 5.0
+  },
+  "results": {
+    "working_tree_vat_passive_fastsched_run1": {
+      "avg_fps": 71.98,
+      "avg_frame_ms": 13.89,
+      "median_frame_ms": 12.8,
+      "p95_frame_ms": 14.39,
+      "p99_frame_ms": 61.24,
+      "draws": 17564,
+      "primitives": 5477152,
+      "vram_peak_mb": 336.5
+    },
+    "working_tree_vat_passive_fastsched_run2": {
+      "avg_fps": 72.36,
+      "avg_frame_ms": 13.82,
+      "median_frame_ms": 12.81,
+      "p95_frame_ms": 14.02,
+      "p99_frame_ms": 62.03,
+      "draws": 17564,
+      "primitives": 5477152,
+      "vram_peak_mb": 336.5
+    },
+    "same_build_non_vat_gdr_legacy": {
+      "avg_fps": 42.3,
+      "avg_frame_ms": 23.64,
+      "median_frame_ms": 21.1,
+      "p95_frame_ms": 24.02,
+      "p99_frame_ms": 100.02,
+      "draws": 100031,
+      "primitives": 23237397,
+      "vram_peak_mb": 4117.2
+    },
+    "previous_passive_driver": {
+      "avg_fps": 69.34,
+      "avg_frame_ms": 14.42,
+      "median_frame_ms": 13.14,
+      "p95_frame_ms": 15.11,
+      "p99_frame_ms": 67.49
+    }
+  },
+  "validation": {
+    "m10_gdr_enabled_mixed_4_models": "ENGINE_M10_SUMMARY ok=1 validation_ok=1 sat_bound=4 temporal_bound=4 avatars=4 checks=6213 failures=0 max_phase_error=0.000023",
+    "m10_gdr_disabled_mixed_4_models": "ENGINE_M10_SUMMARY ok=1 validation_ok=1 sat_bound=4 temporal_bound=4 avatars=4 checks=6457 failures=0 max_phase_error=0.000025",
+    "prop_check_gdr_enabled": "ENGINE_PROP_CHECK ok=1 attachment=LeftHand prop=attach-held-recurve-hunting-bow moved_origin=0.88682 moved_basis=1.05566 gpu_owned=true cpu_bones=0 gdr_anim=true gdr_spatial=true",
+    "frozen_screenshot_diff": {
+      "vat_phase_0_5_vs_legacy_phase_0_5": "mean=0.0 changed_pixels=0/921600",
+      "vat_phase_0_5_vs_vat_phase_0_0": "mean=11.55 changed_pixels=172202/921600"
+    }
+  },
+  "changes": [
+    "Added animation_scheduler_should_skip_passive(): steady-state passive VAT players reuse the exact scheduler on change/due paths but take a compact bucket-mismatch fast path with cached LOD0-policy state.",
+    "Cached LOD profile/max-level/snapshot epoch once per frame for all passive players in advance_passive_vat_players instead of per skeleton.",
+    "Trimmed redundant per-frame passive validation checks now covered by wake hooks and direct state checks, and expanded one-per-frame GDR stage/readiness gating before advancing passive entries.",
+    "Experimented with rigid prop MultiMesh batching (33->40 batch groups, 17,564->5,069 draws, 336->281 MB VRAM, pixel-identical screenshots) but it was neutral/slightly slower for 10K FPS under the current GPU-bound whole-batch LOD configuration, so it was left out of this commit pending spatial LOD/culling buckets."
+  ],
+  "logs": [
+    ".tmp/stage0_vat_10k_passive_final.log",
+    ".tmp/stage0_vat_10k_passive_final_b.log",
+    ".tmp/stage0_legacy_10k_passive_final.log",
+    ".tmp/stage0_m10_passive_final_gdr.log",
+    ".tmp/stage0_m10_passive_final_nogdr.log",
+    ".tmp/stage0_prop_passive_final.log"
+  ]
+}

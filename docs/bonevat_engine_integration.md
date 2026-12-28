@@ -239,6 +239,29 @@ remain on the exact M8 per-node path. No script API change is required.
   stalled for many minutes. This is not an engine change and is outside the
   `goddem` repository.
 
+### Passive scheduler fast path (2026-12-28, working tree, runtime validated)
+
+- Added `GDR::animation_scheduler_should_skip_passive()` which keeps the exact
+  scheduler on forced/clip/profile/level/due/diagnostic paths but uses a compact
+  bucket-mismatch path with frame-cached LOD0 policy. LOD profile, max level and
+  snapshot epoch are read once per frame for the whole passive pass; passive
+  validation was trimmed to state not already covered by wake hooks. GDR
+  attachment-readiness sync in the due path remains active after invalidating
+  the CPU mask when readiness changes.
+- 10K terrain/SAT/shadows full-detail benchmark: **71.98-72.36 FPS avg /
+  13.82-13.89 ms avg / 12.80-12.81 ms median / 14.02-14.39 ms p95**, 17,564
+  draws, 336.5 MB VRAM; same-build non-VAT GDR legacy 42.30 FPS / 21.10 ms
+  median, 100,031 draws, 4,117.2 MB VRAM.
+- Validation: mixed 4-model M10 GDR run 6,213 checks / 0 failures (max phase
+  error 0.000023); GDR-disabled mixed run 6,457 checks / 0 failures; prop check
+  `ok=1` (`moved_origin=0.88682`, `gpu_owned=true`, `cpu_bones=0`); frozen
+  phase-0.5 VAT screenshot pixel-identical to legacy (0 changed pixels).
+- Rigid prop MultiMesh batching was prototyped (33->40 groups, 17,564->5,069
+  draws, 336->281 MB VRAM, pixel-identical screenshots) but not committed: with
+  one huge MultiMesh AABB per prop batch the whole-batch LOD selection increased
+  GPU cost enough to offset the draw reduction at 10K. It should be revisited
+  together with engine-side spatial LOD/culling buckets.
+
 ## Attachment prop correctness note (2026-12-28)
 
 VAT animation can run with GDR stages disabled/unready, but BoneAttachment prop

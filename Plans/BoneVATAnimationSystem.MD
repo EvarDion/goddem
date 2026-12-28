@@ -4382,3 +4382,24 @@ the working tree (defaults remain legacy; pinned `2026-12-28` unchanged):
   `tests/bonevat/engine_vat/results_stage0_passive_vat_10k.json`.
 
 ---
+
+## 26.6 Passive fast scheduler and validation trim (2026-12-28, working tree)
+
+- Added `GDR::animation_scheduler_should_skip_passive()` with exact fallback on
+  forced/clip/profile/level/due/diagnostic paths and a compact bucket-mismatch
+  fast path using frame-cached LOD0 policy; central pass reads LOD profile/max
+  level/snapshot epoch once per frame and uses trimmed wake-covered validation.
+- 10K terrain/SAT/shadows full-detail benchmark: **71.98-72.36 FPS avg /
+  13.82-13.89 ms avg / 12.80-12.81 ms median / 14.02-14.39 ms p95**, 17,564
+  draws, 336.5 MB VRAM; same-build non-VAT GDR legacy 42.30 FPS / 21.10 ms
+  median. Validation: mixed 4-model M10 GDR run 6,213 checks / 0 failures,
+  GDR-disabled 6,457 checks / 0 failures, prop check ok, frozen phase-0.5 VAT
+  screenshot pixel-identical to legacy.
+- Prototyped rigid prop MultiMesh batching (33->40 batch groups, 17,564->5,069
+  draws, 336->281 MB VRAM, pixel-identical screenshots) but left uncommitted:
+  whole-batch AABB LOD selection raised GPU cost enough to offset draw savings
+  at 10K; defer until engine spatial LOD/culling buckets can keep per-chunk LOD
+  selection accurate. Results recorded in
+  `tests/bonevat/engine_vat/results_stage0_passive_scheduler_10k.json`.
+
+---
