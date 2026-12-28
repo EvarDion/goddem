@@ -1690,7 +1690,9 @@ _FORCE_INLINE_ bool RenderForwardClustered::_gdr_try_fast_cached_element(const G
 	SceneState::PushConstant pc = SceneState::PushConstant();
 	pc.uv_offset = cache.uv_offset;
 	const uint32_t base_index = p_element_index + p_element_offset;
-	_gdr_append_indirect_item(cache.pipeline_rd, cache.vertex_array_rd, index_array_rd, cache.material_uniform_set, cache.xforms_uniform_set, pc, cache.push_constant_size, cache.base_vertex, draw_index_count, p_element_info.repeat, base_index, p_element_index, p_element_info.repeat);
+	const bool is_multimesh = (p_surf->gdr_desc_owner_flags & INSTANCE_DATA_FLAG_MULTIMESH) != 0;
+	const uint32_t draw_instance_count = _compute_draw_instance_count(p_surf, p_element_info);
+	_gdr_append_indirect_item(cache.pipeline_rd, cache.vertex_array_rd, index_array_rd, cache.material_uniform_set, cache.xforms_uniform_set, pc, cache.push_constant_size, cache.base_vertex, draw_index_count, draw_instance_count, base_index, p_element_index, p_element_info.repeat, is_multimesh);
 	return true;
 }
 
@@ -1857,13 +1859,17 @@ bool RenderForwardClustered::_gdr_resolve_pipeline_indirect(const GeometryInstan
  * Performance: O(1); compares against the last queued item only.
  * Limitations: Caller must verify element eligibility.
  */
-void RenderForwardClustered::_gdr_append_indirect_item(const RID &p_pipeline_rd, const RID &p_vertex_array_rd, const RID &p_index_array_rd, const RID &p_material_uniform_set, const RID &p_xforms_uniform_set, const SceneState::PushConstant &p_push_constant, uint32_t p_push_constant_size, uint32_t p_base_vertex, uint32_t p_draw_index_count, uint32_t p_instance_count, uint32_t p_first_instance, uint32_t p_element_index, uint32_t p_repeat) {
+void RenderForwardClustered::_gdr_append_indirect_item(const RID &p_pipeline_rd, const RID &p_vertex_array_rd, const RID &p_index_array_rd, const RID &p_material_uniform_set, const RID &p_xforms_uniform_set, const SceneState::PushConstant &p_push_constant, uint32_t p_push_constant_size, uint32_t p_base_vertex, uint32_t p_draw_index_count, uint32_t p_instance_count, uint32_t p_first_instance, uint32_t p_element_index, uint32_t p_repeat, bool p_is_multimesh) {
 	GdrIndirectCommand cmd;
 	cmd.index_count = p_draw_index_count;
 	cmd.instance_count = p_instance_count;
 	cmd.first_index = 0;
 	cmd.vertex_offset = (int32_t)p_base_vertex;
-	cmd.first_instance = p_first_instance;
+	// Regular MultiMesh batches draw every visible instance from instance 0.
+	// The base_index encoding applies only to repeated single-instance mesh
+	// elements; using a nonzero first_instance on a MultiMesh offsets its
+	// transform buffer lookup and drops the batch.
+	cmd.first_instance = p_is_multimesh ? 0u : p_first_instance;
 
 	GdrCullCommandTemplate tmpl;
 	if (gdr_build_cull_templates) {
@@ -1871,7 +1877,7 @@ void RenderForwardClustered::_gdr_append_indirect_item(const RID &p_pipeline_rd,
 		tmpl.instance_count = p_instance_count;
 		tmpl.first_index = 0;
 		tmpl.vertex_offset = (int32_t)p_base_vertex;
-		tmpl.first_instance = p_first_instance;
+		tmpl.first_instance = cmd.first_instance;
 		tmpl.element_index = p_element_index;
 		tmpl.repeat = p_repeat;
 		tmpl.pad = 0;
@@ -2580,7 +2586,7 @@ void RenderForwardClustered::_gdr_queue_element_draw(const GeometryInstanceSurfa
 			draw_index_count = mesh_storage->mesh_surface_get_gpu_lod_base_index_count(p_state.mesh_surface);
 		}
 		const uint32_t draw_instance_count = _compute_draw_instance_count(p_surf, p_element_info);
-		_gdr_append_indirect_item(p_state.resolved_pipeline_rd, p_state.vertex_array_rd, index_array_rd, p_state.material_uniform_set, p_state.xforms_uniform_set, pc, p_state.push_constant_size, p_state.base_vertex, draw_index_count, draw_instance_count, base_index, p_element_index, p_element_info.repeat);
+		_gdr_append_indirect_item(p_state.resolved_pipeline_rd, p_state.vertex_array_rd, index_array_rd, p_state.material_uniform_set, p_state.xforms_uniform_set, pc, p_state.push_constant_size, p_state.base_vertex, draw_index_count, draw_instance_count, base_index, p_element_index, p_element_info.repeat, multimesh_indirect_draw);
 	} else {
 		if (gdr_gpu_lod_build && p_state.mesh_surface != nullptr && mesh_storage->mesh_surface_has_lod(p_state.mesh_surface)) {
 			// A LOD-bearing element would freeze its CPU LOD in the cached
@@ -2894,7 +2900,9 @@ bool RenderForwardClustered::_gdr_build_indirect_render_list_from_bins(Rendering
 			SceneState::PushConstant pc = {};
 			pc.uv_offset = entry.uv_offset;
 			const uint32_t repeat = element_info.repeat;
-			_gdr_append_indirect_item(entry.pipeline_rd, entry.vertex_array_rd, entry.index_array_rd, entry.material_uniform_set, entry.xforms_uniform_set, pc, entry.push_constant_size, entry.base_vertex, entry.index_count, repeat, i, i, repeat);
+			const bool is_multimesh = (entry.owner_flags & INSTANCE_DATA_FLAG_MULTIMESH) != 0;
+			const uint32_t draw_instance_count = _compute_draw_instance_count(p_params->elements[i], element_info);
+			_gdr_append_indirect_item(entry.pipeline_rd, entry.vertex_array_rd, entry.index_array_rd, entry.material_uniform_set, entry.xforms_uniform_set, pc, entry.push_constant_size, entry.base_vertex, entry.index_count, draw_instance_count, i, i, repeat, is_multimesh);
 			i += repeat - 1;
 			continue;
 		}
