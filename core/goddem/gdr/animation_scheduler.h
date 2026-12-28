@@ -513,6 +513,18 @@ uint64_t animation_scheduler_frame_animation_lod_epoch();
 AnimationSchedulerDecision animation_scheduler_should_skip(AnimationScheduleState &r_state, const AnimationSchedulerRequest &p_request);
 
 /**
+ * Fast steady-state passive VAT variant of animation_scheduler_should_skip().
+ * Purpose: Skips full classification/description work on bucket-mismatch
+ * frames for unchanged passive schedules and delegates all change/due paths to
+ * the exact scheduler. Parameters: r_state - persistent schedule state;
+ * p_request - current inputs. Returns: Scheduler decision. Side effects:
+ * Updates last playback time; exact scheduler effects on fallback. Thread
+ * safety: Main thread only. Performance: O(1) comparisons on fast path.
+ * Limitations: Passive non-diagnostic steady linear playback only.
+ */
+AnimationSchedulerDecision animation_scheduler_should_skip_passive(AnimationScheduleState &r_state, const AnimationSchedulerRequest &p_request);
+
+/**
  * Clears schedule fields while preserving permanent phase identity.
  * Parameters: p_state - state to reset.
  * Returns: Nothing.

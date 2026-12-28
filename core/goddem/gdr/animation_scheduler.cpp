@@ -49,6 +49,7 @@ bool diagnostics_active = false;
 uint64_t frame_animation_lod_epoch = 0;
 int active_bucket_count = 1;
 uint8_t active_bucket_shift = 4;
+bool active_lod0_preserve = false;
 uint32_t next_phase_slot = 0;
 
 // Cost measurement accumulator. Written by cost scopes (main thread in the
@@ -1518,6 +1519,7 @@ void animation_scheduler_begin_frame() {
 
 	const bool stage_enabled = GDR::is_stage_enabled(GDR::STAGE_GPU_ANIMATION_LOD);
 	update_controller(stage_enabled);
+	active_lod0_preserve = get_animation_lod0_policy() == ANIMATION_LOD0_PRESERVE;
 	const bool diagnostics_requested = config_diagnostics.load(std::memory_order_relaxed);
 	diagnostics_active = scheduler_active && diagnostics_requested;
 	const int bucket_request = normalize_bucket_request(config_bucket_request.load(std::memory_order_relaxed));
@@ -1685,6 +1687,48 @@ AnimationSchedulerDecision animation_scheduler_should_skip(AnimationScheduleStat
 		return ANIMATION_SCHEDULER_SKIP_INTERVAL;
 	}
 	return apply_normal_evaluation(r_state, p_request, now, frame, interval);
+}
+
+/**
+ * See animation_scheduler.h: fast steady-state passive VAT scheduler path.
+ *
+ * Purpose: Avoids full schedule classification/description/diagnostic work on
+ * the common bucket-mismatch path for centrally driven passive VAT players,
+ * while falling back to the exact scheduler whenever state changes or a
+ * bucket/interval/diagnostic path needs full handling.
+ * Parameters: r_state - persistent per-skeleton schedule state; p_request -
+ * current playback/LOD/clip inputs.
+ * Returns: Scheduler decision; exact bucket skip or fallback decision.
+ * Side effects: Updates last playback time; full scheduler effects on fallback.
+ * Thread safety: Main thread only.
+ * Performance: Few comparisons on the bucket-skip fast path.
+ * Limitations: Steady passive linear playback only; diagnostics/forced/change
+ * cases delegate to animation_scheduler_should_skip().
+ */
+AnimationSchedulerDecision animation_scheduler_should_skip_passive(AnimationScheduleState &r_state, const AnimationSchedulerRequest &p_request) {
+	ensure_initialized();
+	if (!scheduler_active || diagnostics_active || !r_state.initialized || r_state.force_update ||
+			r_state.profile != p_request.profile || r_state.level != p_request.level ||
+			r_state.clip != p_request.clip || r_state.clip_revision != p_request.clip_revision) {
+		return animation_scheduler_should_skip(r_state, p_request);
+	}
+	const double max_advance = MAX(0.25, current_frame_dt * 10.0);
+	const double playback_delta = p_request.playback_time - r_state.last_playback_time;
+	if (p_request.playback_time < r_state.last_playback_time - 0.0001 || playback_delta > max_advance) {
+		return animation_scheduler_should_skip(r_state, p_request);
+	}
+	r_state.last_playback_time = p_request.playback_time;
+	const bool bucket_gate = active_bucket_count > 1 && !(active_lod0_preserve && p_request.level == 0);
+	if (!bucket_gate || is_bucket_slot_due(r_state, frame_index)) {
+		return animation_scheduler_should_skip(r_state, p_request);
+	}
+	const double interval = p_request.lod_interval > 0.0 ? p_request.lod_interval : 0.0;
+	const double elapsed = current_process_time - r_state.last_eval_time;
+	if (is_bucket_overdue(r_state, elapsed, interval, frame_index)) {
+		return animation_scheduler_should_skip(r_state, p_request);
+	}
+	record_schedule_skip_diagnostics(r_state, p_request, true);
+	return ANIMATION_SCHEDULER_SKIP_BUCKET;
 }
 
 /**

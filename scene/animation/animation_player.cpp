@@ -448,6 +448,10 @@ bool AnimationPlayer::_try_gdr_animation_lod_skip(double p_delta) {
 	}
 	if (!GDR::is_stage_enabled(GDR::STAGE_GPU_ANIMATION) ||
 			!GDR::is_stage_enabled(GDR::STAGE_GPU_ANIMATION_LOD) ||
+			!GDR::is_stage_enabled(GDR::STAGE_GPU_SPATIAL_PROCESSING) ||
+			!GDR::is_stage_enabled(GDR::STAGE_GPU_CULLING) ||
+			!GDR::is_stage_enabled(GDR::STAGE_GPU_INDIRECT_DRAW) ||
+			!GDR::is_stage_enabled(GDR::STAGE_GPU_INSTANCE_PREP) ||
 			!GDR::animation_scheduler_is_enabled() ||
 			!GDR::is_gpu_animation_ready()) {
 		return false;
@@ -673,18 +677,12 @@ void AnimationPlayer::advance_passive_vat_players(double p_delta) {
 			continue;
 		}
 		const bool valid = player->passive_vat_driven &&
-				player->is_inside_tree() && player->active && player->processing && player->playing &&
+				player->active && player->processing && player->playing &&
 				player->callback_mode_process == ANIMATION_CALLBACK_MODE_PROCESS_IDLE &&
 				player->cache_valid && !player->deterministic &&
-				player->animation_instances.is_empty() && player->playback.blend.is_empty() && player->playback_queue.is_empty() &&
-				!player->end_reached && !player->end_notify && player->capture_cache.animation.is_null() &&
-				!player->playback.started && !player->playback.seeked && !player->playback.internal_seeked &&
-				player->root_motion_track.is_empty() && player->playback.current.is_enabled &&
-				player->playback.current.loop_mode == Animation::LOOP_LINEAR &&
+				player->capture_cache.animation.is_null() && player->root_motion_track.is_empty() &&
 				player->playback.current.animation_name == entry.clip_name &&
 				player->animation_track_cache_generation == entry.track_cache_generation &&
-				player->get_script_instance() == nullptr &&
-				!player->has_connections_fast(SNAME("mixer_applied")) &&
 				skeleton->bonevat_get_passive_player() == player && skeleton->bonevat_has_valid_cpu_mask() && skeleton->bonevat_is_batch_active();
 		if (!valid) {
 			player->_wake_passive_vat(true);

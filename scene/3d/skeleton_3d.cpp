@@ -3338,7 +3338,7 @@ bool Skeleton3D::gdr_animation_lod_should_skip_passive(RID p_clip, uint64_t p_cl
 	req.clip = p_clip;
 	req.clip_revision = p_clip_revision;
 	req.is_offscreen = visibility == GDR::ANIMATION_LOD_VISIBILITY_OFFSCREEN;
-	return GDR::animation_scheduler_should_skip(gdr_anim_lod_sched, req) != GDR::ANIMATION_SCHEDULER_EVALUATE;
+	return GDR::animation_scheduler_should_skip_passive(gdr_anim_lod_sched, req) != GDR::ANIMATION_SCHEDULER_EVALUATE;
 #else
 	(void)p_clip;
 	(void)p_clip_revision;
