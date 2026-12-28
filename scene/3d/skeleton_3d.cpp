@@ -3351,6 +3351,8 @@ bool Skeleton3D::gdr_animation_lod_should_skip_passive(RID p_clip, uint64_t p_cl
 }
 
 bool Skeleton3D::bonevat_passive_queue_gpu_frame(int p_clip_index, double p_time) {
+	GodotProfileZone("Skeleton3D::bonevat_passive_queue_gpu_frame");
+	RuntimeProfileZone(RuntimeProfiler::SUB_BONEVAT_QUEUE_GPU);
 #ifndef REAL_T_IS_DOUBLE
 	const uint32_t bone_count = bones.size();
 	if (bone_count == 0 || bone_count > GDR::ANIMATION_MAX_BONES || pose_capacity < bone_count || skin_bindings.size() != 1) {

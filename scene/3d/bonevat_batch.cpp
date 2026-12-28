@@ -12,6 +12,8 @@
 #include "core/math/transform_3d.h"
 #include "core/os/os.h"
 #include "core/object/callable_mp.h"
+#include "core/profiling/profiling.h"
+#include "main/runtime_profiler.h"
 #include "core/object/class_db.h"
 #include "core/object/object.h"
 #include "scene/3d/mesh_instance_3d.h"
@@ -725,6 +727,8 @@ void _flush_pending_skeleton_custom() {
 }
 
 void flush() {
+	GodotProfileZone("BoneVatBatch::flush");
+	RuntimeProfileZone(RuntimeProfiler::SUB_BONEVAT_BATCH_FLUSH);
 	RenderingServer *rs = RenderingServer::get_singleton();
 	if (rs == nullptr) {
 		return;
@@ -863,6 +867,8 @@ void shutdown() {
 }
 
 bool sync_skeleton(Skeleton3D *p_skeleton, RID p_asset_rid, const Ref<BoneVAT::BoneVatAsset> &p_asset, int p_clip_index, double p_time, double p_playback_speed, const Vector<int> &p_parents, const Vector<float> &p_rest_pose, const Vector<float> &p_bind_pose) {
+	GodotProfileZone("BoneVatBatch::sync_skeleton");
+	RuntimeProfileZone(RuntimeProfiler::SUB_BONEVAT_SYNC_SKELETON);
 	if (p_skeleton == nullptr || p_asset.is_null() || !p_asset_rid.is_valid() || p_clip_index < 0 || p_clip_index >= p_asset->clips.size()) {
 		deactivate_skeleton(p_skeleton);
 		return false;

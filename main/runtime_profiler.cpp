@@ -103,6 +103,10 @@ static const char *subsystem_names[RuntimeProfiler::SUB_MAX] = {
 	"rendering_dirty_parallel",
 	"rendering_scene_cull",
 	"script_callbacks",
+	"animation_passive_vat",
+	"bonevat_queue_gpu",
+	"bonevat_sync_skeleton",
+	"bonevat_batch_flush",
 };
 
 // Static display hierarchy. Runtime exclusive accounting always uses the
@@ -195,6 +199,10 @@ static const int32_t subsystem_parents[RuntimeProfiler::SUB_MAX] = {
 	RuntimeProfiler::SUB_RENDERING_DIRTY_INSTANCES, // rendering_dirty_parallel
 	RuntimeProfiler::SUB_RENDERING_VIEWPORT_DRAW, // rendering_scene_cull
 	RuntimeProfiler::SUB_SCENE_TREE_PROCESS, // script_callbacks
+	RuntimeProfiler::SUB_SCENE_TREE_PROCESS, // animation_passive_vat
+	RuntimeProfiler::SUB_ANIMATION_PASSIVE_VAT, // bonevat_queue_gpu
+	RuntimeProfiler::SUB_BONEVAT_QUEUE_GPU, // bonevat_sync_skeleton
+	RuntimeProfiler::SUB_RENDERING_DRAW_SUBMIT, // bonevat_batch_flush
 };
 
 void RuntimeProfiler::_bind_methods() {
@@ -506,6 +514,13 @@ void RuntimeProfiler::publish_frame(uint64_t p_frame_time_us, uint64_t p_process
 	for (int i = 0; i < COUNTER_MAX; i++) {
 		_published_counters[i] = _frame_counters[i];
 	}
+	// Publish a complete subsystem snapshot before the next frame starts
+	// overwriting the live per-scope accumulators.
+	for (int32_t slot = 0; slot < MAX_THREAD_SLOTS; slot++) {
+		for (int32_t sub = 0; sub < SUB_MAX; sub++) {
+			_published_subsystem_accums[slot][sub] = _subsystem_accums[slot][sub];
+		}
+	}
 	_published_process_epoch = _current_process_epoch;
 }
 
@@ -780,8 +795,8 @@ Dictionary RuntimeProfiler::get_frame_profile_blob(double p_min_total_us, int64_
 	// Unattributed time: the frame scope's exclusive time on the main
 	// thread (frame wall time not inside any instrumented child scope).
 	uint64_t unattributed = 0;
-	if (_subsystem_accums[0][SUB_FRAME].epoch == _published_process_epoch) {
-		unattributed = _subsystem_accums[0][SUB_FRAME].exclusive_us;
+	if (_published_subsystem_accums[0][SUB_FRAME].epoch == _published_process_epoch) {
+		unattributed = _published_subsystem_accums[0][SUB_FRAME].exclusive_us;
 	}
 	blob["unattributed_us"] = (int64_t)unattributed;
 
@@ -906,7 +921,7 @@ Array RuntimeProfiler::get_subsystem_stats() {
 			continue;
 		}
 		for (int32_t sub = 0; sub < SUB_MAX; sub++) {
-			const SubsystemAccum &accum = _subsystem_accums[slot][sub];
+			const SubsystemAccum &accum = _published_subsystem_accums[slot][sub];
 			if (accum.epoch != _published_epoch_for_subsystem(sub) || accum.invocations == 0) {
 				continue;
 			}
@@ -937,7 +952,7 @@ Array RuntimeProfiler::get_thread_stats() {
 			if (_subsystem_uses_physics_epoch(sub)) {
 				continue;
 			}
-			const SubsystemAccum &accum = _subsystem_accums[slot][sub];
+			const SubsystemAccum &accum = _published_subsystem_accums[slot][sub];
 			if (accum.epoch == _published_process_epoch) {
 				busy_us += accum.inclusive_us;
 				invocations += accum.invocations;

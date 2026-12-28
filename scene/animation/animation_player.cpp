@@ -36,6 +36,7 @@
 #include "core/object/class_db.h"
 #include "core/profiling/profiling.h"
 #include "core/os/os.h"
+#include "main/runtime_profiler.h"
 #include "scene/3d/skeleton_3d.h"
 #include "scene/main/scene_tree.h"
 
@@ -652,6 +653,8 @@ void AnimationPlayer::advance_passive_vat_players(double p_delta) {
 	if (g_passive_vat_entries.is_empty()) {
 		return;
 	}
+	GodotProfileZone("AnimationPlayer::advance_passive_vat_players");
+	RuntimeProfileZone(RuntimeProfiler::SUB_ANIMATION_PASSIVE_VAT);
 	if (!GDR::is_stage_enabled(GDR::STAGE_GPU_ANIMATION) ||
 			!GDR::is_stage_enabled(GDR::STAGE_GPU_ANIMATION_LOD) ||
 			!GDR::animation_scheduler_is_enabled() ||

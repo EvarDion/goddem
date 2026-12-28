@@ -143,6 +143,11 @@ public:
 		// Script callbacks (C# / GDScript callp): _process, _physics_process, signals, etc.
 		// Appended so existing subsystem IDs never shift.
 		SUB_SCRIPT_CALLBACKS,
+		// VAT passive driver / batch sync attribution (appended; existing IDs unchanged).
+		SUB_ANIMATION_PASSIVE_VAT,
+		SUB_BONEVAT_QUEUE_GPU,
+		SUB_BONEVAT_SYNC_SKELETON,
+		SUB_BONEVAT_BATCH_FLUSH,
 		SUB_MAX,
 	};
 
@@ -203,6 +208,10 @@ private:
 	Mutex _registry_mutex;
 
 	SubsystemAccum _subsystem_accums[MAX_THREAD_SLOTS][SUB_MAX];
+	// Complete snapshot of the last published frame. The live accumulators are
+	// reset lazily when a scope first runs in the next frame, which otherwise
+	// hides process-side rows before a script can query the blob mid-frame.
+	SubsystemAccum _published_subsystem_accums[MAX_THREAD_SLOTS][SUB_MAX];
 	SafeNumeric<int32_t> _next_thread_slot{ 0 };
 	uint64_t _thread_ids[MAX_THREAD_SLOTS] = {};
 
