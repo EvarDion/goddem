@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  animation.cpp                                                         */
 /**************************************************************************/
 /*                         This file is part of:                          */
@@ -4090,6 +4090,9 @@ void Animation::set_length(double p_length) {
 }
 
 void Animation::set_loop_mode(Animation::LoopMode p_loop_mode) {
+	if (loop_mode == p_loop_mode) {
+		return;
+	}
 	loop_mode = p_loop_mode;
 	emit_changed();
 }
