@@ -59,6 +59,8 @@ public:
 			float p_phase_offset, float p_clip_row, float p_phase_rate);
 	void set_scenario(RID p_scenario);
 	void set_active(bool p_active);
+	void set_shadow_casting_enabled(bool p_enabled);
+	bool is_shadow_casting_enabled() const { return shadow_casting_enabled; }
 	void flush(double p_timeline_time);
 	Dictionary get_statistics() const;
 	void shutdown();
@@ -109,8 +111,11 @@ private:
 	HashMap<String, Ref<Shader>> shader_variants;
 	RID scenario;
 	bool active = true;
+	bool shadow_casting_enabled = true;
 
-	Ref<Shader> _get_shader_variant(bool p_attachment, int p_cull_mode, bool p_unshaded, int p_alpha_mode, bool p_normal_map);
+	int _batch_shadow_setting(const Batch &p_batch) const;
+	Ref<Shader> _get_shader_variant(bool p_attachment, int p_cull_mode, bool p_unshaded, int p_alpha_mode, bool p_normal_map,
+			bool p_has_albedo_tex, bool p_vertex_color, bool p_emission_enabled, bool p_has_emission_tex);
 	bool _create_and_add_batch(RigState *p_state, RenderingServer *p_rs, const Ref<Mesh> &p_mesh, const Ref<Material> &p_material,
 			const Transform3D &p_local_transform, int p_cast_shadows, bool p_attachment, int p_attachment_bone,
 			const Transform3D &p_attachment_transform, String &r_error);

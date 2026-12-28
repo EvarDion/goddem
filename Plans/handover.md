@@ -3113,3 +3113,26 @@ attachments + expanded material coverage):
 - `tests/bonevat/engine_vat/README.md`: Stage 3 result artifact pointer added.
 - `docs/code_review.md`: Stage 3 entry added.
 - Gate evidence: `tests/bonevat/engine_vat/results_multimesh_animator_stage3.json`.
+
+## MultiMeshAnimator3D MVP demo switch (2026-12-29, working tree)
+
+`animation-bench-webgpu/main.gd` now has `--animator=legacy|mma` (legacy
+default). MMA mode builds only one `MultiMeshAnimator3D`: one shared rig per
+model captured from a freed template, then grid entities with zero per-avatar
+Node3D/Skeleton3D/AnimationPlayer/MeshInstance3D nodes. SAT/terrain/move/clip/
+speed/seek/pause/phase checks use animator APIs; `bonevat_engine_harness.gd`
+disables Engine VAT/M10/prop paths when MMA is selected. The harness uses
+runtime `ClassDB.instantiate()` so the pinned control binary still parses and
+runs the same benchmark.
+
+Engine changes: animator animation-state getters and population shadow-casting
+toggle; renderer material-feature shader specialization; GDR indirect
+MultiMesh scene-instance index fix (prevents giant/misplaced props with GDR
+enabled). Isolated full-detail 10K clean comparison: legacy 43.92-44.38 FPS /
+VRAM 4113-4145 MB / static 1525.6 MB / 100,008 draws / 20K skeletons; MMA
+61.65-61.87 FPS / VRAM 117.2 MB / static 141.7 MB / 48 draws / 0 skeletons/
+players/meshes; engine-VAT baseline 67.30-67.73 FPS / VRAM 314.4 MB / static
+1481.1 MB / 17,541 draws. Gate passed (new 67.30-67.73 vs pinned 67.54-67.57;
+VRAM identical 314.4 MB; static 1481.1 vs 1481.0 MB; sys RAM noise). Evidence:
+`tests/bonevat/engine_vat/results_multimesh_animator_mvp.json`. 10K moving
+path, spatial shards, SAT rendering and promotion proxies remain future work.

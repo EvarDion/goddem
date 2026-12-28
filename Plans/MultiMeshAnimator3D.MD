@@ -1151,3 +1151,62 @@ IK, physics/ragdoll or static proxies yet.
   SAT shadow-mode integration with an approved engine SAT renderer,
   promotion/demotion proxies (skeletal/IK/procedural/physics/ragdoll), and
   optional multi-surface/material expansion.
+
+### MVP benchmark demo switch and isolated architecture comparison (2026-12-29, working tree)
+
+Added the first real in-demo WebGPU benchmark switch so the two rendering
+architectures can be measured completely in isolation:
+
+- `animation-bench-webgpu/main.gd`: new `--animator=legacy|mma` switch (legacy
+  default). `--animator=mma` captures one `MultiMeshAnimatorRig` per model from a
+  temporary template (freed immediately), creates one `MultiMeshAnimator3D`,
+  and adds every avatar as a compact animator entity. No per-avatar
+  `Node3D`/`Skeleton3D`/`AnimationPlayer`/`MeshInstance3D`/`BoneAttachment3D`
+  nodes exist in MMA mode; SAT/terrain/move/camera paths use animator-backed
+  accessors. Core clip/speed/seek/pause/phase/SAT-sync behavior is driven
+  through the animator API and emits `ANIM_BENCH_MMA_READY` /
+  `ANIM_BENCH_MMA_RESULT` diagnostics.
+- `animation-bench-webgpu/bonevat/bonevat_engine_harness.gd`: when
+  `--animator=mma` is active, Engine VAT binding, M10 validation and prop
+  checks are disabled so no traditional avatar path interferes.
+- `main.gd` uses runtime `ClassDB.instantiate()` and untyped dynamic references
+  for MMA classes so the pinned control binary can parse and run the same
+  benchmark for like-for-like gate control runs.
+- Engine MVP additions: animator animation-state getters and population
+  shadow-casting toggle (`MultiMeshAnimator3D`); material-feature shader
+  specialization in `MultiMeshAnimatorRenderer`; GDR indirect MultiMesh fix in
+  `render_forward_clustered.cpp` preserving the scene-instance index for
+  MultiMesh while keeping its transform-buffer index at 0 and not merging
+  MultiMesh indirect items (fixes giant/misplaced props under GDR).
+
+Isolated full-detail 10K results (`main.tscn`, 4 models, Walk, terrain, SAT
+single96 `sat_shadow_map=0,0,0,0`, shadows on, GDR, Vulkan Forward+,
+1280x720, HUD=0, move=0, 3 s clean sample):
+
+- Legacy traditional: 43.92-44.38 FPS, median 18.80 ms, p95 51.01-56.86 ms,
+  VRAM 4113.3-4145.3 MB, static peak 1525.6 MB, 100,008 draws, 23.2M
+  primitives, 20,000 skeletons / 10,000 AnimationPlayers / 205,000 meshes.
+- MMA isolated: 61.65-61.87 FPS, median 16.04-16.06 ms, p95 16.75-17.01 ms,
+  VRAM 117.2 MB, static peak 141.7 MB, 48 draws, 3.38M primitives, zero
+  conventional avatar skeletons/players/meshes; 41 batches (33 body + 8
+  attachment), 102,500 entries, 4 palettes (playing_count=10,000).
+- Existing engine-VAT baseline (gate): 67.30-67.73 FPS, median 15.08-15.20 ms,
+  VRAM 314.4 MB, static peak 1481.1 MB, 17,541 draws.
+
+MMA is ~40% faster than legacy traditional with ~97% lower VRAM and ~91% lower
+static memory, while the existing engine-VAT path remains ~9% faster in FPS
+with ~10x the static/VRAM footprint and 17,541 draws. MMA is currently
+fill-rate sensitive with no spatial shards yet. Mandatory full-detail 10K gate
+passed: new runs 67.30-67.73 FPS vs pinned 67.54-67.57; VRAM 314.4 MB
+identical; static peak 1481.1 vs 1481.0 MB (accepted +0.1 MB metadata); system
+RAM within noise. Evidence:
+`tests/bonevat/engine_vat/results_multimesh_animator_mvp.json`.
+
+Validation: GDR-enabled vs GDR-disabled 8-avatar probe pixel-identical (0.000
+diff); 100-avatar full-detail frozen-phase visual parity inspected; MMA
+`anim_change_test` 8/8 checks passed with SAT off (including Idle/Run/Walk clip
+switches) and SAT on (Idle/Run SAT atlas files absent in fixture, pre-existing
+warning); 100-avatar moving test rendered correctly. Limitations: 10K moving
+crowd path needs bulk transform/bounds optimization and clean measurement;
+spatial shards, SAT engine rendering, promotion/static/ragdoll/physics proxies
+remain later stages; benchmark project files live outside the engine git repo.

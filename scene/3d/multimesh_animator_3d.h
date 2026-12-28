@@ -136,6 +136,14 @@ public:
 	void seek(EntityID p_entity, double p_time);
 	void set_animation_speed(EntityID p_entity, float p_speed);
 	void set_animation_phase(EntityID p_entity, float p_phase);
+	double get_entity_animation_time(EntityID p_entity) const;
+	float get_entity_animation_phase(EntityID p_entity) const;
+	int get_entity_animation_id(EntityID p_entity) const;
+	float get_entity_animation_speed(EntityID p_entity) const;
+	bool is_entity_playing(EntityID p_entity) const;
+
+	void set_shadow_casting_enabled(bool p_enabled);
+	bool is_shadow_casting_enabled() const;
 
 	void set_entity_visible(EntityID p_entity, bool p_visible);
 	bool is_entity_visible(EntityID p_entity) const;

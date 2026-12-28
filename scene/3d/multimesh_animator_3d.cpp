@@ -656,6 +656,60 @@ void MultiMeshAnimator3D::set_animation_phase(EntityID p_entity, float p_phase) 
 	_sync_entity_animation_to_renderer(slot);
 }
 
+double MultiMeshAnimator3D::get_entity_animation_time(EntityID p_entity) const {
+	uint32_t slot;
+	if (!_decode_entity(p_entity, slot)) {
+		ERR_FAIL_V_MSG(0.0, "MultiMeshAnimator3D: get_entity_animation_time received an invalid or stale EntityID.");
+	}
+	return entity_times[slot];
+}
+
+float MultiMeshAnimator3D::get_entity_animation_phase(EntityID p_entity) const {
+	uint32_t slot;
+	if (!_decode_entity(p_entity, slot)) {
+		ERR_FAIL_V_MSG(0.0f, "MultiMeshAnimator3D: get_entity_animation_phase received an invalid or stale EntityID.");
+	}
+	const double duration = entity_durations[slot];
+	if (duration <= 0.0) {
+		return 0.0f;
+	}
+	return float(Math::fposmod(entity_times[slot] / duration, 1.0));
+}
+
+int MultiMeshAnimator3D::get_entity_animation_id(EntityID p_entity) const {
+	uint32_t slot;
+	if (!_decode_entity(p_entity, slot)) {
+		ERR_FAIL_V_MSG(-1, "MultiMeshAnimator3D: get_entity_animation_id received an invalid or stale EntityID.");
+	}
+	return entity_animation_ids[slot];
+}
+
+float MultiMeshAnimator3D::get_entity_animation_speed(EntityID p_entity) const {
+	uint32_t slot;
+	if (!_decode_entity(p_entity, slot)) {
+		ERR_FAIL_V_MSG(0.0f, "MultiMeshAnimator3D: get_entity_animation_speed received an invalid or stale EntityID.");
+	}
+	return entity_speeds[slot];
+}
+
+bool MultiMeshAnimator3D::is_entity_playing(EntityID p_entity) const {
+	uint32_t slot;
+	if (!_decode_entity(p_entity, slot)) {
+		ERR_FAIL_V_MSG(false, "MultiMeshAnimator3D: is_entity_playing received an invalid or stale EntityID.");
+	}
+	return entity_playing[slot] != 0;
+}
+
+void MultiMeshAnimator3D::set_shadow_casting_enabled(bool p_enabled) {
+	if (renderer != nullptr) {
+		renderer->set_shadow_casting_enabled(p_enabled);
+	}
+}
+
+bool MultiMeshAnimator3D::is_shadow_casting_enabled() const {
+	return renderer != nullptr ? renderer->is_shadow_casting_enabled() : true;
+}
+
 void MultiMeshAnimator3D::set_entity_visible(EntityID p_entity, bool p_visible) {
 	uint32_t slot;
 	if (!_decode_entity(p_entity, slot)) {
@@ -1009,6 +1063,13 @@ void MultiMeshAnimator3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("seek", "entity", "time"), &MultiMeshAnimator3D::seek);
 	ClassDB::bind_method(D_METHOD("set_animation_speed", "entity", "speed"), &MultiMeshAnimator3D::set_animation_speed);
 	ClassDB::bind_method(D_METHOD("set_animation_phase", "entity", "phase"), &MultiMeshAnimator3D::set_animation_phase);
+	ClassDB::bind_method(D_METHOD("get_entity_animation_time", "entity"), &MultiMeshAnimator3D::get_entity_animation_time);
+	ClassDB::bind_method(D_METHOD("get_entity_animation_phase", "entity"), &MultiMeshAnimator3D::get_entity_animation_phase);
+	ClassDB::bind_method(D_METHOD("get_entity_animation_id", "entity"), &MultiMeshAnimator3D::get_entity_animation_id);
+	ClassDB::bind_method(D_METHOD("get_entity_animation_speed", "entity"), &MultiMeshAnimator3D::get_entity_animation_speed);
+	ClassDB::bind_method(D_METHOD("is_entity_playing", "entity"), &MultiMeshAnimator3D::is_entity_playing);
+	ClassDB::bind_method(D_METHOD("set_shadow_casting_enabled", "enabled"), &MultiMeshAnimator3D::set_shadow_casting_enabled);
+	ClassDB::bind_method(D_METHOD("is_shadow_casting_enabled"), &MultiMeshAnimator3D::is_shadow_casting_enabled);
 	ClassDB::bind_method(D_METHOD("set_entity_visible", "entity", "visible"), &MultiMeshAnimator3D::set_entity_visible);
 	ClassDB::bind_method(D_METHOD("is_entity_visible", "entity"), &MultiMeshAnimator3D::is_entity_visible);
 	ClassDB::bind_method(D_METHOD("set_entity_representation", "entity", "representation"), &MultiMeshAnimator3D::set_entity_representation);

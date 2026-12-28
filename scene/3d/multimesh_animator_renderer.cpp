@@ -82,32 +82,7 @@ __VERTEX_TRANSFORM__
 }
 
 void fragment() {
-	vec4 albedo_texel = vec4(1.0);
-	if (has_albedo_tex) {
-		albedo_texel = texture(albedo_tex, UV);
-	}
-	if (use_vertex_color) {
-		albedo_texel *= COLOR;
-	}
-	vec4 albedo = albedo_color * albedo_texel;
-	if (!FRONT_FACING) {
-		NORMAL = -NORMAL;
-	}
-	ALBEDO = albedo.rgb;
-	ROUGHNESS = roughness;
-	METALLIC = metallic;
-	SPECULAR = specular;
-	if (emission_enabled) {
-		vec3 emission_rgb = emission_color.rgb;
-		if (has_emission_tex) {
-			emission_rgb += texture(emission_tex, UV).rgb;
-		}
-		EMISSION = emission_rgb * emission_energy;
-	}
-	if (has_normal_tex) {
-		NORMAL_MAP = texture(normal_tex, UV).rgb;
-		NORMAL_MAP_DEPTH = normal_scale;
-	}
+__FRAGMENT_BODY__
 __FRAGMENT_ALPHA__
 }
 )";
@@ -674,8 +649,11 @@ MultiMeshAnimatorRenderer::~MultiMeshAnimatorRenderer() {
 	shutdown();
 }
 
-Ref<Shader> MultiMeshAnimatorRenderer::_get_shader_variant(bool p_attachment, int p_cull_mode, bool p_unshaded, int p_alpha_mode, bool p_normal_map) {
-	const String key = vformat("%d|%d|%d|%d|%d", p_attachment ? 1 : 0, p_cull_mode, p_unshaded ? 1 : 0, p_alpha_mode, p_normal_map ? 1 : 0);
+Ref<Shader> MultiMeshAnimatorRenderer::_get_shader_variant(bool p_attachment, int p_cull_mode, bool p_unshaded, int p_alpha_mode, bool p_normal_map,
+		bool p_has_albedo_tex, bool p_vertex_color, bool p_emission_enabled, bool p_has_emission_tex) {
+	const String key = vformat("%d|%d|%d|%d|%d|%d|%d|%d|%d",
+			p_attachment ? 1 : 0, p_cull_mode, p_unshaded ? 1 : 0, p_alpha_mode, p_normal_map ? 1 : 0,
+			p_has_albedo_tex ? 1 : 0, p_vertex_color ? 1 : 0, p_emission_enabled ? 1 : 0, p_has_emission_tex ? 1 : 0);
 	Ref<Shader> *found = shader_variants.getptr(key);
 	if (found != nullptr) {
 		return *found;
@@ -739,6 +717,34 @@ Ref<Shader> MultiMeshAnimatorRenderer::_get_shader_variant(bool p_attachment, in
 		}
 	}
 	code = code.replace("__VERTEX_TRANSFORM__", vertex_transform);
+	String fragment_body;
+	if (!p_unshaded && p_cull_mode != BaseMaterial3D::CULL_BACK) {
+		fragment_body += "\tif (!FRONT_FACING) {\n\t\tNORMAL = -NORMAL;\n\t}\n";
+	}
+	if (p_has_albedo_tex) {
+		fragment_body += "\tvec4 albedo_texel = texture(albedo_tex, UV);\n";
+	} else {
+		fragment_body += "\tvec4 albedo_texel = vec4(1.0);\n";
+	}
+	if (p_vertex_color) {
+		fragment_body += "\talbedo_texel *= COLOR;\n";
+	}
+	fragment_body += "\tvec4 albedo = albedo_color * albedo_texel;\n";
+	fragment_body += "\tALBEDO = albedo.rgb;\n";
+	if (!p_unshaded) {
+		fragment_body += "\tROUGHNESS = roughness;\n\tMETALLIC = metallic;\n\tSPECULAR = specular;\n";
+	}
+	if (p_emission_enabled) {
+		if (p_has_emission_tex) {
+			fragment_body += "\tEMISSION = (emission_color.rgb + texture(emission_tex, UV).rgb) * emission_energy;\n";
+		} else {
+			fragment_body += "\tEMISSION = emission_color.rgb * emission_energy;\n";
+		}
+	}
+	if (p_normal_map) {
+		fragment_body += "\tNORMAL_MAP = texture(normal_tex, UV).rgb;\n\tNORMAL_MAP_DEPTH = normal_scale;\n";
+	}
+	code = code.replace("__FRAGMENT_BODY__", fragment_body);
 	String fragment_alpha;
 	if (p_alpha_mode != ALPHA_MODE_NONE) {
 		fragment_alpha += "\tALPHA *= albedo.a;\n";
@@ -759,6 +765,13 @@ MultiMeshAnimatorRenderer::RigState *MultiMeshAnimatorRenderer::_get_state(Objec
 	return found != nullptr ? *found : nullptr;
 }
 
+int MultiMeshAnimatorRenderer::_batch_shadow_setting(const Batch &p_batch) const {
+	if (!shadow_casting_enabled) {
+		return int(RSE::SHADOW_CASTING_SETTING_OFF);
+	}
+	return p_batch.cast_shadows;
+}
+
 RID MultiMeshAnimatorRenderer::_create_batch_instance(const Batch &p_batch) const {
 	RenderingServer *rs = RenderingServer::get_singleton();
 	if (rs == nullptr || !p_batch.multimesh.is_valid()) {
@@ -768,7 +781,7 @@ RID MultiMeshAnimatorRenderer::_create_batch_instance(const Batch &p_batch) cons
 	if (!instance.is_valid()) {
 		return RID();
 	}
-	rs->instance_geometry_set_cast_shadows_setting(instance, RSE::ShadowCastingSetting(p_batch.cast_shadows));
+	rs->instance_geometry_set_cast_shadows_setting(instance, RSE::ShadowCastingSetting(_batch_shadow_setting(p_batch)));
 	if (p_batch.material.is_valid()) {
 		rs->instance_geometry_set_material_override(instance, p_batch.material->get_rid());
 	}
@@ -783,7 +796,8 @@ bool MultiMeshAnimatorRenderer::_create_and_add_batch(RigState *p_state, Renderi
 	if (!_resolve_batch_material(p_mesh, p_material, spec, r_error)) {
 		return false;
 	}
-	Ref<Shader> shader = _get_shader_variant(p_attachment, spec.cull_mode, spec.unshaded, spec.alpha_mode, spec.has_normal_tex);
+	Ref<Shader> shader = _get_shader_variant(p_attachment, spec.cull_mode, spec.unshaded, spec.alpha_mode, spec.has_normal_tex,
+			spec.has_albedo_tex, spec.vertex_color, spec.emission_enabled, spec.has_emission_tex);
 	if (shader.is_null()) {
 		r_error = "failed to create batch shader variant";
 		return false;
@@ -1144,6 +1158,26 @@ void MultiMeshAnimatorRenderer::set_active(bool p_active) {
 	}
 }
 
+void MultiMeshAnimatorRenderer::set_shadow_casting_enabled(bool p_enabled) {
+	if (shadow_casting_enabled == p_enabled) {
+		return;
+	}
+	shadow_casting_enabled = p_enabled;
+	RenderingServer *rs = RenderingServer::get_singleton();
+	if (rs == nullptr) {
+		return;
+	}
+	for (uint32_t i = 0; i < rig_state_list.size(); i++) {
+		RigState *state = rig_state_list[i];
+		for (uint32_t b = 0; b < state->batches.size(); b++) {
+			const Batch &batch = state->batches[b];
+			if (batch.instance.is_valid()) {
+				rs->instance_geometry_set_cast_shadows_setting(batch.instance, RSE::ShadowCastingSetting(_batch_shadow_setting(batch)));
+			}
+		}
+	}
+}
+
 void MultiMeshAnimatorRenderer::_flush_batch(Batch &r_batch, double p_timeline_time) {
 	RenderingServer *rs = RenderingServer::get_singleton();
 	if (rs == nullptr || !r_batch.multimesh.is_valid() || !r_batch.instance.is_valid()) {
@@ -1157,7 +1191,7 @@ void MultiMeshAnimatorRenderer::_flush_batch(Batch &r_batch, double p_timeline_t
 		if (r_batch.material.is_valid()) {
 			rs->instance_geometry_set_material_override(r_batch.instance, r_batch.material->get_rid());
 		}
-		rs->instance_geometry_set_cast_shadows_setting(r_batch.instance, RSE::ShadowCastingSetting(r_batch.cast_shadows));
+		rs->instance_geometry_set_cast_shadows_setting(r_batch.instance, RSE::ShadowCastingSetting(_batch_shadow_setting(r_batch)));
 		rs->instance_set_visible(r_batch.instance, active);
 		r_batch.topology_dirty = false;
 		r_batch.visible_count_dirty = true;
@@ -1287,6 +1321,7 @@ Dictionary MultiMeshAnimatorRenderer::get_statistics() const {
 	stats["active_attachment_batch_entries"] = active_attachment_entry_count;
 	stats["batch_buffer_bytes"] = upload_bytes;
 	stats["dirty_batches"] = dirty_batches;
+	stats["shadow_casting_enabled"] = shadow_casting_enabled;
 	return stats;
 }
 

@@ -1884,7 +1884,7 @@ void RenderForwardClustered::_gdr_append_indirect_item(const RID &p_pipeline_rd,
 		gdr_cull_templates.push_back(tmpl);
 	}
 
-	if (!gdr_draw_items.is_empty()) {
+	if (!p_is_multimesh && !gdr_draw_items.is_empty()) {
 		GdrDrawItem &last = gdr_draw_items[gdr_draw_items.size() - 1];
 		if ((last.flags & GDR_ITEM_INDIRECT_RUN) &&
 				last.pipeline_rd == p_pipeline_rd &&
@@ -2042,8 +2042,11 @@ void RenderForwardClustered::_gdr_submit_draw_item(RenderingDevice::DrawListID p
 	// GPU culling writes instance counts into the command buffer.
 	if (p_item.flags & GDR_ITEM_INDIRECT_RUN) {
 		if (p_force_indirect) {
+			// Regular meshes carry their element base in cmd.first_instance and
+			// keep push-constant base_index at 0. MultiMesh commands keep
+			// first_instance at 0 (transform-buffer index) and preserve the
+			// scene-instance index in push_constant.base_index.
 			SceneState::PushConstant pc = p_item.push_constant;
-			pc.base_index = 0;
 			RD::get_singleton()->draw_list_set_push_constant(p_draw_list, &pc, p_item.push_constant_size);
 			RD::get_singleton()->draw_list_draw_indirect(p_draw_list, true, p_indirect_buffer, p_item.indirect_first_command * sizeof(GdrIndirectCommand), p_item.indirect_command_count, sizeof(GdrIndirectCommand));
 			return;
@@ -2055,7 +2058,7 @@ void RenderForwardClustered::_gdr_submit_draw_item(RenderingDevice::DrawListID p
 		} else {
 			const GdrIndirectCommand &cmd = gdr_indirect_commands[p_item.indirect_first_command];
 			SceneState::PushConstant pc = p_item.push_constant;
-			pc.base_index = cmd.first_instance;
+			pc.base_index = p_item.push_constant.base_index + cmd.first_instance;
 			RD::get_singleton()->draw_list_set_push_constant(p_draw_list, &pc, p_item.push_constant_size);
 			RD::get_singleton()->draw_list_draw_base_vertex(p_draw_list, true, cmd.instance_count, 0, 0, cmd.vertex_offset);
 		}
@@ -2570,9 +2573,11 @@ void RenderForwardClustered::_gdr_queue_element_draw(const GeometryInstanceSurfa
 	uint32_t draw_index_count = p_state.draw_index_count;
 	if (eligible) {
 		// Indirect run: clear per-element fields so consecutive compatible
-		// elements merge into one multi-draw indirect call.
+		// elements merge into one multi-draw indirect call. MultiMesh keeps
+		// base_index as its scene-instance index while its transform-buffer
+		// lookup uses gl_InstanceIndex starting at 0.
 		SceneState::PushConstant pc = p_state.push_constant;
-		pc.base_index = 0;
+		pc.base_index = multimesh_indirect_draw ? p_state.push_constant.base_index : 0;
 		pc.multimesh_motion_vectors_current_offset = 0;
 		pc.multimesh_motion_vectors_previous_offset = 0;
 		RID index_array_rd = p_state.index_array_rd;
@@ -2901,6 +2906,9 @@ bool RenderForwardClustered::_gdr_build_indirect_render_list_from_bins(Rendering
 			pc.uv_offset = entry.uv_offset;
 			const uint32_t repeat = element_info.repeat;
 			const bool is_multimesh = (entry.owner_flags & INSTANCE_DATA_FLAG_MULTIMESH) != 0;
+			if (is_multimesh) {
+				pc.base_index = i;
+			}
 			const uint32_t draw_instance_count = _compute_draw_instance_count(p_params->elements[i], element_info);
 			_gdr_append_indirect_item(entry.pipeline_rd, entry.vertex_array_rd, entry.index_array_rd, entry.material_uniform_set, entry.xforms_uniform_set, pc, entry.push_constant_size, entry.base_vertex, entry.index_count, draw_instance_count, i, i, repeat, is_multimesh);
 			i += repeat - 1;
