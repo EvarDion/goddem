@@ -3307,3 +3307,1040 @@ finalized (see `Plans/M11_HANDOVER.md` "Attachment prop correctness fix" and
   fix; M9/M10 remain partial, default backend remains legacy, no SurvivorDemo
   code changed and M11 remains not started. No push performed; branch
   `BoneVATAnimations` records the pin in a follow-up docs commit.
+
+---
+
+# 25. Goddem -- Unified Skeletal Animation and Dynamic Pose System
+
+**Status:** PROPOSED ADDITIONAL REQUIREMENTS SPECIFICATION (added 2026-12-28 for
+owner/second-opinion review; not yet implemented; not a performance-fix
+acceptance change by itself).
+**Scope:** Extension to the Bone VAT animation system.
+**Applies to:** Goddem 4.8 fork.
+**Primary objective:** Support dynamically switching individual characters
+between baked animation, procedural animation, IK, and physics-driven skeletal
+animation.
+
+## 25.1 Additional requirements specification (verbatim proposal)
+
+### 1. Core Architectural Principle
+
+Goddem must separate the source of an animation pose from the skeletal
+representation used to deform and render a character.
+
+A character must retain a consistent skeletal representation regardless
+of whether its current pose originates from:
+
+- Baked Animations (Bone VAT).
+- Traditional animation evaluation.
+- Blended animations.
+- Inverse Kinematics (IK).
+- Procedural bone manipulation.
+- Physics simulation.
+- Ragdoll simulation.
+- Combinations of the above.
+
+All pose sources must ultimately produce compatible skeletal transforms
+that can be consumed by the common skeletal deformation and rendering
+pipeline.
+
+Bone VAT is not a replacement for the skeleton or skeletal animation
+capabilities. It is an alternative, highly efficient source of base poses.
+
+The system must preserve the ability to use the full skeletal feature set
+without requiring every character to pay the computational cost of those
+features continuously.
+
+### 2. Unified Pose Representation
+
+Introduce a common internal skeletal pose representation.
+
+A pose must be capable of representing, at minimum:
+
+- Local bone translation.
+- Local bone rotation.
+- Local bone scale, including non-uniform scale where supported.
+- Global bone transforms derived through forward kinematics.
+- Final skinning transforms incorporating inverse bind transforms.
+
+Pose sources must be able to produce or modify this representation.
+
+The representation must not depend on whether the source is CPU animation,
+Bone VAT, IK, procedural animation, or physics.
+
+The runtime must be able to transfer between pose sources without changing
+the character's skeleton, mesh, skinning weights, or gameplay identity.
+
+### 3. Multiple Pose Sources
+
+The animation architecture must support the following pose sources.
+
+#### 3.1 Baked Animation
+
+The default high-performance animation source for large crowds.
+
+- Reads baked Bone VAT animation data.
+- Reconstructs skeletal transforms using GPU processing.
+- Supports arbitrary animation time and playback speed.
+- Supports looping and non-looping animations.
+- Supports animation blending.
+- Supports skeleton reference-pose differences where compatible.
+- Supports shared pose reconstruction between instances.
+- Must not require continuous CPU evaluation of every character.
+
+#### 3.2 Traditional Animation
+
+Supports conventional animation evaluation for characters requiring
+dynamic animation capabilities.
+
+- Can evaluate existing animation resources.
+- Produces the common skeletal pose representation.
+- Can be used independently or combined with baked animation.
+- Must preserve compatibility with existing Godot animation workflows
+  where practical.
+
+#### 3.3 Inverse Kinematics
+
+IK must be able to modify a baked or dynamically evaluated base pose.
+
+Examples include:
+
+- Foot placement on uneven terrain.
+- Hand placement on objects.
+- Looking at targets.
+- Reaching for weapons or equipment.
+- Interaction with environmental geometry.
+
+IK must operate on selected characters and selected bones rather than
+requiring every character in a crowd to run IK continuously.
+
+#### 3.4 Procedural Animation
+
+Procedural modifiers must be able to modify selected bones or groups
+of bones.
+
+Examples include:
+
+- Head tracking.
+- Upper-body aiming.
+- Secondary motion.
+- Spine adjustments.
+- Weapon handling.
+- Muscle and tendon-like effects.
+- Character reactions.
+
+Procedural modifiers must be composable with the base pose.
+
+#### 3.5 Physics and Ragdoll
+
+Physics-driven animation must be supported as another pose source.
+
+A character must be promotable from baked animation into physics-driven
+animation without losing its current pose.
+
+The system must support:
+
+- Partial ragdolls.
+- Full ragdolls.
+- Physics-driven bone transforms.
+- Blending between animation and physics.
+- Returning from physics to animation.
+- Secondary physical effects.
+
+Physics must not require every crowd character to maintain a continuously
+simulated skeletal physics representation.
+
+### 4. Pose Source Composition
+
+The system must support a pipeline in which a base pose is generated
+and subsequently modified by optional pose modifiers.
+
+Example:
+
+```
+Bone VAT base pose
+      |
+      v
+Animation blending
+      |
+      v
+Procedural modifications
+      |
+      v
+IK
+      |
+      v
+Physics modifications
+      |
+      v
+Final skeletal pose
+      |
+      v
+Skinning and rendering
+```
+
+This is an illustrative composition. The implementation must allow
+modifiers to be enabled, disabled, ordered, and selectively applied.
+
+Not every character needs every stage.
+
+The system must avoid running unnecessary modifiers.
+
+For example, a distant walking character should not execute IK,
+procedural animation, or physics simply because those systems exist.
+
+### 5. Shared Base Poses and Per-Instance Modifications
+
+A central optimisation requirement is the ability to share reconstructed
+base poses between characters.
+
+Characters with compatible:
+
+- Skeleton reference poses.
+- Animation assets.
+- Animation playback times.
+- Playback speeds.
+- Blend states.
+- Retargeting parameters.
+
+may share reconstructed bone palettes.
+
+However, a shared palette must never be modified in place by an
+individual character's IK, procedural animation, or physics.
+
+When a character requires individual modifications, the system must
+provide a private pose or palette, or an equivalent per-instance
+overlay mechanism.
+
+The initial implementation should favour a private pose/palette for
+promoted characters because it is straightforward and safe.
+
+Future implementations may investigate more efficient GPU overlays.
+
+Characters that share the same base pose must continue sharing that
+base pose even when other characters using it are promoted.
+
+### 6. Dynamic Character Promotion and Demotion
+
+Characters must be able to move between animation complexity levels
+at runtime.
+
+Promotion means enabling more sophisticated animation capabilities
+for an individual character.
+
+Demotion means returning to a cheaper animation representation.
+
+The transition must preserve the character's current pose.
+
+The character must not:
+
+- Snap to its reference pose.
+- Restart its animation.
+- Jump to an unrelated keyframe.
+- Lose its animation phase.
+- Discontinue root motion.
+- Visibly pop between different pose representations.
+
+#### 6.1 Suggested Animation Complexity Levels
+
+Level 0 -- Shared Baked Animation
+- Bone VAT base animation.
+- Shared GPU pose reconstruction.
+- GPU skinning.
+- No individual CPU skeletal evaluation.
+- No individual IK or physics.
+
+Level 1 -- Baked Animation with Modifiers
+- Bone VAT base pose.
+- Selected procedural modifications.
+- Optional head tracking or other inexpensive effects.
+- Optional selected-bone IK.
+- Individual pose overlay or palette.
+
+Level 2 -- Dynamic Skeletal Animation
+- Individually evaluated skeletal animation.
+- Full access to procedural animation.
+- IK and gameplay bone queries.
+- Optional animation blending and retargeting.
+
+Level 3 -- Physics-Driven Animation
+- Partial or full ragdoll.
+- Physics-driven skeletal transforms.
+- Animation-to-physics blending.
+- Physics-to-animation recovery.
+
+These levels are conceptual. The implementation must allow independent
+capability flags rather than assuming every character follows a rigid
+four-level progression.
+
+#### 6.2 Promotion
+
+When promoting a character:
+
+1. Read its authoritative animation state.
+2. Determine its current simulation time and animation phase.
+3. Reconstruct its current base pose on the CPU if required.
+4. Initialise the new animation or physics representation from that pose.
+5. Enable the requested modifiers.
+6. Preserve world transform, root motion and gameplay state.
+
+The initial promoted pose must correspond to the character's current
+animation state, not the beginning of the animation.
+
+#### 6.3 Demotion
+
+When demoting a character:
+
+1. Determine the current resulting pose.
+2. Identify whether that pose can be represented by the baked base
+   animation and its remaining supported parameters.
+3. Preserve the current animation phase where possible.
+4. If the pose contains modifications that cannot be represented by
+   the base animation, blend those modifications out or transition
+   to a compatible baked animation.
+5. Return the character to shared pose reconstruction when compatible.
+
+The transition must be visually continuous.
+
+### 7. CPU and GPU Responsibilities
+
+The CPU remains authoritative for gameplay and simulation state.
+
+The GPU is responsible for reconstructing and rendering visual poses.
+
+The GPU must not become the sole source of truth for character simulation.
+
+#### 7.1 CPU Responsibilities
+
+- Character world transforms.
+- Animation identities and timing.
+- Playback speed and blend parameters.
+- Gameplay state.
+- Collision and interaction.
+- Physics simulation.
+- Character promotion and demotion.
+- On-demand skeletal pose reconstruction.
+- Gameplay bone queries.
+
+#### 7.2 GPU Responsibilities
+
+- Bone VAT sample retrieval.
+- Bone transform interpolation.
+- Bone palette reconstruction.
+- GPU skinning.
+- GPU attachment transforms where appropriate.
+- Rendering.
+
+#### 7.3 No Routine GPU-to-CPU Pose Readback
+
+The system must not require GPU bone palette readback for ordinary
+gameplay operations.
+
+The CPU must be able to reconstruct a base pose independently from
+the baked animation assets and authoritative animation state.
+
+For time-addressable baked animation, the CPU must be able to evaluate
+a pose at an arbitrary simulation time without replaying every preceding
+animation frame.
+
+When gameplay needs only selected bones, the CPU should be able to
+reconstruct only the required bone hierarchy where practical.
+
+CPU and GPU floating-point results do not need to be bitwise identical.
+The CPU is authoritative for gameplay; the GPU result is a visual
+representation.
+
+### 8. Deterministic and Stateful Animation
+
+The base baked animation system must be time-addressable.
+
+Given the same:
+
+- Animation asset.
+- Skeleton reference pose.
+- Simulation time.
+- Playback speed.
+- Blend parameters.
+- Retargeting parameters.
+
+the CPU and GPU must independently reconstruct equivalent poses
+within defined numerical tolerances.
+
+The base animation should not depend on previous rendered frames.
+
+Stateful modifiers require separate state management.
+
+Examples include:
+
+- Spring simulations.
+- Physics.
+- Stateful procedural motion.
+- Collision-dependent IK.
+- Muscle simulations.
+
+For stateful modifiers, the system may use:
+
+- Continuously maintained simulation state.
+- Periodic checkpoints.
+- Deterministic replay.
+- Stored simulation history.
+
+The implementation must not assume that every procedural or physical
+effect can be reconstructed from animation time alone.
+
+### 9. CPU Pose Queries
+
+Introduce an on-demand CPU pose-query mechanism.
+
+The system must support requests for:
+
+- Individual bone world positions.
+- Individual bone transforms.
+- Selected bone groups.
+- Complete CPU skeletal poses when necessary.
+
+A query should use the character's authoritative animation state and
+reconstruct the required transforms without GPU readback.
+
+Queries should support background execution where safe.
+
+The system should cache reconstructed poses within a simulation tick so multiple
+gameplay systems do not repeatedly evaluate the same pose.
+
+If multiple bone queries require overlapping hierarchies, the system
+should reuse intermediate transforms.
+
+### 10. Root Motion
+
+Root motion must be handled independently from shared bone palettes
+where practical.
+
+The system must preserve:
+
+- Animation root motion.
+- Character world transform.
+- Movement and navigation state.
+- Promotion and demotion continuity.
+
+Root motion must not be accidentally applied multiple times when
+switching between animation backends.
+
+### 11. Bone Attachments and Equipment
+
+The architecture must support equipment and props attached to bones.
+
+Examples:
+
+- Weapons.
+- Shields.
+- Helmets.
+- Hair.
+- Backpacks.
+- Quivers.
+- Tools.
+
+Attachments must follow the final relevant bone transform, including
+applicable animation and procedural modifications.
+
+The rendering architecture should support separate geometry batches
+for equipment rather than requiring every equipment combination to
+become a unique character mesh.
+
+GPU attachment-transform generation should be supported where
+appropriate.
+
+Gameplay-critical attachment queries must remain available through
+the CPU pose-query system.
+
+### 12. Performance and Allocation Requirements
+
+The system must avoid allocating a separate full skeletal animation
+pipeline for every crowd character.
+
+Requirements:
+
+- Shared base animation assets.
+- Shared base pose reconstruction.
+- Batched GPU processing.
+- Reusable GPU buffers.
+- Reusable CPU pose storage.
+- No per-character GPU dispatches.
+- No unnecessary CPU/GPU synchronisation.
+- No routine GPU-to-CPU readback.
+- Minimal allocation during promotion and demotion.
+- Efficient handling of characters returning to shared animation.
+
+The cost of promoting a character must be proportional to the
+additional capabilities requested, not the total crowd size.
+
+### 13. Testing Requirements
+
+The implementation must include tests for:
+
+1. Bone VAT to IK promotion.
+2. Bone VAT to procedural animation promotion.
+3. Bone VAT to partial ragdoll promotion.
+4. Bone VAT to full ragdoll promotion.
+5. Ragdoll to baked animation recovery.
+6. Dynamic animation to Bone VAT demotion.
+7. Promotion during an animation blend.
+8. Promotion during root motion.
+9. Different skeleton reference poses.
+10. Multiple characters sharing a base pose while one is modified.
+11. CPU pose queries at arbitrary simulation times.
+12. CPU/GPU reconstruction equivalence.
+13. Equipment following animated and modified bones.
+14. Repeated promotion and demotion without visual popping.
+15. No GPU readback required for normal CPU gameplay queries.
+
+### 14. Benchmark Requirements
+
+Benchmark at:
+
+- 100 characters.
+- 500 characters.
+- 1,000 characters.
+- 2,500 characters.
+- 5,000 characters.
+- 10,000 characters.
+
+Measure different proportions of promoted characters:
+
+- 0% promoted.
+- 1% promoted.
+- 5% promoted.
+- 10% promoted.
+- 25% promoted.
+- 100% promoted.
+
+Record:
+
+- CPU animation time.
+- CPU pose-query time.
+- CPU IK time.
+- CPU physics time.
+- GPU pose reconstruction time.
+- GPU skinning time.
+- GPU attachment processing time.
+- Draw calls.
+- GPU memory.
+- CPU memory.
+- Promotion and demotion cost.
+- Frame-time percentiles.
+
+The objective is to demonstrate that the majority of characters can
+remain on shared baked animation while a small number use expensive
+dynamic animation capabilities.
+
+### 15. Implementation Stages
+
+Stage 1:
+- Establish common pose representation.
+- Confirm CPU arbitrary-time pose reconstruction.
+- Confirm GPU Bone VAT reconstruction.
+- Preserve shared palette architecture.
+
+Stage 2:
+- Add private poses/palettes for promoted characters.
+- Add Bone VAT to dynamic-pose promotion.
+- Add continuous pose handover.
+
+Stage 3:
+- Add procedural modifiers and selected-bone IK.
+- Add CPU pose queries.
+- Add GPU attachment transforms.
+
+Stage 4:
+- Add physics and ragdoll integration.
+- Add physics-to-animation recovery.
+- Add dynamic demotion.
+
+Stage 5:
+- Optimise modifier overlays and shared processing.
+- Benchmark crowd promotion ratios.
+- Investigate GPU-driven modifier processing.
+
+### 16. Acceptance Criteria
+
+The architecture is accepted when:
+
+- Bone VAT remains the efficient default for large crowds.
+- Individual characters can dynamically acquire IK, procedural
+  animation and physics capabilities.
+- Characters can transition between baked and dynamic animation
+  without losing their current pose.
+- Shared base palettes remain safe from individual modifications.
+- CPU gameplay can reconstruct required bone positions without
+  GPU readback.
+- Equipment and attachments follow the final skeletal pose.
+- The system does not require every character to run expensive
+  animation features.
+- Existing skeleton and skinning functionality remains available.
+
+The fundamental design rule is:
+
+**Animation source and skeletal capability must be independent.**
+
+A character may use baked animation for its base pose while retaining
+the ability to become fully procedural, interactive or physics-driven
+at any point during gameplay.
+
+## 25.2 Review notes and relationship to the performance regression
+
+The additional requirements are technically feasible on the Goddem 4.8 fork
+with staged work, but **as written they do not by themselves address the
+10K/100K performance regression** documented in
+`W:\Work\Godot\VATReggressionIssues.MD` and §22-24 of this plan:
+
+- The specification is a pose-source/capability architecture (baked VAT,
+  traditional animation, procedural modifiers, IK, physics/ragdoll,
+  promotion/demotion, CPU pose queries, equipment following final pose). Its
+  acceptance criteria are qualitative and contain no frame-rate, frame-time,
+  draw-call, primitive, VRAM, or CPU-budget thresholds.
+- §14 requires benchmarking counts and promoted ratios but does not fix the
+  workload (flat unshaded vs full-detail PBR/props, varied terrain, shadows,
+  SAT shadows, moving roots, region chunking) and does not require matching
+  the historical prototype's 10K ~90 FPS or 100K ~6 FPS results.
+- It does not require restoring the shared-palette all-MultiMesh crowd
+  renderer: no per-avatar `AnimationPlayer`/`Skeleton3D` hot path at Level 0,
+  batching of all skinned parts and props/equipment, engine-side
+  culling/LOD/spatial batching without app-side region chunks, or GDR
+  MultiMesh LOD/culling integration. The existing Option A M8/M9 stock-scene
+  path could satisfy the letter of "shared base animation" / "batched GPU
+  processing" / "no per-character GPU dispatch" while still running at the
+  current 10K terrain/SAT VAT performance (6.39 FPS vs 39.24 FPS non-VAT GDR
+  in the working-tree comparison).
+- Naive promotion rendering can worsen performance: promoted characters
+  using the stock per-node skinned-mesh path at 1-25% of 10K/100K would add
+  draw/submission cost, and private CPU poses/physics/IK must scale only with
+  promoted count and preserve instanced rendering for promoted characters.
+- Existing M8/M9 building blocks are reusable (external VAT asset/loader,
+  CPU reference sampler in `2dogMT/twodog.bonevat`, shared palette concept,
+  M9 batch palette, M10 timeline, skeleton local/global SoA), but missing
+  engine work includes an on-demand C++ CPU pose reconstructor for VAT,
+  private pose/palette allocation and safe sharing, deterministic CPU/GPU
+  equivalence, promotion/demotion handover across blends/root motion/physics,
+  GPU attachment transforms for equipment, and engine-managed crowd rendering.
+
+**Recommended companion requirements before accepting this specification as a
+performance/architecture fix:**
+
+1. **Stage 0 / parallel Level 0 crowd renderer and performance contract:**
+   - engine-managed shared-base VAT crowd rendering with no per-avatar
+     `AnimationPlayer`/`Skeleton3D` hot path for purely visual crowd
+     characters (lightweight gameplay facade or on-demand skeleton promotion),
+   - shared palette reconstruction per compatible `(skeleton reference pose,
+     asset, clip, phase/quantisation)` instead of per-skeleton redundant GDR
+     VAT evaluation where palette sharing applies,
+   - full-detail PBR skinned MultiMesh/batches for body parts and
+     props/equipment,
+   - engine-side spatial culling/LOD and GDR integration; works without
+     app-side region chunking; supports moving roots, varied terrain and SAT
+     shadows,
+   - promoted characters keep an instanced/batched/private-palette rendering
+     path; no per-node draw explosion.
+2. **Quantitative acceptance gates** added to §16: same-build/same-workload
+   comparisons for 10K/100K full-detail avatars with varied terrain, SAT
+   shadows and no region chunking; Level 0 (0% promoted) must match or beat the
+   non-VAT GDR baseline and approach the prototype-class targets; 1/5/10/25/100%
+   promotion scaling must be measured and bounded; define draw/VRAM/CPU/GPU
+   budgets and frame-time percentiles.
+3. **Explicit Level 0 CPU/GPU budget:** no per-character CPU skeletal evaluation,
+   no per-character GPU dispatch, no per-frame per-skeleton batch sync/flush for
+   static phases, shared base palettes read-only, promotion/demotion O(1) in
+   crowd size.
+4. **Tests/benchmarks** covering 10K flat and 10K full-detail terrain/SAT with
+   no chunking, 100K full-detail and prototype comparison, promotion percentages,
+   GDR MultiMesh LOD/culling and shadow readiness, plus the 15 functional tests
+   in §13.
+
+**Status:** Requirements recorded for second-opinion review. No implementation
+or acceptance decision made; existing Option A M8/M9/M10 behavior, defaults,
+pins and pinned releases are unchanged by adding this proposal.
+
+---
+
+# 26. Performance Recovery and Crowd Renderer Architecture (feedback-integrated plan)
+
+**Status:** PROPOSED PLAN ADDITION (2026-12-28). Integrates the external
+feedback on Bone VAT performance recovery with the review in section 25.2 and
+`W:\Work\Godot\VATReggressionIssues.MD`. No implementation/default/pin changes
+in this documentation pass.
+
+## 26.1 Critique of the feedback
+
+The feedback is largely aligned with the investigation and should be adopted as
+the primary recovery plan. Its strongest useful additions are:
+
+- baseline-first discipline with pinned/current/working-tree separation and no
+  speculative scheduler/cache/renderer changes before the existing path is
+  understood;
+- explicit mutually exclusive animation ownership modes (`Legacy`,
+  `CrowdBaked`, `Dynamic`, `Transition`) and prohibition of redundant
+  conventional/GDR animation work for fully batched entities;
+- centralised per-entity lightweight animation state and a common simulation
+  clock instead of one independently processed AnimationPlayer/Skeleton3D per
+  crowd entity;
+- explicit shared immutable palettes and unique/private output palettes for
+  promoted/modified characters;
+- completing the engine MultiMesh renderer for full PBR/textured materials,
+  attachments/equipment, moving transforms, spatial partition/culling/LOD and
+  legacy fallback;
+- avoiding excessive tiny MultiMesh node counts given known GDR stalls around
+  ~10k MultiMesh nodes;
+- stable reusable instanced slots instead of swap-remove compaction, while
+  measuring real inactive-instance cost;
+- 10K/25K/50K/100K benchmark matrix, flat and full-detail quality profiles,
+  overview/close/flyover/spiral/chunk-crossing camera tests, and the full
+  metric list including queues, actual compute dispatches, unique palette
+  count, batch sync and upload volume;
+- architectural acceptance criteria and small-commit/one-subsystem-at-a-time
+  development discipline; never treating lower draws/VRAM as proof of FPS.
+
+The following points require clarification or correction before acceptance:
+
+1. **90 FPS is a flat-reference target, not a universal full-detail target.**
+   The 92/90 FPS prototype was flat unshaded with hidden props, no terrain,
+   static camera. The 100K full-detail PBR/props/terrain baseline is ~5.98 FPS
+   overview / 1.69 FPS close-up before chunking, and flat 100K overview is
+   ~18.25 FPS. Acceptance must set per-workload targets and compare equivalent
+   visual quality; do not imply full PBR/terrain/SAT 10K or 100K must hit 90
+   FPS without defining equivalent scope/LOD.
+2. **"No per-entity AnimationPlayer/Skeleton3D" must be reconciled with keeping
+   bones on entities for gameplay/physics/IK/ragdoll.** The requirement should
+   forbid per-entity *per-frame conventional animation processing/queueing* for
+   fully batched crowd entities, not remove bones/identity. Use lightweight
+   per-entity state and lazy/materialised `Skeleton3D` (or equivalent skeleton
+   binding) on promotion or gameplay query; avoid per-frame idle
+   AnimationPlayer/Skeleton3D process for CrowdBaked entities while preserving
+   entity identity, physics/IK handoff and scene compatibility.
+3. **Shared palette key must be complete and canonical.** Include skeleton
+   reference profile/compatible retargeting identity, animation asset/clip,
+   quantised time/phase bucket (or exact-time mode), playback state needed for
+   pose, blend state/weights, and shared procedural modifier state. Playback
+   speed affects advancement; include it in the timeline/state key where it
+   changes sampled pose discretisation, but do not make palettes unique by
+   irrelevant fields. Use deterministic numeric keys/hashes, not per-frame
+   string-key dictionaries; keep exact-time and quantised modes explicit
+   (64-bucket is a quality choice, not free).
+4. **"No redundant GDR work" needs a consumer audit.** A CrowdBaked entity can
+   skip GDR skeleton-atlas/animation only when every consumer is satisfied:
+   batched skinned body/props/equipment, SAT timeline (shared state, not
+   skeleton atlas), attachments/equipment batched, and no per-frame gameplay
+   skeleton query needing atlas data. Any remaining consumer must either use
+   CPU on-demand pose reconstruction, be batched, or force explicit promotion/
+   fallback; prevent double root-motion/transform application when ownership
+   changes.
+5. **Full PBR/textured material batching needs a concrete material strategy.**
+   The prototype PBR path is vertex-colour only. MultiMesh cannot vary textures
+   arbitrarily per instance without material batches/texture atlases/extra
+   instance data. Batch keys must include material/shader/texture binding
+   groups; benchmark resulting material-group batching and equipment variants.
+   Do not create a unique character mesh per equipment combination.
+6. **Spatial partitioning must integrate with GDR.** Current GDR GPU LOD marks
+   MultiMesh elements unsafe when LODs exist, and the prototype chunked 100K
+   scene ran with GDR disabled because ~10k MultiMesh nodes stalled GDR. The
+   plan must benchmark batch/chunk counts (not blindly replicate 10,496 nodes)
+   and either make GDR handle spatial MultiMesh batches/LOD or define bounded
+   engine spatial buckets/culling that work without app-side region chunking.
+7. **Stable slots need real inactive-cost validation.** Standard MultiMesh
+   visibility/compaction semantics differ from per-instance hiding; define a
+   stable slot pool and entity↔slot maps, avoid per-frame swap-remove and full
+   buffer rebuilds, and measure GPU/CPU cost of inactive slots or zero-scale/
+   hidden transforms versus compaction on the selected renderer.
+8. **Baseline hygiene must include our uncommitted working-tree patch.** Current
+   working tree has uncommitted scheduler/batch/cull changes separate from
+   pinned release `2026-12-28` (`e05b4b462599a2` / b54) and HEAD
+   `90dca0216736c1`. Baseline arms must keep pinned release, clean HEAD and
+   experimental working tree distinct; freeze/revert experimental changes for
+   the control arms so the existing-path investigation is not confounded.
+   Record engine commit/version, Debug/Release, resolution, GPU lock and
+   hardware. Treat `gpu_anim_ready_shadow_false` as an input diagnostic only;
+   instrument actual `is_gpu_animation_ready`, `ready_scene`/
+   `gdr_gpu_culling_scene_active` and scheduler gates directly.
+9. **Feedback's promotion section is a subset of section 25.** Keep the full
+   section 25 requirements for unified pose representation, CPU arbitrary-time
+   reconstruction, no routine GPU readback, deterministic/stateful modifiers,
+   CPU pose queries/caching, root motion, equipment/attachments, promotion/
+   demotion continuity, 15 functional tests and stateful physics handoff.
+10. **Do not promise 25/50/100K performance before baseline.** Add those counts
+    to the benchmark matrix as required scale targets, but compare against
+    equivalent prototype/legacy baselines and report explicit per-profile
+    targets decided after the baseline runs.
+11. **"Animation ownership" and existing backend/resolver APIs must be mapped
+    explicitly.** Define how new modes relate to
+    `Engine.set_animation_backend("legacy"/"vat")` and
+    `Skeleton3D.bonevat_set_resolver_mode("vat"/"legacy")` without breaking
+    current defaults/legacy fallback; add an authoritative per-entity ownership
+    state enum/transition rules and failure rollback (one writer per entity at
+    any time).
+
+## 26.2 Integrated requirements
+
+### A. Explicit animation ownership
+
+Per entity, exactly one owner of pose/render output at a time:
+
+- **Legacy:** existing `AnimationPlayer`/`Skeleton3D`/GDR path, full Godot
+  semantics and legacy fallback.
+- **CrowdBaked:** engine crowd renderer owns base palette, skinned body,
+  attachments/equipment and timeline advancement; no conventional
+  per-entity AnimationPlayer/Skeleton3D processing or GDR skeleton-atlas work
+  unless a named consumer requires it.
+- **Dynamic:** individually evaluated skeleton/pose with procedural/IK/physics
+  or conventional animation; private pose/output palette as needed.
+- **Transition:** temporary single-owner migration with a captured
+  authoritative snapshot and explicit source/target mode; no dual writers.
+
+Requirements:
+- ownership flags independent of conceptual Levels 0-3; no rigid four-level
+  assumption;
+- no entity runs two animation sources/render representations simultaneously;
+- ownership transition preserves clip/time/phase/root motion/world transform/
+  gameplay state and has rollback if promotion fails;
+- disabled/unsupported cases fall back to Legacy cleanly;
+- no production default/legacy fallback removal without explicit owner
+  approval.
+
+### B. Centralised crowd animation (CrowdBaked)
+
+- Lightweight per-entity animation state: entity identity, animation ID/clip,
+  skeleton compatibility/retarget profile, start time, playback speed, phase
+  offset, blend state, flags/state; authoritative gameplay root/world state
+  remains in simulation entities.
+- One common simulation clock/timebase shared with SAT/temporal shadows;
+  pause/seek/speed/root motion are explicit authoritative state; rendering
+  cannot be sole truth.
+- Unique-pose palette cache keyed by canonical numeric tuple:
+  `(skeleton reference profile/retarget parameters, VAT asset/clip,
+  quantised phase bucket or exact time, blend state/weights, shared modifier
+  state, required timing parameters)`. Reconstruct each unique pose once per
+  frame/update; never one palette per character when states match.
+- Base palettes are immutable/read-only. Promoted/modified characters receive
+  private output palettes or per-instance overlays; shared base palette remains
+  untouched for other users; private palette lifetime and demotion release are
+  tracked with minimal allocation.
+- CPU on-demand pose reconstruction from baked assets and authoritative state:
+  arbitrary simulation time without replaying history, partial bone hierarchy
+  where practical, per-tick query caching, no routine GPU→CPU readback,
+  defined CPU/GPU tolerances (section 25.2).
+- If full output is consolidated into the crowd renderer, skip conventional
+  animation/GDR skeleton-atlas queueing for CrowdBaked entities; audit
+  attachments, equipment, SAT/timeline, shadow and gameplay-query consumers
+  first.
+
+### C. Complete MultiMesh crowd renderer
+
+Extend prototype architecture into the engine (not merely finish the narrow M9
+subset):
+
+- Batch compatible skinned body meshes **and** rigid attachments/equipment by
+  geometry + material/shader/texture binding + skeleton compatibility/profile
+  + animation/clip/phase-group constraints as applicable; full PBR and
+  textured material support, vertex-colour support, alpha/transparent groups
+  where supported.
+- Attachment transforms derived from entity transform, shared/private bone
+  palette and attachment-local transform; equipment variants share batches by
+  compatible geometry/material; gameplay-critical attachment transforms remain
+  available through CPU pose query.
+- Multiple skeleton reference profiles/clips/independent phases; moving entity
+  transforms/root motion; varied terrain placement; SAT shadows; visibility
+  ranges/LOD and legacy fallback.
+- Engine-side spatial partitioning/culling (no requirement for app-side region
+  chunks); bounded MultiMesh node/batch counts; benchmark chunk sizes/active
+  batch counts and avoid GDR ~10k-MultiMesh-node stalls; integrate with GDR
+  GPU LOD/culling or document/enable a bounded alternative.
+- Stable reusable instance slots and entity↔slot mappings; no per-frame
+  swap-remove compaction; validate inactive-instance hiding cost vs
+  `visible_instances`/compaction/renderer path; minimize full buffer uploads
+  (phase/custom/transform incremental or shader-side where possible).
+- Allocation independent of simulation identity; promotion/demotion does not
+  rebuild unrelated batches; demoted entities return to shared slots/palettes
+  efficiently.
+
+### D. Dynamic promotion retained from section 25
+
+- Promotion from CrowdBaked to procedural/IK/physics/ragdoll preserves current
+  pose/time/phase/root motion/world transform/gameplay state; CPU reconstructs
+  base pose if needed; private output palette initialized from promoted state;
+  modifiers enabled incrementally.
+- Demotion returns to shared CrowdBaked lane when pose is compatible or blends
+  out non-representable modifications smoothly; no snapping/restart/phase loss;
+  minimal allocation.
+- Physics/ragdoll can be partial/full and recover back to animation; only
+  promoted entities pay physics/IK/procedural cost; bones/attachments/equipment
+  follow final modified pose.
+- Root motion is applied once by the entity/authoritative state, independent of
+  palette ownership; transitions never double-apply or drop root motion.
+
+### E. Baseline, instrumentation and benchmark matrix
+
+Before further scheduler/cache/renderer changes:
+
+1. Freeze/isolate uncommitted working-tree experiments.
+2. Build/record separate arms:
+   - pinned release `2026-12-28` (`e05b4b462599a2` / b54),
+   - clean branch HEAD `90dca0216736c1`,
+   - experimental working-tree patches separately,
+   - original standalone prototype reference (`bonevat_bench_10k`,
+     `bonevat_bench_100k_terrain`),
+   - conventional non-VAT GDR/latest `main.tscn` baseline.
+   Record commit/version/hash/build config/resolution/vsync/GPU lock; use same
+   binary for A/B where comparing engine paths.
+3. Instrument at minimum:
+   - VAT queue calls per frame, actual palette compute dispatches, palette
+     cache hits/misses/unique pose counts;
+   - animation scheduler check/evaluate/skip/forced and fallback reasons;
+   - actual `is_gpu_animation_ready`, `ready_scene`, `gdr_gpu_culling_scene_active`
+     (not shadow counter inference);
+   - skeleton dirty updates/deferred updates and attachment CPU masks;
+   - GDR animation evaluations/dispatches/skinning dispatches;
+   - batch sync time, MultiMesh buffer upload bytes/counts, visible/culled
+     instance counts;
+   - per-entity/per-batch draw calls, CPU/GPU frame breakdown, wall frame time
+     percentiles (median/P95/P99), engine/static/system RAM and VRAM.
+4. Benchmark required counts: **10K, 25K, 50K, 100K**.
+   Quality profiles:
+   - flat/unshaded reference (prototype-equivalent hidden props/flat ground);
+   - full PBR, attachments, varied terrain, SAT shadows (full-detail).
+   Camera/workload cases: overview, close-up, flyover, spiral, moving entities
+   crossing spatial boundaries/chunks, no app-side region chunking unless
+   explicitly testing engine spatial policy.
+   Promotion ratios: 0%, 1%, 5%, 10%, 25%, 100% promoted; include CPU/GPU
+   timing per subsystem and promotion/demotion cost/frame percentiles.
+5. Capture Tracy/RuntimeProfiler traces and durable logs/results under
+   `tests/bonevat/`; keep prototype references intact and never modify/remove
+   them.
+
+### F. Acceptance criteria (extended from section 25 §16 and feedback §8)
+
+Required architectural checks:
+
+1. Fully batched CrowdBaked entities run no per-entity conventional
+   AnimationPlayer/Skeleton3D evaluation and no redundant GDR animation/atlas
+   work.
+2. Shared palette reconstruction: unique palette count scales with unique
+   compatible pose states, not character count; cache hits/misses and palette
+   memory reported.
+3. No per-entity attachment/equipment rendering requirement; attachments batched
+   by compatible geometry/material and follow final pose; CPU queries available.
+4. No animation discontinuity across chunk/spatial boundaries, ownership
+   transitions, promotion/demotion or renderer representation changes; root
+   motion applied exactly once.
+5. Multiple skeleton reference profiles, clips, independent phases, moving
+   roots/terrain and SAT shadows correct; legacy fallback preserved.
+6. Performance approaching original prototype **under equivalent workload and
+   visual quality**:
+   - flat/unshaded 10K reference: target prototype class (~90 FPS; exact gate
+     after baseline),
+   - flat 100K reference: prototype class (~18 FPS overview; after baseline),
+   - 10K full-detail PBR/props/terrain/SAT: must substantially beat current
+     engine VAT 6.39 FPS and approach/match or beat same-build non-VAT GDR
+     baseline (~39 FPS in working-tree test; targets and quality profile
+     recorded before optimization),
+   - 100K full-detail overview: approach prototype full-detail baseline
+     (~5.98 FPS) and improve close-up/spiral via engine spatial culling/LOD
+     while preserving visibility requirements (no decimation without approval);
+   - benchmark all counts/ratios/cameras with median/P95/P99 and CPU/GPU split,
+     draw calls, primitives, VRAM, unique palettes, batch sync/upload volume,
+     visible/culled instances.
+7. Conventional Godot animation remains available for compatibility/dynamic
+   entities; defaults/pins untouched until explicit approval.
+8. CPU/GPU equivalence and no routine GPU readback verified by section 25 tests;
+   promotion/demotion minimal allocation and cost proportional to promoted
+   capabilities, not crowd size.
+
+### G. Staged implementation and development discipline
+
+- **Stage 0 — baseline/instrumentation:** implement measurements and freeze
+  experimental changes; reproduce pinned/clean/working/prototype/non-VAT
+  baselines on identical workloads; explain scheduler/VAT queue behavior and
+  actual palette/GDR work before optimizing.
+- **Stage 1 — ownership + central state + CPU pose/palette foundation:** explicit
+  ownership state machine; lightweight CrowdBaked state/common clock; canonical
+  palette key/cache/immutability; C++ CPU arbitrary-time reconstruction and
+  equivalence; tests/no GPU readback.
+- **Stage 2 — CrowdBaked MultiMesh renderer:** port prototype batching into
+  engine for skinned parts + rigid props/equipment, full PBR/textured material
+  groups, moving roots/terrain/SAT, stable slots, spatial culling/LOD/GDR
+  integration; validate flat 10K prototype parity first, then full-detail and
+  scale tests; tune chunk/batch counts vs GDR constraints.
+- **Stage 3 — promotion/demotion + procedural/IK/CPU queries/attachments:**
+  private output palettes, continuous handoff, equipment following modified
+  pose, CPU query cache.
+- **Stage 4 — physics/ragdoll:** partial/full physics promotion/recovery and
+  demotion continuity.
+- **Stage 5 — optimization:** modifier overlays/GPU-driven processing,
+  promoted-ratio scaling and final acceptance benchmarks.
+
+Rules:
+- one independent subsystem per small commit; each with reproducible benchmark
+  result/before-after; do not change multiple performance subsystems at once;
+- no production default removal/legacy fallback removal without explicit owner
+  approval;
+- do not claim an improvement from draw-call/VRAM reduction alone; primary
+  metric is frame time and predictable scaling;
+- retain prototype reference unchanged; compare equivalent workloads only.
+
+## 26.3 Open decisions for reviewer / second opinion
+
+1. Confirm per-profile numeric performance targets after Stage 0 baseline
+   (especially full-detail 10K/100K and 25K/50K counts), and whether prototype
+   chunking-like spatial partitions should be engine-internal only (no app-side
+   region chunking).
+2. Decide lightweight ghost skeleton/gameplay facade model for CrowdBaked
+   entities versus materialized `Skeleton3D` on demand, given physics/IK/
+   selection/gameplay queries and existing scene compatibility.
+3. Approve material group/texture batching strategy for full PBR/textured
+   equipment and supported alpha/transparent cases.
+4. Approve spatial batch/chunk policy and GDR MultiMesh LOD/culling approach
+   after baseline measurements, including maximum MultiMesh node/batch counts.
+5. Decide isolation of current uncommitted scheduler/batch/cull work (baseline
+   freeze vs keep as separate experimental arm) before implementation resumes.
+
+**Status:** Feedback reviewed and integrated as proposed plan section 26; no
+implementation/defaults/pins changed by this documentation update.
+
+## 26.4 Implementation progress (2026-12-28, working tree)
+
+Stage 0 diagnosis and first performance recovery slices are implemented and
+runtime validated on the working tree (not committed to the pin; defaults
+remain legacy):
+
+- **Root cause confirmed by instrumentation/profile:** GDR's GPU-LOD element
+  safety check rejected regular MultiMesh elements with LOD surfaces, so
+  opaque GPU-LOD layout reuse stayed inactive, `is_gpu_animation_ready()`
+  stayed false, every hidden source skinned instance was dirty-updated every
+  frame, VAT BoneAttachment props stayed on CPU, and the animation-LOD early
+  skip was bypassed. Fixing MultiMesh indirect-stream eligibility (one
+  GPU-selected LOD and AABB cull per MultiMesh, instance count carried in the
+  command template) restored readiness and GPU attachment ownership.
+- **BoneVAT batch fast path:** shared timeline shader uniform + per-instance
+  phase-offset/rate/clip custom data removed per-frame MultiMesh buffer
+  uploads; transform/visibility changes use notifications; steady-state
+  skeleton sync is O(1) with cached clip resolution and StringName timeline
+  source; skipped VAT and legacy-fallback callbacks keep shared SAT/VAT
+  timelines synchronized.
+- **Measured same-workload results** (10K, 4 models, Walk, 1280x720 Vulkan
+  Forward+, GDR enabled, terrain, shadows, SAT, no region chunking):
+  - pinned `2026-12-28` b54 VAT: **6.90 FPS / 144.90 ms avg / 143.98 ms
+    median**;
+  - working VAT: **50.55 FPS / 19.78 ms avg / 16.89 ms median / 26.85 ms p95
+    / 43.27 ms p99**, 17,564 draws, 5.48M primitives, 336.5 MB VRAM;
+  - same-build non-VAT GDR: **41.84 FPS / 23.90 ms avg / 21.31 ms median /
+    24.42 ms p95**, 100,031 draws, 23.24M primitives, 4,149.2 MB VRAM.
+  - 25K VAT terrain/SAT smoke: 17.20 FPS avg / 44.35 ms median / 113.73 ms p95
+    / 330.73 ms p99 (spike source not isolated yet; 50K/100K pending).
+- **Validation:** 4-avatar M10 GDR run `ENGINE_M10_SUMMARY ok=1 checks=10888
+  failures=0 max_phase_error=0.000025`; frozen VAT vs legacy screenshot
+  pixel-identical; animation phase change verified by screenshot diff;
+  `--prop_check=1` passed with `gpu_owned=true cpu_bones=0`.
+- **Still open from section 26:** full Stage 0 baseline matrix (clean HEAD,
+  pinned vs working separation/commit, 10K/25K/50K/100K all cameras/profiles),
+  explicit ownership state machine/centralised CrowdBaked state without
+  per-entity AnimationPlayer callbacks, complete MultiMesh renderer for rigid
+  props/attachments/materials/equipment, engine spatial culling/LOD chunks with
+  GDR constraints, stable slot pool, CPU pose queries/reconstruction, and
+  Stage 3-5 promotion/demotion/procedural/IK/physics work. Detailed results
+  recorded in `docs/bonevat_engine_integration.md` and
+  `tests/bonevat/engine_vat/results_stage0_perf_recovery.json`.

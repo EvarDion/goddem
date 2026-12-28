@@ -146,6 +146,58 @@ Diagnostics: `Skeleton3D.bonevat_is_batched()` / `bonevat_get_batch_status()`.
 Unsupported materials (textures/custom shaders/transparency) and rigid props
 remain on the exact M8 per-node path. No script API change is required.
 
+## VAT performance pass (2026-12-28, working tree, runtime validated)
+
+- GDR GPU LOD/culling accepts regular indexed `MultiMesh` elements in the GPU
+  LOD indirect stream: one GPU-selected LOD and whole-batch AABB cull per
+  MultiMesh (matching CPU MultiMesh LOD/culling), with the MultiMesh instance
+  count carried in the indirect command template. Previously MultiMesh with
+  LODs was rejected, which disabled opaque GPU-LOD layout reuse, forced
+  `is_gpu_animation_ready()` false, caused all 82,500 hidden source skinned
+  instances to be dirty-updated every frame and forced VAT attachments onto
+  the CPU path. Debug log now reports `GPU LOD active list=0 elements=20035`
+  instead of a reject line.
+- VAT queues use the same GDR animation-LOD early skip as legacy:
+  `AnimationPlayer::_try_gdr_animation_lod_skip()` schedules/skips VAT
+  callbacks and updates the shared timeline for skipped legacy/fallback
+  callbacks as well. Skipped VAT frames advance playback time, SAT timeline,
+  and batch timeline state through `bonevat_sync_skipped_frame()` without
+  queueing GPU pose evaluation.
+- `BoneVatBatch` rendering uses a shared batch timeline uniform plus
+  per-instance phase-offset/rate/clip custom data; normal linear playback no
+  longer rebuilds/upload MultiMesh buffers each frame (flush ~6.8 ms -> 0.03 ms
+  at 10K). Clip switches, seeks and speed changes queue only affected skeleton
+  entries. Transform and visibility changes are handled through change
+  notifications instead of per-skeleton/per-mesh hot-path walks. Steady-state
+  skeleton sync is O(1) with a cached clip index and StringName timeline source.
+- Batches remain keyed by mesh/asset/material/rest-pose with one all-clips
+  palette atlas; fallback/procedural/overridden skeletons deactivate drawings
+  without destroying registration; inactive entries are compacted behind
+  `multimesh_set_visible_instances()`; single-sided materials use `cull_back`.
+- Runtime results (1280x720 Vulkan Forward+, GDR enabled, 10K avatars, 4
+  models, Walk, shadows, SAT terrain, no region chunking):
+  - pinned `2026-12-28` b54 VAT arm: **6.90 FPS / 144.90 ms avg / 143.98 ms
+    median**;
+  - current working-tree VAT arm: **50.55 FPS / 19.78 ms avg / 16.89 ms
+    median / 26.85 ms p95 / 43.27 ms p99**, 17,564 draws, 5.48M primitives,
+    336.5 MB VRAM;
+  - same-build non-VAT GDR `main.tscn`: **41.84 FPS / 23.90 ms avg / 21.31 ms
+    median / 24.42 ms p95**, 100,031 draws, 23.24M primitives, 4,149.2 MB VRAM.
+  - 25K VAT terrain/SAT test: 17.20 FPS avg / 44.35 ms median / 113.73 ms p95 /
+    330.73 ms p99, 43,814 draws, 12.98M primitives, 517.4 MB VRAM (stall spikes
+    not yet isolated; 50K/100K pending).
+- Functional validation: 4-avatar M10 GDR-enabled run passed
+  `ENGINE_M10_SUMMARY ok=1 checks=10888 failures=0 max_phase_error=0.000025`;
+  frozen VAT screenshot at phase 0.5 matched legacy screenshot pixel-identically
+  (0 changed pixels vs 172,202 changed pixels between phase 0 and 0.5);
+  `--prop_check=1` logged `ENGINE_PROP_CHECK ok=1 ... moved_origin=0.89353
+  moved_basis=1.05429 gpu_owned=true cpu_bones=0`.
+- Still partial overall: per-entity AnimationPlayer/Skeleton3D callbacks and
+  per-node rigid props/attachments remain; complete CrowdBaked renderer,
+  explicit ownership state machine, spatial culling/LOD chunks, 50K/100K
+  benchmark matrix and Stage 3+ promotion work remain open. Defaults remain
+  legacy and pinned releases are unchanged.
+
 ## Attachment prop correctness note (2026-12-28)
 
 VAT animation can run with GDR stages disabled/unready, but BoneAttachment prop
