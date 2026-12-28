@@ -91,6 +91,9 @@ private:
 	LocalVector<uint32_t> entity_render_indices;
 	LocalVector<uint8_t> entity_alive;
 	LocalVector<uint32_t> free_slots;
+	LocalVector<LocalVector<uint32_t>> bulk_local_indices;
+	LocalVector<LocalVector<Transform3D>> bulk_transforms;
+	LocalVector<uint32_t> bulk_used_rigs;
 	int entity_count = 0;
 	MultiMeshAnimatorRenderer *renderer = nullptr;
 	double batch_timeline_time = 0.0;
@@ -125,7 +128,35 @@ public:
 	bool has_entity(EntityID p_entity) const;
 	int get_entity_count() const { return entity_count; }
 
+	/**
+	 * Updates one entity's root transform and marks its spatial shard dirty.
+	 * Purpose: Moves/rotates one population entity without scene nodes.
+	 * Parameters: p_entity - generation-tagged EntityID; p_transform - entity world/root transform.
+	 * Returns: Nothing.
+	 * Side effects: Updates entity state and renderer entry (migrating spatial shards when the cell changes).
+	 * Thread safety: Main thread only.
+	 * Limitations: For moving crowds prefer set_entity_transforms() to amortize script/C++ calls
+	 * and coalesce batch and bounds updates.
+	 */
 	void set_entity_transform(EntityID p_entity, const Transform3D &p_transform);
+
+	/**
+	 * Bulk-updates many entity root transforms in one call.
+	 * Purpose: Moving-population path; accepts flat affine rows so scripts/C# can submit
+	 * thousands of transforms with one call and coalesced shard dirty/bounds updates.
+	 * Parameters: p_entities - generation-tagged EntityIDs (stale/invalid IDs are skipped);
+	 * p_transforms - PackedFloat32Array of 12 row-major floats per entity using the
+	 * Transform3D affine layout [basis.rows[0].xyz, origin.x, basis.rows[1].xyz, origin.y,
+	 * basis.rows[2].xyz, origin.z] (same order as Transform3D rows, origin in w slot).
+	 * Returns: Number of valid entities updated; 0 with ERR_PRINT when sizes mismatch
+	 * (p_transforms.size() must equal p_entities.size() * 12).
+	 * Side effects: Updates SoA entity transforms and renderer batches once per affected rig;
+	 * entities crossing a spatial cell migrate shards like set_entity_transform().
+	 * Thread safety: Main thread only.
+	 * Limitations: Every transform is full 3x4 data (no yaw-only shortcut); call once per frame
+	 * with the changed population rather than per entity.
+	 */
+	int set_entity_transforms(const PackedInt64Array &p_entities, const PackedFloat32Array &p_transforms);
 	Transform3D get_entity_transform(EntityID p_entity) const;
 
 	void set_entity_velocity(EntityID p_entity, const Vector3 &p_velocity);
@@ -144,6 +175,25 @@ public:
 
 	void set_shadow_casting_enabled(bool p_enabled);
 	bool is_shadow_casting_enabled() const;
+
+	/**
+	 * Sets the spatial shard cell edge length in metres (XZ grid).
+	 * Purpose: Controls spatial shard granularity for per-shard frustum culling.
+	 * Smaller cells cull more but create more shards/draw calls; larger cells reduce
+	 * draw calls but cull coarser. Default is 38 m, tuned on the reference RTX 3060
+	 * 50K/100K benchmark workload (50K spiral 41.71 FPS, 100K 27.46 FPS; 25 cells
+	 * per rig at 10K, 121 at 50K, 225 at 100K in the benchmark grid).
+	 * Parameters: p_cell_size - cell edge in metres, finite, range [16, 4096].
+	 * Returns: Nothing; invalid values are rejected with ERR_PRINT.
+	 * Side effects: Existing population entities are re-binned into new shards
+	 * (entries/state/visibility/animation preserved) when the value changes. Call
+	 * before spawning to avoid the one-time re-bin cost. Exposed to GDScript/C# as
+	 * the `spatial_shard_cell_size` property and via these getter/setter methods.
+	 * Thread safety: Main thread only.
+	 * Limitations: Max 512 cells per rig; extra cells overflow into shard 0.
+	 */
+	void set_spatial_shard_cell_size(float p_cell_size);
+	float get_spatial_shard_cell_size() const;
 
 	void set_entity_visible(EntityID p_entity, bool p_visible);
 	bool is_entity_visible(EntityID p_entity) const;

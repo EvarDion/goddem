@@ -6234,3 +6234,73 @@ Versus the previous no-shard commit `e7cf3042de1628` (48 draws):
 - MMA full-detail 10K arm (single cell, 41 shards, 48 draws): cache on vs off
   70.24 vs 61.27 FPS, p95 15.11 vs 17.36 ms, VRAM 187.5 vs 117.2 MB, static
   148.1 MB unchanged.
+
+
+## MultiMeshAnimator3D moving bulk updates, dense-slot trim and tuned spatial cells (2026-12-29)
+
+- Moving population: added `MultiMeshAnimator3D.set_entity_transforms(entities, transforms)`
+  (PackedInt64Array + flat PackedFloat32Array of 12 row-major affine floats per entity,
+  `[row0.xyz, origin.x, row1.xyz, origin.y, row2.xyz, origin.z]`) returning applied
+  count and skipping stale IDs. Renderer groups per rig, caches `entity_cell_keys`
+  to skip shard HashMap lookups for same-cell moves, uses `batch.local_transform_identity`
+  copy fast path, fuses conservative AABB computation into buffer packing, and caches
+  per-shard AABBs so moving crowds avoid per-frame RenderingServer AABB dirty updates
+  (AABB updates only when packed bounds escape and refit when bloated). `_deactivate_dense`
+  fixed to clear the moved target's active flag after swap (previous code cleared the
+  swapped-in active entry, causing active-count corruption/crash on shard movement);
+  empty shard slots are reused for new cells instead of leaking cell mappings.
+- Static-memory trim: replaced per-part/per-shard `local_to_dense` vectors with one
+  per-rig `entity_dense_slots` array (local entity index -> dense slot; entry layouts
+  stay aligned across a rig's batches). Empty-shard reuse keeps active cell lookup growth bounded.
+- Configurable spatial cell size: `MultiMeshAnimator3D.spatial_shard_cell_size`
+  (float metres, default **38.0**, range 16..4096, C# property `SpatialShardCellSize`,
+  getter/setter methods); changing it live re-bins existing entities preserving state;
+  max 512 cells/rig; stats includes `spatial_shard_cell_size`.
+- Tuning sweep (RTX 3060, 50 s clean spiral, cache on; cell override
+  `--mma_shard_cell_size`): 256 -> 23.65/14.73 FPS (50K/100K), 128 -> 27.47/19.14,
+  82 -> 33.10/22.27, 65 -> 35.56/23.88, 52 -> 37.95/25.33, 45 -> 39.80/26.41,
+  40 -> 41.09/26.78, **38 -> 41.58/27.27**, 32 -> 43.37/25.64 (100K regressed with
+  15,168 draws). 38 m is the best combined 50K/100K default and stays within the
+  512-cell cap (225 cells/rig at 100K).
+
+Final default 38 m 50K/100K spiral (cache on, 50 s clean flyby):
+- 50K: **41.58 FPS**, median **26.05 ms**, p95 **35.82 ms**, p99 36.27 ms, closeup
+  GPU **23.40 ms** (11.52 + 11.88), VRAM 317.0 MB, spawn 620.8 ms, draws 5088,
+  spatial_shards 4961, static peak 353.7 MB.
+- 100K: **27.27 FPS**, median **36.13 ms**, p95 **66.27 ms**, p99 68.99 ms, closeup
+  GPU **32.46 ms** (15.95 + 16.51), VRAM 476.8 MB, spawn 1036.0 ms, draws 9456,
+  spatial_shards 9225, static peak 589.5 MB.
+- Versus previous commit `0519fa9e279faf` (256 m): 50K 23.71 -> 41.58 FPS (+75.4%),
+  p95 83.42 -> 35.82 ms (-57.1%), closeup 82.64 -> 23.40 ms (-71.7%), VRAM
+  298.6 -> 317.0 MB, spawn 633.8 -> 620.8 ms; 100K 14.75 -> 27.27 FPS (+84.9%),
+  p95 101.66 -> 66.27 ms (-34.8%), closeup 98.85 -> 32.46 ms (-67.2%), VRAM
+  438.4 -> 476.8 MB, spawn 1063.8 -> 1036.0 ms. Draws rise to 5088/9456 (still far
+  below legacy 87K/175K). Static peak at 100K rises to 589.5 MB from 524.9 MB at
+  the old 256 m setting (225 cells of shards vs 9 cells); at 256 m the per-rig dense
+  slot map reduces 100K static from 524.9 to 494.6 MB (-30.3 MB).
+- Moving population A/B (same binary, default 38 m, sat=0 to isolate SAT scan/rebuild,
+  sample 4 s, `--mma_bulk_move=0` vs `1`): 10K 22.02 -> **26.60 FPS**, median
+  45.98 -> **37.93 ms**, p95 48.40 -> 39.86 ms; 50K 3.93 -> **4.76 FPS**, median
+  266.44 -> **217.20 ms**, p95 276.81 -> 219.80 ms (+20.8% / +21.1% avg FPS).
+  `--move=1 --sat=1` keeps SAT rebuilding every frame and never reaches the harness
+  warmup stability window; moving root-transform tests use sat=0. GDScript terrain
+  sampling still dominates absolute moving frame time.
+- Validation: `MMA_STAGE3_VISUAL_OK`, `MMA_STAGE3_MATERIAL_VISUAL_OK`;
+  `mma_anim_change_nosat` 8/8; `MMA_BULK_CELL_OK` covers bulk transforms with stale
+  ID, existing-cell migration, hide/show, removal, empty-shard reuse, live 128/256 m
+  re-bin preserving transforms, cross-cell bulk move, and screenshot non-bg=171.
+  Synthetic 10K stage3 body+props: 133.44 FPS / 7.39 ms median / static 151.76 MB /
+  VRAM 132.08 MB / 1827 draws.
+- Full-detail 10K gate: legacy new 67.17 / 67.23 FPS, median 15.24 / 15.26 ms, p95
+  16.29 / 16.26 ms vs pinned 67.13 / 67.36 FPS, median 15.23 / 15.22 ms, p95 16.27
+  / 16.39 ms; VRAM 314.4 MB identical, static 1485.2 vs 1485.1 MB, sys RAM within
+  noise. MMA 10K arm (38 m, 1025 shards, 1056 draws): cache on vs off 82.99 vs 72.73
+  FPS, median 11.83 vs 13.67 ms, p95 13.06 vs 14.84 ms, VRAM 191.2 vs 120.9 MB,
+  static 153.6 vs 153.6 MB.
+- C# API verified via `godot --headless --generate-mono-glue`: generated
+  `GodotObjects/MultiMeshAnimator3D.cs` exposes `public float SpatialShardCellSize
+  { get; set; }`, `SetSpatialShardCellSize(float)`, `GetSpatialShardCellSize()`,
+  `SetEntityTransforms(long[] entities, float[] transforms)` (plus ReadOnlySpan
+  overload). Evidence: `tests/bonevat/engine_vat/results_multimesh_animator_bulk_cell_tuning.json`;
+  raw logs `.tmp/mma-cell-tune/`, `.tmp/mma_final_move_*.log`,
+  `.tmp/mma_final_gate_*.log`, `.tmp/mma_bulk_cell_test.log`, `.tmp/mma_gen_mono_glue.log`.

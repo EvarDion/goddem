@@ -482,3 +482,35 @@ per-shard local_to_dense. Visual/clip tests pass; shard-move test passed
 vs pinned (67.20/67.21 vs 67.37/67.41 FPS, 314.4 MB identical); MMA 10K arm
 70.24 vs 61.27 FPS, 48 draws. Evidence:
 `results_multimesh_animator_spatial_shards.json`.
+
+
+## MultiMeshAnimator3D moving bulk, dense-slot trim and tuned cells (2026-12-29)
+
+- `MultiMeshAnimator3D.set_entity_transforms(entities: PackedInt64Array, transforms:
+  PackedFloat32Array)` flat 12 row-major floats per entity; validates sizes, skips
+  stale IDs, returns applied count. Caches per-entity cell keys, identity local
+  transforms, fused AABB packing, conservative cached shard AABBs (no per-frame RS
+  AABB churn), empty-shard reuse, and fixes `_deactivate_dense` active flag swap.
+- Static trim: per-rig `entity_dense_slots` array replaces per-part/per-shard
+  `local_to_dense` vectors (-30.3 MB static at 100K / 256 m).
+- `spatial_shard_cell_size` (float m, default 38.0, range 16..4096, C# property
+  `SpatialShardCellSize`, getter/setter, live re-bin, max 512 cells/rig, stats key
+  `spatial_shard_cell_size`). Tuned on RTX 3060 50K/100K spiral: sweep 256/192/128/
+  96/90/82/65/64/52/45/40/38/32 m; 38 m best combined (50K 41.58 FPS / 26.05 ms /
+  35.82 p95 / VRAM 317.0 MB / static 353.7 MB / 5088 draws / 4961 shards; 100K 27.27
+  FPS / 36.13 ms / 66.27 p95 / VRAM 476.8 MB / static 589.5 MB / 9456 draws / 9225
+  shards). Versus prior 256 m commit 0519fa9e279faf: +75.4%/+84.9% avg FPS, p95
+  -57.1%/-34.8%, closeup GPU -71.7%/-67.2%; 32 m regressed 100K to 25.64 FPS with
+  15,168 draws.
+- Moving A/B (same binary, default 38 m, sat=0, 4 s): 10K 22.02 -> 26.60 FPS /
+  median 45.98 -> 37.93 ms; 50K 3.93 -> 4.76 FPS / median 266.44 -> 217.20 ms (+20.8%/
+  +21.1%). `move=1 --sat=1` never stabilizes harness warmup (SAT rebuild every frame);
+  moving root tests use sat=0.
+- Validation: visual/material OK; clip-switch 8/8; `MMA_BULK_CELL_OK` (bulk stale ID,
+  existing-cell move, hide/show, remove, shard reuse, live 128/256 m re-bin, cross-cell
+  move, non_bg=171); synthetic 10K 133.44 FPS / static 151.76 MB / VRAM 132.08 MB /
+  1827 draws; C# `--generate-mono-glue` contains `SpatialShardCellSize` property and
+  `SetEntityTransforms(long[], float[])`. Full-detail 10K gate: legacy new 67.17/67.23
+  vs pinned 67.13/67.36 FPS, VRAM 314.4 MB identical, static 1485.2 vs 1485.1 MB, sys
+  RAM noise; MMA 10K arm 82.99 vs 72.73 FPS cache on/off, 1025 shards/1056 draws.
+  Evidence: `results_multimesh_animator_bulk_cell_tuning.json`.

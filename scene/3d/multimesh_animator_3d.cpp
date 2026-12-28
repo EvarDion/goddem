@@ -158,6 +158,23 @@ void _sample_vat_delta(const BoneVAT::BoneVatAsset &p_asset, int p_row0, int p_r
 	r_delta_scale = trs0w + (trs1w - trs0w) * p_alpha;
 }
 
+Transform3D _transform_from_row_floats(const float *p_rows) {
+	Transform3D result;
+	result.basis.rows[0][0] = p_rows[0];
+	result.basis.rows[0][1] = p_rows[1];
+	result.basis.rows[0][2] = p_rows[2];
+	result.origin.x = p_rows[3];
+	result.basis.rows[1][0] = p_rows[4];
+	result.basis.rows[1][1] = p_rows[5];
+	result.basis.rows[1][2] = p_rows[6];
+	result.origin.y = p_rows[7];
+	result.basis.rows[2][0] = p_rows[8];
+	result.basis.rows[2][1] = p_rows[9];
+	result.basis.rows[2][2] = p_rows[10];
+	result.origin.z = p_rows[11];
+	return result;
+}
+
 Transform3D _transform_from_affine(const float p_rows[12]) {
 	Transform3D result;
 	result.basis.rows[0][0] = p_rows[0];
@@ -551,6 +568,62 @@ void MultiMeshAnimator3D::set_entity_transform(EntityID p_entity, const Transfor
 	}
 }
 
+int MultiMeshAnimator3D::set_entity_transforms(const PackedInt64Array &p_entities, const PackedFloat32Array &p_transforms) {
+	const int count = int(p_entities.size());
+	if (count <= 0) {
+		return 0;
+	}
+	if (int(p_transforms.size()) != count * 12) {
+		ERR_PRINT(vformat("MultiMeshAnimator3D: set_entity_transforms expects %d transform floats (12 per entity), got %d.", count * 12, int(p_transforms.size())));
+		return 0;
+	}
+	if (bulk_local_indices.size() < rigs.size()) {
+		bulk_local_indices.resize(rigs.size());
+		bulk_transforms.resize(rigs.size());
+	}
+	bulk_used_rigs.clear();
+	const int64_t *entities = p_entities.ptr();
+	const float *rows = p_transforms.ptr();
+	int applied = 0;
+	for (int i = 0; i < count; i++) {
+		uint32_t slot = 0;
+		if (!_decode_entity(entities[i], slot)) {
+			continue;
+		}
+		const Transform3D transform = _transform_from_row_floats(rows + i * 12);
+		entity_transforms[slot] = transform;
+		applied++;
+		if (renderer == nullptr || entity_render_indices[slot] == UINT32_MAX) {
+			continue;
+		}
+		const uint32_t rig_index = entity_rig_indices[slot];
+		if (rig_index >= rigs.size() || rig_index >= bulk_local_indices.size()) {
+			continue;
+		}
+		LocalVector<uint32_t> &local_indices = bulk_local_indices[rig_index];
+		LocalVector<Transform3D> &transforms = bulk_transforms[rig_index];
+		if (local_indices.is_empty()) {
+			bulk_used_rigs.push_back(rig_index);
+		}
+		local_indices.push_back(entity_render_indices[slot]);
+		transforms.push_back(transform);
+	}
+	if (renderer != nullptr) {
+		for (uint32_t i = 0; i < bulk_used_rigs.size(); i++) {
+			const uint32_t rig_index = bulk_used_rigs[i];
+			LocalVector<uint32_t> &local_indices = bulk_local_indices[rig_index];
+			LocalVector<Transform3D> &transforms = bulk_transforms[rig_index];
+			if (rig_index < rigs.size() && !local_indices.is_empty()) {
+				renderer->set_entity_transforms(rigs[rig_index]->get_instance_id(), local_indices.ptr(), transforms.ptr(), int(local_indices.size()));
+			}
+			local_indices.clear();
+			transforms.clear();
+		}
+	}
+	bulk_used_rigs.clear();
+	return applied;
+}
+
 Transform3D MultiMeshAnimator3D::get_entity_transform(EntityID p_entity) const {
 	uint32_t slot;
 	if (!_decode_entity(p_entity, slot)) {
@@ -708,6 +781,16 @@ void MultiMeshAnimator3D::set_shadow_casting_enabled(bool p_enabled) {
 
 bool MultiMeshAnimator3D::is_shadow_casting_enabled() const {
 	return renderer != nullptr ? renderer->is_shadow_casting_enabled() : true;
+}
+
+void MultiMeshAnimator3D::set_spatial_shard_cell_size(float p_cell_size) {
+	if (renderer != nullptr) {
+		renderer->set_spatial_shard_cell_size(p_cell_size);
+	}
+}
+
+float MultiMeshAnimator3D::get_spatial_shard_cell_size() const {
+	return renderer != nullptr ? renderer->get_spatial_shard_cell_size() : MultiMeshAnimatorRenderer::DEFAULT_SPATIAL_SHARD_CELL_SIZE;
 }
 
 void MultiMeshAnimator3D::set_entity_visible(EntityID p_entity, bool p_visible) {
@@ -1055,6 +1138,7 @@ void MultiMeshAnimator3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("has_entity", "entity"), &MultiMeshAnimator3D::has_entity);
 	ClassDB::bind_method(D_METHOD("get_entity_count"), &MultiMeshAnimator3D::get_entity_count);
 	ClassDB::bind_method(D_METHOD("set_entity_transform", "entity", "transform"), &MultiMeshAnimator3D::set_entity_transform);
+	ClassDB::bind_method(D_METHOD("set_entity_transforms", "entities", "transforms"), &MultiMeshAnimator3D::set_entity_transforms);
 	ClassDB::bind_method(D_METHOD("get_entity_transform", "entity"), &MultiMeshAnimator3D::get_entity_transform);
 	ClassDB::bind_method(D_METHOD("set_entity_velocity", "entity", "velocity"), &MultiMeshAnimator3D::set_entity_velocity);
 	ClassDB::bind_method(D_METHOD("get_entity_velocity", "entity"), &MultiMeshAnimator3D::get_entity_velocity);
@@ -1070,6 +1154,9 @@ void MultiMeshAnimator3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("is_entity_playing", "entity"), &MultiMeshAnimator3D::is_entity_playing);
 	ClassDB::bind_method(D_METHOD("set_shadow_casting_enabled", "enabled"), &MultiMeshAnimator3D::set_shadow_casting_enabled);
 	ClassDB::bind_method(D_METHOD("is_shadow_casting_enabled"), &MultiMeshAnimator3D::is_shadow_casting_enabled);
+	ClassDB::bind_method(D_METHOD("set_spatial_shard_cell_size", "cell_size"), &MultiMeshAnimator3D::set_spatial_shard_cell_size);
+	ClassDB::bind_method(D_METHOD("get_spatial_shard_cell_size"), &MultiMeshAnimator3D::get_spatial_shard_cell_size);
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "spatial_shard_cell_size", PROPERTY_HINT_RANGE, "16,4096,1"), "set_spatial_shard_cell_size", "get_spatial_shard_cell_size");
 	ClassDB::bind_method(D_METHOD("set_entity_visible", "entity", "visible"), &MultiMeshAnimator3D::set_entity_visible);
 	ClassDB::bind_method(D_METHOD("is_entity_visible", "entity"), &MultiMeshAnimator3D::is_entity_visible);
 	ClassDB::bind_method(D_METHOD("set_entity_representation", "entity", "representation"), &MultiMeshAnimator3D::set_entity_representation);

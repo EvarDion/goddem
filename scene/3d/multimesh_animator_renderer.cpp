@@ -22,13 +22,13 @@ constexpr int PALETTE_TEXELS_PER_BONE = 6;
 constexpr int PALETTE_SKIN_TEXEL_OFFSET = 3;
 constexpr int SKIN_CACHE_TEXELS_PER_VERTEX = 2;
 constexpr int SKIN_CACHE_MAX_TEXTURE_WIDTH = 16384;
-constexpr float SPATIAL_SHARD_CELL_SIZE = 256.0f;
-constexpr int SPATIAL_SHARD_MAX_COUNT = 64;
+constexpr int SPATIAL_SHARD_MAX_COUNT = 512;
+// Spatial shard cell size is configurable through MultiMeshAnimator3D::spatial_shard_cell_size.
 
-uint64_t _spatial_shard_cell_key(const Transform3D &p_transform) {
-	const float half_cell = SPATIAL_SHARD_CELL_SIZE * 0.5f;
-	const int cell_x = int(Math::floor((p_transform.origin.x + half_cell) / SPATIAL_SHARD_CELL_SIZE));
-	const int cell_z = int(Math::floor((p_transform.origin.z + half_cell) / SPATIAL_SHARD_CELL_SIZE));
+uint64_t _spatial_shard_cell_key(const Transform3D &p_transform, float p_cell_size) {
+	const float half_cell = p_cell_size * 0.5f;
+	const int cell_x = int(Math::floor((p_transform.origin.x + half_cell) / p_cell_size));
+	const int cell_z = int(Math::floor((p_transform.origin.z + half_cell) / p_cell_size));
 	return (uint64_t(uint32_t(cell_x)) << 32) | uint64_t(uint32_t(cell_z));
 }
 
@@ -1124,6 +1124,7 @@ bool MultiMeshAnimatorRenderer::_create_and_add_batch(RigState *p_state, const R
 	Batch batch;
 	batch.mesh_rid = p_mesh->get_rid();
 	batch.local_transform = p_attachment ? Transform3D() : p_local_transform;
+	batch.local_transform_identity = batch.local_transform == Transform3D();
 	batch.attachment_transform = p_attachment ? p_attachment_transform : Transform3D();
 	batch.cast_shadows = p_cast_shadows;
 	batch.is_attachment = p_attachment;
@@ -1303,19 +1304,60 @@ int MultiMeshAnimatorRenderer::_ensure_skin_cache_clip(RigState *p_state, int p_
 	return new_slot;
 }
 
-int MultiMeshAnimatorRenderer::_resolve_spatial_shard(RigState *p_state, const Transform3D &p_transform) {
+int MultiMeshAnimatorRenderer::_resolve_spatial_shard(RigState *p_state, uint64_t p_shard_key) {
 	if (p_state == nullptr) {
 		return -1;
 	}
-	const uint64_t key = _spatial_shard_cell_key(p_transform);
-	int *existing = p_state->spatial_shard_lookup.getptr(key);
+	int *existing = p_state->spatial_shard_lookup.getptr(p_shard_key);
 	if (existing != nullptr) {
 		return *existing;
 	}
 	if (int(p_state->spatial_shard_lookup.size()) >= SPATIAL_SHARD_MAX_COUNT) {
 		return p_state->spatial_shard_lookup.is_empty() ? -1 : 0;
 	}
-	return _ensure_spatial_shard(p_state, key);
+	if (!p_state->free_shard_indices.is_empty()) {
+		const int reuse_index = p_state->free_shard_indices[p_state->free_shard_indices.size() - 1];
+		p_state->free_shard_indices.resize(p_state->free_shard_indices.size() - 1);
+		if (reuse_index < 0 || reuse_index >= int(p_state->batches[0].shards.size())) {
+			return _ensure_spatial_shard(p_state, p_shard_key);
+		}
+		for (uint32_t b = 0; b < p_state->batches.size(); b++) {
+			SpatialShard &shard = p_state->batches[b].shards[reuse_index];
+			shard.entries.clear();
+			shard.active_count = 0;
+			shard.topology_dirty = true;
+			shard.buffer_dirty = true;
+			shard.bounds_dirty = true;
+			shard.visible_count_dirty = true;
+			shard.cached_bounds = AABB();
+			shard.has_cached_bounds = false;
+		}
+		p_state->spatial_shard_lookup[p_shard_key] = reuse_index;
+		return reuse_index;
+	}
+	return _ensure_spatial_shard(p_state, p_shard_key);
+}
+
+void MultiMeshAnimatorRenderer::_release_shard_if_empty(RigState *p_state, int p_shard_index, uint64_t p_cell_key) {
+	if (p_state == nullptr || p_state->batches.is_empty()) {
+		return;
+	}
+	if (p_shard_index < 0 || p_shard_index >= int(p_state->batches[0].shards.size())) {
+		return;
+	}
+	if (!p_state->batches[0].shards[p_shard_index].entries.is_empty()) {
+		return;
+	}
+	int *found = p_state->spatial_shard_lookup.getptr(p_cell_key);
+	if (found != nullptr && *found == p_shard_index) {
+		p_state->spatial_shard_lookup.erase(p_cell_key);
+	}
+	for (int i = 0; i < int(p_state->free_shard_indices.size()); i++) {
+		if (p_state->free_shard_indices[i] == p_shard_index) {
+			return;
+		}
+	}
+	p_state->free_shard_indices.push_back(p_shard_index);
 }
 
 int MultiMeshAnimatorRenderer::_ensure_spatial_shard(RigState *p_state, uint64_t p_shard_key) {
@@ -1380,29 +1422,33 @@ void MultiMeshAnimatorRenderer::release_rig(ObjectID p_rig_id) {
 	_free_state(state);
 }
 
-void MultiMeshAnimatorRenderer::_ensure_local_capacity(SpatialShard &r_shard, uint32_t p_local_index) {
-	if (p_local_index < uint32_t(r_shard.local_to_dense.size())) {
+void MultiMeshAnimatorRenderer::_ensure_entity_local_slots(RigState *p_state, uint32_t p_local_index) {
+	if (p_state == nullptr) {
 		return;
 	}
-	uint32_t new_capacity = r_shard.local_to_dense.is_empty() ? 16u : uint32_t(r_shard.local_to_dense.size());
-	while (new_capacity <= p_local_index) {
-		new_capacity *= 2u;
+	if (p_local_index < uint32_t(p_state->entity_shard_indices.size())) {
+		return;
 	}
-	const uint32_t old_size = r_shard.local_to_dense.size();
-	r_shard.local_to_dense.resize(new_capacity);
+	const uint32_t old_size = p_state->entity_shard_indices.size();
+	const uint32_t new_capacity = p_local_index + 1;
+	p_state->entity_shard_indices.resize(new_capacity);
+	p_state->entity_cell_keys.resize(new_capacity);
+	p_state->entity_dense_slots.resize(new_capacity);
 	for (uint32_t i = old_size; i < new_capacity; i++) {
-		r_shard.local_to_dense[i] = -1;
+		p_state->entity_shard_indices[i] = -1;
+		p_state->entity_cell_keys[i] = 0;
+		p_state->entity_dense_slots[i] = -1;
 	}
 }
 
-int32_t MultiMeshAnimatorRenderer::_find_dense(const SpatialShard &p_shard, uint32_t p_local_index) const {
-	if (p_local_index >= uint32_t(p_shard.local_to_dense.size())) {
+int32_t MultiMeshAnimatorRenderer::_find_dense(const LocalVector<int32_t> &p_dense_slots, uint32_t p_local_index) const {
+	if (p_local_index >= uint32_t(p_dense_slots.size())) {
 		return -1;
 	}
-	return p_shard.local_to_dense[p_local_index];
+	return p_dense_slots[p_local_index];
 }
 
-void MultiMeshAnimatorRenderer::_activate_dense(SpatialShard &r_shard, int32_t p_dense) {
+void MultiMeshAnimatorRenderer::_activate_dense(SpatialShard &r_shard, LocalVector<int32_t> &r_dense_slots, int32_t p_dense) {
 	if (p_dense < 0 || p_dense >= int(r_shard.entries.size())) {
 		return;
 	}
@@ -1414,8 +1460,8 @@ void MultiMeshAnimatorRenderer::_activate_dense(SpatialShard &r_shard, int32_t p
 		BatchEntry temp = r_shard.entries[target];
 		r_shard.entries[target] = r_shard.entries[p_dense];
 		r_shard.entries[p_dense] = temp;
-		r_shard.local_to_dense[r_shard.entries[target].local_index] = target;
-		r_shard.local_to_dense[r_shard.entries[p_dense].local_index] = p_dense;
+		r_dense_slots[r_shard.entries[target].local_index] = target;
+		r_dense_slots[r_shard.entries[p_dense].local_index] = p_dense;
 	}
 	r_shard.entries[target].active = true;
 	r_shard.active_count++;
@@ -1424,7 +1470,7 @@ void MultiMeshAnimatorRenderer::_activate_dense(SpatialShard &r_shard, int32_t p
 	r_shard.bounds_dirty = true;
 }
 
-void MultiMeshAnimatorRenderer::_deactivate_dense(SpatialShard &r_shard, int32_t p_dense) {
+void MultiMeshAnimatorRenderer::_deactivate_dense(SpatialShard &r_shard, LocalVector<int32_t> &r_dense_slots, int32_t p_dense) {
 	if (p_dense < 0 || p_dense >= int(r_shard.entries.size())) {
 		return;
 	}
@@ -1436,35 +1482,45 @@ void MultiMeshAnimatorRenderer::_deactivate_dense(SpatialShard &r_shard, int32_t
 		BatchEntry temp = r_shard.entries[last_active];
 		r_shard.entries[last_active] = r_shard.entries[p_dense];
 		r_shard.entries[p_dense] = temp;
-		r_shard.local_to_dense[r_shard.entries[last_active].local_index] = last_active;
-		r_shard.local_to_dense[r_shard.entries[p_dense].local_index] = p_dense;
+		r_dense_slots[r_shard.entries[last_active].local_index] = last_active;
+		r_dense_slots[r_shard.entries[p_dense].local_index] = p_dense;
 	}
-	r_shard.entries[p_dense].active = false;
+	r_shard.entries[last_active].active = false;
 	r_shard.active_count--;
 	r_shard.visible_count_dirty = true;
 	r_shard.buffer_dirty = true;
 	r_shard.bounds_dirty = true;
 }
 
-void MultiMeshAnimatorRenderer::_remove_entry_dense(SpatialShard &r_shard, uint32_t p_local_index) {
-	int32_t dense = _find_dense(r_shard, p_local_index);
-	if (dense < 0) {
+void MultiMeshAnimatorRenderer::_remove_entry_dense(SpatialShard &r_shard, LocalVector<int32_t> &r_dense_slots, int32_t p_dense, uint32_t p_local_index) {
+	if (p_dense < 0 || p_dense >= int(r_shard.entries.size())) {
 		return;
 	}
-	if (r_shard.entries[dense].active) {
-		_deactivate_dense(r_shard, dense);
-		dense = _find_dense(r_shard, p_local_index);
+	const bool was_active = r_shard.entries[p_dense].active;
+	if (was_active) {
+		const int last_active = r_shard.active_count - 1;
+		if (p_dense != last_active) {
+			BatchEntry temp = r_shard.entries[last_active];
+			r_shard.entries[last_active] = r_shard.entries[p_dense];
+			r_shard.entries[p_dense] = temp;
+			r_dense_slots[r_shard.entries[last_active].local_index] = last_active;
+			r_dense_slots[r_shard.entries[p_dense].local_index] = p_dense;
+		}
+		r_shard.entries[last_active].active = false;
+		r_shard.active_count--;
+		p_dense = last_active;
 	}
 	const int last = int(r_shard.entries.size()) - 1;
-	if (dense != last) {
-		r_shard.entries[dense] = r_shard.entries[last];
-		r_shard.local_to_dense[r_shard.entries[dense].local_index] = dense;
+	if (p_dense != last) {
+		r_shard.entries[p_dense] = r_shard.entries[last];
+		r_dense_slots[r_shard.entries[p_dense].local_index] = p_dense;
 	}
 	r_shard.entries.resize(last);
-	r_shard.local_to_dense[p_local_index] = -1;
+	r_dense_slots[p_local_index] = -1;
 	r_shard.topology_dirty = true;
 	r_shard.buffer_dirty = true;
 	r_shard.visible_count_dirty = true;
+	r_shard.bounds_dirty = true;
 }
 
 uint32_t MultiMeshAnimatorRenderer::add_entity(ObjectID p_rig_id, const Transform3D &p_transform,
@@ -1474,7 +1530,8 @@ uint32_t MultiMeshAnimatorRenderer::add_entity(ObjectID p_rig_id, const Transfor
 		r_error = "rig render state not acquired";
 		return UINT32_MAX;
 	}
-	const int shard_index = _resolve_spatial_shard(state, p_transform);
+	const uint64_t cell_key = _spatial_shard_cell_key(p_transform, spatial_shard_cell_size);
+	const int shard_index = _resolve_spatial_shard(state, cell_key);
 	if (shard_index < 0) {
 		r_error = "failed to create spatial shard";
 		return UINT32_MAX;
@@ -1486,19 +1543,18 @@ uint32_t MultiMeshAnimatorRenderer::add_entity(ObjectID p_rig_id, const Transfor
 		local_index = state->free_local_indices[state->free_local_indices.size() - 1];
 		state->free_local_indices.resize(state->free_local_indices.size() - 1);
 	}
-	if (local_index >= uint32_t(state->entity_shard_indices.size())) {
-		state->entity_shard_indices.resize(local_index + 1);
-	}
+	_ensure_entity_local_slots(state, local_index);
 	state->entity_shard_indices[local_index] = shard_index;
+	state->entity_cell_keys[local_index] = cell_key;
+	LocalVector<int32_t> &dense_slots = state->entity_dense_slots;
 	const int clip_index = int(Math::floor(p_clip_row + 0.5));
 	const int skin_cache_slot = _ensure_skin_cache_clip(state, clip_index);
 	for (uint32_t i = 0; i < state->batches.size(); i++) {
 		Batch &batch = state->batches[i];
 		SpatialShard &shard = batch.shards[shard_index];
-		_ensure_local_capacity(shard, local_index);
 		BatchEntry entry;
 		entry.local_index = local_index;
-		entry.transform = p_transform * batch.local_transform;
+		entry.transform = batch.local_transform_identity ? p_transform : p_transform * batch.local_transform;
 		entry.phase_offset = p_phase_offset;
 		entry.clip_row = p_clip_row;
 		entry.phase_rate = p_phase_rate;
@@ -1506,12 +1562,12 @@ uint32_t MultiMeshAnimatorRenderer::add_entity(ObjectID p_rig_id, const Transfor
 		entry.active = false;
 		const int dense = int(shard.entries.size());
 		shard.entries.push_back(entry);
-		shard.local_to_dense[local_index] = dense;
+		dense_slots[local_index] = dense;
 		shard.topology_dirty = true;
 		shard.buffer_dirty = true;
 		shard.visible_count_dirty = true;
 		if (p_visible) {
-			_activate_dense(shard, dense);
+			_activate_dense(shard, dense_slots, dense);
 		}
 	}
 	return local_index;
@@ -1529,78 +1585,210 @@ void MultiMeshAnimatorRenderer::remove_entity(ObjectID p_rig_id, uint32_t p_loca
 	if (shard_index < 0) {
 		return;
 	}
+	if (state->batches.is_empty() || shard_index >= int(state->batches[0].shards.size())) {
+		return;
+	}
+	const uint64_t old_cell_key = state->entity_cell_keys[p_local_index];
+	const int32_t dense = _find_dense(state->entity_dense_slots, p_local_index);
+	if (dense < 0) {
+		return;
+	}
 	for (uint32_t i = 0; i < state->batches.size(); i++) {
 		Batch &batch = state->batches[i];
 		if (shard_index < int(batch.shards.size())) {
-			_remove_entry_dense(batch.shards[shard_index], p_local_index);
+			_remove_entry_dense(batch.shards[shard_index], state->entity_dense_slots, dense, p_local_index);
 		}
 	}
+	_release_shard_if_empty(state, shard_index, old_cell_key);
 	state->entity_shard_indices[p_local_index] = -1;
+	state->entity_cell_keys[p_local_index] = 0;
 	state->free_local_indices.push_back(p_local_index);
 }
 
-void MultiMeshAnimatorRenderer::set_entity_transform(ObjectID p_rig_id, uint32_t p_local_index, const Transform3D &p_transform) {
-	RigState *state = _get_state(p_rig_id);
-	if (state == nullptr) {
+void MultiMeshAnimatorRenderer::_apply_entity_transform(RigState *p_state, uint32_t p_local_index, const Transform3D &p_transform) {
+	if (p_state == nullptr) {
 		return;
 	}
-	if (p_local_index >= uint32_t(state->entity_shard_indices.size())) {
+	if (p_local_index >= uint32_t(p_state->entity_shard_indices.size())) {
 		return;
 	}
-	const int old_shard_index = state->entity_shard_indices[p_local_index];
+	const int old_shard_index = p_state->entity_shard_indices[p_local_index];
 	if (old_shard_index < 0) {
 		return;
 	}
-	int new_shard_index = _resolve_spatial_shard(state, p_transform);
-	if (new_shard_index < 0) {
-		new_shard_index = old_shard_index;
+	if (p_state->batches.is_empty() || old_shard_index >= int(p_state->batches[0].shards.size())) {
+		return;
 	}
+	const uint64_t old_cell_key = p_state->entity_cell_keys[p_local_index];
+	int new_shard_index = old_shard_index;
+	const uint64_t cell_key = _spatial_shard_cell_key(p_transform, spatial_shard_cell_size);
+	if (cell_key != old_cell_key) {
+		const int resolved_shard = _resolve_spatial_shard(p_state, cell_key);
+		if (resolved_shard >= 0) {
+			new_shard_index = resolved_shard;
+			p_state->entity_cell_keys[p_local_index] = cell_key;
+		}
+	}
+	const int32_t dense = _find_dense(p_state->entity_dense_slots, p_local_index);
+	if (dense < 0) {
+		return;
+	}
+	LocalVector<int32_t> &dense_slots = p_state->entity_dense_slots;
 	if (new_shard_index == old_shard_index) {
-		for (uint32_t i = 0; i < state->batches.size(); i++) {
-			Batch &batch = state->batches[i];
+		for (uint32_t i = 0; i < p_state->batches.size(); i++) {
+			Batch &batch = p_state->batches[i];
 			if (old_shard_index >= int(batch.shards.size())) {
 				continue;
 			}
 			SpatialShard &shard = batch.shards[old_shard_index];
-			const int32_t dense = _find_dense(shard, p_local_index);
-			if (dense < 0) {
-				continue;
-			}
-			shard.entries[dense].transform = p_transform * batch.local_transform;
+			shard.entries[dense].transform = batch.local_transform_identity ? p_transform : p_transform * batch.local_transform;
 			shard.buffer_dirty = true;
 			shard.bounds_dirty = true;
 		}
 		return;
 	}
-	for (uint32_t i = 0; i < state->batches.size(); i++) {
-		Batch &batch = state->batches[i];
+	if (new_shard_index >= int(p_state->batches[0].shards.size())) {
+		return;
+	}
+	for (uint32_t i = 0; i < p_state->batches.size(); i++) {
+		Batch &batch = p_state->batches[i];
 		if (old_shard_index >= int(batch.shards.size()) || new_shard_index >= int(batch.shards.size())) {
 			continue;
 		}
 		SpatialShard &old_shard = batch.shards[old_shard_index];
-		const int32_t dense = _find_dense(old_shard, p_local_index);
-		if (dense < 0) {
-			continue;
-		}
 		BatchEntry entry = old_shard.entries[dense];
 		const bool was_active = entry.active;
-		entry.transform = p_transform * batch.local_transform;
+		entry.transform = batch.local_transform_identity ? p_transform : p_transform * batch.local_transform;
 		entry.active = false;
-		_remove_entry_dense(old_shard, p_local_index);
+		_remove_entry_dense(old_shard, dense_slots, dense, p_local_index);
 		SpatialShard &new_shard = batch.shards[new_shard_index];
-		_ensure_local_capacity(new_shard, p_local_index);
 		const int new_dense = int(new_shard.entries.size());
 		new_shard.entries.push_back(entry);
-		new_shard.local_to_dense[p_local_index] = new_dense;
+		dense_slots[p_local_index] = new_dense;
 		new_shard.topology_dirty = true;
 		new_shard.buffer_dirty = true;
 		new_shard.visible_count_dirty = true;
 		new_shard.bounds_dirty = true;
 		if (was_active) {
-			_activate_dense(new_shard, new_dense);
+			_activate_dense(new_shard, dense_slots, new_dense);
 		}
 	}
-	state->entity_shard_indices[p_local_index] = new_shard_index;
+	p_state->entity_shard_indices[p_local_index] = new_shard_index;
+	_release_shard_if_empty(p_state, old_shard_index, old_cell_key);
+}
+
+void MultiMeshAnimatorRenderer::_rebin_rig_spatial_shards(RigState *p_state) {
+	if (p_state == nullptr || p_state->batches.is_empty()) {
+		return;
+	}
+	struct SavedEntity {
+		uint32_t local_index = 0;
+		Transform3D entity_transform;
+		BatchEntry entry;
+		bool active = false;
+	};
+	LocalVector<SavedEntity> saved_entities;
+	Batch &reference_batch = p_state->batches[0];
+	for (uint32_t s = 0; s < reference_batch.shards.size(); s++) {
+		const SpatialShard &old_shard = reference_batch.shards[s];
+		for (uint32_t e = 0; e < old_shard.entries.size(); e++) {
+			const BatchEntry &entry = old_shard.entries[e];
+			SavedEntity saved;
+			saved.local_index = entry.local_index;
+			saved.entity_transform = reference_batch.local_transform_identity ? entry.transform : entry.transform * reference_batch.local_transform.affine_inverse();
+			saved.entry = entry;
+			saved.entry.active = false;
+			saved.active = entry.active;
+			saved_entities.push_back(saved);
+		}
+	}
+	RenderingServer *rs = RenderingServer::get_singleton();
+	for (uint32_t b = 0; b < p_state->batches.size(); b++) {
+		Batch &batch = p_state->batches[b];
+		if (rs != nullptr) {
+			for (uint32_t s = 0; s < batch.shards.size(); s++) {
+				SpatialShard &shard = batch.shards[s];
+				if (shard.instance.is_valid()) {
+					rs->free_rid(shard.instance);
+				}
+				if (shard.multimesh.is_valid()) {
+					rs->free_rid(shard.multimesh);
+				}
+			}
+		}
+		batch.shards.clear();
+	}
+	p_state->spatial_shard_lookup.clear();
+	p_state->free_shard_indices.clear();
+	for (uint32_t i = 0; i < p_state->entity_shard_indices.size(); i++) {
+		p_state->entity_shard_indices[i] = -1;
+		p_state->entity_cell_keys[i] = 0;
+		p_state->entity_dense_slots[i] = -1;
+	}
+	for (uint32_t i = 0; i < saved_entities.size(); i++) {
+		SavedEntity &saved = saved_entities[i];
+		const uint64_t cell_key = _spatial_shard_cell_key(saved.entity_transform, spatial_shard_cell_size);
+		const int shard_index = _resolve_spatial_shard(p_state, cell_key);
+		if (shard_index < 0 || p_state->batches.is_empty() || shard_index >= int(p_state->batches[0].shards.size())) {
+			continue;
+		}
+		_ensure_entity_local_slots(p_state, saved.local_index);
+		if (saved.local_index < uint32_t(p_state->entity_shard_indices.size())) {
+			p_state->entity_shard_indices[saved.local_index] = shard_index;
+			p_state->entity_cell_keys[saved.local_index] = cell_key;
+		}
+		for (uint32_t b = 0; b < p_state->batches.size(); b++) {
+			Batch &batch = p_state->batches[b];
+			SpatialShard &shard = batch.shards[shard_index];
+			BatchEntry entry = saved.entry;
+			entry.transform = batch.local_transform_identity ? saved.entity_transform : saved.entity_transform * batch.local_transform;
+			const int dense = int(shard.entries.size());
+			shard.entries.push_back(entry);
+			p_state->entity_dense_slots[saved.local_index] = dense;
+			shard.topology_dirty = true;
+			shard.buffer_dirty = true;
+			shard.visible_count_dirty = true;
+			shard.bounds_dirty = true;
+			if (saved.active) {
+				_activate_dense(shard, p_state->entity_dense_slots, dense);
+			}
+		}
+	}
+}
+
+void MultiMeshAnimatorRenderer::set_spatial_shard_cell_size(float p_cell_size) {
+	if (!Math::is_finite(p_cell_size)) {
+		ERR_PRINT("MultiMeshAnimatorRenderer: spatial shard cell size must be finite.");
+		return;
+	}
+	if (p_cell_size < MIN_SPATIAL_SHARD_CELL_SIZE || p_cell_size > MAX_SPATIAL_SHARD_CELL_SIZE) {
+		ERR_PRINT(vformat("MultiMeshAnimatorRenderer: spatial shard cell size %.2f is outside [%.1f, %.1f] metres.", p_cell_size, MIN_SPATIAL_SHARD_CELL_SIZE, MAX_SPATIAL_SHARD_CELL_SIZE));
+		return;
+	}
+	if (spatial_shard_cell_size == p_cell_size) {
+		return;
+	}
+	spatial_shard_cell_size = p_cell_size;
+	for (uint32_t i = 0; i < rig_state_list.size(); i++) {
+		_rebin_rig_spatial_shards(rig_state_list[i]);
+	}
+}
+
+void MultiMeshAnimatorRenderer::set_entity_transform(ObjectID p_rig_id, uint32_t p_local_index, const Transform3D &p_transform) {
+	_apply_entity_transform(_get_state(p_rig_id), p_local_index, p_transform);
+}
+
+void MultiMeshAnimatorRenderer::set_entity_transforms(ObjectID p_rig_id, const uint32_t *p_local_indices, const Transform3D *p_transforms, int p_count) {
+	if (p_count <= 0 || p_local_indices == nullptr || p_transforms == nullptr) {
+		return;
+	}
+	RigState *state = _get_state(p_rig_id);
+	if (state == nullptr) {
+		return;
+	}
+	for (int i = 0; i < p_count; i++) {
+		_apply_entity_transform(state, p_local_indices[i], p_transforms[i]);
+	}
 }
 
 void MultiMeshAnimatorRenderer::set_entity_visibility(ObjectID p_rig_id, uint32_t p_local_index, bool p_visible) {
@@ -1615,20 +1803,20 @@ void MultiMeshAnimatorRenderer::set_entity_visibility(ObjectID p_rig_id, uint32_
 	if (shard_index < 0) {
 		return;
 	}
+	const int32_t dense = _find_dense(state->entity_dense_slots, p_local_index);
+	if (dense < 0) {
+		return;
+	}
 	for (uint32_t i = 0; i < state->batches.size(); i++) {
 		Batch &batch = state->batches[i];
 		if (shard_index >= int(batch.shards.size())) {
 			continue;
 		}
 		SpatialShard &shard = batch.shards[shard_index];
-		const int32_t dense = _find_dense(shard, p_local_index);
-		if (dense < 0) {
-			continue;
-		}
 		if (p_visible) {
-			_activate_dense(shard, dense);
+			_activate_dense(shard, state->entity_dense_slots, dense);
 		} else {
-			_deactivate_dense(shard, dense);
+			_deactivate_dense(shard, state->entity_dense_slots, dense);
 		}
 	}
 }
@@ -1646,6 +1834,10 @@ void MultiMeshAnimatorRenderer::set_entity_animation(ObjectID p_rig_id, uint32_t
 	if (shard_index < 0) {
 		return;
 	}
+	const int32_t dense = _find_dense(state->entity_dense_slots, p_local_index);
+	if (dense < 0) {
+		return;
+	}
 	const int clip_index = int(Math::floor(p_clip_row + 0.5));
 	const int skin_cache_slot = _ensure_skin_cache_clip(state, clip_index);
 	for (uint32_t i = 0; i < state->batches.size(); i++) {
@@ -1654,10 +1846,6 @@ void MultiMeshAnimatorRenderer::set_entity_animation(ObjectID p_rig_id, uint32_t
 			continue;
 		}
 		SpatialShard &shard = batch.shards[shard_index];
-		const int32_t dense = _find_dense(shard, p_local_index);
-		if (dense < 0) {
-			continue;
-		}
 		shard.entries[dense].phase_offset = p_phase_offset;
 		shard.entries[dense].clip_row = p_clip_row;
 		shard.entries[dense].phase_rate = p_phase_rate;
@@ -1733,6 +1921,45 @@ void MultiMeshAnimatorRenderer::set_shadow_casting_enabled(bool p_enabled) {
 	}
 }
 
+void MultiMeshAnimatorRenderer::_apply_shard_bounds(SpatialShard &r_shard, bool p_has_bounds, const AABB &p_bounds) {
+	RenderingServer *rs = RenderingServer::get_singleton();
+	if (rs == nullptr || !r_shard.multimesh.is_valid() || !r_shard.instance.is_valid()) {
+		return;
+	}
+	if (!p_has_bounds) {
+		if (!r_shard.has_cached_bounds) {
+			return;
+		}
+		rs->multimesh_set_custom_aabb(r_shard.multimesh, AABB());
+		rs->instance_set_custom_aabb(r_shard.instance, AABB());
+		r_shard.cached_bounds = AABB();
+		r_shard.has_cached_bounds = false;
+		return;
+	}
+	if (!r_shard.has_cached_bounds) {
+		r_shard.cached_bounds = p_bounds;
+		r_shard.has_cached_bounds = true;
+		rs->multimesh_set_custom_aabb(r_shard.multimesh, p_bounds);
+		rs->instance_set_custom_aabb(r_shard.instance, p_bounds);
+		return;
+	}
+	if (r_shard.cached_bounds.encloses(p_bounds)) {
+		return;
+	}
+	AABB merged = r_shard.cached_bounds;
+	merged.merge_with(p_bounds);
+	const Vector3 inner = p_bounds.size;
+	const Vector3 outer = merged.size;
+	const bool horizontally_bloated = outer.x > inner.x * 2.0f + 1.0f && outer.z > inner.z * 2.0f + 1.0f;
+	const bool vertically_bloated = outer.y > inner.y * 2.0f + 8.0f;
+	if (horizontally_bloated || vertically_bloated) {
+		merged = p_bounds;
+	}
+	r_shard.cached_bounds = merged;
+	rs->multimesh_set_custom_aabb(r_shard.multimesh, merged);
+	rs->instance_set_custom_aabb(r_shard.instance, merged);
+}
+
 void MultiMeshAnimatorRenderer::_flush_shard(const Batch &p_batch, SpatialShard &r_shard) {
 	RenderingServer *rs = RenderingServer::get_singleton();
 	if (rs == nullptr || !r_shard.multimesh.is_valid() || !r_shard.instance.is_valid()) {
@@ -1753,35 +1980,15 @@ void MultiMeshAnimatorRenderer::_flush_shard(const Batch &p_batch, SpatialShard 
 		r_shard.bounds_dirty = true;
 		r_shard.buffer_dirty = true;
 	}
-	if (r_shard.bounds_dirty) {
-		if (r_shard.active_count <= 0) {
-			rs->multimesh_set_custom_aabb(r_shard.multimesh, AABB());
-			rs->instance_set_custom_aabb(r_shard.instance, AABB());
-		} else {
-			bool has_bounds = false;
-			AABB bounds;
-			for (int i = 0; i < r_shard.active_count; i++) {
-				const Transform3D &transform = r_shard.entries[i].transform;
-				const float radius = p_batch.cull_radius * _transform_max_scale(transform);
-				const Vector3 extent(radius, radius, radius);
-				const AABB instance_bounds(transform.origin - extent, extent * 2.0f);
-				if (!has_bounds) {
-					bounds = instance_bounds;
-					has_bounds = true;
-				} else {
-					bounds.merge_with(instance_bounds);
-				}
-			}
-			rs->multimesh_set_custom_aabb(r_shard.multimesh, bounds);
-			rs->instance_set_custom_aabb(r_shard.instance, bounds);
-		}
-		r_shard.bounds_dirty = false;
-	}
 	if (r_shard.visible_count_dirty) {
 		rs->multimesh_set_visible_instances(r_shard.multimesh, r_shard.active_count);
 		r_shard.visible_count_dirty = false;
 	}
-	if (r_shard.buffer_dirty) {
+	const bool pack_buffer = r_shard.buffer_dirty;
+	const bool bounds_in_pack = pack_buffer && r_shard.bounds_dirty && !r_shard.entries.is_empty();
+	AABB packed_bounds;
+	bool has_packed_bounds = false;
+	if (pack_buffer) {
 		const int count = int(r_shard.entries.size());
 		if (count <= 0) {
 			r_shard.buffer.clear();
@@ -1808,6 +2015,17 @@ void MultiMeshAnimatorRenderer::_flush_shard(const Batch &p_batch, SpatialShard 
 				dst[13] = entry.clip_row;
 				dst[14] = entry.phase_rate;
 				dst[15] = float(entry.skin_cache_slot);
+				if (bounds_in_pack) {
+					const float radius = p_batch.cull_radius * _transform_max_scale(t);
+					const Vector3 extent(radius, radius, radius);
+					const AABB instance_bounds(t.origin - extent, extent * 2.0f);
+					if (!has_packed_bounds) {
+						packed_bounds = instance_bounds;
+						has_packed_bounds = true;
+					} else {
+						packed_bounds.merge_with(instance_bounds);
+					}
+				}
 			}
 			for (int i = r_shard.active_count; i < count; i++) {
 				float *dst = out + i * 16;
@@ -1815,9 +2033,35 @@ void MultiMeshAnimatorRenderer::_flush_shard(const Batch &p_batch, SpatialShard 
 					dst[j] = 0.0f;
 				}
 			}
+			if (bounds_in_pack) {
+				_apply_shard_bounds(r_shard, has_packed_bounds, packed_bounds);
+				r_shard.bounds_dirty = false;
+			}
 			rs->multimesh_set_buffer(r_shard.multimesh, r_shard.buffer);
 		}
 		r_shard.buffer_dirty = false;
+	}
+	if (r_shard.bounds_dirty) {
+		if (r_shard.active_count <= 0) {
+			_apply_shard_bounds(r_shard, false, AABB());
+		} else {
+			bool has_bounds = false;
+			AABB bounds;
+			for (int i = 0; i < r_shard.active_count; i++) {
+				const Transform3D &transform = r_shard.entries[i].transform;
+				const float radius = p_batch.cull_radius * _transform_max_scale(transform);
+				const Vector3 extent(radius, radius, radius);
+				const AABB instance_bounds(transform.origin - extent, extent * 2.0f);
+				if (!has_bounds) {
+					bounds = instance_bounds;
+					has_bounds = true;
+				} else {
+					bounds.merge_with(instance_bounds);
+				}
+			}
+			_apply_shard_bounds(r_shard, has_bounds, bounds);
+		}
+		r_shard.bounds_dirty = false;
 	}
 }
 
@@ -1902,6 +2146,7 @@ Dictionary MultiMeshAnimatorRenderer::get_statistics() const {
 	stats["body_batches"] = body_batch_count;
 	stats["attachment_batches"] = attachment_batch_count;
 	stats["spatial_shards"] = spatial_shards;
+	stats["spatial_shard_cell_size"] = spatial_shard_cell_size;
 	stats["batch_entries"] = entry_count;
 	stats["active_batch_entries"] = active_entry_count;
 	stats["attachment_batch_entries"] = attachment_entry_count;
