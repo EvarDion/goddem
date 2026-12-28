@@ -5,7 +5,7 @@
 > `docs/bonevat_engine_integration.md` sections "Passive readiness resilience +
 > compact dense driver", "GDR cached-fill stale event cleanup" and "Cached CPU
 > attachment fast path and bulk transform upload". `goddem` branch
-> `BoneVATAnimations` HEAD `13b32b9977bec2`
+> `BoneVATAnimations` HEAD `44f7a9a2ff44a6`
 > (`perf(bonevat): batch CPU attachment transform updates`); preceding commits
 > `e9fa8486f06c3c` (GDR cached-event cleanup), `3e6a8dc576f68d` (passive
 > resilience + dense driver), `aca5d2eecf6913`, `2ddb3c7cceff84`, `f18ddcdbb239f0`.

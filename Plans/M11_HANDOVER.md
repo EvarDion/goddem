@@ -41,7 +41,7 @@ after that are working-tree/committed on `BoneVATAnimations` and not pinned.
 
 ## 0. Latest working-tree performance/instrumentation status (2026-12-28)
 
-- Branch `BoneVATAnimations`, latest `goddem` HEAD `13b32b9977bec2`
+- Branch `BoneVATAnimations`, latest `goddem` HEAD `44f7a9a2ff44a6`
   (`perf(bonevat): batch CPU attachment transform updates`). Pinned release
   `2026-12-28` (`e05b4b462599a2`, b54) intentionally unchanged.
 - Performance commits after pin: `23f9eda66f6d7f`, `67c168d2491cf0`,
