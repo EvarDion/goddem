@@ -1465,3 +1465,40 @@ remains for attachments, normal maps and odd skin layouts. Next optimization
 candidates: lazy active-clip cache if VRAM/spawn must shrink (~3x lower cache
 cost for single-clip workloads), then spatial shards/culling for the remaining
 non-skinning geometry/raster floor and attachment batches.
+
+
+### 15.10 Lazy active-clip cache refinement (2026-12-29)
+
+Follow-up keeps the cache lazy per clip used by entities instead of building all
+clips at rent acquire:
+- `RigState` tracks `clip_cache_slots` (palette clip -> cache slot) and
+  `cached_skin_clips` (slot -> palette clip); `BatchEntry.skin_cache_slot` is
+  written to `INSTANCE_CUSTOM.w`; cache shader computes
+  `cache_row = cache_slot * phase_buckets + bucket`.
+- `add_entity` and `set_entity_animation` call `_ensure_skin_cache_clip()`; a new
+  clip appends rows and rebuilds every capable batch cache texture, updates the
+  material `skin_cache_tex` parameter, and records build time/bytes. Build
+  failure switches the batch to the palette shader variant using stored fallback
+  material parameters.
+- Single-clip Walk workload builds 64 rows / 61,261,824 logical bytes in
+  ~124-128 ms instead of 3 clips / 183,785,472 bytes / ~370 ms. All 3 clips
+  lazily build with cumulative 759 ms when clip switching is exercised.
+
+Same-binary 50K/100K A/B: 50K 15.84 -> **18.97 FPS**, median 40.88 -> 37.57 ms,
+p95 279.67 -> **177.16 ms**, closeup 280.8 -> **178.2 ms**, VRAM 227.4 ->
+285.9 MB (+58.5 MB vs +233.8 eager), spawn 447.2 -> 605.9 ms (+159 ms vs +392
+eager); 100K 8.73 -> **10.55 FPS**, median 75.60 -> 68.20 ms, p95 540.12 ->
+**351.69 ms**, closeup 562.9 -> **353.7 ms**, VRAM 367.2 -> 425.6 MB (+58.4 MB
+vs +232.1 eager), spawn 847.0 -> 1016.5 ms (+170 ms vs +421 eager). Rendering
+gain is unchanged from eager cache.
+
+Validation: visual tests pass; `mma_anim_change_nosat` 8/8 checks pass including
+Idle/Run/Walk clip switches (final cache 3 clips 183,785,472 bytes, no shader
+errors); full-detail 10K legacy gate new 67.33/67.01 FPS vs pinned 67.25/67.17,
+VRAM 314.4 MB identical, static 1484.9 vs 1484.8 MB, sys RAM noise; MMA 10K arm
+68.02 vs 61.32 FPS, VRAM 175.6 vs 117.2 MB (+58.4 MB), spawn 268.2 vs 93.7 ms.
+Evidence updated in `results_multimesh_animator_skin_cache.json`.
+
+Next candidate: spatial shards/culling for the remaining non-skinning
+geometry/raster floor (~53% closeup prior audit) and attachment batches, then
+moving-population bulk transform/bounds optimization.

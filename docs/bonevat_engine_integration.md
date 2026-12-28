@@ -830,3 +830,33 @@ Validation:
   lazy active-clip cache to reduce cache VRAM/build ~3x for single-clip
   workloads, then spatial shards/culling for the non-skinning geometry floor
   and attachment batches.
+
+
+### Lazy active-clip cache refinement (2026-12-29)
+
+Cache construction is now lazy per clip actually used by entities. `RigState`
+maps palette clip indices to compact cache slots, each `BatchEntry` carries its
+cache slot in `INSTANCE_CUSTOM.w`, and the cache shader computes
+`cache_row = cache_slot * phase_buckets + bucket`. The first entity using a clip
+triggers `_ensure_skin_cache_clip()` for all capable body batches; adding another
+clip appends cache rows and rebuilds active textures, and a texture build failure
+falls back that batch to the palette shader (fallback variant params retained in
+`Batch`). The single-clip Walk benchmark now builds 64 rows / 61,261,824 logical
+bytes in ~124-128 ms instead of 192 rows / 183,785,472 bytes / ~370 ms.
+
+Same-binary 50K/100K A/B: 50K 15.84 -> **18.97 FPS**, median 40.88 -> 37.57 ms,
+p95 279.67 -> **177.16 ms**, closeup GPU 280.8 -> **178.2 ms**, VRAM 227.4 ->
+285.9 MB (+58.5 MB), spawn 447.2 -> 605.9 ms; 100K 8.73 -> **10.55 FPS**,
+median 75.60 -> 68.20 ms, p95 540.12 -> **351.69 ms**, closeup 562.9 ->
+**353.7 ms**, VRAM 367.2 -> 425.6 MB (+58.4 MB), spawn 847.0 -> 1016.5 ms.
+Rendering gain matches eager cache while VRAM/spawn overhead drops ~3x.
+Validation: `MMA_STAGE3_VISUAL_OK`, `MMA_STAGE3_MATERIAL_VISUAL_OK`;
+`mma_anim_change_nosat` 8/8 checks with Idle/Run/Walk clip switches (all 3 clips
+lazily built, 183,785,472 bytes, no shader errors); lazy full-detail 10K legacy
+gate new 67.33/67.01 FPS vs pinned 67.25/67.17, VRAM 314.4 MB identical, static
+1484.9 vs 1484.8 MB, sys RAM within noise; MMA 10K arm 68.02 vs 61.32 FPS, VRAM
+175.6 vs 117.2 MB (+58.4 MB), spawn 268.2 vs 93.7 ms. Evidence:
+`results_multimesh_animator_skin_cache.json` (`lazy_active_clip_ab`,
+`lazy_full_detail_10k_gate`); raw logs in `W:\Work\Godot\.tmp\mma-skin-cache-lazy-ab`
+and `mma_lazy_cache_gate_*.log`. Next candidate: spatial shards/culling for the
+remaining non-skinning geometry/raster floor and attachment batches.

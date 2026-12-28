@@ -436,3 +436,18 @@ RGBA16F precision. Full-detail 10K legacy gate unchanged vs pinned control
 (314.4 MB VRAM, 67.11-67.29 vs 67.24-67.42 FPS); MMA 10K arm 61.06 -> 67.96 FPS
 at 375.0 MB VRAM. Evidence:
 `results_multimesh_animator_skin_cache.json`.
+
+
+## MultiMeshAnimator3D lazy active-clip cache refinement (2026-12-29)
+
+Cache now builds lazily per clip actually used: 33 body batches, Walk-only
+61,261,824 logical bytes / ~124-128 ms (3-clip eager was 183,785,472 bytes /
+~370 ms); clip slot is carried in `INSTANCE_CUSTOM.w`, additional clips append
+rows and rebuild, build failure falls back to palette. Same-binary A/B: 50K
+15.84 -> 18.97 FPS, closeup p95 279.67 -> 177.16 ms, VRAM 227.4 -> 285.9 MB
+(+58.5 MB), spawn 447.2 -> 605.9 ms; 100K 8.73 -> 10.55 FPS, p95 540.12 ->
+351.69 ms, VRAM 367.2 -> 425.6 MB (+58.4 MB), spawn 847.0 -> 1016.5 ms. Visual
+tests pass; `mma_anim_change_nosat` 8/8 checks with Idle/Run/Walk clip switches;
+full-detail 10K legacy gate unchanged vs pinned (314.4 MB VRAM, 67.01-67.33 vs
+67.17-67.25 FPS); MMA 10K arm 68.02 vs 61.32 FPS at 175.6 vs 117.2 MB. Evidence
+updated in `results_multimesh_animator_skin_cache.json`.

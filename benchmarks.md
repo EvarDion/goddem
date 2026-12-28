@@ -6114,3 +6114,36 @@ one-time build 379.26 ms, static 147.2 MB unchanged. The cache adds ~258 MB
 VRAM to the MMA arm (still lower than legacy 314.4 MB in this arm) and is a
 measured tradeoff; optional follow-up is lazy active-clip caching (~3x lower
 cache VRAM/build for single-clip workloads).
+
+
+### Lazy active-clip cache refinement (2026-12-29)
+
+The cache now builds lazily when an entity first uses a clip instead of eagerly
+building every clip at rig acquisition. Active cache clips are mapped through a
+per-instance cache slot (written to `INSTANCE_CUSTOM.w`); additional clips append
+rows and rebuild the active set, and a build failure falls back that batch to the
+palette shader. For the single-clip Walk benchmark only 64 rows are built
+(61,261,824 logical bytes, ~124-128 ms) instead of 192 rows (183,785,472 bytes,
+~370 ms). Same-binary A/B (`.tmp\mma-skin-cache-lazy-ab`):
+
+| Scale | Cache | Avg FPS | Median | P95 | P99 | Closeup GPU (depth + opaque) | VRAM | Spawn |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| 50K | off | 15.84 | 40.88 ms | 279.67 ms | 280.92 ms | 280.8 ms (107.6 + 171.8) | 227.4 MB | 447.2 ms |
+| 50K | on | **18.97** | **37.57 ms** | **177.16 ms** | 178.64 ms | **178.2 ms (83.0 + 93.9)** | 285.9 MB | 605.9 ms |
+| 100K | off | 8.73 | 75.60 ms | 540.12 ms | 563.80 ms | 562.9 ms (214.7 + 345.3) | 367.2 MB | 847.0 ms |
+| 100K | on | **10.55** | **68.20 ms** | **351.69 ms** | 355.00 ms | **353.7 ms (164.3 + 186.7)** | 425.6 MB | 1016.5 ms |
+
+Rendering performance matches the eager cache prototype (50K 18.97 FPS / p95
+177.16 ms; 100K 10.55 FPS / p95 351.69 ms) while reducing the VRAM increase
+from +233.8/+232.1 MB to **+58.5/+58.4 MB** and spawn increase from +392/+421 ms
+to **+159/+170 ms** (50K/100K). Clip-switch validation
+(`mma_anim_change_nosat`, Idle/Run/Walk) passed 8/8 checks and lazily built all
+3 clips (final `skin_cache_bytes=183,785,472`, cumulative build 759 ms).
+
+Lazy full-detail 10K gate: legacy path new 67.33 / 67.01 FPS, median 15.20 /
+15.19 ms, p95 16.40 / 16.30 ms vs pinned 67.25 / 67.17 FPS, median 15.17 /
+15.29 ms, p95 16.47 / 16.37 ms; VRAM 314.4 MB identical, static 1484.9 vs
+1484.8 MB, sys RAM within noise. MMA 10K arm cache on vs off: 68.02 vs 61.32 FPS,
+median 14.51 vs 16.12 ms, p95 15.51 vs 17.34 ms, VRAM 175.6 vs 117.2 MB
+(+58.4 MB), build 127.6 ms, spawn 268.2 vs 93.7 ms, static 147.9 MB unchanged.
+Evidence updated in `results_multimesh_animator_skin_cache.json`.

@@ -5,10 +5,11 @@
 - Engine branch: `BoneVATAnimations`.
 - Baseline/handover docs prior commit: `91801d9b5e4e2f`; implementation base
   engine code `480202dfd72de7` (MVP benchmark switch + GDR MultiMesh fix).
-- Current change implements Architecture B (pre-skinned RGBA16F body vertex
-  cache) in `scene/3d/multimesh_animator_renderer.{h,cpp}`; evidence is in
-  `tests/bonevat/engine_vat/results_multimesh_animator_skin_cache.json` and
-  `benchmarks.md` / `Plans/MultiMeshAnimator3D.MD` section 15.9 /
+- Pre-skinned RGBA16F body vertex cache committed in `797ee28a3df225`
+  (Architecture B; all clips eager). Current change refines it to build lazily
+  per active clip (section 15.10) in `scene/3d/multimesh_animator_renderer.{h,cpp}`;
+  evidence is in `tests/bonevat/engine_vat/results_multimesh_animator_skin_cache.json`
+  and `benchmarks.md` / `Plans/MultiMeshAnimator3D.MD` section 15.9-15.10 /
   `docs/bonevat_engine_integration.md` / `tests/bonevat/engine_vat/README.md`.
 - Stable pin remains `2026-12-28.2` (`goddem-vat-2026-12-28.2`, code
   `177509c8e4cc56`, pin dir `W:\Work\Godot\pinned\goddem-gdr\2026-12-28.2`).
@@ -43,8 +44,11 @@
   sets `VERTEX`/`NORMAL`; depth prepass and opaque pass share the same cache.
 - Fallback to existing palette skinning remains for attachments, normal-map
   body variants, invalid/missing skin arrays and oversized parts.
-- 33 body batches, 59,826 cached vertices, 183,785,472 logical cache bytes,
-  one-time cache build ~369-379 ms (~370 ms).
+- 33 body batches, 59,826 cached vertices; lazy per active clip: Walk-only 64
+  rows / 61,261,824 logical bytes / ~124-128 ms build (all 3 clips 183,785,472
+  bytes, cumulative ~759 ms). Active clip slot is written to `INSTANCE_CUSTOM.w`;
+  adding a clip appends rows and rebuilds active textures; build failure falls
+  back the batch to the palette shader.
 - Temporary A/B toggle: `MMA_DISABLE_SKIN_CACHE=1` (unset = cache enabled).
   Retained for follow-up measurements; remove or expose as a setting before a
   stable pin if desired.
@@ -75,17 +79,40 @@ same-binary A/B sessions. Raw logs:
 - Cache texture bandwidth did not erase ALU savings: closeup depth 107.1 ->
   82.7 ms and opaque 172.9 -> 93.5 ms at 50K.
 
+### Lazy active-clip cache refinement (current)
+
+Cache builds lazily when an entity first uses a clip; slot mapping is carried in
+`INSTANCE_CUSTOM.w`, additional clips append rows and rebuild active textures,
+and build failure falls back to palette. Walks-only logical cache: 61,261,824
+bytes (64 rows) in ~124-128 ms; 3 clips lazy -> 183,785,472 bytes cumulative
+build 759 ms (mma_anim_change_nosat 8/8 checks). Same-binary A/B:
+- 50K: 15.84 -> **18.97 FPS**, median 40.88 -> 37.57 ms, p95 279.67 -> **177.16 ms**,
+  closeup 280.8 -> **178.2 ms** (83.0 + 93.9), VRAM 227.4 -> **285.9 MB**
+  (+58.5 MB vs eager +233.8 MB), spawn 447.2 -> 605.9 ms (+159 ms vs +392 ms).
+- 100K: 8.73 -> **10.55 FPS**, median 75.60 -> 68.20 ms, p95 540.12 ->
+  **351.69 ms**, closeup 562.9 -> **353.7 ms** (164.3 + 186.7), VRAM 367.2 ->
+  **425.6 MB** (+58.4 MB vs eager +232.1 MB), spawn 847.0 -> 1016.5 ms
+  (+170 ms vs +421 ms).
+- Rendering gain identical to eager cache; VRAM/spawn overhead ~3x lower.
+- Lazy gate logs: `W:\Work\Godot\.tmp\mma_lazy_cache_gate_*.log`, A/B logs
+  `W:\Work\Godot\.tmp\mma-skin-cache-lazy-ab\`.
+- Visual: `MMA_STAGE3_VISUAL_OK`, `MMA_STAGE3_MATERIAL_VISUAL_OK`; clip switching
+  `mma_anim_change_nosat` checks=8 failures=0.
+
 ### Full-detail 10K gate
 
-Legacy engine-VAT path (new vs pinned `2026-12-28.2` control, 2 runs each):
-- New: 67.29 / 67.11 FPS, median 15.14 / 15.19 ms, p95 16.31 / 16.68 ms.
-- Pinned: 67.24 / 67.42 FPS, median 15.13 ms, p95 16.27 / 16.45 ms.
-- VRAM 314.4 MB identical; static peak 1484.8 vs 1484.7 MB; sys RAM within
+Legacy engine-VAT path (new vs pinned `2026-12-28.2` control, 2 runs each,
+lazy-cache build):
+- New: 67.33 / 67.01 FPS, median 15.20 / 15.19 ms, p95 16.40 / 16.30 ms.
+- Pinned: 67.25 / 67.17 FPS, median 15.17 / 15.29 ms, p95 16.47 / 16.37 ms.
+- VRAM 314.4 MB identical; static peak 1484.9 vs 1484.8 MB; sys RAM within
   noise. Gate passed; legacy path untouched by the cache code.
 - MMA full-detail 10K arm (`--animator=mma`, same binary): cache on vs off
-  67.96 vs 61.06 FPS, median 14.50 vs 16.36 ms, p95 15.59 vs 17.35 ms,
-  VRAM 375.0 vs 117.2 MB (+257.8 MB), static 147.2 MB unchanged, build 379 ms.
-- Gate logs: `W:\Work\Godot\.tmp\mma_cache_gate_*.log`.
+  68.02 vs 61.32 FPS, median 14.51 vs 16.12 ms, p95 15.51 vs 17.34 ms,
+  VRAM 175.6 vs 117.2 MB (+58.4 MB), spawn 268.2 vs 93.7 ms, static 147.9 MB
+  unchanged, build 127.6 ms / 61,261,824 bytes.
+- Gate logs: `W:\Work\Godot\.tmp\mma_lazy_cache_gate_*.log` (eager prototype
+  gate archived as `mma_cache_gate_*.log`).
 
 ### Visual parity
 
@@ -106,14 +133,12 @@ Legacy engine-VAT path (new vs pinned `2026-12-28.2` control, 2 runs each):
 
 ## Next likely work
 
-1. Optional VRAM/spawn optimization: lazy active-clip cache so only clips
-   actually used by entities are built (single-clip workload ~61 MB logical /
-   ~78 MB measured instead of 183.8 MB; build ~125 ms instead of ~370 ms).
-   Requires cache-row mapping per clip (shader currently indexes palette_row
-   directly) or equivalent; keep palette fallback for clips not yet cached.
-2. Spatial shards/culling for the remaining non-skinning geometry/raster floor
+1. Spatial shards/culling for the remaining non-skinning geometry/raster floor
    (~53% closeup prior audit) and attachment batches (~10-11.5%); whole-population
-   AABBs currently prevent spatial culling.
+   AABBs currently prevent spatial culling. This is now the dominant closeup cost
+   (~178 ms 50K / ~354 ms 100K after cache).
+2. Moving-population bulk transform/bounds path (`move=1`) optimization and clean
+   validation.
 3. Moving population (`move=1`) bulk transform/bounds path still needs
    optimization and clean validation; not covered by `move=0` baseline.
 4. Promotion/demotion, SAT rendering, physics/ragdoll remain later stages.

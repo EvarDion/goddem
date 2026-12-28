@@ -32,11 +32,11 @@ class RenderingServer;
  * Side effects: Creates/frees RenderingServer MultiMesh/instance RIDs and
  * ShaderMaterial/ImageTexture resources; flushes dirty buffers once per frame.
  * Thread safety: Main thread only.
- * Performance: Per-rig shared palette cache plus RGBA16F pre-skinned body
- * vertex cache (eligible body batches sample VERTEX_ID/palette_row instead of
- * per-instance palette skinning; MMA_DISABLE_SKIN_CACHE=1 disables it for A/B);
- * per-batch buffers; no per-frame buffer rebuild during static/linear playback
- * or attachment updates.
+ * Performance: Per-rig shared palette cache plus lazy per-active-clip RGBA16F
+ * pre-skinned body vertex cache (eligible body batches sample VERTEX_ID and a
+ * cache row from INSTANCE_CUSTOM.w instead of per-instance palette skinning;
+ * MMA_DISABLE_SKIN_CACHE=1 disables it for A/B); per-batch buffers; no per-frame
+ * buffer rebuild during static/linear playback or attachment updates.
  * Limitations: Supports single-surface BaseMaterial3D parts (opaque, alpha,
  * alpha-scissor, depth-prepass alpha, vertex colour, albedo/emission/normal
  * textures, unshaded/shaded, cull back/front/disabled). Custom ShaderMaterial
@@ -76,14 +76,29 @@ private:
 		float phase_offset = 0.0f;
 		float clip_row = 0.0f;
 		float phase_rate = 0.0f;
+		int skin_cache_slot = 0; ///< Cache texture clip slot passed to the shader as INSTANCE_CUSTOM.w.
 		bool active = false;
+	};
+
+	struct SkinCacheFallback {
+		int cull_mode = 0;
+		int alpha_mode = 0;
+		bool unshaded = false;
+		bool has_albedo_tex = false;
+		bool vertex_color = false;
+		bool emission_enabled = false;
+		bool has_emission_tex = false;
 	};
 
 	struct Batch {
 		RID multimesh;
 		RID instance;
 		Ref<ShaderMaterial> material;
-		Ref<Texture2D> skin_cache_texture; ///< Pre-skinned body VERTEX/NORMAL cache; null when using palette skinning.
+		Ref<Mesh> skin_cache_mesh; ///< Source mesh retained for lazy clip-cache rebuilds.
+		Ref<Texture2D> skin_cache_texture; ///< Pre-skinned body VERTEX/NORMAL cache; null when using palette skinning or before first use.
+		SkinCacheFallback skin_cache_fallback;
+		bool skin_cache_capable = false;
+		bool use_skin_cache = false;
 		int skin_cache_vertices = 0;
 		int skin_cache_bytes = 0;
 		double skin_cache_build_ms = 0.0;
@@ -110,6 +125,8 @@ private:
 		Vector<uint8_t> palette_data; ///< Retained CPU palette rows used to build pre-skinned body vertex caches.
 		int palette_width = 0;
 		int palette_height = 0;
+		LocalVector<int> clip_cache_slots; ///< Palette clip index -> cache clip slot (-1 when not built yet).
+		LocalVector<int> cached_skin_clips; ///< Cache clip slot -> palette clip index.
 		float max_bone_origin = 0.0f;
 		float max_bone_scale = 1.0f;
 		LocalVector<Batch> batches;
@@ -132,6 +149,8 @@ private:
 			const Transform3D &p_attachment_transform, String &r_error);
 	RigState *_get_state(ObjectID p_rig_id) const;
 	void _free_state(RigState *p_state);
+	int _ensure_skin_cache_clip(RigState *p_state, int p_clip_index);
+	void _fallback_skin_cache_batch(Batch &r_batch);
 	void _ensure_local_capacity(Batch &r_batch, uint32_t p_local_index);
 	int32_t _find_dense(const Batch &p_batch, uint32_t p_local_index) const;
 	void _activate_dense(Batch &r_batch, int32_t p_dense);
