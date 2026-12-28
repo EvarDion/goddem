@@ -1152,7 +1152,7 @@ IK, physics/ragdoll or static proxies yet.
   promotion/demotion proxies (skeletal/IK/procedural/physics/ragdoll), and
   optional multi-surface/material expansion.
 
-### MVP benchmark demo switch and isolated architecture comparison (2026-12-29, working tree)
+### MVP benchmark demo switch and isolated architecture comparison (2026-12-29, committed `9fb7755e2544bf`)
 
 Added the first real in-demo WebGPU benchmark switch so the two rendering
 architectures can be measured completely in isolation:

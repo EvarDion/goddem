@@ -3114,7 +3114,7 @@ attachments + expanded material coverage):
 - `docs/code_review.md`: Stage 3 entry added.
 - Gate evidence: `tests/bonevat/engine_vat/results_multimesh_animator_stage3.json`.
 
-## MultiMeshAnimator3D MVP demo switch (2026-12-29, working tree)
+## MultiMeshAnimator3D MVP demo switch (2026-12-29, committed `9fb7755e2544bf`)
 
 `animation-bench-webgpu/main.gd` now has `--animator=legacy|mma` (legacy
 default). MMA mode builds only one `MultiMeshAnimator3D`: one shared rig per
@@ -3136,3 +3136,11 @@ players/meshes; engine-VAT baseline 67.30-67.73 FPS / VRAM 314.4 MB / static
 VRAM identical 314.4 MB; static 1481.1 vs 1481.0 MB; sys RAM noise). Evidence:
 `tests/bonevat/engine_vat/results_multimesh_animator_mvp.json`. 10K moving
 path, spatial shards, SAT rendering and promotion proxies remain future work.
+
+## MultiMeshAnimator3D MVP docs sync (2026-12-29)
+
+Documentation synchronized for commit `9fb7755e2544bf` (isolated WebGPU demo
+switch, GDR MultiMesh fix, shader specialization, isolated 10K comparison):
+`Plans/MultiMeshAnimator3D.MD`, `docs/bonevat_engine_integration.md`,
+`tests/bonevat/engine_vat/README.md`, `docs/code_review.md`, and
+`tests/bonevat/engine_vat/results_multimesh_animator_mvp.json`.

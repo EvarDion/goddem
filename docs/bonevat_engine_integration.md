@@ -696,3 +696,92 @@ Commit `f22b2060b162f1` extends the Level 0 population renderer with rigid
   `tests/bonevat/engine_vat/results_multimesh_animator_stage3.json`.
 - Display-harness shutdown warning `Attempted to free invalid ID: 377957122058`
   is pre-existing and also reproduced by an empty scene without this node.
+
+## MultiMeshAnimator3D MVP benchmark switch and isolated comparison (2026-12-29)
+
+Commit `9fb7755e2544bf` adds the first real WebGPU benchmark switch so
+MultiMeshAnimator3D can be measured completely isolated from traditional
+per-avatar rendering.
+
+### WebGPU benchmark switch
+
+- `W:\Work\Godot\animation-bench-webgpu\main.gd` supports
+  `--animator=legacy|mma` (legacy default). When `--animator=mma` is set:
+  - one `MultiMeshAnimatorRig` is captured per model from a temporary template
+    which is freed immediately;
+  - one `MultiMeshAnimator3D` node owns the whole population;
+  - each grid avatar is an animator entity with terrain height, yaw,
+    deterministic per-avatar phase, clip and speed;
+  - zero per-avatar `Node3D`/`Skeleton3D`/`AnimationPlayer`/`MeshInstance3D`/
+    `BoneAttachment3D` nodes are created; SAT/terrain/moving/camera paths use
+    animator-backed avatar accessors;
+  - clip switching, speed, normalized seek, pause/`anim=0`, phase and SAT
+    synchronization operate through the animator API;
+  - `ANIM_BENCH_MMA_READY` / `ANIM_BENCH_MMA_RESULT` print animator stats and
+    explicit zero conventional node counts.
+- MMA classes are created with runtime `ClassDB.instantiate()` and dynamic
+  references in `main.gd`, so either the new engine or the pinned control
+  binary can parse and run the same benchmark script for like-for-like runs.
+- `W:\Work\Godot\animation-bench-webgpu\bonevat\bonevat_engine_harness.gd`
+  disables Engine VAT binding, M10 validation and prop checks when
+  `--animator=mma` is active, ensuring no traditional avatar path runs.
+
+### Engine MVP additions/fixes
+
+- `MultiMeshAnimator3D`: added `get_entity_animation_time`,
+  `get_entity_animation_phase`, `get_entity_animation_id`,
+  `get_entity_animation_speed`, `is_entity_playing`,
+  `set_shadow_casting_enabled` and `is_shadow_casting_enabled`. Population
+  shadow casting lets SAT all-atlas mode own avatar shadows instead of drawing
+  both SAT quads and conventional MultiMesh casters.
+- `MultiMeshAnimatorRenderer`: material-feature shader specialization removes
+  dynamic texture/emission/normal/vertex-colour branches for the common
+  vertex-colour-only path while preserving generalized material support; this
+  raised isolated full-detail 10K MMA from ~54.5 to ~61.8 FPS.
+- `render_forward_clustered.cpp`: GDR indirect MultiMesh fix. The indirect draw
+  path now preserves the scene-instance index in `push_constant.base_index` for
+  MultiMesh while keeping the MultiMesh transform-buffer lookup starting at 0,
+  does not merge MultiMesh items into shared indirect runs, and fixes giant or
+  misplaced attachment props under GDR. Probe with GDR enabled vs disabled is
+  pixel-identical (0.000 diff).
+
+### Isolated full-detail 10K comparison
+
+All runs use `main.tscn`, 10,000 avatars, 4 models, Walk, terrain, SAT single96
+SDF (`sat_shadow_map=0,0,0,0`), shadows on, GDR enabled, Vulkan Forward+,
+1280x720, HUD off, move=0, 3 s clean sample, two runs each.
+
+| Metric | Legacy traditional | MMA isolated | Engine-VAT baseline |
+|---|---:|---:|---:|
+| FPS | 43.92-44.38 | 61.65-61.87 | 67.30-67.73 |
+| Median ms | 18.80 | 16.04-16.06 | 15.08-15.20 |
+| p95 ms | 51.01-56.86 | 16.75-17.01 | 16.13-16.33 |
+| Draw calls | 100,008 | 48 | 17,541 |
+| Primitives | 23.2M | 3.38M | 5.48M |
+| VRAM delta | 4113-4145 MB | 117.2 MB | 314.4 MB |
+| Static peak | 1525.6 MB | 141.7 MB | 1481.1 MB |
+| Skeletons / players / meshes | 20,000 / 10,000 / 205,000 | 0 / 0 / 0 | 20,000 / 10,000 / 205,000 |
+
+MMA is ~40% faster than legacy with ~97% lower VRAM and ~91% lower static
+memory. The existing engine-VAT path remains ~9% faster in FPS in this static
+workload but uses ~10x static/VRAM memory and 17,541 draws. MMA is currently
+fill-rate sensitive and has no spatial shards yet. Mandatory full-detail 10K
+gate passed: new runs 67.30-67.73 FPS vs pinned 67.54-67.57, VRAM 314.4 MB
+identical, static peak 1481.1 vs 1481.0 MB, system RAM within noise.
+
+### Validation and limitations
+
+- 8-avatar GDR probe pixel-identical with GDR enabled vs disabled.
+- 100-avatar full-detail frozen-phase parity screenshots checked; all bodies,
+  props and SAT shadows present.
+- MMA `anim_change_test`: 8/8 checks passed with SAT off including
+  Idle/Run/Walk clip switches; SAT-on run also 8/8 (Idle/Run SAT atlas files are
+  absent from the single96 fixture, pre-existing warning).
+- 100-avatar moving crowd rendered correctly; 10K moving path is not part of
+  the clean comparison yet and needs bulk transform/bounds optimization and
+  validation.
+- Bottleneck for MMA at this scale: render-target fill/pixel shader cost at
+  close camera framing; spatial shards/GDR MultiMesh culling and LOD tuning are
+  the next optimization steps. Promotion/demotion, IK, physics/ragdoll and SAT
+  engine rendering remain later stages. No 50K/100K runs were performed.
+- Evidence: `tests/bonevat/engine_vat/results_multimesh_animator_mvp.json`.

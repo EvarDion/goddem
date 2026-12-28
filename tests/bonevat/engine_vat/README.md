@@ -408,3 +408,13 @@ maps, cull modes, unshaded, vertex colour) and CPU attachment queries. Evidence:
 55.77 MB VRAM / 93.86 FPS, full-detail 10K gate unchanged vs pinned control).
 Spatial shards, SAT rendering, promotion proxies and physics/ragdoll remain
 later stages; unsupported custom/exotic materials are rejected explicitly.
+
+## MultiMeshAnimator3D MVP benchmark switch (2026-12-29)
+
+Commit `9fb7755e2544bf` adds `--animator=mma` to the WebGPU benchmark project
+(`animation-bench-webgpu/main.gd` + `bonevat/bonevat_engine_harness.gd`), which
+builds the population with only `MultiMeshAnimator3D` (zero per-avatar scene
+nodes) and disables the Engine VAT path. Evidence:
+`results_multimesh_animator_mvp.json` (GDR MultiMesh fix, shader specialization,
+legacy vs MMA isolated full-detail 10K comparison, mandatory 10K gate). The
+benchmark project files live outside the engine git repo.
