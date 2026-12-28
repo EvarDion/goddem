@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  node_3d.cpp                                                           */
 /**************************************************************************/
 /*                         This file is part of:                          */
@@ -172,6 +172,7 @@ void Node3D::_notification(int p_what) {
 					} else {
 						data.local_transform = get_transform();
 					}
+					data.local_transform_serial++;
 					_replace_dirty_mask(DIRTY_EULER_ROTATION_AND_SCALE); // As local transform was updated, rot/scale should be dirty.
 				}
 			}
@@ -318,6 +319,7 @@ void Node3D::set_quaternion(const Quaternion &p_quaternion) {
 		_clear_dirty_bits(DIRTY_EULER_ROTATION_AND_SCALE);
 	}
 	data.local_transform.basis = Basis(p_quaternion, data.scale);
+	data.local_transform_serial++;
 	// Rotscale should not be marked dirty because that would cause precision loss issues with the scale. Instead reconstruct rotation now.
 	data.euler_rotation = data.local_transform.basis.get_euler_normalized(data.euler_rotation_order);
 
@@ -391,6 +393,7 @@ void Node3D::fti_notify_node_changed(bool p_transform_changed) {
 void Node3D::set_transform(const Transform3D &p_transform) {
 	ERR_THREAD_GUARD;
 	data.local_transform = p_transform;
+	data.local_transform_serial++;
 	_replace_dirty_mask(DIRTY_EULER_ROTATION_AND_SCALE); // Make rot/scale dirty.
 
 	_propagate_transform_changed(this);
@@ -669,6 +672,48 @@ Transform3D Node3D::get_global_transform() const {
 	return data.global_transform;
 }
 
+void Node3D::_fast_set_local_transform_no_notify(const Transform3D &p_transform) {
+	ERR_THREAD_GUARD;
+	data.local_transform = p_transform;
+	data.local_transform_serial++;
+	_replace_dirty_mask(DIRTY_EULER_ROTATION_AND_SCALE);
+}
+
+Transform3D Node3D::_fast_update_cached_global_from_parent(const Transform3D &p_parent_global) {
+	ERR_THREAD_GUARD_V(Transform3D());
+	if (_test_dirty_bits(DIRTY_LOCAL_TRANSFORM)) {
+		_update_local_transform();
+	}
+	Transform3D new_global;
+	if (data.parent && !data.top_level) {
+		new_global = p_parent_global * data.local_transform;
+	} else {
+		new_global = data.local_transform;
+	}
+	if (data.disable_scale) {
+		new_global.basis.orthonormalize();
+	}
+	data.global_transform = new_global;
+	_clear_dirty_bits(DIRTY_GLOBAL_TRANSFORM | DIRTY_GLOBAL_INTERPOLATED_TRANSFORM);
+	return new_global;
+}
+
+Transform3D Node3D::_fast_get_local_transform_snapshot() const {
+	if (_test_dirty_bits(DIRTY_LOCAL_TRANSFORM)) {
+		_update_local_transform();
+	}
+	return data.local_transform;
+}
+
+void Node3D::_fast_set_cached_global_transform(const Transform3D &p_global) {
+	data.global_transform = p_global;
+	_clear_dirty_bits(DIRTY_GLOBAL_TRANSFORM | DIRTY_GLOBAL_INTERPOLATED_TRANSFORM);
+}
+
+void Node3D::_fast_mark_global_transform_dirty() {
+	_set_dirty_bits(DIRTY_GLOBAL_TRANSFORM | DIRTY_GLOBAL_INTERPOLATED_TRANSFORM);
+}
+
 #ifdef TOOLS_ENABLED
 Transform3D Node3D::get_global_gizmo_transform() const {
 	return get_global_transform();
@@ -706,6 +751,7 @@ Transform3D Node3D::get_relative_transform(const Node *p_parent) const {
 void Node3D::set_position(const Vector3 &p_position) {
 	ERR_THREAD_GUARD;
 	data.local_transform.origin = p_position;
+	data.local_transform_serial++;
 	_propagate_transform_changed(this);
 	if (data.notify_local_transform) {
 		notification(NOTIFICATION_LOCAL_TRANSFORM_CHANGED);
@@ -722,6 +768,7 @@ void Node3D::set_rotation_edit_mode(RotationEditMode p_mode) {
 	bool transform_changed = false;
 	if (data.rotation_edit_mode == ROTATION_EDIT_MODE_BASIS && !_test_dirty_bits(DIRTY_LOCAL_TRANSFORM)) {
 		data.local_transform.orthogonalize();
+		data.local_transform_serial++;
 		transform_changed = true;
 	}
 
@@ -772,6 +819,7 @@ void Node3D::set_rotation_order(EulerOrder p_order) {
 	data.euler_rotation_order = p_order;
 
 	if (transform_changed) {
+		data.local_transform_serial++;
 		_propagate_transform_changed(this);
 		if (data.notify_local_transform) {
 			notification(NOTIFICATION_LOCAL_TRANSFORM_CHANGED);
@@ -794,6 +842,7 @@ void Node3D::set_rotation(const Vector3 &p_euler_rad) {
 	}
 
 	data.euler_rotation = p_euler_rad;
+	data.local_transform_serial++;
 	_replace_dirty_mask(DIRTY_LOCAL_TRANSFORM);
 	_propagate_transform_changed(this);
 	if (data.notify_local_transform) {
@@ -817,6 +866,7 @@ void Node3D::set_scale(const Vector3 &p_scale) {
 	}
 
 	data.scale = p_scale;
+	data.local_transform_serial++;
 	_replace_dirty_mask(DIRTY_LOCAL_TRANSFORM);
 	_propagate_transform_changed(this);
 	if (data.notify_local_transform) {

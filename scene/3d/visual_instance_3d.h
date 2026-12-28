@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  visual_instance_3d.h                                                  */
 /**************************************************************************/
 /*                         This file is part of:                          */
@@ -67,6 +67,24 @@ public:
 
 	RID get_instance() const;
 	virtual AABB get_aabb() const;
+
+	/**
+	 * Collects this visual instance's cached global transform for bulk upload.
+	 *
+	 * Purpose: Lets the GPU-active BoneAttachment CPU-chain fast path gather
+	 * visible visual leaves into one instance_set_transforms_bulk call instead
+	 * of pushing one command per leaf. Mirrors the exact transform-notification
+	 * visibility, physics-interpolation and identity-transform guards.
+	 * Parameters: r_instance - receives the instance RID; r_transform - receives
+	 * the cached global transform.
+	 * Returns: true when this instance should be included in the bulk upload.
+	 * Side effects: Writes output parameters only; no RenderingServer call.
+	 * Thread safety: Main thread only.
+	 * Performance: O(1).
+	 * Limitations: Caller must have already updated the cached global transform
+	 * and verified that transform notifications are enabled and not ignored.
+	 */
+	bool _fast_get_transform_upload(RID &r_instance, Transform3D &r_transform) const;
 
 	void set_base(const RID &p_base);
 	RID get_base() const;

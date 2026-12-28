@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  node_3d.h                                                             */
 /**************************************************************************/
 /*                         This file is part of:                          */
@@ -112,6 +112,7 @@ private:
 		// * Correct on the physics tick (when using FTI)
 		mutable Transform3D global_transform;
 		mutable Transform3D local_transform;
+		uint32_t local_transform_serial = 0; ///< Bumped on every local transform mutation.
 
 		// Only used with FTI.
 		Transform3D local_transform_prev;
@@ -279,6 +280,100 @@ public:
 	Basis get_basis() const;
 	Quaternion get_quaternion() const;
 	Transform3D get_global_transform() const;
+
+	/**
+	 * Replaces the local transform without scheduling transform-change work.
+	 *
+	 * Purpose: Lets the GPU-active BoneAttachment CPU-chain fast path update the
+	 * attachment's local bone pose before propagating all descendants directly,
+	 * avoiding a second recursive dirty-marking pass through SceneTree.
+	 * Parameters: p_transform - new local transform in the parent's space.
+	 * Returns: Nothing.
+	 * Side effects: Updates cached local transform and marks derived Euler/scale
+	 * state dirty; does not propagate to children, notify, or update FTI.
+	 * Thread safety: Main thread only.
+	 * Performance: O(1).
+	 * Limitations: Caller must immediately update the cached global transform
+	 * and propagate to descendants; intended only for single-threaded internal
+	 * attachment updates with physics interpolation disabled.
+	 */
+	void _fast_set_local_transform_no_notify(const Transform3D &p_transform);
+
+	/**
+	 * Updates this node's cached global transform from a parent global matrix.
+	 *
+	 * Purpose: Directly computes and caches the exact global transform that
+	 * get_global_transform() would derive from p_parent_global and this node's
+	 * current local transform, so a fast parent-to-child pass can continue
+	 * without re-walking the parent chain.
+	 * Parameters: p_parent_global - already-updated global transform of the
+	 * effective parent (ignored only when this node is top-level).
+	 * Returns: The updated cached global transform.
+	 * Side effects: Refreshes local Euler/scale state if dirty and updates the
+	 * cached global transform, clearing its dirty flags.
+	 * Thread safety: Main thread only.
+	 * Performance: O(1).
+	 * Limitations: Intended for attachment-chain fast propagation with physics
+	 * interpolation disabled; does not notify or update the RenderingServer.
+	 */
+	Transform3D _fast_update_cached_global_from_parent(const Transform3D &p_parent_global);
+
+	/// Returns whether transform-change notifications are ignored for this node.
+	bool _is_transform_notification_ignored() const { return data.ignore_notification; }
+
+	/**
+	 * Reads this node's local transform for the attachment-plan builder.
+	 *
+	 * Purpose: Lets the cached BoneAttachment CPU-chain plan snapshot wrapper
+	 * and leaf local transforms without paying the public read-thread guard on
+	 * a hot path that runs on the main thread.
+	 * Parameters: None.
+	 * Returns: Current local transform, first materializing Euler/scale state if
+	 * it is dirty.
+	 * Side effects: May recompute cached local transform from Euler/scale.
+	 * Thread safety: Main thread only.
+	 * Performance: O(1).
+	 * Limitations: Internal attachment-plan use; callers must not mutate through
+	 * this accessor.
+	 */
+	Transform3D _fast_get_local_transform_snapshot() const;
+
+	/// Returns the local transform mutation serial used by attachment plans.
+	uint32_t _fast_get_local_transform_serial() const { return data.local_transform_serial; }
+
+	/**
+	 * Stores an already-derived exact cached global transform.
+	 *
+	 * Purpose: Lets the cached attachment plan publish a CPU-only visual leaf's
+	 * global transform without recomputing the full parent chain or queuing a
+	 * deferred transform notification.
+	 * Parameters: p_global - exact global transform derived from validated plan
+	 * locals and the updated attachment global.
+	 * Returns: Nothing.
+	 * Side effects: Writes the cached global transform and clears global dirty
+	 * flags; does not propagate or notify.
+	 * Thread safety: Main thread only.
+	 * Performance: O(1).
+	 * Limitations: Internal attachment-plan use with physics interpolation
+	 * disabled.
+	 */
+	void _fast_set_cached_global_transform(const Transform3D &p_global);
+
+	/**
+	 * Marks this node's cached global transform stale without traversing parents.
+	 *
+	 * Purpose: Preserves the generic lazy-recompute semantics for attachment
+	 * descendants that are not currently directly uploaded (for example
+	 * GPU-owned props or nodes with transform notifications disabled).
+	 * Parameters: None.
+	 * Returns: Nothing.
+	 * Side effects: Sets global and interpolated-global dirty flags exactly like
+	 * generic parent-transform propagation.
+	 * Thread safety: Main thread only.
+	 * Performance: O(1).
+	 * Limitations: None.
+	 */
+	void _fast_mark_global_transform_dirty();
 
 	Transform3D get_global_transform_interpolated();
 	bool update_client_physics_interpolation_data();

@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  bone_attachment_3d.cpp                                                */
 /**************************************************************************/
 /*                         This file is part of:                          */
@@ -32,9 +32,41 @@
 #include "bone_attachment_3d.compat.inc"
 
 #include "core/config/engine.h"
+#include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
 #include "core/profiling/profiling.h"
+#include "scene/3d/mesh_instance_3d.h"
 #include "scene/main/scene_tree.h"
+#include "servers/rendering/rendering_server.h"
+
+// Double-buffered because RenderingServerDefault's command queue keeps a
+// shared reference to the vectors while the render thread consumes them.
+static thread_local Vector<int64_t> gdr_fast_attachment_batch_ids[2];
+static thread_local Vector<float> gdr_fast_attachment_batch_transforms[2];
+static thread_local uint32_t gdr_fast_attachment_batch_index = 0;
+
+static void _queue_fast_attachment_transform(const RID &p_instance, const Transform3D &p_transform) {
+	Vector<int64_t> &ids = gdr_fast_attachment_batch_ids[gdr_fast_attachment_batch_index];
+	Vector<float> &floats = gdr_fast_attachment_batch_transforms[gdr_fast_attachment_batch_index];
+	const int float_offset = floats.size();
+	ids.push_back((int64_t)p_instance.get_id());
+	floats.resize(float_offset + 12);
+	float *dst = floats.ptrw() + float_offset;
+	const Basis &basis = p_transform.basis;
+	const Vector3 &origin = p_transform.origin;
+	dst[0] = basis.rows[0][0];
+	dst[1] = basis.rows[1][0];
+	dst[2] = basis.rows[2][0];
+	dst[3] = basis.rows[0][1];
+	dst[4] = basis.rows[1][1];
+	dst[5] = basis.rows[2][1];
+	dst[6] = basis.rows[0][2];
+	dst[7] = basis.rows[1][2];
+	dst[8] = basis.rows[2][2];
+	dst[9] = origin.x;
+	dst[10] = origin.y;
+	dst[11] = origin.z;
+}
 
 void BoneAttachment3D::_validate_property(PropertyInfo &p_property) const {
 	if (Engine::get_singleton()->is_editor_hint() && p_property.name == "bone_name") {
@@ -171,6 +203,7 @@ void BoneAttachment3D::_check_unbind() {
 		bound = false;
 	}
 	gdr_gpu_owned = false;
+	gdr_fast_cpu_plan_valid = false;
 }
 
 void BoneAttachment3D::_on_skeleton_destroyed(Skeleton3D *p_skeleton) {
@@ -325,6 +358,7 @@ void BoneAttachment3D::_notification(int p_what) {
 		} break;
 
 		case NOTIFICATION_CHILD_ORDER_CHANGED: {
+			gdr_fast_cpu_plan_valid = false;
 			if (bound_skeleton != nullptr) {
 				bound_skeleton->gdr_attachment_structure_changed();
 			}
@@ -353,6 +387,206 @@ void BoneAttachment3D::_notification(int p_what) {
  * Limitations: Fully GPU-owned attachments assume the prop children are
  * visual-only and do not read this node's transform from gameplay each frame.
  */
+/**
+ * Returns whether one descendant can join the cached fast attachment plan.
+ *
+ * Purpose: Restricts the plan to exact script-free Node3D wrappers (without
+ * transform notifications) and exact script-free MeshInstance3D visuals, so
+ * direct cached-global updates and bulk transform uploads preserve the exact
+ * generic notification semantics for unsupported nodes.
+ * Parameters: p_node - descendant Node3D to classify.
+ * Returns: true when the node's transform behavior is fully covered by the
+ * fast path; false so the plan rebuild falls back to generic propagation.
+ * Side effects: None.
+ * Thread safety: Main thread only.
+ * Performance: O(1) on plan build only.
+ * Limitations: Does not accept subclasses, scripts, editor gizmos, or custom
+ * transform notifications.
+ */
+bool BoneAttachment3D::_gdr_is_fast_cpu_node3d(const Node3D *p_node) const {
+	if (p_node == nullptr || p_node->get_script_instance() != nullptr) {
+		return false;
+	}
+#ifdef TOOLS_ENABLED
+	if (!p_node->get_gizmos().is_empty()) {
+		return false;
+	}
+#endif
+	const StringName &class_name = p_node->get_class_name();
+	if (class_name == Node3D::get_class_static()) {
+		// Exact Node3D wrappers only propagate transforms; a notification flag
+		// must still take the generic SceneTree path so any observer is exact.
+		return !p_node->is_transform_notification_enabled() && !p_node->is_local_transform_notification_enabled();
+	}
+	if (class_name == MeshInstance3D::get_class_static()) {
+		return true;
+	}
+	return false;
+}
+
+void BoneAttachment3D::_gdr_invalidate_fast_cpu_plan() {
+	gdr_fast_cpu_plan_valid = false;
+}
+
+/**
+ * Builds the cached exact-class descendant plan for the fast CPU chain path.
+ *
+ * Purpose: Walks the attachment subtree once, rejecting scripted/unsupported
+ * nodes and caching the preorder parent links and node kinds used by every
+ * later GPU-active skeleton update without per-frame tree traversal or class
+ * checks. It also caches each node's composed attachment-local transform and
+ * local-mutation serial; any descendant local change or child-order/tree-exit
+ * event invalidates the plan through the serial check or signal connections.
+ * Parameters: None (walks this attachment's children).
+ * Returns: true when the whole subtree is supported and the plan is valid.
+ * Side effects: Replaces gdr_fast_cpu_nodes with composed local transforms and
+ * serials, connects child_order_changed/tree_exiting invalidation handlers,
+ * and clears the valid flag on failure.
+ * Thread safety: Main thread only.
+ * Performance: O(subtree nodes + child_count depth) on rebuild only.
+ * Limitations: Exact Node3D wrappers without transform notifications and
+ * exact script-free MeshInstance3D leaves; unsupported subtrees fall back to
+ * generic SceneTree propagation.
+ */
+bool BoneAttachment3D::_gdr_build_fast_cpu_plan() {
+	gdr_fast_cpu_nodes.clear();
+	gdr_fast_cpu_plan_valid = false;
+	if (!_gdr_build_fast_cpu_plan_children(this, -1)) {
+		gdr_fast_cpu_nodes.clear();
+		return false;
+	}
+	gdr_fast_cpu_plan_valid = true;
+	return true;
+}
+
+bool BoneAttachment3D::_gdr_build_fast_cpu_plan_children(Node *p_parent, int32_t p_parent_index) {
+	const int child_count = p_parent->get_child_count();
+	for (int i = 0; i < child_count; i++) {
+		Node3D *child = Object::cast_to<Node3D>(p_parent->get_child(i));
+		if (child == nullptr) {
+			continue;
+		}
+		if (child->is_set_as_top_level() || child->is_scale_disabled() || !child->is_inside_tree() || !_gdr_is_fast_cpu_node3d(child)) {
+			return false;
+		}
+		GdrFastCpuNode entry;
+		entry.node = child;
+		entry.parent_index = p_parent_index;
+		entry.kind = child->get_class_name() == MeshInstance3D::get_class_static() ? 1u : 0u;
+		entry.local_serial = child->_fast_get_local_transform_serial();
+		const Transform3D local = child->_fast_get_local_transform_snapshot();
+		const Transform3D parent_composed = p_parent_index >= 0 ? gdr_fast_cpu_nodes[p_parent_index].composed_local : Transform3D();
+		entry.composed_local = parent_composed * local;
+		const int32_t index = int32_t(gdr_fast_cpu_nodes.size());
+		gdr_fast_cpu_nodes.push_back(entry);
+		Callable invalidate = callable_mp(this, &BoneAttachment3D::_gdr_invalidate_fast_cpu_plan);
+		if (!child->is_connected(SNAME("child_order_changed"), invalidate)) {
+			child->connect(SNAME("child_order_changed"), invalidate);
+		}
+		if (!child->is_connected(SNAME("tree_exiting"), invalidate)) {
+			child->connect(SNAME("tree_exiting"), invalidate);
+		}
+		if (!_gdr_build_fast_cpu_plan_children(child, index)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/**
+ * Attempts the direct CPU attachment-chain update for GPU-animated skeletons.
+ *
+ * Purpose: Avoids the two-pass generic transform propagation/notification
+ * chain (attachment set_transform -> SceneTree flush) for the common mixed
+ * BoneAttachment hierarchy while keeping exact global transforms for CPU-only
+ * leaves such as alpha-blended props.
+ * Parameters: p_bone_pose - bone global pose to apply as this attachment's local
+ * transform.
+ * Returns: true when the fast path completed the whole supported propagation;
+ * false when the caller must use the generic set_transform path.
+ * Side effects: On success updates this attachment and descendant cached
+ * globals and submits visual transforms directly when eligible.
+ * Thread safety: Main thread only.
+ * Performance: O(attachment subtree).
+ * Limitations: Only active for GPU-active skeleton updates, exact
+ * BoneAttachment3D nodes without scripts/override/external skeleton, physics
+ * interpolation disabled, and non-editor tool builds.
+ */
+bool BoneAttachment3D::_gdr_try_fast_cpu_update(const Transform3D &p_bone_pose) {
+	if (bound_skeleton == nullptr || !bound_skeleton->gdr_gpu_animation_active) {
+		return false;
+	}
+	if (override_pose || use_external_skeleton || !is_inside_tree() || is_set_as_top_level() || is_scale_disabled()) {
+		return false;
+	}
+	if (get_script_instance() != nullptr || get_class_name() != BoneAttachment3D::get_class_static()) {
+		return false;
+	}
+	if (is_transform_notification_enabled() || is_local_transform_notification_enabled()) {
+		return false;
+	}
+	SceneTree *tree = get_tree();
+	if (tree == nullptr || tree->is_physics_interpolation_enabled()) {
+		return false;
+	}
+#ifdef TOOLS_ENABLED
+	if (Engine::get_singleton()->is_editor_hint()) {
+		return false;
+	}
+#endif
+	if (!gdr_fast_cpu_plan_valid) {
+		if (!_gdr_build_fast_cpu_plan()) {
+			return false;
+		}
+	}
+	const Transform3D parent_global = bound_skeleton->get_global_transform();
+	_fast_set_local_transform_no_notify(p_bone_pose);
+	const Transform3D root_global = _fast_update_cached_global_from_parent(parent_global);
+	const uint32_t node_count = gdr_fast_cpu_nodes.size();
+	for (uint32_t i = 0; i < node_count; i++) {
+		const GdrFastCpuNode &entry = gdr_fast_cpu_nodes[i];
+		Node3D *node = entry.node;
+		if (node == nullptr || node->get_script_instance() != nullptr || node->is_set_as_top_level() || !node->is_inside_tree() ||
+				node->_fast_get_local_transform_serial() != entry.local_serial) {
+			_gdr_invalidate_fast_cpu_plan();
+			return false;
+		}
+		if (entry.kind == 0u) {
+			if (node->is_transform_notification_enabled() || node->is_local_transform_notification_enabled()) {
+				_gdr_invalidate_fast_cpu_plan();
+				return false;
+			}
+			node->_fast_mark_global_transform_dirty();
+			continue;
+		}
+		if (!node->is_transform_notification_enabled() || node->_is_transform_notification_ignored()) {
+			node->_fast_mark_global_transform_dirty();
+			continue;
+		}
+		node->_fast_set_cached_global_transform(root_global * entry.composed_local);
+		RID instance;
+		Transform3D transform;
+		if (static_cast<VisualInstance3D *>(node)->_fast_get_transform_upload(instance, transform)) {
+			_queue_fast_attachment_transform(instance, transform);
+		}
+	}
+	return true;
+}
+
+void BoneAttachment3D::flush_fast_cpu_transform_batch() {
+	Vector<int64_t> &ids = gdr_fast_attachment_batch_ids[gdr_fast_attachment_batch_index];
+	if (ids.is_empty()) {
+		return;
+	}
+	RenderingServer *rs = RenderingServer::get_singleton();
+	if (rs != nullptr) {
+		rs->instance_set_transforms_bulk(ids, gdr_fast_attachment_batch_transforms[gdr_fast_attachment_batch_index]);
+	}
+	ids.clear();
+	gdr_fast_attachment_batch_transforms[gdr_fast_attachment_batch_index].clear();
+	gdr_fast_attachment_batch_index ^= 1u;
+}
+
 void BoneAttachment3D::on_skeleton_update() {
 	GodotProfileZone("BoneAttachment3D::on_skeleton_update");
 	if (gdr_gpu_owned) {
@@ -362,7 +596,10 @@ void BoneAttachment3D::on_skeleton_update() {
 	// bind time, so avoid the generic unbind/external-skeleton branches.
 	if (likely(!updating && !override_pose && !use_external_skeleton && bound_skeleton != nullptr && bone_idx >= 0)) {
 		updating = true;
-		set_transform(bound_skeleton->get_bone_global_pose_fast(bone_idx));
+		const Transform3D bone_pose = bound_skeleton->get_bone_global_pose_fast(bone_idx);
+		if (!_gdr_try_fast_cpu_update(bone_pose)) {
+			set_transform(bone_pose);
+		}
 		updating = false;
 		return;
 	}

@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  visual_instance_3d.cpp                                                */
 /**************************************************************************/
 /*                         This file is part of:                          */
@@ -84,6 +84,15 @@ void VisualInstance3D::fti_update_servers_xform() {
 	if (!_is_using_identity_transform()) {
 		RS::get_singleton()->instance_set_transform(get_instance(), _get_cached_global_transform_interpolated());
 	}
+}
+
+bool VisualInstance3D::_fast_get_transform_upload(RID &r_instance, Transform3D &r_transform) const {
+	if (!_is_vi_visible() || (is_inside_tree() && get_tree()->is_physics_interpolation_enabled()) || _is_using_identity_transform()) {
+		return false;
+	}
+	r_instance = instance;
+	r_transform = get_global_transform();
+	return true;
 }
 
 void VisualInstance3D::_notification(int p_what) {

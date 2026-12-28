@@ -55,6 +55,20 @@ class BoneAttachment3D : public Node3D {
 	bool updating = false;
 	void _transform_changed();
 	void _update_external_skeleton_cache();
+	struct GdrFastCpuNode {
+		Node3D *node = nullptr; ///< Valid while tree_exiting invalidation is connected.
+		int32_t parent_index = -1;
+		Transform3D composed_local; ///< Static validated transform from attachment to this node.
+		uint32_t local_serial = 0; ///< Local transform mutation serial at plan build.
+		uint8_t kind = 0; ///< 0 = exact Node3D wrapper, 1 = exact MeshInstance3D visual.
+	};
+	Vector<GdrFastCpuNode> gdr_fast_cpu_nodes;
+	bool gdr_fast_cpu_plan_valid = false;
+	bool _gdr_try_fast_cpu_update(const Transform3D &p_bone_pose);
+	bool _gdr_is_fast_cpu_node3d(const Node3D *p_node) const;
+	bool _gdr_build_fast_cpu_plan();
+	bool _gdr_build_fast_cpu_plan_children(Node *p_parent, int32_t p_parent_index);
+	void _gdr_invalidate_fast_cpu_plan();
 
 protected:
 	void _validate_property(PropertyInfo &p_property) const;
@@ -126,6 +140,23 @@ public:
 	NodePath get_external_skeleton() const;
 
 	virtual void on_skeleton_update();
+	/**
+	 * Flushes queued fast-path BoneAttachment visual transform uploads.
+	 *
+	 * Purpose: Submits all transforms collected by the GPU-active attachment
+	 * CPU-chain fast path in one RenderingServer bulk call. Called by SceneTree
+	 * before the normal transform-notification list is flushed so later generic
+	 * transform edits in the same frame still win.
+	 * Parameters: None.
+	 * Returns: Nothing.
+	 * Side effects: Calls instance_set_transforms_bulk when the batch is
+	 * non-empty and clears the active collection buffer.
+	 * Thread safety: Main thread only.
+	 * Performance: O(batch size) packed floats; one RenderingServer command.
+	 * Limitations: Only includes visual instances that matched the fast path
+	 * notification guards when queued.
+	 */
+	static void flush_fast_cpu_transform_batch();
 	/// Clears the cached skeleton binding when the bound Skeleton3D is
 	/// destroyed (notified directly by Skeleton3D before it frees its list).
 	void _on_skeleton_destroyed(Skeleton3D *p_skeleton);
