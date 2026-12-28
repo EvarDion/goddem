@@ -16,6 +16,14 @@
 > section "VAT attachment prop cadence fix", plan section 26.13, artifact
 > `tests/bonevat/engine_vat/results_stage0_prop_cadence_fix.json`. Pin:
 > `W:\Work\Godot\pinned\goddem-gdr\2026-12-28.2`.
+> **10K RAM audit:** `docs/ram_allocation_audit_10k.md` — meshes/skins/animations
+> are already shared (41/4/12 unique for 102.5K MeshInstance3D); the 1.475 GB
+> peak is per-instance scene objects (~644 MB: 102.5K MeshInstance3D ≈352 MB,
+> 10K Skeleton3D ≈180 MB), animation caches (~117 MB), renderer per-mesh
+> structures (~269 MB core), and ~300-400 MB renderer/VAT/GDR buffers. Biggest
+> dedupe target is 82.5K hidden batched source MeshInstance3D nodes still fully
+> materialized in scene+renderer (~500 MB potential). Audit-only commit; no
+> engine code change, stable pin unchanged.
 >
 > **PREVIOUS HANDOFF (2026-12-28, corrected full-detail baseline + breadcrumb fix):**
 > Read `Plans/BoneVATAnimationSystem.MD` sections 26.9-26.12 and
