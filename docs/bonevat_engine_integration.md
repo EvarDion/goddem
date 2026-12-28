@@ -233,11 +233,29 @@ remain on the exact M8 per-node path. No script API change is required.
   gpu_owned=true cpu_bones=0`); frozen phase-0.5 VAT screenshot remained
   pixel-identical to legacy (0 changed pixels; 172,202 changed pixels between
   phase 0 and phase 0.5).
-- Harness-only fix: `animation-bench-webgpu/main.gd` now appends sequential
-  `_avatar_players` entries instead of resizing the array every avatar;
-  removing an O(N^2) setup cost that made 50K/100K scene construction appear
-  stalled for many minutes. This is not an engine change and is outside the
-  `goddem` repository.
+- Correction on spawn stall root cause: the multi-minute 50K/100K setup delay
+  was `Animation::set_loop_mode()` emitting `changed` unconditionally. Imported
+  avatars share Animation resources and every AnimationPlayer/listener
+  connected to them, so per-avatar `animation.loop_mode = LOOP_LINEAR` caused
+  O(N^2) signal fan-out. `Animation::set_loop_mode()` now early-returns when
+  the mode is unchanged. 50K/100K full-detail VAT now complete total setup +
+  sample in ~46 s / ~100 s. The benchmark harness sequential append is a minor
+  cleanup, not the root-cause fix.
+
+### 50K/100K full-detail scale results (2026-12-28, 3 s samples)
+
+- 50K VAT terrain/SAT/shadows: **14.23 FPS avg / 70.27 ms avg / 67.86 ms
+  median / 72.00 ms p95 / 146.21 ms p99**, 87,564 draws, 25.23M primitives,
+  813.3 MB VRAM, 6,568 MB static peak, ~46.1 s total setup+sample.
+- 100K VAT terrain/SAT/shadows: **6.67 FPS avg / 149.89 ms avg / 149.90 ms
+  median / 155.16 ms p95 / 159.20 ms p99**, 175,064 draws, 50.38M primitives,
+  1,410.8 MB VRAM, 12,995 MB static peak, ~100.1 s total setup+sample. This
+  slightly exceeds the historical standalone full-detail 100K prototype
+  overview (~5.98 FPS) on the engine Option A path with terrain/SAT/shadows.
+- Final 10K validation after the loop-mode fix: mixed 4-model M10 GDR-enabled
+  5,884 checks / 0 failures, GDR-disabled 6,013 checks / 0 failures, prop
+  check `ok=1`, frozen phase-0.5 VAT screenshot pixel-identical to legacy;
+  10K runs measured 70.59-72.36 FPS across run variance.
 
 ### Passive scheduler fast path (2026-12-28, working tree, runtime validated)
 

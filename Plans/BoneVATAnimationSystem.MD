@@ -4370,9 +4370,10 @@ the working tree (defaults remain legacy; pinned `2026-12-28` unchanged):
   error 0.000023), GDR-disabled mixed run 6,235 checks / 0 failures, prop
   check `ok=1` (`moved_origin=0.88190 gpu_owned=true cpu_bones=0`), frozen
   phase-0.5 VAT screenshot pixel-identical to legacy (0 changed pixels).
-- Harness-only O(N^2) spawn fix: `animation-bench-webgpu/main.gd` appends
-  sequential `_avatar_players` entries instead of resizing every avatar; this
-  removes the apparent multi-minute 50K/100K startup stall.
+- Correction: the multi-minute 50K/100K startup stall root cause was
+  `Animation::set_loop_mode()` emitting `changed` unconditionally on shared
+  imported Animation resources during per-avatar setup (O(N^2) fan-out).
+  Early-return when unchanged fixed it; the harness append cleanup is minor.
 - Still open from section 26: rigid prop/equipment batching, full explicit
   ownership state machine and CrowdBaked state without per-entity
   `Skeleton3D` update for due CPU-mask cases, render CPU/GPU optimization and
@@ -4401,5 +4402,24 @@ the working tree (defaults remain legacy; pinned `2026-12-28` unchanged):
   at 10K; defer until engine spatial LOD/culling buckets can keep per-chunk LOD
   selection accurate. Results recorded in
   `tests/bonevat/engine_vat/results_stage0_passive_scheduler_10k.json`.
+
+---
+
+## 26.7 50K/100K scale results and Animation loop_mode spawn fix (2026-12-28)
+
+- Fixed `Animation::set_loop_mode()` to early-return when the mode is unchanged,
+  removing O(N^2) `changed` signal fan-out from shared imported Animation
+  resources during per-avatar setup. 50K/100K full-detail VAT now complete total
+  startup+sample in ~46 s / ~100 s instead of many minutes.
+- 50K terrain/SAT/shadows: **14.23 FPS avg / 67.86 ms median / 72.00 ms p95**,
+  87,564 draws, 813.3 MB VRAM, 6,568 MB static peak.
+- 100K terrain/SAT/shadows: **6.67 FPS avg / 149.90 ms median / 155.16 ms p95**,
+  175,064 draws, 1,410.8 MB VRAM, 12,995 MB static peak. This exceeds the
+  historical ~5.98 FPS standalone full-detail 100K prototype overview on the
+  engine Option A path.
+- Validation after fix: mixed 4-model M10 GDR 5,884 checks / 0 failures,
+  GDR-disabled 6,013 checks / 0 failures, prop check ok, frozen screenshot
+  pixel-identical to legacy. Results in
+  `tests/bonevat/engine_vat/results_stage0_50k_100k_scale.json`.
 
 ---

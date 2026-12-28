@@ -1,0 +1,85 @@
+﻿{
+  "date": "2026-12-28",
+  "stage": "Stage 0 50K/100K full-detail VAT scale and shared Animation loop_mode setup fix",
+  "status": "working tree experimental; defaults legacy; pinned 2026-12-28 unchanged",
+  "workload": {
+    "resolution": "1280x720",
+    "vsync": false,
+    "renderer": "Vulkan Forward+",
+    "gdr": "enabled (all stages)",
+    "gdr_animation_lod_profile": "balanced",
+    "gdr_anim_scheduler": "phase_buckets",
+    "gdr_anim_lod_buckets": 4,
+    "gdr_anim_lod_lod0": "bucket",
+    "avatars": [
+      50000,
+      100000
+    ],
+    "models": 4,
+    "clip": "Walk",
+    "terrain": true,
+    "shadows": true,
+    "sat": "sdf single96 terrain shadows",
+    "region_chunking": false,
+    "sample_seconds": 3.0
+  },
+  "results": {
+    "vat_50000_terrain_sat_shadows": {
+      "avg_fps": 14.23,
+      "avg_frame_ms": 70.27,
+      "median_frame_ms": 67.86,
+      "p95_frame_ms": 72.0,
+      "p99_frame_ms": 146.21,
+      "draws": 87564,
+      "primitives": 25227906,
+      "vram_peak_mb": 813.3,
+      "static_peak_mb": 6568.4,
+      "sys_ram_peak_mb": 36937.4,
+      "process_elapsed_s": 46.1
+    },
+    "vat_100000_terrain_sat_shadows": {
+      "avg_fps": 6.67,
+      "avg_frame_ms": 149.89,
+      "median_frame_ms": 149.9,
+      "p95_frame_ms": 155.16,
+      "p99_frame_ms": 159.2,
+      "draws": 175064,
+      "primitives": 50383098,
+      "vram_peak_mb": 1410.8,
+      "static_peak_mb": 12995.0,
+      "sys_ram_peak_mb": 43666.8,
+      "process_elapsed_s": 100.1
+    },
+    "vat_10000_terrain_sat_shadows": {
+      "avg_fps_range": [
+        70.59,
+        72.36
+      ],
+      "median_frame_ms_range": [
+        12.8,
+        12.98
+      ],
+      "note": "run variance on the working build; earlier fast-scheduler runs measured 71.98-72.36 FPS"
+    }
+  },
+  "root_cause_and_changes": [
+    "Animation::set_loop_mode() always emitted changed even when called with the current mode. Imported avatars share Animation resources and each AnimationPlayer/listener connected to them, so setting Animation.LOOP_LINEAR during per-avatar spawn caused O(N^2) signal fan-out and made 50K/100K appear hung for minutes.",
+    "Added an early-return when the loop mode is unchanged. 50K total startup+sample now completes in ~46 s and 100K in ~100 s.",
+    "Benchmark harness _avatar_players append cleanup is not the root-cause fix (previous attribution corrected)."
+  ],
+  "validation": {
+    "m10_gdr_enabled_mixed_4_models": "ENGINE_M10_SUMMARY ok=1 validation_ok=1 sat_bound=4 temporal_bound=4 avatars=4 checks=5884 failures=0 max_phase_error=0.000023",
+    "m10_gdr_disabled_mixed_4_models": "ENGINE_M10_SUMMARY ok=1 validation_ok=1 sat_bound=4 temporal_bound=4 avatars=4 checks=6013 failures=0 max_phase_error=0.000025",
+    "prop_check_gdr_enabled": "ENGINE_PROP_CHECK ok=1 attachment=LeftHand prop=attach-held-recurve-hunting-bow moved_origin=0.88455 moved_basis=1.05612 gpu_owned=true cpu_bones=0 gdr_anim=true gdr_spatial=true",
+    "frozen_screenshot_diff": "vat_phase_0_5_vs_legacy_phase_0_5 changed_pixels=0/921600"
+  },
+  "logs": [
+    ".tmp/stage0_vat_50k_final2.log",
+    ".tmp/stage0_vat_100k_final2.log",
+    ".tmp/stage0_vat_10k_passive_final.log",
+    ".tmp/stage0_vat_10k_passive_final_b.log",
+    ".tmp/stage0_m10_passive_final_gdr.log",
+    ".tmp/stage0_m10_passive_final_nogdr.log",
+    ".tmp/stage0_prop_passive_final.log"
+  ]
+}

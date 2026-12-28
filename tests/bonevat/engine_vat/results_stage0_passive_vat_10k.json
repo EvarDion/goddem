@@ -77,7 +77,7 @@
     "Passive players are woken on play/stop/seek/queue/speed/section/advance/animation edits, node exit/destruction and skeleton exit/resolver/asset changes; central validation also falls back on any state/cache/generation mismatch.",
     "Shared batch shader timeline drives batch rendering; skipped passive frames update only timeline query fields (no batch sync/topology work); due frames use a lightweight skeleton GPU queue path with cached clip index and frame-cached LOD profile/max-level/snapshot epoch.",
     "CPU attachment-mask sampling was extracted into AnimationMixer::_apply_fast_single_animation_cpu_tracks and is invoked by the passive driver on due frames, preserving human-priest CPU smoke prop updates while allowing that model to use the passive path.",
-    "Benchmark harness main.gd fixed an O(N^2) per-avatar _avatar_players.resize(index + 1) scene-spawn cost by appending sequentially; this removed the apparent multi-minute 50K/100K startup stall (harness-only fix, not part of goddem commit)."
+    "CORRECTION (2026-12-28 later pass): the multi-minute 50K/100K startup stall root cause was Animation::set_loop_mode() emitting changed unconditionally on shared imported Animation resources during per-avatar setup (O(N^2) signal fan-out); fixed by early-return when the loop mode is unchanged. See results_stage0_50k_100k_scale.json. The harness sequential append is only a minor setup cleanup."
   ],
   "logs": [
     ".tmp/stage0_vat_10k_passive_final.log",
