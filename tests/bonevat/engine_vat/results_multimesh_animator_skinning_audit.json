@@ -1,0 +1,198 @@
+﻿{
+  "format": "multimesh_animator_skinning_audit_v1",
+  "date": "2026-12-29",
+  "status": "investigation complete; temporary diagnostics reverted; no engine code changed",
+  "baseline_commit": "b676baacb6a69d",
+  "engine_code_commit": "480202dfd72de7",
+  "workload": "50K/100K avatars, 4 models, Walk, terrain, SAT single96 SDF (sat_shadow_map=0,0,0,0), shadows on, GDR enabled, Vulkan Forward+, RTX 3060, 1280x720, HUD off, move=0; 50 s spiral flyby (35 s diagnostic slices cover top/descent/closeup)",
+  "pipeline_audit": {
+    "palette_generation": "MultiMeshAnimatorRenderer::acquire_rig builds one RGBAF palette texture per rig: 64 phase buckets/clip x 6 texels/bone (3 global pose + 3 skin rows); ~1.6 MB total for 4 models x 3 clips x 22 bones; immutable during playback.",
+    "steady_palette_updates": "No palette uploads in steady state; renderer flush only sets scalar timeline_time uniform (0.03 ms/frame, dirty_batches=0). No per-instance palette uploads.",
+    "shared_pose_cache": "Architecture A already present: all entities in same rig/clip/phase bucket reference same palette row via INSTANCE_CUSTOM. At 100K, 4 rigs x 64 Walk buckets ~= 256 active unique pose rows, ~391 instances per (rig,bucket). Idle/Run rows built but unused in benchmark.",
+    "vertex_skinning": "Body shader weighted BONE_INDICES/BONE_WEIGHTS palette texelFetch loop (up to 4 bones x 3 fetches = 12; asset weight histogram ~64% 1-bone, 22-28% 2-bone, 8-12% 3-bone, <2% 4-bone; average ~1.5 bones/~4.5 fetches/vertex), transforms VERTEX and NORMAL. Attachments use rigid per-vertex shared palette bone pose + attachment-local rows (no bone blend).",
+    "duplicated_work": "Same skinned vertex runs per instance in depth prepass and again in opaque pass; shadow pass disabled in SAT all-atlas benchmark (shadow_casting_enabled=false). Palette data itself not duplicated; per-vertex skinning is duplicated across instances and passes.",
+    "unavoidable_work": "Per-instance transform, rasterization, depth/color fill and visible pixels remain unavoidable per rendered instance/pixel; only skinning can be cached across instances/passes."
+  },
+  "diagnostic_matrix_50k_35s": [
+    {
+      "variant": "baseline",
+      "closeup_depth_ms": 111.12,
+      "closeup_opaque_ms": 175.0,
+      "closeup_gpu_ms": 287.33,
+      "closeup_p95_ms": 279.16,
+      "avg_fps": 15.65,
+      "draws": 48,
+      "primitives": 16655725,
+      "vram_mb": 227.4
+    },
+    {
+      "variant": "no_body_skinning",
+      "closeup_depth_ms": 71.74,
+      "closeup_opaque_ms": 112.88,
+      "closeup_gpu_ms": 185.95,
+      "closeup_p95_ms": 186.42,
+      "avg_fps": 18.22,
+      "draws": 48,
+      "primitives": 16655725,
+      "vram_mb": 227.4
+    },
+    {
+      "variant": "unshaded_full_skin",
+      "closeup_depth_ms": 106.54,
+      "closeup_opaque_ms": 171.67,
+      "closeup_gpu_ms": 279.43,
+      "closeup_p95_ms": 278.54,
+      "avg_fps": 15.93,
+      "draws": 48,
+      "primitives": 16655725,
+      "vram_mb": 229.1
+    },
+    {
+      "variant": "no_body_skinning_unshaded",
+      "closeup_depth_ms": 71.8,
+      "closeup_opaque_ms": 111.92,
+      "closeup_gpu_ms": 185.21,
+      "closeup_p95_ms": 185.06,
+      "avg_fps": 18.45,
+      "draws": 48,
+      "primitives": 16655725,
+      "vram_mb": 227.4
+    },
+    {
+      "variant": "skip_attachments",
+      "closeup_depth_ms": 100.44,
+      "closeup_opaque_ms": 153.21,
+      "closeup_gpu_ms": 257.98,
+      "closeup_p95_ms": 242.64,
+      "avg_fps": 19.71,
+      "draws": 39,
+      "primitives": 7980040,
+      "vram_mb": 215.3
+    },
+    {
+      "variant": "100k_baseline_ref_50s",
+      "closeup_depth_ms": 214.91,
+      "closeup_opaque_ms": 345.39,
+      "closeup_gpu_ms": 562.8,
+      "closeup_p95_ms": 535.68,
+      "avg_fps": 8.77,
+      "draws": 48,
+      "primitives": 33255725,
+      "vram_mb": 368.9
+    },
+    {
+      "variant": "100k_no_body_skinning_50s",
+      "closeup_depth_ms": 143.57,
+      "closeup_opaque_ms": 223.59,
+      "closeup_gpu_ms": 369.48,
+      "closeup_p95_ms": 369.33,
+      "avg_fps": 10.21,
+      "draws": 48,
+      "primitives": 33255725,
+      "vram_mb": 368.9
+    },
+    {
+      "variant": "100k_skip_attachments_35s",
+      "closeup_depth_ms": 188.48,
+      "closeup_opaque_ms": 307.17,
+      "closeup_gpu_ms": 497.52,
+      "closeup_p95_ms": 310.39,
+      "avg_fps": 11.28,
+      "draws": 39,
+      "primitives": 15905040,
+      "vram_mb": 342.7
+    }
+  ],
+  "top5_50k_closeup_ms": {
+    "frame_gpu_total_ms": 287.33,
+    "steps": [
+      {
+        "rank": 1,
+        "step": "Body vertex skinning (opaque 62.1 + depth prepass 39.4)",
+        "ms": 101.4,
+        "share_pct": 35.3,
+        "classification": "duplicated per instance and per pass; cache target"
+      },
+      {
+        "rank": 2,
+        "step": "Opaque pass body non-skin geometry/raster/color write",
+        "ms": 91.1,
+        "share_pct": 31.7,
+        "classification": "geometry/raster/fill floor"
+      },
+      {
+        "rank": 3,
+        "step": "Depth prepass body non-skin geometry/rasterization",
+        "ms": 61.1,
+        "share_pct": 21.3,
+        "classification": "geometry/depth raster floor"
+      },
+      {
+        "rank": 4,
+        "step": "Attachment batches rigid transform + rasterization",
+        "ms": 32.5,
+        "share_pct": 10.4,
+        "classification": "8 batches; depth 10.7 + opaque 21.8 (session total-diff ~29 ms)"
+      },
+      {
+        "rank": 5,
+        "step": "Transparent + setup/tonemap + PBR fragment residual",
+        "ms": 1.3,
+        "share_pct": 0.5,
+        "classification": "PBR fragment difference within run noise; transparent ~1.1 ms"
+      }
+    ]
+  },
+  "top5_100k_closeup_ms": {
+    "frame_gpu_total_ms": 562.8,
+    "steps": [
+      {
+        "rank": 1,
+        "step": "Body vertex skinning (opaque 121.8 + depth prepass 71.3)",
+        "ms": 193.1,
+        "share_pct": 34.3,
+        "classification": "duplicated per instance and per pass; cache target"
+      },
+      {
+        "rank": 2,
+        "step": "Opaque pass body non-skin geometry/raster/color write",
+        "ms": 185.4,
+        "share_pct": 32.9,
+        "classification": "geometry/raster/fill floor"
+      },
+      {
+        "rank": 3,
+        "step": "Depth prepass body non-skin geometry/rasterization",
+        "ms": 117.2,
+        "share_pct": 20.8,
+        "classification": "geometry/depth raster floor"
+      },
+      {
+        "rank": 4,
+        "step": "Attachment batches rigid transform + rasterization",
+        "ms": 64.6,
+        "share_pct": 11.5,
+        "classification": "8 batches; depth 26.4 + opaque 38.2"
+      },
+      {
+        "rank": 5,
+        "step": "Transparent + residual",
+        "ms": 2.5,
+        "share_pct": 0.4,
+        "classification": "transparent 2.4 ms"
+      }
+    ]
+  },
+  "architecture_comparison": {
+    "A_shared_pose_palette_cache": "Already implemented and optimal: 4 shared palette textures (~1.6 MB), zero steady uploads, 0.03 ms flush. No further gain available.",
+    "B_quantised_pre_skinned_vertex_cache": "Most promising. Precompute skinned VERTEX/NORMAL per rig body mesh part/clip/64 buckets once at rig acquisition; immutable static cache, 64x reuse across instances and reused across depth/opaque/shadow passes. Estimated VRAM ~184 MB at RGBA16F or ~369 MB at RGBA32F for 4 models/3 clips (independent of population); lazy active clip ~61 MB RGBA16F. Body only initially; attachments/normal-map fallback to palette. Max closeup GPU saving bounded by ~101 ms (50K) / ~193 ms (100K), leaving ~186/369 ms geometry/raster floor even if cache fetch were free. Must measure texture fetch/bandwidth cost and visual precision.",
+    "C_dynamic_compute_skinning_cache": "Deferred/not preferred for current 64-bucket immutable palettes: would add per-frame compute dispatch and synchronization while graphics passes still need cache fetch, and pre-skinned bucket cache can be built once. Revisit if continuous/blended/IK poses become common."
+  },
+  "recommendation": "Prototype Architecture B (RGBA16F pre-skinned body vertex cache) behind an A/B toggle next; validate closeup depth/opaque GPU, full-run p95/p99, VRAM, cache build/spawn time, visual parity and 10K gate before making permanent. If bandwidth erases ALU saving, shift to spatial shards/culling for the ~53% non-skinning geometry floor and attachment batches.",
+  "artifacts": {
+    "diagnostic_logs_50k": "W:\\Work\\Godot\\.tmp\\mma-diag-profile\\",
+    "diagnostic_logs_50k_fixed_unshaded": "W:\\Work\\Godot\\.tmp\\mma-diag-profile2\\",
+    "noskin_50k_100k_50s": "W:\\Work\\Godot\\.tmp\\mma-noskin-profile\\",
+    "temporary_toggle_patch": "W:\\Work\\Godot\\.tmp\\mma_diag_profiling_toggles.patch"
+  }
+}

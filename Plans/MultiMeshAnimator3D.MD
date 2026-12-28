@@ -1210,3 +1210,209 @@ warning); 100-avatar moving test rendered correctly. Limitations: 10K moving
 crowd path needs bulk transform/bounds optimization and clean measurement;
 spatial shards, SAT engine rendering, promotion/static/ragdoll/physics proxies
 remain later stages; benchmark project files live outside the engine git repo.
+
+
+---
+
+## 15. MVP 50K/100K baseline and dynamic GPU skinning cache investigation (2026-12-29)
+
+Status: investigation active; no cache subsystem committed yet. Baseline evidence is
+committed in `benchmarks.md` and
+`tests/bonevat/engine_vat/results_multimesh_animator_50k_100k_baseline.json`
+(baseline commit `b676baacb6a69d`, code `480202dfd72de7`). The goal of this slice
+is to isolate the exact top processing costs before committing a cache design.
+
+### 15.1 Measured baseline (50 s spiral flyby, 50K / 100K, RTX 3060)
+
+- Whole run: MMA 15.89 / 8.77 FPS, median 40.83 / 75.45 ms, p95 279.67 / 535.68 ms,
+  48 draws, VRAM 227.4 / 368.9 MB. Legacy engine VAT: 14.76 / 7.19 FPS,
+  median 47.04 / 101.86 ms, p95 253.35 / 505.95 ms, 87,541 / 175,041 draws,
+  VRAM 819.5 / 1,422.7 MB.
+- Closeup hold (worst phase): MMA GPU 281.05 / 562.80 ms = depth prepass
+  107.07 / 214.91 ms + opaque 172.67 / 345.39 ms + transparent ~1.2 / 2.4 ms.
+  Legacy closeup GPU 256.22 / 511.19 ms (depth 95.32 / 190.29, opaque
+  158.07 / 316.14). Both are GPU-bound; MMA is ~10% slower only in this phase.
+- MMA CPU is no longer the frame limiter in closeup: SceneTree process average
+  ~2.52 / 5.59 ms; `MultiMeshAnimator3D::advance_population` 0.43 / 0.85 ms;
+  renderer flush 0.03 ms; largest remaining CPU zone is SAT terrain update
+  (`_sat_maybe_rebuild` 1.70 / 4.28 ms, phase-change spikes higher). GPU wait
+  dominates closeup frames.
+- No-skin diagnostic A/B (temporary shader toggle, body skinning skipped only):
+  closeup GPU 281 -> 185 ms at 50K and 563 -> 369 ms at 100K; closeup p95
+  279.67 -> 184.51 ms and 535.68 -> 369.33 ms; whole-run 100K avg FPS
+  8.77 -> 10.21 (+16.4%). This attributes ~96 ms (50K) / ~193 ms (100K) per
+  closeup frame, ~34% of GPU closeup time, directly to palette vertex skinning
+  duplicated in depth prepass + opaque pass.
+
+### 15.2 Skinning pipeline audit (current implementation)
+
+1. **Palette generation/updates**: `MultiMeshAnimatorRenderer::acquire_rig()` builds
+   one shared RGBAF palette texture per rig: `64` phase buckets per clip, `6` texels
+   per bone (`3` global-pose rows + `3` skin-matrix rows). With 4 models, 3 clips,
+   22 bones, total palette allocation is tiny (~1.6 MB). It is immutable during
+   playback; steady frames only update the scalar `timeline_time` uniform
+   (`MultiMeshAnimatorRenderer::flush` 0.03 ms, `dirty_batches=0` in steady state).
+   There are no per-instance palette uploads.
+2. **Shared animation pose cache (Architecture A)** already exists: every entity in
+   the same rig/clip/phase bucket references the same palette row via
+   `INSTANCE_CUSTOM` (`phase`, `clip_row`, `rate`). In the benchmark, 100K entities
+   across 4 rigs and 64 Walk buckets give ~391 instances per active `(rig, bucket)`
+   row (~256 active unique pose rows); Idle/Run rows are prebuilt but unused.
+   Architecture A is therefore already implemented and exhausted; the remaining
+   duplication is per-vertex transformation, not palette storage/upload.
+3. **Vertex shader skinning**: body shader runs `BONE_INDICES`/`BONE_WEIGHTS`
+   weighted palette lookups (up to 4 bones x 3 `texelFetch` = 12 fetches per vertex;
+   asset weight histogram is ~64% single-bone, ~22-28% two-bone, ~8-12% three-bone,
+   <2% four-bone, so average ~1.5 bones -> ~4.5 fetches/vertex). It transforms
+   VERTEX and NORMAL. Attachments are rigid: per-vertex shared palette bone-pose
+   fetch + attachment-local rows + normal transform (no bone blending).
+4. **Depth prepass skinning**: identical vertex skinning runs again for every
+   vertex of every drawn instance (`Render Depth Pre-Pass`).
+5. **Opaque pass skinning**: identical vertex skinning runs again in the opaque
+   pass (`Render Opaque Pass`). Depth prepass + opaque are >98% of closeup GPU.
+6. **Shadow/auxiliary passes**: benchmark runs SAT all-atlas with batch cast shadows
+   disabled (`shadow_casting_enabled=false`), so no shadow-map geometry pass is
+   present. SAT update cost is CPU-side terrain rebuild/upload (1.7-4.3 ms steady),
+   not avatar skinning. If shadow casting is enabled later, the same body shader
+   would be invoked in the shadow pass too, increasing cache value.
+7. **Duplication conclusion**: the same `(rig, clip, phase_bucket)` skinned vertex
+   is recomputed once per instance in depth prepass and again in opaque (and would
+   be recomputed again in shadow passes); unique deformed geometry exists for only
+   256 active pose rows in the 100K benchmark. Palette data itself is not duplicated.
+   Geometry rasterization/fill itself is unavoidable per visible instance/pixel;
+   skinning the same shared mesh per instance/per pass is the genuinely duplicated
+   work. Full attachment/body geometry is still rasterized for every visible
+   instance because batch AABBs are whole-population; no spatial shards yet.
+
+### 15.3 Cache architectures to compare
+
+- **A. Shared animation pose cache (palette)**: already present (shared per
+  rig/clip/bucket). Keep as-is; benchmark provides no further gain there.
+- **B. Shared quantised deformed-geometry cache (pre-skinned vertex cache)**:
+  precompute skinned VERTEX/NORMAL for each rig mesh part, clip and 64 phase buckets
+  into shared GPU textures (or reusable buffers) once at rig acquisition, keyed by
+  `(rig/mesh-part, clip, bucket, blend state)`. Body vertex shader fetches cached
+  pos+normal instead of looping bones; depth/opaque (and future shadow) passes reuse
+  the same cache. Supports multiple archetypes sharing geometry/skeleton; cache
+  invalidation only on rig compile/asset change (immutable). Quantised bucket phases
+  already provide 64x reuse; no per-frame compute dispatch or GPU->CPU readback
+  is needed. Initial VRAM estimate: body vertex totals are ~14,956 verts/model;
+  4 models x 3 clips x 64 buckets x 2 texels/vertex: ~184 MB at RGBA16F or ~369 MB
+  at RGBA32F, independent of population size. Normal-map variants keep palette
+  fallback initially (tangent/binormal not cached).
+- **C. Dynamic compute skinning cache**: identify unique poses per frame, dispatch
+  compute skinning into reusable deformed vertex storage buffers, reuse across
+  depth/opaque. Since poses are already static 64-bucket palettes, per-frame
+  compute would add dispatch/synchronization cost and still need per-vertex cache
+  fetch in the graphics passes; reserve for later if dynamic bones/blends/IK
+  require full-rate poses. Not preferred unless static bucket cache loses to
+  bandwidth or quantization requirements grow.
+- **D. Combined**: pre-skinned cache for body + shared pose palette for attachments
+  and fallback/normal-map/unsupported cases; evaluate whether attachment rigid
+  cache adds benefit after body results.
+
+### 15.4 Investigation matrix and success criteria
+
+Run the same 50 s spiral at 50K and 100K through `gpu-lock --access exclusive`,
+with RuntimeProfiler phase blobs (`--profile=1 --profile_nodes=64`) and targeted
+Tracy captures where needed:
+
+1. Current MMA baseline.
+2. Shared pose cache only (already current; confirm zero upload/CPU cost).
+3. No-skin diagnostic (isolate skinning share, already measured ~96/193 ms closeup).
+4. Fragment/raster diagnostic (unshaded body shader + no-skin) to separate opaque
+   PBR/fill cost from geometry/rasterization.
+5. Attachment-cost diagnostic (skip attachment batches) to size rigid prop share.
+6. Pre-skinned vertex cache prototype (RGBA16F first, RGBA32F only if precision
+   requires) with cache disabled/enabled A/B in the same binary; measure closeup
+   depth/opaque GPU, full-run fps/median/p95/p99, VRAM, cache build time, spatial
+   visual parity, and 10K full-detail gate.
+
+Success criteria: measurable total GPU reduction, especially closeup p95, not just
+shifted work; VRAM/cache build cost acceptable and scalable with population; no
+visual regression for full-detail bodies/props/terrain/SAT; existing palette path
+retained as fallback; legacy engine-VAT 10K gate and 50K/100K legacy comparison do
+not regress. Do not commit a complex cache until measurement shows total GPU work
+reduction justifies it.
+
+
+### 15.5 Diagnostic matrix results (temporary profiling toggles)
+
+All close-up numbers are GPU phase-snapshot milliseconds (depth prepass / opaque
+pass / total GPU) or fly-by phase timings; 35 s slices cover top/descent/closeup.
+The session's 35 s 50K baseline closeup was 287.33 ms (50 s baseline earlier in
+the day 281.05 ms; ~2% run drift).
+
+| Variant (50K) | Closeup depth | Closeup opaque | Closeup GPU total | Closeup p95 | 35 s avg FPS | Notes |
+|---|---:|---:|---:|---:|---:|---|
+| Baseline MMA | 111.12 | 175.00 | 287.33 | 279.16 | 15.65 | full skin + PBR + attachments |
+| No body skinning | 71.74 | 112.88 | 185.95 | 186.42 | 18.22 | isolates body skinning |
+| Unshaded (full skin) | 106.54 | 171.67 | 279.43 | 278.54 | 15.93 | PBR fragment cost ~noise |
+| No body skinning + unshaded | 71.80 | 111.92 | 185.21 | 185.06 | 18.45 | geometry/raster floor |
+| Skip attachments | 100.44 | 153.21 | 257.98 | 242.64 | 19.71 | 39 draws, 7.98M reported prims |
+| 100K baseline (50 s runtime) | 214.91 | 345.39 | 562.80 | 535.68 | 8.77 | reference |
+| 100K no body skinning (50 s) | 143.57 | 223.59 | 369.48 | 369.33 | 10.21 | isolates body skinning |
+| 100K skip attachments (35 s) | 188.48 | 307.17 | 497.52 | 310.39 | 11.28 | 39 draws, 15.9M reported prims |
+
+Key conclusions from the matrix:
+
+- Body palette vertex skinning is genuinely duplicated in depth prepass and
+  opaque pass: ~101 ms of the 287 ms closeup at 50K (35.3%) and ~193 ms of the
+  563 ms closeup at 100K (34.3%), of which opaque accounts for ~62/122 ms and
+  depth prepass ~39/71 ms. Removing it raises whole-run avg FPS ~+16% and cuts
+  closeup p95 ~33-34%.
+- PBR fragment shading is not the bottleneck: unshaded body shader is within
+  run noise of baseline, and no-skin+unshaded matches no-skin.
+- Attachments are ~10-11.5% of closeup GPU (~29-32 ms at 50K, ~65 ms at 100K)
+  despite their smaller vertex count; they remain a secondary spatial-culling
+  and rigid-transform target.
+- The remaining ~53% of closeup GPU is non-skinning geometry/raster/color/write
+  floor that a skinning cache cannot remove; even a free pre-skinned cache leaves
+  ~186 ms (50K) / ~369 ms (100K) floor unless spatial culling/fill is added.
+- Shared palette pose cache (Architecture A) is already present and effectively
+  free at runtime (4 palette textures, ~1.6 MB total, zero dirty batches/uploads
+  in steady state, renderer flush 0.03 ms). The useful cache target is therefore
+  Architecture B (quantised deformed-geometry cache), not palette caching or
+  per-frame compute skinning.
+
+### 15.6 Isolated top 5 processing steps by measured cost
+
+50K closeup (~287 ms GPU frame):
+
+| Rank | Processing step | Cost | Share | Classification |
+|---:|---|---:|---:|---|
+| 1 | Body vertex skinning (opaque 62.1 + depth prepass 39.4) | ~101.4 ms | 35.3% | duplicated per instance and per pass; cache target |
+| 2 | Opaque pass body non-skin geometry/raster/color write | ~91.1 ms | 31.7% | instance/vertex transform + raster/fill floor |
+| 3 | Depth prepass body non-skin geometry/rasterization | ~61.1 ms | 21.3% | geometry/depth raster floor |
+| 4 | Attachment batches: rigid transform + rasterization | ~32.5 ms (depth 10.7 + opaque 21.8; ~29 ms total-diff) | ~10-11% | 8 batches; spatial culling / rigid cache candidate |
+| 5 | Transparent + setup/tonemap + PBR fragment residual | ~1-8 ms | <=3% | PBR difference is within noise; transparent ~1.1 ms |
+
+100K closeup (~563 ms GPU frame):
+
+| Rank | Processing step | Cost | Share | Classification |
+|---:|---|---:|---:|---|
+| 1 | Body vertex skinning (opaque 121.8 + depth prepass 71.3) | ~193.1 ms | 34.3% | duplicated per instance and per pass; cache target |
+| 2 | Opaque pass body non-skin geometry/raster/color write | ~185.4 ms | 32.9% | geometry/raster/fill floor |
+| 3 | Depth prepass body non-skin geometry/rasterization | ~117.2 ms | 20.8% | geometry/depth raster floor |
+| 4 | Attachment batches: rigid transform + rasterization | ~64.6 ms (depth 26.4 + opaque 38.2) | 11.5% | 8 batches; spatial culling / rigid cache candidate |
+| 5 | Transparent + residual | ~2.5 ms | 0.4% | transparent 2.4 ms |
+
+CPU is not in the top 5 during closeup: `SceneTree::process` averages 2.5/5.6 ms
+and waits on GPU; SAT update is 1.7/4.3 ms steady (with phase-change spikes) and
+MMA animation advance is 0.43/0.85 ms. The "chug" is GPU vertex/raster work, not
+CPU submission.
+
+### 15.7 Decision and next step
+
+Proceed with a bounded prototype of **Architecture B (pre-skinned quantised
+vertex cache)** for body parts only, with palette path retained as fallback for
+attachments/normal-map/unsupported cases. Build size estimate is ~184 MB VRAM at
+RGBA16F (~369 MB at RGBA32F) per 4 models/3 clips/64 buckets; a single active
+Walk clip would be ~61 MB if lazy clip builds are added. The prototype must prove
+net total GPU reduction against the ~101/193 ms skinning ceiling after paying
+cache texture fetch/bandwidth cost, preserve visual parity, and keep VRAM/build
+time acceptable. If cache sampling bandwidth erases the ALU savings, skip the
+cache and pursue spatial shards/culling for the ~53% non-skinning geometry floor
+and attachments. Dynamic compute skinning (Architecture C) is deferred because
+the existing 64-bucket palette cache already provides immutable unique poses and
+would add dispatch/synchronization cost without reducing per-instance pass work.
