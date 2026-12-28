@@ -406,7 +406,7 @@ void AnimationPlayer::_sync_vat_timeline() {
 	if (clip_name == StringName()) {
 		return;
 	}
-	const String source = skeleton->bonevat_get_effective_resolver() == "vat" && skeleton->bonevat_can_use_vat(clip_name) ? "vat" : "legacy";
+	const StringName source = skeleton->bonevat_get_effective_resolver() == "vat" && skeleton->bonevat_can_use_vat(clip_name) ? StringName("vat") : StringName("legacy");
 	skeleton->bonevat_update_timeline(clip_name, playback.current.pos, _get_vat_clip_duration(), _get_vat_clip_looping(), _get_vat_playback_speed(), _get_vat_playing(), source);
 }
 
@@ -469,9 +469,10 @@ bool AnimationPlayer::_try_gdr_animation_lod_skip(double p_delta) {
 		}
 		gdr_fast_skeleton_token = GDR::animation_skip_skeleton_token_get(uint64_t(animation_track_cache->fast_skeleton_id), skeleton);
 	}
-	if (skeleton->bonevat_can_use_vat(current.animation_name)) {
-		// VAT resolution runs in the due single-animation fast path; do not let
-		// the GDR animation-LOD scheduler skip the callback that must queue it.
+	const bool vat_clip = skeleton->bonevat_can_use_vat(current.animation_name);
+	if (vat_clip && !skeleton->bonevat_can_sync_skipped_frame(current.animation_name)) {
+		// The first VAT callback must run the normal path so skeleton/batch
+		// setup data exists before the scheduler can skip pose evaluation.
 		gdr_lod_precheck_valid = false;
 		return false;
 	}
@@ -501,6 +502,15 @@ bool AnimationPlayer::_try_gdr_animation_lod_skip(double p_delta) {
 		gdr_lod_precheck_valid = true;
 		gdr_lod_precheck_skip = false;
 		return false;
+	}
+	if (vat_clip && !skeleton->bonevat_sync_skipped_frame(current.animation_name, next_pos, _get_vat_playback_speed(), _get_vat_playing())) {
+		gdr_lod_precheck_valid = false;
+		return false;
+	}
+	if (!vat_clip && skeleton->bonevat_tracks_timeline()) {
+		// Legacy/fallback callbacks can also be scheduler-skipped; keep the
+		// shared VAT/SAT timeline source and phase in sync with playback.
+		skeleton->bonevat_update_timeline(current.animation_name, next_pos, _get_vat_clip_duration(), _get_vat_clip_looping(), _get_vat_playback_speed(), _get_vat_playing(), StringName("legacy"));
 	}
 	// Match the side effects of the regular pre-process/post-process pair for a
 	// due-independent skipped callback with no blend, capture, queue or signal.

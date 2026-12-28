@@ -625,9 +625,10 @@ void Skeleton3D::_notification(int p_what) {
 			if (gdr_gpu_animation_active) {
 				gdr_gpu_animation_active = false;
 			} else {
-				// Legacy CPU/fallback update: drop engine batch so the original
-				// MeshInstance3D draws are restored for this skeleton.
-				BoneVatBatch::unregister_skeleton(this);
+				// Legacy CPU/fallback update: suspend engine batch drawing and
+				// restore the original MeshInstance3D draws. Keep the cached
+				// registration so returning to VAT does not rebuild topology.
+				BoneVatBatch::deactivate_skeleton(this);
 			}
 			if (gdr_attachment_props_gpu_registered) {
 				_gdr_unregister_attachment_props();
@@ -954,6 +955,7 @@ void Skeleton3D::_notification(int p_what) {
 			}
 		} break;
 		case NOTIFICATION_TRANSFORM_CHANGED: {
+			BoneVatBatch::notify_skeleton_transform(this);
 			if (gdr_attachment_props_gpu_registered) {
 				_gdr_refresh_attachment_prop_transforms();
 			}
@@ -2812,6 +2814,8 @@ void Skeleton3D::_bonevat_clear_asset() {
 	bonevat_asset = Ref<BoneVAT::BoneVatAsset>();
 	bonevat_asset_path = String();
 	bonevat_anim_clip_index = -1;
+	bonevat_cached_clip_name = StringName();
+	bonevat_cached_clip_index = -1;
 	if (gdr_anim_setup_is_vat) {
 		gdr_anim_setup_is_vat = false;
 	}
@@ -2884,7 +2888,32 @@ void Skeleton3D::bonevat_set_asset_path(const String &p_path) {
 	bonevat_asset = asset;
 	bonevat_asset_rid = asset_rid;
 	bonevat_anim_clip_index = -1;
+	bonevat_cached_clip_name = StringName();
+	bonevat_cached_clip_index = -1;
 	gdr_anim_setup_is_vat = false;
+}
+
+/**
+ * Resolves a VAT clip name using a one-entry cache per skeleton.
+ *
+ * Purpose: Every per-frame VAT callback resolves the same clip several times
+ * (eligibility, skipped-frame sync, queue setup, timeline update). Caching the
+ * last name/index pair removes repeated linear clip scans in large crowds.
+ * Parameters: p_clip_name - clip name to resolve.
+ * Returns: Clip index in the bound VAT asset, or -1.
+ * Side effects: Updates the cached name/index pair on a miss.
+ * Thread safety: Main thread only.
+ * Performance: One StringName comparison on a hit.
+ * Limitations: Asset changes must clear the cache (done on bind/clear).
+ */
+int Skeleton3D::_bonevat_resolve_clip_index(const StringName &p_clip_name) const {
+	if (p_clip_name == bonevat_cached_clip_name) {
+		return bonevat_cached_clip_index;
+	}
+	const int clip_index = bonevat_asset.is_valid() ? bonevat_asset->find_clip(p_clip_name) : -1;
+	bonevat_cached_clip_name = p_clip_name;
+	bonevat_cached_clip_index = clip_index;
+	return clip_index;
 }
 
 void Skeleton3D::bonevat_set_resolver_mode(const String &p_mode) {
@@ -2895,7 +2924,7 @@ void Skeleton3D::bonevat_set_resolver_mode(const String &p_mode) {
 	}
 	bonevat_resolver_mode = mode;
 	if (!BoneVAT::is_vat_requested(mode)) {
-		BoneVatBatch::unregister_skeleton(this);
+		BoneVatBatch::deactivate_skeleton(this);
 	}
 }
 
@@ -2903,7 +2932,7 @@ bool Skeleton3D::bonevat_is_batched() const {
 	return BoneVatBatch::is_batched(this);
 }
 
-void Skeleton3D::bonevat_update_timeline(const StringName &p_clip_name, double p_time, double p_duration, bool p_looping, double p_playback_speed, bool p_playing, const String &p_source) {
+void Skeleton3D::bonevat_update_timeline(const StringName &p_clip_name, double p_time, double p_duration, bool p_looping, double p_playback_speed, bool p_playing, const StringName &p_source) {
 	if (p_clip_name == StringName()) {
 		return;
 	}
@@ -2911,7 +2940,7 @@ void Skeleton3D::bonevat_update_timeline(const StringName &p_clip_name, double p
 	double duration = p_duration;
 	bool looping = p_looping;
 	if (bonevat_asset.is_valid()) {
-		const int index = bonevat_asset->find_clip(p_clip_name);
+		const int index = _bonevat_resolve_clip_index(p_clip_name);
 		if (index >= 0) {
 			clip_index = index;
 			duration = bonevat_asset->clips[index].duration;
@@ -2927,7 +2956,9 @@ void Skeleton3D::bonevat_update_timeline(const StringName &p_clip_name, double p
 	bonevat_timeline.playing = p_playing;
 	bonevat_timeline.blend_state = 0;
 	bonevat_timeline.procedural = false;
-	bonevat_timeline_source = p_source;
+	if (bonevat_timeline_source != p_source) {
+		bonevat_timeline_source = p_source;
+	}
 }
 
 void Skeleton3D::bonevat_set_sat_asset_path(const String &p_path) {
@@ -3043,7 +3074,7 @@ Dictionary Skeleton3D::bonevat_get_timeline_state() const {
 	state["paused"] = !bonevat_timeline.playing;
 	state["blend_state"] = bonevat_timeline.blend_state;
 	state["procedural"] = bonevat_timeline.procedural;
-	state["source"] = bonevat_timeline_source;
+	state["source"] = String(bonevat_timeline_source);
 	state["effective_resolver"] = bonevat_get_effective_resolver();
 	state["queue_count"] = int(bonevat_queue_count);
 	state["last_status"] = bonevat_last_status;
@@ -3138,7 +3169,7 @@ bool Skeleton3D::bonevat_can_use_vat(const StringName &p_clip_name) const {
 	if (bonevat_asset.is_null() || !bonevat_asset_rid.is_valid()) {
 		return false;
 	}
-	if (p_clip_name == StringName() || bonevat_asset->find_clip(p_clip_name) < 0) {
+	if (p_clip_name == StringName() || _bonevat_resolve_clip_index(p_clip_name) < 0) {
 		return false;
 	}
 	return true;
@@ -3269,7 +3300,7 @@ bool Skeleton3D::bonevat_queue_gpu_animation(const StringName &p_clip_name, doub
 		bool keep = false;
 		~BoneVatBatchGuard() {
 			if (!keep) {
-				BoneVatBatch::unregister_skeleton(skeleton);
+				BoneVatBatch::deactivate_skeleton(skeleton);
 			}
 		}
 	} batch_guard{ this };
@@ -3281,7 +3312,7 @@ bool Skeleton3D::bonevat_queue_gpu_animation(const StringName &p_clip_name, doub
 		bonevat_last_status = "legacy_mode";
 		return false;
 	}
-	const int clip_index = bonevat_asset->find_clip(p_clip_name);
+	const int clip_index = _bonevat_resolve_clip_index(p_clip_name);
 	if (clip_index < 0) {
 		bonevat_last_status = "clip_missing";
 		return false;
@@ -3332,9 +3363,11 @@ bool Skeleton3D::bonevat_queue_gpu_animation(const StringName &p_clip_name, doub
 			!has_connections_fast(SceneStringName(skeleton_updated));
 	_make_dirty(direct_idle_update);
 	batch_guard.keep = true;
-	BoneVatBatch::sync_skeleton(this, bonevat_asset_rid, bonevat_asset, clip_index, p_time, bonevat_gpu_parents, bonevat_gpu_rest_pose, bonevat_gpu_bind_pose);
+	BoneVatBatch::sync_skeleton(this, bonevat_asset_rid, bonevat_asset, clip_index, p_time, p_playback_speed, bonevat_gpu_parents, bonevat_gpu_rest_pose, bonevat_gpu_bind_pose);
 	bonevat_queue_count++;
-	bonevat_last_status = "queued";
+	if (bonevat_last_status != "queued") {
+		bonevat_last_status = "queued";
+	}
 	const BoneVAT::Clip &clip = bonevat_asset->clips[clip_index];
 	bonevat_update_timeline(p_clip_name, p_time, clip.duration, clip.looping, p_playback_speed, p_playing, "vat");
 	return true;
@@ -3346,6 +3379,33 @@ bool Skeleton3D::bonevat_queue_gpu_animation(const StringName &p_clip_name, doub
 	(void)p_playing;
 	return false;
 #endif
+}
+
+bool Skeleton3D::bonevat_can_sync_skipped_frame(const StringName &p_clip_name) const {
+	if (!BoneVAT::is_vat_requested(bonevat_resolver_mode)) {
+		return false;
+	}
+	if (bonevat_asset.is_null() || !bonevat_asset_rid.is_valid() || bonevat_gpu_parents.is_empty()) {
+		return false;
+	}
+	if (p_clip_name == StringName() || _bonevat_resolve_clip_index(p_clip_name) < 0) {
+		return false;
+	}
+	return true;
+}
+
+bool Skeleton3D::bonevat_sync_skipped_frame(const StringName &p_clip_name, double p_time, double p_playback_speed, bool p_playing) {
+	if (!bonevat_can_sync_skipped_frame(p_clip_name)) {
+		return false;
+	}
+	const int clip_index = _bonevat_resolve_clip_index(p_clip_name);
+	if (clip_index < 0) {
+		return false;
+	}
+	BoneVatBatch::sync_skeleton(this, bonevat_asset_rid, bonevat_asset, clip_index, p_time, p_playback_speed, bonevat_gpu_parents, bonevat_gpu_rest_pose, bonevat_gpu_bind_pose);
+	const BoneVAT::Clip &clip = bonevat_asset->clips[clip_index];
+	bonevat_update_timeline(p_clip_name, p_time, clip.duration, clip.looping, p_playback_speed, p_playing, "vat");
+	return true;
 }
 
 /**

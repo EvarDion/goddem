@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  mesh_instance_3d.cpp                                                  */
 /**************************************************************************/
 /*                         This file is part of:                          */
@@ -32,6 +32,7 @@
 
 #include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
+#include "scene/3d/bonevat_batch.h"
 #include "scene/3d/skeleton_3d.h"
 #include "scene/main/scene_tree.h"
 #include "servers/rendering/rendering_server.h"
@@ -364,6 +365,9 @@ void MeshInstance3D::_notification(int p_what) {
 			if (mesh.is_valid()) {
 				mesh->notification(NOTIFICATION_TRANSLATION_CHANGED);
 			}
+		} break;
+		case NOTIFICATION_VISIBILITY_CHANGED: {
+			BoneVatBatch::notify_source_visibility(this);
 		} break;
 	}
 }

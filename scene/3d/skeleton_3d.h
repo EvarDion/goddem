@@ -127,6 +127,7 @@ private:
 	 * notification so the skeleton update is never lost.
 	 */
 	void _update_deferred(UpdateFlag p_update_flag = UPDATE_FLAG_POSE, bool p_gdr_direct = false);
+	int _bonevat_resolve_clip_index(const StringName &p_clip_name) const;
 	uint8_t update_flags = UPDATE_FLAG_NONE;
 	bool updating = false; // Is updating now?
 	// True when a batched pre-pass already computed this skeleton's global
@@ -140,6 +141,14 @@ private:
 	Ref<BoneVAT::BoneVatAsset> bonevat_asset; ///< Loaded immutable baked animation asset.
 	RID bonevat_asset_rid; ///< Renderer-side VAT asset RID.
 	int bonevat_anim_clip_index = -1; ///< Cached VAT clip index used by gdr_anim_instance.
+	mutable StringName bonevat_cached_clip_name; ///< Last VAT clip name resolved for this skeleton.
+	mutable int bonevat_cached_clip_index = -1; ///< Clip index matching bonevat_cached_clip_name (-1 missing).
+	float bonevat_batch_phase = 0.0f; ///< Current normalized animation phase for engine batching.
+	float bonevat_batch_phase_offset = 0.0f; ///< Shader-side phase offset at the shared batch timeline.
+	float bonevat_batch_phase_rate = 0.0f; ///< Shader-side normalized phase rate (speed / duration).
+	int bonevat_batch_clip_index = 0; ///< Current clip row index for engine batching.
+	bool bonevat_batch_registered = false; ///< True while BoneVatBatch owns cached batch entries.
+	bool bonevat_batch_active = false; ///< True while those batch entries are active for drawing.
 	uint64_t bonevat_queue_count = 0; ///< Successful VAT GPU queue count (diagnostics).
 	String bonevat_last_status = "not_queried"; ///< Last VAT queue decision reason.
 	Vector<int> bonevat_gpu_parents; ///< Cached VAT setup parent table for batch palette build.
@@ -154,7 +163,7 @@ private:
 	Ref<ImageTexture> bonevat_temporal_sat_texture; ///< Shared decoded temporal atlas texture.
 	String bonevat_temporal_sat_status = "unbound"; ///< Temporal asset binding status/diagnostic.
 	BoneVAT::TimelineState bonevat_timeline; ///< Shared VAT/SAT timeline state for this skeleton.
-	String bonevat_timeline_source = "none"; ///< Last timeline source ("vat"/"legacy"/"legacy_fallback").
+	StringName bonevat_timeline_source = StringName("none"); ///< Last timeline source ("vat"/"legacy"/"legacy_fallback").
 	bool gdr_gpu_animation_pending = false; ///< Queued for GPU evaluation this frame.
 	bool gdr_gpu_animation_active = false; ///< Current update_skeleton skips CPU FK/skin_write.
 	/// True when the queued GPU update has no observable skeleton notification
@@ -645,6 +654,25 @@ public:
 	/** Returns true when this skeleton's skinned surfaces are engine-batched. */
 	bool bonevat_is_batched() const;
 
+	/** Stores the centralised batch phase/clip for this skeleton (O(1)). */
+	void bonevat_set_batch_pose(float p_phase, int p_clip_index) {
+		bonevat_batch_phase = p_phase;
+		bonevat_batch_clip_index = p_clip_index;
+	}
+	float bonevat_get_batch_phase() const { return bonevat_batch_phase; }
+	float bonevat_get_batch_phase_offset() const { return bonevat_batch_phase_offset; }
+	float bonevat_get_batch_phase_rate() const { return bonevat_batch_phase_rate; }
+	int bonevat_get_batch_clip_index() const { return bonevat_batch_clip_index; }
+	void bonevat_set_batch_timeline(float p_offset, float p_rate, int p_clip_index) {
+		bonevat_batch_phase_offset = p_offset;
+		bonevat_batch_phase_rate = p_rate;
+		bonevat_batch_clip_index = p_clip_index;
+	}
+	void bonevat_set_batch_registered(bool p_registered) { bonevat_batch_registered = p_registered; }
+	bool bonevat_is_batch_registered() const { return bonevat_batch_registered; }
+	void bonevat_set_batch_active(bool p_active) { bonevat_batch_active = p_active; }
+	bool bonevat_is_batch_active() const { return bonevat_batch_active; }
+
 	/** Diagnostic accessors for VAT queueing/batching. */
 	int bonevat_get_queue_count() const { return int(bonevat_queue_count); }
 	String bonevat_get_last_status() const { return bonevat_last_status; }
@@ -667,12 +695,23 @@ public:
 	 */
 	bool bonevat_queue_gpu_animation(const StringName &p_clip_name, double p_time, bool p_idle_callback = false, double p_playback_speed = 1.0, bool p_playing = true);
 
+	/** Returns true when cached VAT setup data can drive a scheduler-skipped frame. */
+	bool bonevat_can_sync_skipped_frame(const StringName &p_clip_name) const;
+
+	/**
+	 * Advances batch phase/transforms and the shared timeline without queueing
+	 * a GPU pose evaluation. Used by the GDR animation-LOD early skip path so a
+	 * skipped VAT callback still advances batched rendering and SAT timelines
+	 * while holding the last evaluated skeleton pose.
+	 */
+	bool bonevat_sync_skipped_frame(const StringName &p_clip_name, double p_time, double p_playback_speed, bool p_playing);
+
 	/**
 	 * Updates the shared VAT/SAT timeline without consuming a VAT GPU queue.
 	 * Called by the animator fast path for legacy/fallback resolution so shadow
 	 * fields always query the same clip/time/phase as skeletal playback.
 	 */
-	void bonevat_update_timeline(const StringName &p_clip_name, double p_time, double p_duration, bool p_looping, double p_playback_speed, bool p_playing, const String &p_source);
+	void bonevat_update_timeline(const StringName &p_clip_name, double p_time, double p_duration, bool p_looping, double p_playback_speed, bool p_playing, const StringName &p_source);
 
 	/** Binds/validates an external SAT single96 packed SDF atlas asset. */
 	void bonevat_set_sat_asset_path(const String &p_path);

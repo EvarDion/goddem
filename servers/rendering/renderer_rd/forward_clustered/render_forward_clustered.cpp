@@ -805,11 +805,20 @@ bool RenderForwardClustered::_gdr_gpu_lod_element_safe(GeometryInstanceSurfaceDa
 	bool safe = true;
 	RendererRD::MeshStorage *mesh_storage = RendererRD::MeshStorage::get_singleton();
 	if (mesh_storage->mesh_surface_has_lod(p_surface->surface)) {
+		const uint32_t owner_flags = p_surface->owner->base_flags;
+		const bool owner_multimesh = (owner_flags & INSTANCE_DATA_FLAG_MULTIMESH) != 0;
+		const bool owner_particles = (owner_flags & INSTANCE_DATA_FLAG_PARTICLES) != 0;
+		const bool owner_multimesh_indirect = (owner_flags & INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT) != 0;
+		// A regular MultiMesh never repeats into merged elements (it draws all
+		// of its instances from one element), so one GPU-selected LOD is valid
+		// for the whole MultiMesh just like the CPU LOD selector. Keep rejecting
+		// repeated multi-instance elements, particles and indirect multimeshes.
+		const bool safe_multimesh = owner_multimesh && !owner_particles && !owner_multimesh_indirect;
 		if (!mesh_storage->mesh_surface_has_gpu_lod(p_surface->surface)) {
 			safe = false;
-		} else if (!p_surface->gdr_desc_instance_single) {
+		} else if (!p_surface->gdr_desc_instance_single && !safe_multimesh) {
 			safe = false;
-		} else if (p_surface->owner->base_flags & (INSTANCE_DATA_FLAG_MULTIMESH | INSTANCE_DATA_FLAG_PARTICLES | INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT)) {
+		} else if (owner_particles || owner_multimesh_indirect) {
 			safe = false;
 		} else if (scene_shader.emulate_point_size) {
 			if (p_surface->shader != nullptr && p_surface->shader->uses_point_size) {
@@ -2542,7 +2551,15 @@ void RenderForwardClustered::_gdr_queue_element_draw(const GeometryInstanceSurfa
 	const bool owner_multimesh = (p_surf->owner->base_flags & INSTANCE_DATA_FLAG_MULTIMESH) != 0;
 	const bool owner_particles = (p_surf->owner->base_flags & INSTANCE_DATA_FLAG_PARTICLES) != 0;
 	const bool owner_multimesh_indirect = (p_surf->owner->base_flags & INSTANCE_DATA_FLAG_MULTIMESH_INDIRECT) != 0;
-	const bool eligible = p_state.index_array_rd.is_valid() && !p_state.emulate_point_size && !owner_multimesh && !owner_particles && !owner_multimesh_indirect && p_surf->owner->instance_count <= 1;
+	const bool multimesh_indirect_draw = owner_multimesh && !owner_particles && !owner_multimesh_indirect;
+	// A regular MultiMesh is one element that draws owner->instance_count
+	// instances. It never merges via element repeat, so it can enter the
+	// indirect command stream (one AABB cull and one GPU-selected LOD for the
+	// whole batch, matching CPU MultiMesh culling/LOD) as long as its draw
+	// instance count is carried in the command template.
+	const bool eligible = p_state.index_array_rd.is_valid() && !p_state.emulate_point_size &&
+			!owner_particles && !owner_multimesh_indirect &&
+			(p_surf->owner->instance_count <= 1 || multimesh_indirect_draw);
 
 	uint32_t draw_index_count = p_state.draw_index_count;
 	if (eligible) {
@@ -2562,7 +2579,8 @@ void RenderForwardClustered::_gdr_queue_element_draw(const GeometryInstanceSurfa
 			index_array_rd = mesh_storage->mesh_surface_get_gpu_lod_index_array(p_state.mesh_surface);
 			draw_index_count = mesh_storage->mesh_surface_get_gpu_lod_base_index_count(p_state.mesh_surface);
 		}
-		_gdr_append_indirect_item(p_state.resolved_pipeline_rd, p_state.vertex_array_rd, index_array_rd, p_state.material_uniform_set, p_state.xforms_uniform_set, pc, p_state.push_constant_size, p_state.base_vertex, draw_index_count, p_element_info.repeat, base_index, p_element_index, p_element_info.repeat);
+		const uint32_t draw_instance_count = _compute_draw_instance_count(p_surf, p_element_info);
+		_gdr_append_indirect_item(p_state.resolved_pipeline_rd, p_state.vertex_array_rd, index_array_rd, p_state.material_uniform_set, p_state.xforms_uniform_set, pc, p_state.push_constant_size, p_state.base_vertex, draw_index_count, draw_instance_count, base_index, p_element_index, p_element_info.repeat);
 	} else {
 		if (gdr_gpu_lod_build && p_state.mesh_surface != nullptr && mesh_storage->mesh_surface_has_lod(p_state.mesh_surface)) {
 			// A LOD-bearing element would freeze its CPU LOD in the cached

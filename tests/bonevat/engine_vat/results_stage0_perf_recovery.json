@@ -1,0 +1,99 @@
+﻿{
+  "date": "2026-12-28",
+  "stage": "Stage 0 diagnosis + first VAT performance recovery slices",
+  "status": "working tree experimental; defaults legacy; pinned 2026-12-28 unchanged",
+  "workload": {
+    "resolution": "1280x720",
+    "vsync": false,
+    "renderer": "Vulkan Forward+",
+    "gdr": "enabled",
+    "avatars": 10000,
+    "models": 4,
+    "clip": "Walk",
+    "terrain": true,
+    "shadows": true,
+    "sat": "sdf single96 terrain shadows",
+    "region_chunking": false,
+    "sample_seconds": 5.0
+  },
+  "results": {
+    "pinned_2026_12_28_b54_vat": {
+      "binary": "pinned/goddem-gdr/2026-12-28/native/godot.windows.editor.x86_64.mono.console.exe",
+      "version": "4.8.stable.mono.2dog.b54.e05b4b462",
+      "avg_fps": 6.90,
+      "avg_frame_ms": 144.90,
+      "median_frame_ms": 143.98,
+      "p95_frame_ms": 151.86,
+      "p99_frame_ms": 156.11,
+      "draws": 17564,
+      "primitives": 5477146,
+      "vram_peak_mb": 335.5,
+      "static_peak_mb": 1369.8
+    },
+    "working_tree_vat": {
+      "binary": "goddem/bin/godot.windows.editor.x86_64.mono.console.exe",
+      "version": "4.8.stable.mono.2dog.b50.90dca0216 + working tree patches",
+      "avg_fps": 50.55,
+      "avg_frame_ms": 19.78,
+      "median_frame_ms": 16.89,
+      "p95_frame_ms": 26.85,
+      "p99_frame_ms": 43.27,
+      "sample_frames": 253,
+      "draws": 17564,
+      "primitives": 5477152,
+      "vram_peak_mb": 336.5,
+      "static_peak_mb": 1386.4,
+      "gdr_gpu_lod_active_opaque_elements": 20035,
+      "diag": [
+        "queues=76 status=queued cpu_bones=0 gpu_attach=true batched=true",
+        "queues=76 status=queued cpu_bones=0 gpu_attach=true batched=true",
+        "queues=75 status=queued cpu_bones=0 gpu_attach=true batched=true",
+        "queues=76 status=queued cpu_bones=8 gpu_attach=false batched=true (human-priest CPU smoke prop)"
+      ]
+    },
+    "same_build_non_vat_gdr_legacy": {
+      "binary": "goddem/bin/godot.windows.editor.x86_64.mono.console.exe",
+      "scene": "res://main.tscn",
+      "avg_fps": 41.84,
+      "avg_frame_ms": 23.90,
+      "median_frame_ms": 21.31,
+      "p95_frame_ms": 24.42,
+      "p99_frame_ms": 99.98,
+      "sample_frames": 253,
+      "draws": 100031,
+      "primitives": 23236974,
+      "vram_peak_mb": 4149.2,
+      "static_peak_mb": 1518.3
+    },
+    "working_tree_vat_25k_smoke": {
+      "avatars": 25000,
+      "sample_seconds": 3.0,
+      "avg_fps": 17.20,
+      "avg_frame_ms": 58.16,
+      "median_frame_ms": 44.35,
+      "p95_frame_ms": 113.73,
+      "p99_frame_ms": 330.73,
+      "draws": 43814,
+      "primitives": 12978724,
+      "vram_peak_mb": 517.4,
+      "static_peak_mb": 3337.2,
+      "note": "p95/p99 stall spikes not yet isolated; 50K/100K pending"
+    }
+  },
+  "validation": {
+    "m10_gdr_enabled_4_avatars": "ENGINE_M10_SUMMARY ok=1 validation_ok=1 sat_bound=4 temporal_bound=4 avatars=4 checks=10888 failures=0 max_phase_error=0.000025",
+    "m10_gdr_disabled_4_avatars": "ENGINE_M10_SUMMARY ok=1 validation_ok=1 sat_bound=4 temporal_bound=4 avatars=4 checks=11215 failures=0 max_phase_error=0.000025",
+    "prop_check_gdr_enabled": "ENGINE_PROP_CHECK ok=1 attachment=LeftHand prop=attach-held-recurve-hunting-bow moved_origin=0.89353 moved_basis=1.05429 gpu_owned=true cpu_bones=0 gdr_anim=true gdr_spatial=true",
+    "frozen_screenshot_diff": {
+      "vat_phase_0_5_vs_legacy_phase_0_5": "mean=0.0 changed_pixels=0/921600",
+      "vat_phase_0_5_vs_vat_phase_0_0": "mean=11.55 changed_pixels=172202/921600"
+    }
+  },
+  "root_cause_and_changes": [
+    "GDR GPU LOD rejected regular MultiMesh elements with LOD surfaces, disabling opaque GPU-LOD reuse/readiness, causing per-frame dirty updates for hidden source skinned meshes, CPU attachment fallback and bypassed VAT scheduler.",
+    "Allow regular indexed MultiMesh elements in GDR GPU LOD indirect stream with one whole-batch AABB cull/LOD and draw instance count in command template.",
+    "BoneVAT batch renderer uses shared timeline uniform plus per-instance phase offset/rate/clip custom data; notification-driven transform/visibility; O(1) steady sync; cached clip index and StringName timeline source.",
+    "Skipped VAT and legacy-fallback callbacks keep shared SAT/VAT timelines synchronized.",
+    "Validation logs: .tmp/stage0_vat_10k_terrain_sat_plain.log, .tmp/stage0_vat_10k_pinned_plain.log, .tmp/stage0_legacy_10k_samebuild_plain.log, .tmp/stage0_m10_gdr_4_b.log, .tmp/stage0_prop_check_gdr_on.log"
+  ]
+}
