@@ -58,9 +58,24 @@ struct PassiveVatEntry {
 	void *track_cache = nullptr;
 	Ref<Animation> animation;
 	uint64_t track_cache_generation = 0;
+	uint64_t stable_id = 0;
+	uint32_t lod_slot = UINT32_MAX;
+	const void *lod_slot_handle = nullptr;
+	GDR::AnimationScheduleState schedule;
 	double start = 0.0;
 	double end = 0.0;
+	double pos = 0.0;
+	double speed = 0.0;
+	double animation_length = 0.0;
 };
+
+_FORCE_INLINE_ double advance_passive_vat_pos(const PassiveVatEntry &p_entry, double p_delta) {
+	const double raw_pos = p_entry.pos + p_delta * p_entry.speed;
+	if (raw_pos >= p_entry.start && raw_pos < p_entry.end) {
+		return (raw_pos - p_entry.start) + p_entry.start;
+	}
+	return Math::fposmod(raw_pos - p_entry.start, p_entry.end - p_entry.start) + p_entry.start;
+}
 
 LocalVector<PassiveVatEntry> g_passive_vat_entries;
 HashMap<ObjectID, uint32_t> g_passive_vat_index_by_player;
@@ -182,7 +197,7 @@ void AnimationPlayer::_get_property_list(List<PropertyInfo> *p_list) const {
 void AnimationPlayer::_notification(int p_what) {
 	switch (p_what) {
 		case NOTIFICATION_EXIT_TREE: {
-			_wake_passive_vat(false);
+			_wake_passive_vat(false, GDR::PASSIVE_VAT_WAKE_DESTROY);
 		} break;
 		case NOTIFICATION_READY: {
 			if (!Engine::get_singleton()->is_editor_hint() && animation_set.has(autoplay)) {
@@ -594,9 +609,21 @@ bool AnimationPlayer::_try_register_passive_vat(AnimationMixer::AnimationTrackCa
 	if (entry.animation.is_null()) {
 		return false;
 	}
+	const void *lod_slot_handle = p_skeleton->bonevat_get_animation_lod_slot_handle();
+	const uint32_t lod_slot = p_skeleton->bonevat_get_animation_lod_slot();
+	if (lod_slot_handle == nullptr || lod_slot == UINT32_MAX) {
+		return false;
+	}
 	entry.track_cache_generation = animation_track_cache_generation;
+	entry.stable_id = uint64_t(entry.skeleton_id);
+	entry.lod_slot = lod_slot;
+	entry.lod_slot_handle = lod_slot_handle;
+	entry.schedule = p_skeleton->bonevat_get_passive_schedule_state();
 	entry.start = p_start;
 	entry.end = p_end;
+	entry.pos = playback.current.pos;
+	entry.speed = double(speed_scale) * playback.current.speed_scale;
+	entry.animation_length = playback.current.animation_length;
 	const uint32_t index = g_passive_vat_entries.size();
 	g_passive_vat_entries.push_back(entry);
 	g_passive_vat_index_by_player[entry.player_id] = index;
@@ -604,19 +631,42 @@ bool AnimationPlayer::_try_register_passive_vat(AnimationMixer::AnimationTrackCa
 	passive_vat_driven = true;
 	p_skeleton->bonevat_set_passive_player(this);
 	set_process_internal(false);
+	GDR::record_passive_vat_entry_delta(1);
 	return true;
 }
 
-void AnimationPlayer::_wake_passive_vat(bool p_resume_process) {
+void AnimationPlayer::_apply_synced_passive_playback(double p_pos, double p_duration, double p_speed, Skeleton3D *p_skeleton, const GDR::AnimationScheduleState *p_schedule) {
+	playback.current.pos = p_pos;
+	end_reached = false;
+	end_notify = false;
+	finished_anim = StringName();
+	tmp_from = ObjectID();
+	gdr_lod_precheck_valid = false;
+	if (p_skeleton == nullptr) {
+		return;
+	}
+	p_skeleton->bonevat_passive_sync_timeline(p_pos, p_duration, true, p_speed, true);
+	if (p_schedule != nullptr) {
+		p_skeleton->bonevat_set_passive_schedule_state(*p_schedule);
+	}
+}
+
+void AnimationPlayer::_notify_passive_animation_state_changed() {
+	_wake_passive_vat(true);
+}
+
+void AnimationPlayer::_wake_passive_vat(bool p_resume_process, uint8_t p_reason) {
 	if (!passive_vat_driven) {
 		return;
 	}
 	passive_vat_driven = false;
+	GDR::record_passive_vat_wake(p_reason);
 	const ObjectID player_id = get_instance_id();
 	HashMap<ObjectID, uint32_t>::Iterator it = g_passive_vat_index_by_player.find(player_id);
 	if (it) {
 		const uint32_t index = it->value;
 		const PassiveVatEntry entry = g_passive_vat_entries[index];
+		_apply_synced_passive_playback(entry.pos, entry.animation_length, entry.speed, entry.skeleton, &entry.schedule);
 		g_passive_vat_index_by_player.erase(player_id);
 		g_passive_vat_index_by_skeleton.erase(entry.skeleton_id);
 		const uint32_t last = g_passive_vat_entries.size() - 1;
@@ -626,6 +676,7 @@ void AnimationPlayer::_wake_passive_vat(bool p_resume_process) {
 			g_passive_vat_index_by_skeleton[g_passive_vat_entries[index].skeleton_id] = index;
 		}
 		g_passive_vat_entries.resize(last);
+		GDR::record_passive_vat_entry_delta(-1);
 		if (entry.skeleton != nullptr && entry.skeleton->bonevat_get_passive_player() == this) {
 			entry.skeleton->bonevat_set_passive_player(nullptr);
 		}
@@ -645,7 +696,21 @@ void AnimationPlayer::wake_passive_vat_for_skeleton(Skeleton3D *p_skeleton) {
 	}
 	AnimationPlayer *player = g_passive_vat_entries[it->value].player;
 	if (player != nullptr) {
-		player->_wake_passive_vat(true);
+		player->_wake_passive_vat(true, GDR::PASSIVE_VAT_WAKE_SKELETON);
+	}
+}
+
+void AnimationPlayer::sync_passive_vat_for_skeleton(Skeleton3D *p_skeleton) {
+	if (p_skeleton == nullptr) {
+		return;
+	}
+	HashMap<ObjectID, uint32_t>::Iterator it = g_passive_vat_index_by_skeleton.find(p_skeleton->get_instance_id());
+	if (!it) {
+		return;
+	}
+	const PassiveVatEntry &entry = g_passive_vat_entries[it->value];
+	if (entry.player != nullptr) {
+		entry.player->_apply_synced_passive_playback(entry.pos, entry.animation_length, entry.speed, entry.skeleton, nullptr);
 	}
 }
 
@@ -657,68 +722,60 @@ void AnimationPlayer::advance_passive_vat_players(double p_delta) {
 	RuntimeProfileZone(RuntimeProfiler::SUB_ANIMATION_PASSIVE_VAT);
 	if (!GDR::is_stage_enabled(GDR::STAGE_GPU_ANIMATION) ||
 			!GDR::is_stage_enabled(GDR::STAGE_GPU_ANIMATION_LOD) ||
-			!GDR::animation_scheduler_is_enabled() ||
-			!GDR::is_gpu_animation_ready()) {
+			!GDR::animation_scheduler_is_enabled()) {
 		while (!g_passive_vat_entries.is_empty()) {
 			AnimationPlayer *player = g_passive_vat_entries[g_passive_vat_entries.size() - 1].player;
 			if (player != nullptr) {
-				player->_wake_passive_vat(true);
+				player->_wake_passive_vat(true, GDR::PASSIVE_VAT_WAKE_DRIVER_DISABLED);
 			}
 		}
 		return;
 	}
+	// A one-frame GPU layout/readiness drop is transient: keep passive entries
+	// authoritative, advance playback and timelines, and resume due GPU frame
+	// queueing when readiness returns. Waking the crowd here would re-register
+	// every AnimationPlayer through full-rate per-node callbacks for several
+	// frames instead.
+	const bool gpu_ready = GDR::is_gpu_animation_ready();
 	const GDR::AnimationLodProfile profile = GDR::get_animation_lod_profile();
 	const uint8_t max_level = uint8_t(GDR::get_animation_lod_max_level());
 	const uint64_t snapshot_epoch = GDR::animation_scheduler_frame_animation_lod_epoch();
 	uint32_t i = 0;
 	while (i < g_passive_vat_entries.size()) {
-		const PassiveVatEntry &entry = g_passive_vat_entries[i];
-		AnimationPlayer *player = entry.player;
-		Skeleton3D *skeleton = entry.skeleton;
-		if (player == nullptr || skeleton == nullptr) {
+		PassiveVatEntry &entry = g_passive_vat_entries[i];
+		if (entry.player == nullptr || entry.skeleton == nullptr) {
+			const PassiveVatEntry stale = entry;
 			g_passive_vat_entries.remove_at(i);
+			g_passive_vat_index_by_player.erase(stale.player_id);
+			g_passive_vat_index_by_skeleton.erase(stale.skeleton_id);
+			GDR::record_passive_vat_entry_delta(-1);
+			if (stale.skeleton != nullptr && stale.skeleton->bonevat_get_passive_player() == stale.player) {
+				stale.skeleton->bonevat_set_passive_player(nullptr);
+			}
 			continue;
 		}
-		const bool valid = player->passive_vat_driven &&
-				player->active && player->processing && player->playing &&
-				player->callback_mode_process == ANIMATION_CALLBACK_MODE_PROCESS_IDLE &&
-				player->cache_valid && !player->deterministic &&
-				player->capture_cache.animation.is_null() && player->root_motion_track.is_empty() &&
-				player->playback.current.animation_name == entry.clip_name &&
-				player->animation_track_cache_generation == entry.track_cache_generation &&
-				skeleton->bonevat_get_passive_player() == player && skeleton->bonevat_has_valid_cpu_mask() && skeleton->bonevat_is_batch_active();
-		if (!valid) {
-			player->_wake_passive_vat(true);
-			continue;
-		}
-		const double speed = double(player->speed_scale) * player->playback.current.speed_scale;
-		const double raw_pos = player->playback.current.pos + p_delta * speed;
-		double next_pos;
-		if (raw_pos >= entry.start && raw_pos < entry.end) {
-			next_pos = (raw_pos - entry.start) + entry.start;
-		} else {
-			next_pos = Math::fposmod(raw_pos - entry.start, entry.end - entry.start) + entry.start;
-		}
-		const bool skip = skeleton->gdr_animation_lod_should_skip_passive(entry.gdr_clip, entry.gdr_clip_revision, next_pos, profile, max_level, snapshot_epoch);
-		if (!skip) {
-			if (!skeleton->bonevat_passive_queue_gpu_frame(entry.clip_index, next_pos)) {
-				player->_wake_passive_vat(true);
-				continue;
-			}
-			if (skeleton->bonevat_get_cpu_bone_count() > 0) {
-				player->_apply_fast_single_animation_cpu_tracks(static_cast<AnimationMixer::AnimationTrackCache *>(entry.track_cache), skeleton, entry.animation, next_pos, true);
+		const double next_pos = advance_passive_vat_pos(entry, p_delta);
+		if (gpu_ready) {
+			const GDR::AnimationSchedulerDecision decision = GDR::animation_scheduler_should_skip_passive_lod(
+					entry.schedule, entry.stable_id, entry.lod_slot, entry.lod_slot_handle, snapshot_epoch,
+					max_level, uint8_t(profile), entry.gdr_clip, entry.gdr_clip_revision, next_pos);
+			if (decision == GDR::ANIMATION_SCHEDULER_EVALUATE) {
+				if (!entry.skeleton->bonevat_passive_queue_gpu_frame(entry.clip_index, next_pos)) {
+					entry.player->_wake_passive_vat(true, GDR::PASSIVE_VAT_WAKE_QUEUE_FAILED);
+					continue;
+				}
+				if (entry.skeleton->bonevat_get_cpu_bone_count() > 0) {
+					entry.player->_apply_fast_single_animation_cpu_tracks(static_cast<AnimationMixer::AnimationTrackCache *>(entry.track_cache), entry.skeleton, entry.animation, next_pos, true);
+				}
 			}
 		}
-		// Shared batch shader timeline drives rendering; only update the
-		// timeline query fields on passive frames (no batch/topology work).
-		skeleton->bonevat_passive_sync_timeline(next_pos, player->playback.current.animation_length, true, speed, true);
-		player->playback.current.pos = next_pos;
-		player->end_reached = false;
-		player->end_notify = false;
-		player->finished_anim = StringName();
-		player->tmp_from = ObjectID();
-		player->gdr_lod_precheck_valid = false;
+		// Shared batch shader timeline drives rendering. Playback/timeline
+		// object fields stay lazy and are synchronized on wake or API query.
+		entry.pos = next_pos;
 		i++;
+	}
+	if (!gpu_ready && !g_passive_vat_entries.is_empty()) {
+		GDR::record_passive_vat_unready_frame(g_passive_vat_entries.size());
 	}
 }
 
@@ -1173,6 +1230,13 @@ bool AnimationPlayer::is_valid() const {
 
 double AnimationPlayer::get_current_animation_position() const {
 	ERR_FAIL_COND_V_MSG(!playback.current.is_enabled, 0, "AnimationPlayer has no current animation.");
+	if (passive_vat_driven) {
+		HashMap<ObjectID, uint32_t>::Iterator it = g_passive_vat_index_by_player.find(get_instance_id());
+		if (it) {
+			const PassiveVatEntry &entry = g_passive_vat_entries[it->value];
+			const_cast<AnimationPlayer *>(this)->_apply_synced_passive_playback(entry.pos, entry.animation_length, entry.speed, entry.skeleton, nullptr);
+		}
+	}
 	return playback.current.pos;
 }
 
@@ -1535,5 +1599,5 @@ AnimationPlayer::AnimationPlayer() {
 }
 
 AnimationPlayer::~AnimationPlayer() {
-	_wake_passive_vat(false);
+	_wake_passive_vat(false, GDR::PASSIVE_VAT_WAKE_DESTROY);
 }

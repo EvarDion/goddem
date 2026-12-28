@@ -930,6 +930,69 @@ void record_animation_lod_fallback(uint8_t p_reason);
 void record_animation_lod_due_reason(uint8_t p_reason);
 
 /**
+ * Reasons a passive VAT AnimationPlayer leaves the central driver.
+ *
+ * Purpose: Separates transient driver readiness deferrals from explicit API,
+ * lifecycle and failure fallbacks in diagnostics.
+ * Parameters: N/A (plain enum values).
+ * Returns: N/A.
+ * Side effects: None.
+ * Thread safety: Main thread writes; stats reads are best effort.
+ * Performance: Constant time.
+ * Limitations: Values are diagnostic counter indices; append new reasons only.
+ */
+enum PassiveVatWakeReason {
+	PASSIVE_VAT_WAKE_DRIVER_DISABLED = 0, ///< Required GDR stages or scheduler disabled.
+	PASSIVE_VAT_WAKE_INVALID_ENTRY = 1, ///< Entry failed central validation.
+	PASSIVE_VAT_WAKE_QUEUE_FAILED = 2, ///< Due GPU frame queue rejected.
+	PASSIVE_VAT_WAKE_API = 3, ///< Playback/API state changed or stopped.
+	PASSIVE_VAT_WAKE_SKELETON = 4, ///< Bound skeleton left tree or changed resolver/asset.
+	PASSIVE_VAT_WAKE_DESTROY = 5, ///< Player/skeleton destruction or exit cleanup.
+	PASSIVE_VAT_WAKE_REASON_MAX = 6,
+};
+
+/**
+ * Updates the live passive VAT entry count for diagnostics.
+ *
+ * Purpose: Tracks how many players the central passive driver owns.
+ * Parameters: p_delta - signed entry count delta (+1 register, -1 wake).
+ * Returns: Nothing.
+ * Side effects: Relaxed atomic add to the live entry counter.
+ * Thread safety: Main thread; relaxed atomic.
+ * Performance: One atomic add on registration/wake only.
+ * Limitations: Diagnostics only; the live count is not reset with samples.
+ */
+void record_passive_vat_entry_delta(int32_t p_delta);
+
+/**
+ * Records one passive VAT driver wake and its reason.
+ *
+ * Purpose: Verifies transient readiness losses do not wake the whole crowd.
+ * Parameters: p_reason - PassiveVatWakeReason value.
+ * Returns: Nothing.
+ * Side effects: Increments the total and per-reason wake counters.
+ * Thread safety: Main thread; relaxed atomics.
+ * Performance: Two atomic increments on wake only.
+ * Limitations: Diagnostics only; reset by reset_animation_lod_stats().
+ */
+void record_passive_vat_wake(uint8_t p_reason);
+
+/**
+ * Records one central passive driver frame that preserved entries while
+ * renderer GPU-animation readiness was temporarily false.
+ *
+ * Purpose: Exposes how many frames and entries survived readiness transients
+ * without per-node AnimationMixer wake/re-registration.
+ * Parameters: p_preserved_entries - passive entries advanced this frame.
+ * Returns: Nothing.
+ * Side effects: Increments unready-frame and preserved-entry counters.
+ * Thread safety: Main thread; relaxed atomics.
+ * Performance: Two atomic adds on unready frames only.
+ * Limitations: Diagnostics only; reset by reset_animation_lod_stats().
+ */
+void record_passive_vat_unready_frame(uint32_t p_preserved_entries);
+
+/**
  * Records renderer inputs used for GPU-animation readiness.
  *
  * Purpose: Diagnoses why GPU animation falls back during camera motion.

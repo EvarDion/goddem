@@ -163,6 +163,9 @@ void Skeleton3D::gdr_attachment_structure_changed() {
 	}
 	gdr_attachment_props_gpu_eligible = false;
 	gdr_cpu_mask_valid = false;
+	if (bonevat_passive_player != nullptr) {
+		AnimationPlayer::wake_passive_vat_for_skeleton(this);
+	}
 }
 
 void Skeleton3D::_emit_skeleton_updated() {
@@ -1966,6 +1969,9 @@ void Skeleton3D::_gdr_invalidate_gpu_anim_structure() const {
 	if (unlikely(gdr_gpu_anim_structure_version == 0)) {
 		gdr_gpu_anim_structure_version = 1;
 	}
+	if (bonevat_passive_player != nullptr) {
+		AnimationPlayer::wake_passive_vat_for_skeleton(const_cast<Skeleton3D *>(this));
+	}
 }
 
 /**
@@ -3069,6 +3075,9 @@ Dictionary Skeleton3D::bonevat_get_temporal_sat_asset_info() const {
 }
 
 Dictionary Skeleton3D::bonevat_get_timeline_state() const {
+	if (bonevat_passive_player != nullptr) {
+		AnimationPlayer::sync_passive_vat_for_skeleton(const_cast<Skeleton3D *>(this));
+	}
 	Dictionary state;
 	const bool available = bonevat_timeline_source != "none" && bonevat_timeline.clip != StringName();
 	const double phase = available ? BoneVAT::get_timeline_phase(bonevat_timeline) : 0.0;
@@ -3092,6 +3101,9 @@ Dictionary Skeleton3D::bonevat_get_timeline_state() const {
 }
 
 double Skeleton3D::bonevat_get_timeline_phase() const {
+	if (bonevat_passive_player != nullptr) {
+		AnimationPlayer::sync_passive_vat_for_skeleton(const_cast<Skeleton3D *>(this));
+	}
 	if (bonevat_timeline_source == "none" || bonevat_timeline.clip == StringName()) {
 		return 0.0;
 	}
@@ -3099,6 +3111,9 @@ double Skeleton3D::bonevat_get_timeline_phase() const {
 }
 
 Dictionary Skeleton3D::bonevat_sample_timeline(int p_sample_count) const {
+	if (bonevat_passive_player != nullptr) {
+		AnimationPlayer::sync_passive_vat_for_skeleton(const_cast<Skeleton3D *>(this));
+	}
 	const BoneVAT::TimelineSample sample = BoneVAT::compute_timeline_sample(bonevat_timeline, p_sample_count);
 	Dictionary result;
 	result["valid"] = sample.valid;
@@ -3301,53 +3316,6 @@ bool Skeleton3D::_bonevat_ensure_gpu_setup(int p_clip_index) {
 	}
 	gdr_cpu_mask_valid = false;
 	return true;
-}
-
-bool Skeleton3D::gdr_animation_lod_should_skip_passive(RID p_clip, uint64_t p_clip_revision, double p_time, GDR::AnimationLodProfile p_profile, uint8_t p_max_level, uint64_t p_snapshot_epoch) {
-#ifndef REAL_T_IS_DOUBLE
-	if (!is_inside_tree() || gdr_cpu_pose_frames < 2 || updating || modifier_updating || (update_flags & UPDATE_FLAG_MODIFIER) != 0 || !modifiers.is_empty() ||
-			has_connections_fast(SceneStringName(skeleton_updated)) || has_connections_fast(SceneStringName(pose_updated)) ||
-			!_gdr_gpu_anim_structure_eligible_cached() || !gdr_gpu_anim_structure_skeleton_rid.is_valid()) {
-		gdr_animation_lod_reset();
-		return false;
-	}
-	if (gdr_anim_lod_slot == UINT32_MAX) {
-		gdr_anim_lod_slot = GDR::animation_lod_get_or_create_slot(gdr_gpu_anim_structure_skeleton_rid);
-		gdr_anim_lod_slot_handle = GDR::animation_lod_get_slot_handle(gdr_anim_lod_slot);
-	} else if (gdr_anim_lod_slot_handle == nullptr) {
-		gdr_anim_lod_slot_handle = GDR::animation_lod_get_slot_handle(gdr_anim_lod_slot);
-	}
-	uint8_t snapshot_level = 0;
-	const GDR::AnimationLodVisibility visibility = (p_snapshot_epoch != 0 && gdr_anim_lod_slot_handle != nullptr) ?
-			GDR::animation_lod_read_slot_snapshot(gdr_anim_lod_slot_handle, p_snapshot_epoch, snapshot_level) :
-			GDR::get_animation_lod_visibility(gdr_anim_lod_slot, snapshot_level);
-	uint8_t level = 0;
-	if (visibility == GDR::ANIMATION_LOD_VISIBILITY_VISIBLE) {
-		level = MIN(snapshot_level, p_max_level);
-	} else if (visibility == GDR::ANIMATION_LOD_VISIBILITY_OFFSCREEN) {
-		level = p_max_level;
-	}
-	const double hz = GDR::get_animation_lod_update_hz(level);
-	const double interval = hz > 0.0 ? 1.0 / hz : 0.0;
-	GDR::AnimationSchedulerRequest req;
-	req.stable_id = uint64_t(get_instance_id());
-	req.playback_time = p_time;
-	req.lod_interval = interval;
-	req.level = level;
-	req.profile = uint8_t(p_profile);
-	req.clip = p_clip;
-	req.clip_revision = p_clip_revision;
-	req.is_offscreen = visibility == GDR::ANIMATION_LOD_VISIBILITY_OFFSCREEN;
-	return GDR::animation_scheduler_should_skip_passive(gdr_anim_lod_sched, req) != GDR::ANIMATION_SCHEDULER_EVALUATE;
-#else
-	(void)p_clip;
-	(void)p_clip_revision;
-	(void)p_time;
-	(void)p_profile;
-	(void)p_max_level;
-	(void)p_snapshot_epoch;
-	return false;
-#endif
 }
 
 bool Skeleton3D::bonevat_passive_queue_gpu_frame(int p_clip_index, double p_time) {

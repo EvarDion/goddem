@@ -676,6 +676,18 @@ public:
 	void bonevat_set_passive_player(AnimationPlayer *p_player) { bonevat_passive_player = p_player; }
 	AnimationPlayer *bonevat_get_passive_player() const { return bonevat_passive_player; }
 
+	/** Returns the GDR animation-LOD slot id cached for this skeleton. */
+	uint32_t bonevat_get_animation_lod_slot() const { return gdr_anim_lod_slot; }
+
+	/** Returns the cached opaque GDR animation-LOD snapshot slot handle. */
+	const void *bonevat_get_animation_lod_slot_handle() const { return gdr_anim_lod_slot_handle; }
+
+	/** Copies the persistent scheduler state into the compact passive driver entry. */
+	GDR::AnimationScheduleState bonevat_get_passive_schedule_state() const { return gdr_anim_lod_sched; }
+
+	/** Restores scheduler state from the compact passive driver on wake. */
+	void bonevat_set_passive_schedule_state(const GDR::AnimationScheduleState &p_state) { gdr_anim_lod_sched = p_state; }
+
 	/** Stores the centralised batch phase/clip for this skeleton (O(1)). */
 	void bonevat_set_batch_pose(float p_phase, int p_clip_index) {
 		bonevat_batch_phase = p_phase;
@@ -828,12 +840,6 @@ public:
 	 * eligibility rules and does not alter them.
 	 */
 	bool gdr_animation_lod_should_skip(RID p_clip, uint64_t p_clip_revision, double p_time, double p_delta, bool p_allow_lod, bool p_prevalidated = false, bool *r_gpu_eligible = nullptr);
-
-	/**
-	 * Passive VAT scheduler query reusing frame-cached profile/max-level/epoch
-	 * and the prevalidated central driver assumptions.
-	 */
-	bool gdr_animation_lod_should_skip_passive(RID p_clip, uint64_t p_clip_revision, double p_time, GDR::AnimationLodProfile p_profile, uint8_t p_max_level, uint64_t p_snapshot_epoch);
 
 	/**
 	 * Returns whether the animation LOD scheduler currently holds live state.

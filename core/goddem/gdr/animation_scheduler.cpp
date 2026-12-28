@@ -1732,6 +1732,47 @@ AnimationSchedulerDecision animation_scheduler_should_skip_passive(AnimationSche
 }
 
 /**
+ * See animation_scheduler.h: compact passive-VAT LOD watch helper.
+ *
+ * Purpose: Avoids per-skipped-frame Skeleton3D dereferences by reading cached
+ * entry-local schedule state and a dense GDR visibility slot handle.
+ * Parameters: r_state - persistent schedule state; p_stable_id - skeleton
+ * identity; p_slot/p_slot_handle - visibility slot; p_snapshot_epoch - frame
+ * epoch; p_max_level/p_profile - frame-cached LOD policy; p_clip/
+ * p_clip_revision - registered clip; p_playback_time - advanced playhead.
+ * Returns: Scheduler decision.
+ * Side effects: Updates r_state timers/playback fields and diagnostics.
+ * Thread safety: Main thread only.
+ * Performance: O(1); one atomic slot load and a few comparisons on skip.
+ * Limitations: Caller owns wake/validation fallback for lifecycle changes.
+ */
+AnimationSchedulerDecision animation_scheduler_should_skip_passive_lod(AnimationScheduleState &r_state, uint64_t p_stable_id, uint32_t p_slot, const void *p_slot_handle, uint64_t p_snapshot_epoch, uint8_t p_max_level, uint8_t p_profile, RID p_clip, uint64_t p_clip_revision, double p_playback_time) {
+	uint8_t snapshot_level = 0;
+	const GDR::AnimationLodVisibility visibility = (p_snapshot_epoch != 0 && p_slot_handle != nullptr) ?
+			GDR::animation_lod_read_slot_snapshot(p_slot_handle, p_snapshot_epoch, snapshot_level) :
+			GDR::get_animation_lod_visibility(p_slot, snapshot_level);
+	uint8_t level = 0;
+	if (visibility == GDR::ANIMATION_LOD_VISIBILITY_VISIBLE) {
+		level = MIN(snapshot_level, p_max_level);
+	} else if (visibility == GDR::ANIMATION_LOD_VISIBILITY_OFFSCREEN) {
+		level = p_max_level;
+	}
+	const uint32_t profile_index = (p_profile >= GDR::ANIMATION_LOD_BALANCED && p_profile <= GDR::ANIMATION_LOD_AGGRESSIVE) ? p_profile : 0u;
+	const double hz = GDR::ANIMATION_LOD_UPDATE_HZ[profile_index][MIN(uint32_t(level), uint32_t(GDR::ANIMATION_LOD_MAX_LEVEL))];
+	const double interval = hz > 0.0 ? 1.0 / hz : 0.0;
+	GDR::AnimationSchedulerRequest req;
+	req.stable_id = p_stable_id;
+	req.playback_time = p_playback_time;
+	req.lod_interval = interval;
+	req.level = level;
+	req.profile = p_profile;
+	req.clip = p_clip;
+	req.clip_revision = p_clip_revision;
+	req.is_offscreen = visibility == GDR::ANIMATION_LOD_VISIBILITY_OFFSCREEN;
+	return animation_scheduler_should_skip_passive(r_state, req);
+}
+
+/**
  * See animation_scheduler.h: records M4/compute skinning dispatch calls.
  *
  * Purpose: Stores last/total/peak dispatch counts for complementary

@@ -18,6 +18,7 @@
 #include "core/object/object.h"
 #include "scene/3d/mesh_instance_3d.h"
 #include "scene/3d/skeleton_3d.h"
+#include "scene/animation/animation_player.h"
 #include "scene/resources/3d/world_3d.h"
 #include "scene/main/scene_tree.h"
 #include "scene/resources/image_texture.h"
@@ -1069,6 +1070,9 @@ void deactivate_skeleton(Skeleton3D *p_skeleton) {
 	}
 	state->active = false;
 	p_skeleton->bonevat_set_batch_active(false);
+	if (p_skeleton->bonevat_get_passive_player() != nullptr) {
+		AnimationPlayer::wake_passive_vat_for_skeleton(p_skeleton);
+	}
 	for (uint32_t i = 0; i < state->bindings.size(); i++) {
 		Binding &binding = state->bindings[i];
 		if (binding.entry != nullptr) {

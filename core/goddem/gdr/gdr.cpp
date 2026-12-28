@@ -116,6 +116,10 @@ std::atomic<uint64_t> runtime_gpu_lod_reuse[8] = {};
 std::atomic<uint64_t> runtime_gpu_lod_signature[4] = {};
 std::atomic<bool> runtime_gpu_anim_ready_prev{ false };
 std::atomic<bool> runtime_gpu_anim_ready_prev_valid{ false };
+std::atomic<int64_t> runtime_passive_vat_entries{ 0 };
+std::atomic<uint64_t> runtime_passive_vat_wakes[PASSIVE_VAT_WAKE_REASON_MAX] = {};
+std::atomic<uint64_t> runtime_passive_vat_unready_frames{ 0 };
+std::atomic<uint64_t> runtime_passive_vat_unready_preserved_entries{ 0 };
 
 /**
  * Sanitises a requested directional-shadow update interval.
@@ -1080,6 +1084,24 @@ Dictionary get_animation_lod_stats() {
 	d["gpu_anim_ready_shadow_false"] = (int64_t)runtime_gpu_anim_ready_shadow_false.load(std::memory_order_relaxed);
 	d["gpu_anim_ready_flips_false"] = (int64_t)runtime_gpu_anim_ready_flips_false.load(std::memory_order_relaxed);
 	d["gpu_anim_ready_flips_true"] = (int64_t)runtime_gpu_anim_ready_flips_true.load(std::memory_order_relaxed);
+	d["passive_vat_entries"] = (int64_t)runtime_passive_vat_entries.load(std::memory_order_relaxed);
+	const char *passive_wake_keys[PASSIVE_VAT_WAKE_REASON_MAX] = {
+		"passive_vat_wake_driver_disabled",
+		"passive_vat_wake_invalid",
+		"passive_vat_wake_queue",
+		"passive_vat_wake_api",
+		"passive_vat_wake_skeleton",
+		"passive_vat_wake_destroy",
+	};
+	uint64_t passive_wakes = 0;
+	for (uint32_t i = 0; i < PASSIVE_VAT_WAKE_REASON_MAX; i++) {
+		const uint64_t count = runtime_passive_vat_wakes[i].load(std::memory_order_relaxed);
+		passive_wakes += count;
+		d[passive_wake_keys[i]] = (int64_t)count;
+	}
+	d["passive_vat_wakes"] = (int64_t)passive_wakes;
+	d["passive_vat_unready_frames"] = (int64_t)runtime_passive_vat_unready_frames.load(std::memory_order_relaxed);
+	d["passive_vat_unready_preserved_entries"] = (int64_t)runtime_passive_vat_unready_preserved_entries.load(std::memory_order_relaxed);
 	const char *reuse_keys[8] = {
 		"gpu_lod_reuse_ok",
 		"gpu_lod_reuse_fail_inactive",
@@ -1163,6 +1185,50 @@ void record_animation_lod_fallback(uint8_t p_reason) {
 void record_animation_lod_due_reason(uint8_t p_reason) {
 	const uint32_t reason = MIN(uint32_t(p_reason), uint32_t(6));
 	runtime_anim_lod_due_reasons[reason].fetch_add(1, std::memory_order_relaxed);
+}
+
+/**
+ * See gdr.h: updates the live passive VAT entry count for diagnostics.
+ * Purpose: Tracks central passive driver ownership without scene callbacks.
+ * Parameters: p_delta - signed entry count delta.
+ * Returns: Nothing.
+ * Side effects: Relaxed atomic add to the live count.
+ * Thread safety: Main thread; relaxed atomic.
+ * Performance: One atomic add on registration/wake only.
+ * Limitations: Diagnostics only; not cleared by sample resets.
+ */
+void record_passive_vat_entry_delta(int32_t p_delta) {
+	runtime_passive_vat_entries.fetch_add(p_delta, std::memory_order_relaxed);
+}
+
+/**
+ * See gdr.h: records one passive VAT driver wake and its reason.
+ * Purpose: Verifies transient readiness losses do not wake the crowd.
+ * Parameters: p_reason - PassiveVatWakeReason value.
+ * Returns: Nothing.
+ * Side effects: Increments total/per-reason wake counters.
+ * Thread safety: Main thread; relaxed atomics.
+ * Performance: Two atomic increments on wake only.
+ * Limitations: Diagnostics only; reset by reset_animation_lod_stats().
+ */
+void record_passive_vat_wake(uint8_t p_reason) {
+	const uint32_t reason = MIN(uint32_t(p_reason), uint32_t(PASSIVE_VAT_WAKE_REASON_MAX - 1));
+	runtime_passive_vat_wakes[reason].fetch_add(1, std::memory_order_relaxed);
+}
+
+/**
+ * See gdr.h: records one unready frame kept under the central driver.
+ * Purpose: Exposes entries preserved across renderer readiness transients.
+ * Parameters: p_preserved_entries - entries advanced while unready.
+ * Returns: Nothing.
+ * Side effects: Increments frame and preserved-entry counters.
+ * Thread safety: Main thread; relaxed atomics.
+ * Performance: Two atomic adds on unready frames only.
+ * Limitations: Diagnostics only; reset by reset_animation_lod_stats().
+ */
+void record_passive_vat_unready_frame(uint32_t p_preserved_entries) {
+	runtime_passive_vat_unready_frames.fetch_add(1, std::memory_order_relaxed);
+	runtime_passive_vat_unready_preserved_entries.fetch_add(p_preserved_entries, std::memory_order_relaxed);
 }
 
 /**
@@ -1274,6 +1340,11 @@ void reset_animation_lod_stats() {
 	for (uint32_t i = 0; i < 4; i++) {
 		runtime_gpu_lod_signature[i].store(0, std::memory_order_relaxed);
 	}
+	for (uint32_t i = 0; i < PASSIVE_VAT_WAKE_REASON_MAX; i++) {
+		runtime_passive_vat_wakes[i].store(0, std::memory_order_relaxed);
+	}
+	runtime_passive_vat_unready_frames.store(0, std::memory_order_relaxed);
+	runtime_passive_vat_unready_preserved_entries.store(0, std::memory_order_relaxed);
 }
 
 /**

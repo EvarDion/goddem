@@ -156,6 +156,7 @@ void AnimationMixer::_validate_property(PropertyInfo &p_property) const {
 
 void AnimationMixer::_animation_set_cache_update() {
 	// Relatively fast function to update all animations.
+	_notify_passive_animation_state_changed();
 	animation_set_update_pass++;
 	bool clear_cache_needed = false;
 
@@ -619,6 +620,7 @@ void AnimationMixer::_clear_caches(bool p_clear_track_cache) {
 	_bump_animation_track_cache_generation();
 	fast_key_hints.clear();
 	cache_valid = false;
+	_notify_passive_animation_state_changed();
 	emit_signal(SNAME("caches_cleared"));
 }
 
@@ -2969,6 +2971,7 @@ void AnimationMixer::clear_caches() {
 
 void AnimationMixer::set_root_motion_track(const NodePath &p_track) {
 	root_motion_track = p_track;
+	_notify_passive_animation_state_changed();
 	notify_property_list_changed();
 }
 
@@ -3209,6 +3212,7 @@ void AnimationMixer::capture(const StringName &p_name, double p_duration, Tween:
 	const Ref<Animation> &reference_animation = get_animation_or_null(p_name);
 	ERR_FAIL_COND(reference_animation.is_null());
 	ERR_FAIL_COND(p_duration <= 0);
+	_notify_passive_animation_state_changed();
 
 	if (!cache_valid) {
 		_update_caches(); // Need to retrieve object id.

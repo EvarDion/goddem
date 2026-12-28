@@ -525,6 +525,30 @@ AnimationSchedulerDecision animation_scheduler_should_skip(AnimationScheduleStat
 AnimationSchedulerDecision animation_scheduler_should_skip_passive(AnimationScheduleState &r_state, const AnimationSchedulerRequest &p_request);
 
 /**
+ * Compact passive-VAT LOD watch helper for a dense driver entry.
+ *
+ * Purpose: Performs the per-frame visibility/level lookup and passive
+ * scheduling decision from contiguous entry state, without dereferencing
+ * AnimationPlayer/Skeleton3D objects on skipped frames.
+ * Parameters: r_state - persistent schedule state copied into the driver
+ * entry; p_stable_id - stable skeleton identity for initial phase assignment;
+ * p_slot/p_slot_handle - GDR animation-LOD snapshot slot id and cached opaque
+ * handle; p_snapshot_epoch - frame-boundary snapshot epoch; p_max_level -
+ * active maximum LOD level; p_profile - active LOD profile id; p_clip/
+ * p_clip_revision - registered GPU clip identity; p_playback_time - advanced
+ * absolute clip playback time.
+ * Returns: Scheduler decision; callers queue a GPU pose update only when
+ * EVALUATE is returned.
+ * Side effects: Updates r_state timers/LOD bookkeeping; reads GDR visibility
+ * snapshot; diagnostics follow the normal scheduler path when enabled.
+ * Thread safety: Main thread only.
+ * Performance: O(1) per entry; one snapshot load on the common skip path.
+ * Limitations: Caller must validate skeleton/player lifecycle via wake hooks
+ * and exact due-frame queue validation.
+ */
+AnimationSchedulerDecision animation_scheduler_should_skip_passive_lod(AnimationScheduleState &r_state, uint64_t p_stable_id, uint32_t p_slot, const void *p_slot_handle, uint64_t p_snapshot_epoch, uint8_t p_max_level, uint8_t p_profile, RID p_clip, uint64_t p_clip_revision, double p_playback_time);
+
+/**
  * Clears schedule fields while preserving permanent phase identity.
  * Parameters: p_state - state to reset.
  * Returns: Nothing.

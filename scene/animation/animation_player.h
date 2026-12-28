@@ -34,6 +34,7 @@
 #include "scene/resources/animation.h"
 
 namespace GDR {
+struct AnimationScheduleState;
 struct AnimationSkipSkeletonToken;
 }
 
@@ -162,7 +163,9 @@ private:
 	bool passive_vat_driven = false;
 
 	bool _try_register_passive_vat(AnimationMixer::AnimationTrackCache *p_track_cache, Skeleton3D *p_skeleton, const StringName &p_clip_name, double p_start, double p_end);
-	void _wake_passive_vat(bool p_resume_process);
+	void _wake_passive_vat(bool p_resume_process, uint8_t p_reason = GDR::PASSIVE_VAT_WAKE_API);
+	void _apply_synced_passive_playback(double p_pos, double p_duration, double p_speed, Skeleton3D *p_skeleton, const GDR::AnimationScheduleState *p_schedule);
+	void _notify_passive_animation_state_changed() override;
 
 protected:
 	bool _set(const StringName &p_name, const Variant &p_value);
@@ -333,6 +336,8 @@ public:
 	static void advance_passive_vat_players(double p_delta);
 	/** Wakes any passive VAT player bound to a skeleton leaving the tree. */
 	static void wake_passive_vat_for_skeleton(Skeleton3D *p_skeleton);
+	/** Synchronizes lazy dense driver playback state into a skeleton's timeline for queries. */
+	static void sync_passive_vat_for_skeleton(Skeleton3D *p_skeleton);
 
 	AnimationPlayer();
 	~AnimationPlayer();

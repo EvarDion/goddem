@@ -427,6 +427,21 @@ protected:
 	HashSet<TrackCache *> playing_caches;
 	Vector<Node *> playing_audio_stream_players;
 
+	/**
+	 * Hook for subclasses with a lazily synchronized passive animation driver.
+	 *
+	 * Purpose: Lets AnimationPlayer wake its compact passive VAT entry before
+	 * state mutations that would invalidate the normal callback assumptions
+	 * (cache clears, root-motion setup, capture, animation library edits).
+	 * Parameters: None.
+	 * Returns: Nothing.
+	 * Side effects: None in the base mixer; AnimationPlayer overrides it.
+	 * Thread safety: Main thread only.
+	 * Performance: Inline no-op in base path; called only on state transitions.
+	 * Limitations: Derived overrides must keep the hook cheap when inactive.
+	 */
+	virtual void _notify_passive_animation_state_changed() {}
+
 	// Helpers.
 	void _clear_caches(bool p_clear_track_cache = true);
 	void _clear_audio_streams();
