@@ -395,3 +395,16 @@ Stage 2A covers compatible opaque vertex-colour skinned body parts only; props,
 attachments, material expansion, spatial shards, SAT rendering and promotion
 proxies remain later stages. Existing stock benchmark arms and pinned releases
 are unchanged.
+
+## MultiMeshAnimator3D Stage 3 (2026-12-29)
+
+Commit `f22b2060b162f1` adds batched rigid `BoneAttachment3D` props/attachments
+(GPU transforms from shared palette global pose rows), expanded BaseMaterial3D
+batch coverage (alpha blend/scissor/depth-prepass, textures, emission, normal
+maps, cull modes, unshaded, vertex colour) and CPU attachment queries. Evidence:
+`results_multimesh_animator_stage3.json` (headless `MMA_STAGE3_TEST OK`,
+4-model/8-prop visual `MMA_STAGE3_VISUAL_OK`, material visual
+`MMA_STAGE3_MATERIAL_VISUAL_OK`, synthetic body+props 10K 132.11 MB static /
+55.77 MB VRAM / 93.86 FPS, full-detail 10K gate unchanged vs pinned control).
+Spatial shards, SAT rendering, promotion proxies and physics/ragdoll remain
+later stages; unsupported custom/exotic materials are rejected explicitly.

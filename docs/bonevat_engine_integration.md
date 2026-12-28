@@ -594,3 +594,105 @@ props, vehicles or other animate/inanimate objects.
 - Display-harness runs emit a pre-existing project-level shutdown RD warning
   (`Attempted to free invalid ID: 377957122058`) also reproduced by an empty
   scene without the new node; not introduced by this slice.
+
+## MultiMeshAnimator3D Stage 3 - batched props, GPU attachment transforms and material coverage (2026-12-29)
+
+Commit `f22b2060b162f1` extends the Level 0 population renderer with rigid
+`BoneAttachment3D` props/equipment and broader BaseMaterial3D coverage.
+
+### Attachment capture and API
+
+- `MultiMeshAnimatorRig::capture_attachments_from_skeleton(skeleton)` walks
+  local-skeleton `BoneAttachment3D` subtrees and captures non-skinned
+  `MeshInstance3D` props into `attachment_definitions` (name, bone index/name,
+  mesh, active material, composed bone-local transform, cast-shadow setting).
+  `capture_from_skeleton()` now captures body parts and attachments together.
+  `compile()` validates and compiles immutable `AttachmentPart` records;
+  malformed definitions, invalid bone references and missing meshes fail
+  compile explicitly.
+- New bindings: `capture_mesh_parts_from_skeleton`, `capture_attachments_from_skeleton`,
+  `get_attachment_count`, `get_attachment_name`. Rig setters for skin/body
+  parts/attachment definitions invalidate compiled caches on mutation.
+- `MultiMeshAnimator3D::query_entity_attachment_transform(entity, attachment_index, world_space=true)`
+  returns the CPU-authoritative attachment transform from the exact VAT pose and
+  entity transform (or entity/skeleton-local when `world_space=false`) without
+  GPU readback. Use it for gameplay-critical attachment queries; visual props
+  are rendered on GPU from the shared palette.
+
+### GPU attachment path and material coverage
+
+- Shared palette layout is now 6 RGBAF texels per bone per 64-phase bucket:
+  3 texels for the bone global pose and 3 for the skin matrix. Body batches read
+  the skin offset; attachment batches read global pose rows. Each attachment
+  batch carries its composed attachment-local affine as shader uniforms and the
+  entity MultiMesh transform remains the per-instance transform.
+- No per-entity `Skeleton3D`, `AnimationPlayer`, per-entity `MeshInstance3D`,
+  per-entity renderer atlas or per-frame all-avatar attachment-time uploads are
+  created for Level 0 props. Existing dense batch slot/buffer logic and shared
+  `timeline_time` uniform cover attachments and bodies together.
+- Generalized BaseMaterial3D batch shader variants support:
+  - opaque, alpha blend, alpha scissor and depth-prepass alpha;
+  - vertex colour (including sRGB conversion), albedo/emission/normal textures,
+    emission, UV scale/offset, roughness/metallic/specular;
+  - shaded and unshaded modes; cull back/front/disabled; normal-map tangent and
+    binormal transforms in the vertex stage;
+  - per-part cast-shadow settings preserved on each MultiMesh instance.
+- Unsupported custom `ShaderMaterial` and unsupported BaseMaterial3D
+  flags/features/textures/modes are rejected explicitly at batch creation with
+  a clear rig/part error; geometry/materials are never silently hidden or
+  flattened. Explicit promoted fallback for exceptional materials remains
+  Stage 4.
+- Conservative per-batch custom AABB bounds (multimesh and instance) are
+  computed from shared palette bone bounds, mesh AABB and attachment-local
+  bounds. They update only on topology/transform/visibility changes so
+  GPU-displaced skinned/attachment vertices are not falsely culled, without a
+  per-frame static rebuild. Spatial shards remain a later slice.
+- Renderer statistics add `body_batches`, `attachment_batches`,
+  `attachment_batch_entries`, `active_attachment_batch_entries` and
+  `shader_variants`; total `batches`/entries/palettes remain available.
+
+### Stage 3 limitations
+
+- Single-surface meshes only; multi-surface splitting is not implemented yet.
+- Supported material subset is the BaseMaterial3D core path above; custom shader
+  materials and exotic BaseMaterial3D features are rejected, not approximated.
+- Captures local-skeleton `BoneAttachment3D` subtrees with static descendant
+  transforms; nested prop-node animations/scripts and external-skeleton
+  attachments are not evaluated.
+- No spatial shards yet (conservative whole-batch AABB per batch); no
+  promotion/demotion, IK/physics/ragdoll/static proxies or engine SAT shadow
+  rendering yet. SAT remains an orthogonal `ShadowMode`; per-source cast-shadow
+  settings are preserved.
+- GPU body/prop poses use the shared 64-bucket palette; CPU attachment queries
+  use exact VAT sampling and are intended for gameplay authority.
+
+### Stage 3 validation
+
+- Headless: `MMA_STAGE3_TEST OK`; 4 stock models captured 33 body parts + 8
+  attachments (1/2/1/4: bow, shield, maul, greataxe, strand, ring-handle,
+  censer-body, smoke); 41 batches (33 body + 8 attachment); attachment CPU
+  query/seek/visibility checks passed; unsupported `ShaderMaterial` rejected
+  cleanly (`entity_count=0`); generalized material variant rig produced 8 body
+  + 2 attachment batches with 3 shader variants; Stage 1 regression
+  `MMA_STAGE1_TEST OK`.
+- Visual: `MMA_STAGE3_VISUAL_OK`; 4 entities, all 8 props visible, 42 draws,
+  23,986 primitives, sampled non-background 1,865; screenshot
+  `W:\Work\Godot\.tmp\mma_stage3_visual.png`.
+- Material visual: `MMA_STAGE3_MATERIAL_VISUAL_OK`; human-priest with textured/
+  emission/normal `cull_front`, unshaded alpha-scissor `cull_front`, alpha-blend
+  `cull_disabled` and stock depth-prepass alpha smoke rendered with 5 shader
+  variants, no shader errors, sampled non-background 838; screenshot
+  `W:\Work\Godot\.tmp\mma_stage3_material.png`.
+- Synthetic body+props 10K (not full-detail): 10,000 entities, 41 batches,
+  102,500 entries (20,000 attachments), 4 palettes, 132.11 MB static peak,
+  55.77 MB VRAM, 93.86 FPS avg / 10.57 ms median; log
+  `.tmp/mma_stage3_10k_final.log`.
+- Full-detail 10K regression gate (10,000 avatars, 4 models, Walk, terrain, SAT
+  single96 SDF shadows, shadows, GDR, Vulkan Forward+, 1280x720, no region
+  chunking): new runs 67.14-67.53 FPS, median 15.03-15.17 ms, p95 16.28-16.64 ms,
+  VRAM 314.4 MB, static peak 1,478.2 MB; pinned control same session
+  67.19-67.23 FPS, median 15.09-15.16 ms, p95 16.34-16.51 ms, VRAM 314.4 MB,
+  static peak 1,478.1-1,478.2 MB; system RAM within noise. Evidence:
+  `tests/bonevat/engine_vat/results_multimesh_animator_stage3.json`.
+- Display-harness shutdown warning `Attempted to free invalid ID: 377957122058`
+  is pre-existing and also reproduced by an empty scene without this node.

@@ -3073,7 +3073,7 @@ and `26ca9815679de5` (Stage 2A Level 0 body renderer):
   and `tests/bonevat/engine_vat/results_multimesh_animator_stage2a.json`.
 
 
-## MultiMeshAnimator3D Stage 3 (2026-12-29, working tree)
+## MultiMeshAnimator3D Stage 3 (2026-12-29, committed `f22b2060b162f1`)
 
 Implemented batched rigid props/attachments and expanded full-detail
 BaseMaterial3D coverage. `MultiMeshAnimatorRig` captures `BoneAttachment3D`
@@ -3100,3 +3100,16 @@ shader errors); synthetic body+props 10K: 132.11 MB static peak, 55.77 MB VRAM,
 `tests/bonevat/engine_vat/results_multimesh_animator_stage3.json`. Spatial
 shards, SAT engine rendering, promotion/demotion proxies and physics/ragdoll
 remain next stages.
+
+## MultiMeshAnimator3D Stage 3 docs sync (2026-12-29)
+
+Documentation synchronized for commit `f22b2060b162f1` (Stage 3 batched
+attachments + expanded material coverage):
+
+- `Plans/MultiMeshAnimator3D.MD`: Stage 3 commit hash, validation/gate summary,
+  limitations and current implementation status updated.
+- `docs/bonevat_engine_integration.md`: Stage 3 API, attachment GPU transform
+  path, supported/rejected material coverage, custom AABB and validation notes.
+- `tests/bonevat/engine_vat/README.md`: Stage 3 result artifact pointer added.
+- `docs/code_review.md`: Stage 3 entry added.
+- Gate evidence: `tests/bonevat/engine_vat/results_multimesh_animator_stage3.json`.

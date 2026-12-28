@@ -1068,21 +1068,7 @@ custom materials, spatial shards/GDR LOD policy tuning, SAT rendering,
 promotion/static/ragdoll proxies and physics proxies remain later slices.
 
 
-### Current implementation status (2026-12-29)
-
-- Stage 1 committed in `e889d1c66786d6`.
-- Stage 2A committed in `26ca9815679de5`.
-- Full-detail 10K gate remains green against the accepted baseline: new runs
-  67.79-68.10 FPS, median 14.86-14.96 ms, p95 15.91-16.15 ms, VRAM 314.4 MB,
-  static peak 1,475.1 MB (Stage 1 accepted +0.1 MB class metadata), system RAM
-  within noise.
-- Stage 2A is limited to compatible single-surface opaque vertex-colour
-  `BaseMaterial3D` skinned body parts. Rigid props/attachments, textured/alpha/
-  custom materials, engine-internal spatial shards, SAT shadow rendering and
-  promotion/static/ragdoll/physics proxies remain next slices.
-
-
-### Stage 3 - batched rigid props/attachments, GPU attachment transforms and expanded material coverage (2026-12-29, working tree)
+### Stage 3 - batched rigid props/attachments, GPU attachment transforms and expanded material coverage (2026-12-29, committed `f22b2060b162f1`)
 
 Implemented:
 
@@ -1144,3 +1130,24 @@ local-skeleton `BoneAttachment3D` subtrees with static descendant transforms;
 no spatial shards yet (conservative whole-batch custom AABB); SAT shadow mode
 still orthogonal/unwired to engine SAT rendering; no promotion/demotion,
 IK, physics/ragdoll or static proxies yet.
+
+### Current implementation status (2026-12-29)
+
+- Stage 1 committed in `e889d1c66786d6`.
+- Stage 2A committed in `26ca9815679de5`.
+- Stage 3 committed in `f22b2060b162f1`.
+- Full-detail 10K gate remains green against pinned control in the same run
+  session: Stage 3 new runs 67.14-67.53 FPS, median 15.03-15.17 ms, p95
+  16.28-16.64 ms, VRAM 314.4 MB, static peak 1,478.2 MB vs pinned 67.19-67.23
+  FPS, median 15.09-15.16 ms, p95 16.34-16.51 ms, VRAM 314.4 MB, static peak
+  1,478.1-1,478.2 MB (the +~3.2 MB absolute session shift versus earlier logs
+  appears in both builds); system RAM within noise.
+- Stage 3 covers Level 0 skinned body parts plus batched rigid
+  `BoneAttachment3D` props with GPU palette-derived attachment transforms and
+  an expanded BaseMaterial3D core subset (textures, emission, normal maps,
+  vertex colour, alpha blend/scissor/depth-prepass, cull modes, unshaded,
+  shadows). Unsupported custom/exotic materials are rejected explicitly.
+- Remaining next slices: engine-internal spatial shards/GDR culling-LOD tuning,
+  SAT shadow-mode integration with an approved engine SAT renderer,
+  promotion/demotion proxies (skeletal/IK/procedural/physics/ragdoll), and
+  optional multi-surface/material expansion.
