@@ -742,8 +742,11 @@ public:
 	 * Queues one due GPU skeleton pose update for a centrally driven passive
 	 * VAT AnimationPlayer without repeating full callback/attachment setup
 	 * validation. Returns false when the caller must wake the normal path.
+	 * p_attachment_gpu_ready is the frame-cached VAT attachment-pass readiness
+	 * (all required GDR stages plus GPU animation readiness), computed once per
+	 * passive driver pass instead of per skeleton.
 	 */
-	bool bonevat_passive_queue_gpu_frame(int p_clip_index, double p_time);
+	bool bonevat_passive_queue_gpu_frame(int p_clip_index, double p_time, bool p_attachment_gpu_ready);
 
 	/**
 	 * Advances batch phase/transforms and the shared timeline without queueing

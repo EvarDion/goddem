@@ -3320,7 +3320,7 @@ bool Skeleton3D::_bonevat_ensure_gpu_setup(int p_clip_index) {
 	return true;
 }
 
-bool Skeleton3D::bonevat_passive_queue_gpu_frame(int p_clip_index, double p_time) {
+bool Skeleton3D::bonevat_passive_queue_gpu_frame(int p_clip_index, double p_time, bool p_attachment_gpu_ready) {
 	GodotProfileZone("Skeleton3D::bonevat_passive_queue_gpu_frame");
 	RuntimeProfileZone(RuntimeProfiler::SUB_BONEVAT_QUEUE_GPU);
 #ifndef REAL_T_IS_DOUBLE
@@ -3344,15 +3344,22 @@ bool Skeleton3D::bonevat_passive_queue_gpu_frame(int p_clip_index, double p_time
 	if (!gdr_cpu_mask_valid) {
 		return false;
 	}
-	_gdr_sync_attachment_gpu_readiness();
-	if (!gdr_cpu_mask_valid) {
+	if (gdr_anim_setup_is_vat && gdr_attachment_gpu_transform_ready != p_attachment_gpu_ready) {
+		if (gdr_attachment_props_gpu_registered) {
+			_gdr_unregister_attachment_props();
+		}
+		gdr_attachment_gpu_transform_ready = p_attachment_gpu_ready;
+		gdr_cpu_mask_valid = false;
 		return false;
 	}
-	const bool direct_idle_update = gdr_cpu_bone_count == 0 && (bone_attachments.is_empty() || gdr_are_attachment_props_gpu_owned());
+	// Passive queue validation already proved there are no skeleton_updated or
+	// pose_updated listeners. Complete GPU updates and attachment-chain emits
+	// directly in flush_pending_pose_updates(); queueing a deferred notification
+	// per due skeleton only adds a call-queue entry and per-skeleton dispatch.
 	gdr_anim_time = p_time;
 	gdr_gpu_animation_pending = true;
 	gdr_gpu_animation_active = false;
-	_make_dirty(direct_idle_update);
+	_make_dirty(true);
 	bonevat_queue_count++;
 	if (bonevat_last_status != "queued") {
 		bonevat_last_status = "queued";
@@ -3795,8 +3802,10 @@ void Skeleton3D::_gdr_compute_cpu_chain_chunk(void *p_userdata, uint32_t p_chunk
  * Parameters: p_items - skeletons queued for GPU animation this batch.
  * Returns: Nothing.
  * Side effects: Records one compute dispatch, marks skeletons GPU-owned in
- * the renderer dirty pass, updates CPU attachment-chain globals, clears pending
- * flags and sets gdr_gpu_animation_active.
+ * the renderer dirty pass, updates CPU attachment-chain globals, completes
+ * direct passive GPU updates by emitting attachment updates synchronously
+ * after chain globals are ready, clears pending flags and sets
+ * gdr_gpu_animation_active.
  * Thread safety: Main thread only.
  * Performance: One asynchronous dispatch and one parallel chain-global pass
  * for all items; per-thread scratch vectors are reused across frames.
@@ -3853,7 +3862,7 @@ void Skeleton3D::_flush_gdr_gpu_animation(const LocalVector<Skeleton3D *> &p_ite
 			sk->dirty = true;
 		}
 		sk->_gdr_register_attachment_props();
-		if (sk->gdr_gpu_update_direct_pending) {
+		if (sk->gdr_gpu_update_direct_pending && !sk->gdr_has_cpu_bone_mask()) {
 			// Direct idle completion mirrors the NOTIFICATION_UPDATE_SKELETON
 			// GPU-active fast path: clear flags and emit nothing because the
 			// queueing check proved all attachments are GPU-owned (or absent)
@@ -3864,6 +3873,9 @@ void Skeleton3D::_flush_gdr_gpu_animation(const LocalVector<Skeleton3D *> &p_ite
 			sk->update_flags = UPDATE_FLAG_NONE;
 		}
 		if (sk->gdr_has_cpu_bone_mask()) {
+			// Direct passive entries with a CPU attachment-chain mask keep their
+			// direct flag until chain globals are computed, then emit attachments
+			// synchronously without a deferred skeleton notification.
 			chain_items.push_back(sk);
 		}
 	}
@@ -3885,11 +3897,32 @@ void Skeleton3D::_flush_gdr_gpu_animation(const LocalVector<Skeleton3D *> &p_ite
 		data.chunk_count = chunk_count;
 		WorkerThreadPool::GroupID id = pool->add_native_group_task(&Skeleton3D::_gdr_compute_cpu_chain_chunk, &data, int(chunk_count), int(task_count), true, "Skeleton3DGPUChain");
 		pool->wait_for_group_task_completion(id);
-		return;
-	}
+	} else
 #endif
+	{
+		for (uint32_t i = 0; i < chain_count; i++) {
+			chain_items[i]->_gdr_compute_cpu_chain_globals();
+		}
+	}
 	for (uint32_t i = 0; i < chain_count; i++) {
-		chain_items[i]->_gdr_compute_cpu_chain_globals();
+		Skeleton3D *sk = chain_items[i];
+		if (!sk->gdr_gpu_update_direct_pending) {
+			continue;
+		}
+		sk->gdr_gpu_update_direct_pending = false;
+		sk->dirty = false;
+		sk->pose_precomputed = false;
+		sk->update_flags = UPDATE_FLAG_NONE;
+		if (sk->bone_attachments.is_empty() && !sk->has_connections_fast(SceneStringName(skeleton_updated))) {
+			continue;
+		}
+		sk->updating = true;
+		{
+			GodotProfileZone("Skeleton3D::emit_updated");
+			RuntimeProfileZone(RuntimeProfiler::SUB_SKELETON_EMIT_UPDATED);
+			sk->_emit_skeleton_updated();
+		}
+		sk->updating = false;
 	}
 }
 

@@ -737,6 +737,15 @@ void AnimationPlayer::advance_passive_vat_players(double p_delta) {
 	// every AnimationPlayer through full-rate per-node callbacks for several
 	// frames instead.
 	const bool gpu_ready = GDR::is_gpu_animation_ready();
+	// VAT attachment transforms require the full GDR spatial/indirect/prep
+	// stack in addition to GPU animation readiness. Stages are frame-stable, so
+	// compute this once for all passive entries instead of per due skeleton.
+	const bool attachment_gpu_ready = gpu_ready &&
+			GDR::is_stage_enabled(GDR::STAGE_GPU_ANIMATION) &&
+			GDR::is_stage_enabled(GDR::STAGE_GPU_SPATIAL_PROCESSING) &&
+			GDR::is_stage_enabled(GDR::STAGE_GPU_CULLING) &&
+			GDR::is_stage_enabled(GDR::STAGE_GPU_INDIRECT_DRAW) &&
+			GDR::is_stage_enabled(GDR::STAGE_GPU_INSTANCE_PREP);
 	const GDR::AnimationLodProfile profile = GDR::get_animation_lod_profile();
 	const uint8_t max_level = uint8_t(GDR::get_animation_lod_max_level());
 	const uint64_t snapshot_epoch = GDR::animation_scheduler_frame_animation_lod_epoch();
@@ -760,7 +769,7 @@ void AnimationPlayer::advance_passive_vat_players(double p_delta) {
 					entry.schedule, entry.stable_id, entry.lod_slot, entry.lod_slot_handle, snapshot_epoch,
 					max_level, uint8_t(profile), entry.gdr_clip, entry.gdr_clip_revision, next_pos);
 			if (decision == GDR::ANIMATION_SCHEDULER_EVALUATE) {
-				if (!entry.skeleton->bonevat_passive_queue_gpu_frame(entry.clip_index, next_pos)) {
+				if (!entry.skeleton->bonevat_passive_queue_gpu_frame(entry.clip_index, next_pos, attachment_gpu_ready)) {
 					entry.player->_wake_passive_vat(true, GDR::PASSIVE_VAT_WAKE_QUEUE_FAILED);
 					continue;
 				}
