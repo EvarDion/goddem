@@ -1783,34 +1783,58 @@ bool AnimationMixer::_try_fast_single_animation(AnimationTrackCache *p_t_cache, 
 	if (gpu_queued && !skeleton->gdr_has_cpu_bone_mask()) {
 		return true;
 	}
+	_apply_fast_single_animation_cpu_tracks(t_cache, skeleton, a, time, gpu_queued);
+	return true;
+#else
+	return false;
+#endif
+}
+
+void AnimationMixer::_apply_fast_single_animation_cpu_tracks(AnimationTrackCache *p_t_cache, Skeleton3D *p_skeleton, const Ref<Animation> &p_animation, double p_time, bool p_gpu_queued) {
+#ifndef _3D_DISABLED
+	if (p_t_cache == nullptr || p_skeleton == nullptr || p_animation.is_null()) {
+		return;
+	}
+	const LocalVector<Animation::Track *> &tracks = p_animation->get_tracks();
+	Animation::Track *const *tracks_ptr = tracks.ptr();
+	if (fast_key_hints.size() != tracks.size()) {
+		fast_key_hints.resize(tracks.size());
+		for (uint32_t i = 0; i < fast_key_hints.size(); i++) {
+			fast_key_hints[i] = -1;
+		}
+	}
+	int *key_hints = fast_key_hints.ptr();
+	const ObjectID skeleton_id = p_t_cache->fast_skeleton_id;
+	const real_t motion_scale = p_skeleton->get_motion_scale();
+	static thread_local LocalVector<Skeleton3D::BonePoseUpdate> updates;
 	const FastTransformEntry *const *entries_ptr = nullptr;
 	uint32_t entry_count = 0;
-	if (gpu_queued) {
-		const uint32_t mask_serial = skeleton->gdr_get_cpu_bone_mask_serial();
-		if (!t_cache->gdr_cpu_entries_valid ||
-				t_cache->gdr_cpu_entries_skeleton_id != skeleton_id ||
-				t_cache->gdr_cpu_entries_mask_serial != mask_serial) {
-			t_cache->gdr_cpu_entries.clear();
-			for (const FastTransformEntry &e : t_cache->fast_entries) {
-				if (skeleton->gdr_should_sample_cpu_bone(e.bone_idx)) {
-					t_cache->gdr_cpu_entries.push_back(&e);
+	if (p_gpu_queued) {
+		const uint32_t mask_serial = p_skeleton->gdr_get_cpu_bone_mask_serial();
+		if (!p_t_cache->gdr_cpu_entries_valid ||
+				p_t_cache->gdr_cpu_entries_skeleton_id != skeleton_id ||
+				p_t_cache->gdr_cpu_entries_mask_serial != mask_serial) {
+			p_t_cache->gdr_cpu_entries.clear();
+			for (const FastTransformEntry &e : p_t_cache->fast_entries) {
+				if (p_skeleton->gdr_should_sample_cpu_bone(e.bone_idx)) {
+					p_t_cache->gdr_cpu_entries.push_back(&e);
 				}
 			}
-			t_cache->gdr_cpu_entries_skeleton_id = skeleton_id;
-			t_cache->gdr_cpu_entries_mask_serial = mask_serial;
-			t_cache->gdr_cpu_entries_valid = true;
+			p_t_cache->gdr_cpu_entries_skeleton_id = skeleton_id;
+			p_t_cache->gdr_cpu_entries_mask_serial = mask_serial;
+			p_t_cache->gdr_cpu_entries_valid = true;
 		}
-		entries_ptr = t_cache->gdr_cpu_entries.ptr();
-		entry_count = t_cache->gdr_cpu_entries.size();
+		entries_ptr = p_t_cache->gdr_cpu_entries.ptr();
+		entry_count = p_t_cache->gdr_cpu_entries.size();
 	} else {
-		entry_count = t_cache->fast_entries.size();
+		entry_count = p_t_cache->fast_entries.size();
 	}
 	updates.clear();
 	updates.reserve(entry_count);
 	{
 		RuntimeProfileZone(RuntimeProfiler::SUB_ANIMATION_BLEND_PROCESS);
 		for (uint32_t entry_index = 0; entry_index < entry_count; entry_index++) {
-			const FastTransformEntry &e = gpu_queued ? *entries_ptr[entry_index] : t_cache->fast_entries[entry_index];
+			const FastTransformEntry &e = p_gpu_queued ? *entries_ptr[entry_index] : p_t_cache->fast_entries[entry_index];
 			bool any_enabled = false;
 			Vector3 loc = e.init_loc;
 			Quaternion rot = e.init_rot;
@@ -1820,9 +1844,9 @@ bool AnimationMixer::_try_fast_single_animation(AnimationTrackCache *p_t_cache, 
 				if (animation_track->enabled) {
 					any_enabled = true;
 					Vector3 sampled;
-					if (a->try_position_track_interpolate(e.pos_track, time, &sampled, false, &key_hints[e.pos_track]) == OK) {
+					if (p_animation->try_position_track_interpolate(e.pos_track, p_time, &sampled, false, &key_hints[e.pos_track]) == OK) {
 						if (is_GDVIRTUAL_CALL_post_process_key_value) {
-							sampled = post_process_key_value(a, e.pos_track, sampled, skeleton_id, e.bone_idx);
+							sampled = post_process_key_value(p_animation, e.pos_track, sampled, skeleton_id, e.bone_idx);
 						} else if (motion_scale != 1.0f) {
 							sampled *= motion_scale;
 						}
@@ -1835,9 +1859,9 @@ bool AnimationMixer::_try_fast_single_animation(AnimationTrackCache *p_t_cache, 
 				if (animation_track->enabled) {
 					any_enabled = true;
 					Quaternion sampled;
-					if (a->try_rotation_track_interpolate(e.rot_track, time, &sampled, false, &key_hints[e.rot_track]) == OK) {
+					if (p_animation->try_rotation_track_interpolate(e.rot_track, p_time, &sampled, false, &key_hints[e.rot_track]) == OK) {
 						if (is_GDVIRTUAL_CALL_post_process_key_value) {
-							sampled = post_process_key_value(a, e.rot_track, sampled, skeleton_id, e.bone_idx);
+							sampled = post_process_key_value(p_animation, e.rot_track, sampled, skeleton_id, e.bone_idx);
 						}
 #ifndef MATH_CHECKS
 						const real_t len = Math::sqrt(sampled.x * sampled.x + sampled.y * sampled.y + sampled.z * sampled.z + sampled.w * sampled.w);
@@ -1854,9 +1878,9 @@ bool AnimationMixer::_try_fast_single_animation(AnimationTrackCache *p_t_cache, 
 				if (animation_track->enabled) {
 					any_enabled = true;
 					Vector3 sampled;
-					if (a->try_scale_track_interpolate(e.scale_track, time, &sampled, false, &key_hints[e.scale_track]) == OK) {
+					if (p_animation->try_scale_track_interpolate(e.scale_track, p_time, &sampled, false, &key_hints[e.scale_track]) == OK) {
 						if (is_GDVIRTUAL_CALL_post_process_key_value) {
-							sampled = post_process_key_value(a, e.scale_track, sampled, skeleton_id, e.bone_idx);
+							sampled = post_process_key_value(p_animation, e.scale_track, sampled, skeleton_id, e.bone_idx);
 						}
 						scale = e.init_scale + (sampled - e.init_scale);
 					}
@@ -1877,12 +1901,14 @@ bool AnimationMixer::_try_fast_single_animation(AnimationTrackCache *p_t_cache, 
 	{
 		RuntimeProfileZone(RuntimeProfiler::SUB_ANIMATION_BLEND_APPLY);
 		if (!updates.is_empty()) {
-			skeleton->apply_bone_pose_updates(updates.ptr(), updates.size());
+			p_skeleton->apply_bone_pose_updates(updates.ptr(), updates.size());
 		}
 	}
-	return true;
 #else
-	return false;
+	(void)p_t_cache;
+	(void)p_skeleton;
+	(void)p_time;
+	(void)p_gpu_queued;
 #endif
 }
 

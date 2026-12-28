@@ -31,6 +31,7 @@
 #include "skeleton_3d.h"
 
 #include "scene/3d/bonevat_batch.h"
+#include "scene/animation/animation_player.h"
 
 namespace {
 struct BoneVatRendererAssetRef {
@@ -949,6 +950,9 @@ void Skeleton3D::_notification(int p_what) {
 			advance(get_physics_process_delta_time());
 		} break;
 		case NOTIFICATION_EXIT_TREE: {
+			if (bonevat_passive_player != nullptr) {
+				AnimationPlayer::wake_passive_vat_for_skeleton(this);
+			}
 			BoneVatBatch::unregister_skeleton(this);
 			if (gdr_attachment_props_gpu_registered) {
 				_gdr_unregister_attachment_props();
@@ -2798,6 +2802,9 @@ bool Skeleton3D::_gdr_ensure_gpu_animation_setup(RID p_clip, uint64_t p_clip_rev
 }
 
 void Skeleton3D::_bonevat_clear_asset() {
+	if (bonevat_passive_player != nullptr) {
+		AnimationPlayer::wake_passive_vat_for_skeleton(this);
+	}
 	BoneVatBatch::unregister_skeleton(this);
 	if (!bonevat_asset_path.is_empty() && g_bonevat_renderer_assets.has(bonevat_asset_path)) {
 		BoneVatRendererAssetRef &entry = g_bonevat_renderer_assets[bonevat_asset_path];
@@ -2921,6 +2928,9 @@ void Skeleton3D::bonevat_set_resolver_mode(const String &p_mode) {
 	if (!BoneVAT::parse_resolver_mode(p_mode, mode)) {
 		ERR_PRINT(vformat("BoneVAT: unknown resolver mode '%s' (expected inherit, legacy or vat).", p_mode));
 		return;
+	}
+	if (bonevat_passive_player != nullptr) {
+		AnimationPlayer::wake_passive_vat_for_skeleton(this);
 	}
 	bonevat_resolver_mode = mode;
 	if (!BoneVAT::is_vat_requested(mode)) {
@@ -3291,6 +3301,96 @@ bool Skeleton3D::_bonevat_ensure_gpu_setup(int p_clip_index) {
 	}
 	gdr_cpu_mask_valid = false;
 	return true;
+}
+
+bool Skeleton3D::gdr_animation_lod_should_skip_passive(RID p_clip, uint64_t p_clip_revision, double p_time, GDR::AnimationLodProfile p_profile, uint8_t p_max_level, uint64_t p_snapshot_epoch) {
+#ifndef REAL_T_IS_DOUBLE
+	if (!is_inside_tree() || gdr_cpu_pose_frames < 2 || updating || modifier_updating || (update_flags & UPDATE_FLAG_MODIFIER) != 0 || !modifiers.is_empty() ||
+			has_connections_fast(SceneStringName(skeleton_updated)) || has_connections_fast(SceneStringName(pose_updated)) ||
+			!_gdr_gpu_anim_structure_eligible_cached() || !gdr_gpu_anim_structure_skeleton_rid.is_valid()) {
+		gdr_animation_lod_reset();
+		return false;
+	}
+	if (gdr_anim_lod_slot == UINT32_MAX) {
+		gdr_anim_lod_slot = GDR::animation_lod_get_or_create_slot(gdr_gpu_anim_structure_skeleton_rid);
+		gdr_anim_lod_slot_handle = GDR::animation_lod_get_slot_handle(gdr_anim_lod_slot);
+	} else if (gdr_anim_lod_slot_handle == nullptr) {
+		gdr_anim_lod_slot_handle = GDR::animation_lod_get_slot_handle(gdr_anim_lod_slot);
+	}
+	uint8_t snapshot_level = 0;
+	const GDR::AnimationLodVisibility visibility = (p_snapshot_epoch != 0 && gdr_anim_lod_slot_handle != nullptr) ?
+			GDR::animation_lod_read_slot_snapshot(gdr_anim_lod_slot_handle, p_snapshot_epoch, snapshot_level) :
+			GDR::get_animation_lod_visibility(gdr_anim_lod_slot, snapshot_level);
+	uint8_t level = 0;
+	if (visibility == GDR::ANIMATION_LOD_VISIBILITY_VISIBLE) {
+		level = MIN(snapshot_level, p_max_level);
+	} else if (visibility == GDR::ANIMATION_LOD_VISIBILITY_OFFSCREEN) {
+		level = p_max_level;
+	}
+	const double hz = GDR::get_animation_lod_update_hz(level);
+	const double interval = hz > 0.0 ? 1.0 / hz : 0.0;
+	GDR::AnimationSchedulerRequest req;
+	req.stable_id = uint64_t(get_instance_id());
+	req.playback_time = p_time;
+	req.lod_interval = interval;
+	req.level = level;
+	req.profile = uint8_t(p_profile);
+	req.clip = p_clip;
+	req.clip_revision = p_clip_revision;
+	req.is_offscreen = visibility == GDR::ANIMATION_LOD_VISIBILITY_OFFSCREEN;
+	return GDR::animation_scheduler_should_skip(gdr_anim_lod_sched, req) != GDR::ANIMATION_SCHEDULER_EVALUATE;
+#else
+	(void)p_clip;
+	(void)p_clip_revision;
+	(void)p_time;
+	(void)p_profile;
+	(void)p_max_level;
+	(void)p_snapshot_epoch;
+	return false;
+#endif
+}
+
+bool Skeleton3D::bonevat_passive_queue_gpu_frame(int p_clip_index, double p_time) {
+#ifndef REAL_T_IS_DOUBLE
+	const uint32_t bone_count = bones.size();
+	if (bone_count == 0 || bone_count > GDR::ANIMATION_MAX_BONES || pose_capacity < bone_count || skin_bindings.size() != 1) {
+		return false;
+	}
+	if (gdr_cpu_pose_frames < 2 || updating || modifier_updating || (update_flags & UPDATE_FLAG_MODIFIER) != 0 || !modifiers.is_empty() || disabled_bone_count > 0) {
+		return false;
+	}
+	if (show_rest_only || rest_dirty || global_pose_override_active > 0 || skin_scaled_bone_count > 0) {
+		return false;
+	}
+	if (has_connections_fast(SceneStringName(skeleton_updated)) || has_connections_fast(SceneStringName(pose_updated))) {
+		return false;
+	}
+	if (!gdr_anim_instance.is_valid() || !gdr_anim_setup_is_vat || gdr_anim_setup_skeleton_version != version ||
+			gdr_anim_setup_pose_serial != gdr_pose_change_serial || bonevat_anim_clip_index != p_clip_index) {
+		return false;
+	}
+	if (!gdr_cpu_mask_valid) {
+		return false;
+	}
+	_gdr_sync_attachment_gpu_readiness();
+	if (!gdr_cpu_mask_valid) {
+		return false;
+	}
+	const bool direct_idle_update = gdr_cpu_bone_count == 0 && (bone_attachments.is_empty() || gdr_are_attachment_props_gpu_owned());
+	gdr_anim_time = p_time;
+	gdr_gpu_animation_pending = true;
+	gdr_gpu_animation_active = false;
+	_make_dirty(direct_idle_update);
+	bonevat_queue_count++;
+	if (bonevat_last_status != "queued") {
+		bonevat_last_status = "queued";
+	}
+	return true;
+#else
+	(void)p_clip_index;
+	(void)p_time;
+	return false;
+#endif
 }
 
 bool Skeleton3D::bonevat_queue_gpu_animation(const StringName &p_clip_name, double p_time, bool p_idle_callback, double p_playback_speed, bool p_playing) {

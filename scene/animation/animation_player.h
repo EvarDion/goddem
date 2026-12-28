@@ -37,6 +37,8 @@ namespace GDR {
 struct AnimationSkipSkeletonToken;
 }
 
+class Skeleton3D;
+
 class AnimationPlayer : public AnimationMixer {
 	GDCLASS(AnimationPlayer, AnimationMixer);
 
@@ -157,6 +159,10 @@ private:
 	float get_current_blend_amount();
 
 	bool playing = false;
+	bool passive_vat_driven = false;
+
+	bool _try_register_passive_vat(AnimationMixer::AnimationTrackCache *p_track_cache, Skeleton3D *p_skeleton, const StringName &p_clip_name, double p_start, double p_end);
+	void _wake_passive_vat(bool p_resume_process);
 
 protected:
 	bool _set(const StringName &p_name, const Variant &p_value);
@@ -317,6 +323,16 @@ public:
 	bool has_section() const;
 
 	virtual void advance(double p_time) override;
+
+	/**
+	 * Advances engine-batched passive VAT AnimationPlayers once per idle frame.
+	 * Purpose: Removes eligible linear-loop VAT players from per-node SceneTree
+	 * internal processing while preserving playback timing, shared VAT/SAT
+	 * timelines and GDR animation-LOD schedule/due GPU queueing.
+	 */
+	static void advance_passive_vat_players(double p_delta);
+	/** Wakes any passive VAT player bound to a skeleton leaving the tree. */
+	static void wake_passive_vat_for_skeleton(Skeleton3D *p_skeleton);
 
 	AnimationPlayer();
 	~AnimationPlayer();

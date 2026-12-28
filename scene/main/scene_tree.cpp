@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  scene_tree.cpp                                                        */
 /**************************************************************************/
 /*                         This file is part of:                          */
@@ -44,6 +44,7 @@ STATIC_ASSERT_INCOMPLETE_TYPE(class, RenderingServer);
 #include "core/os/os.h"
 #include "core/profiling/profiling.h"
 #include "main/runtime_profiler.h"
+#include "scene/animation/animation_player.h"
 #include "scene/animation/tween.h"
 #include "scene/audio/audio_stream_player.h"
 #include "scene/debugger/scene_debugger.h"
@@ -718,6 +719,8 @@ bool SceneTree::process(double p_time) {
 	}
 
 	process_time = p_time;
+
+	AnimationPlayer::advance_passive_vat_players(p_time);
 
 	if (multiplayer_poll) {
 		multiplayer->poll();

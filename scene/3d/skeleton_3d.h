@@ -45,6 +45,7 @@ class Skeleton3D;
 class BoneAttachment3D;
 class RenderingServer;
 class MeshInstance3D;
+class AnimationPlayer;
 
 class SkinReference : public RefCounted {
 	GDCLASS(SkinReference, RefCounted)
@@ -164,6 +165,7 @@ private:
 	String bonevat_temporal_sat_status = "unbound"; ///< Temporal asset binding status/diagnostic.
 	BoneVAT::TimelineState bonevat_timeline; ///< Shared VAT/SAT timeline state for this skeleton.
 	StringName bonevat_timeline_source = StringName("none"); ///< Last timeline source ("vat"/"legacy"/"legacy_fallback").
+	AnimationPlayer *bonevat_passive_player = nullptr; ///< Passive VAT AnimationPlayer driven by the central tick, if any.
 	bool gdr_gpu_animation_pending = false; ///< Queued for GPU evaluation this frame.
 	bool gdr_gpu_animation_active = false; ///< Current update_skeleton skips CPU FK/skin_write.
 	/// True when the queued GPU update has no observable skeleton notification
@@ -654,6 +656,26 @@ public:
 	/** Returns true when this skeleton's skinned surfaces are engine-batched. */
 	bool bonevat_is_batched() const;
 
+	/**
+	 * Updates timeline playback fields for a centrally driven passive VAT
+	 * AnimationPlayer. Closes the steady timeline state; clip/source/clip index
+	 * were initialized by the normal VAT callback at registration and only change
+	 * after waking the player.
+	 */
+	void bonevat_passive_sync_timeline(double p_time, double p_duration, bool p_looping, double p_playback_speed, bool p_playing) {
+		bonevat_timeline.time = p_time;
+		bonevat_timeline.duration = p_duration;
+		bonevat_timeline.looping = p_looping;
+		bonevat_timeline.playback_speed = p_playback_speed;
+		bonevat_timeline.playing = p_playing;
+		bonevat_timeline.blend_state = 0;
+		bonevat_timeline.procedural = false;
+	}
+
+	/** Binds/unbinds the central passive VAT AnimationPlayer driving this skeleton. */
+	void bonevat_set_passive_player(AnimationPlayer *p_player) { bonevat_passive_player = p_player; }
+	AnimationPlayer *bonevat_get_passive_player() const { return bonevat_passive_player; }
+
 	/** Stores the centralised batch phase/clip for this skeleton (O(1)). */
 	void bonevat_set_batch_pose(float p_phase, int p_clip_index) {
 		bonevat_batch_phase = p_phase;
@@ -697,6 +719,19 @@ public:
 
 	/** Returns true when cached VAT setup data can drive a scheduler-skipped frame. */
 	bool bonevat_can_sync_skipped_frame(const StringName &p_clip_name) const;
+
+	/** Returns the resolved VAT clip index cached in the shared timeline. */
+	int bonevat_get_timeline_clip_index() const { return bonevat_timeline.clip_index; }
+
+	/** Returns true when the attachment CPU-bone mask is initialized and valid. */
+	bool bonevat_has_valid_cpu_mask() const { return gdr_cpu_mask_valid; }
+
+	/**
+	 * Queues one due GPU skeleton pose update for a centrally driven passive
+	 * VAT AnimationPlayer without repeating full callback/attachment setup
+	 * validation. Returns false when the caller must wake the normal path.
+	 */
+	bool bonevat_passive_queue_gpu_frame(int p_clip_index, double p_time);
 
 	/**
 	 * Advances batch phase/transforms and the shared timeline without queueing
@@ -793,6 +828,12 @@ public:
 	 * eligibility rules and does not alter them.
 	 */
 	bool gdr_animation_lod_should_skip(RID p_clip, uint64_t p_clip_revision, double p_time, double p_delta, bool p_allow_lod, bool p_prevalidated = false, bool *r_gpu_eligible = nullptr);
+
+	/**
+	 * Passive VAT scheduler query reusing frame-cached profile/max-level/epoch
+	 * and the prevalidated central driver assumptions.
+	 */
+	bool gdr_animation_lod_should_skip_passive(RID p_clip, uint64_t p_clip_revision, double p_time, GDR::AnimationLodProfile p_profile, uint8_t p_max_level, uint64_t p_snapshot_epoch);
 
 	/**
 	 * Returns whether the animation LOD scheduler currently holds live state.

@@ -39,6 +39,34 @@
 #include "scene/3d/skeleton_3d.h"
 #include "scene/main/scene_tree.h"
 
+#include "core/templates/hash_map.h"
+#include "core/templates/local_vector.h"
+
+
+namespace {
+
+struct PassiveVatEntry {
+	AnimationPlayer *player = nullptr;
+	Skeleton3D *skeleton = nullptr;
+	ObjectID player_id;
+	ObjectID skeleton_id;
+	StringName clip_name;
+	RID gdr_clip;
+	uint64_t gdr_clip_revision = 0;
+	int clip_index = -1;
+	void *track_cache = nullptr;
+	Ref<Animation> animation;
+	uint64_t track_cache_generation = 0;
+	double start = 0.0;
+	double end = 0.0;
+};
+
+LocalVector<PassiveVatEntry> g_passive_vat_entries;
+HashMap<ObjectID, uint32_t> g_passive_vat_index_by_player;
+HashMap<ObjectID, uint32_t> g_passive_vat_index_by_skeleton;
+
+} // namespace
+
 bool AnimationPlayer::_set(const StringName &p_name, const Variant &p_value) {
 	String name = p_name;
 	if (name.begins_with("playback/play")) { // For backward compatibility.
@@ -152,6 +180,9 @@ void AnimationPlayer::_get_property_list(List<PropertyInfo> *p_list) const {
 
 void AnimationPlayer::_notification(int p_what) {
 	switch (p_what) {
+		case NOTIFICATION_EXIT_TREE: {
+			_wake_passive_vat(false);
+		} break;
 		case NOTIFICATION_READY: {
 			if (!Engine::get_singleton()->is_editor_hint() && animation_set.has(autoplay)) {
 				set_active(active);
@@ -520,11 +551,174 @@ bool AnimationPlayer::_try_gdr_animation_lod_skip(double p_delta) {
 	finished_anim = StringName();
 	tmp_from = ObjectID();
 	gdr_lod_precheck_valid = false;
+	if (vat_clip) {
+		_try_register_passive_vat(animation_track_cache, skeleton, current.animation_name, start, end);
+	}
 	return true;
 #else
 	(void)p_delta;
 	return false;
 #endif
+}
+
+bool AnimationPlayer::_try_register_passive_vat(AnimationMixer::AnimationTrackCache *p_track_cache, Skeleton3D *p_skeleton, const StringName &p_clip_name, double p_start, double p_end) {
+	if (passive_vat_driven || p_track_cache == nullptr || p_skeleton == nullptr) {
+		return false;
+	}
+	if (get_script_instance() != nullptr || has_connections_fast(SNAME("mixer_applied"))) {
+		return false;
+	}
+	if (!p_skeleton->bonevat_has_valid_cpu_mask() || p_skeleton->bonevat_get_passive_player() != nullptr) {
+		return false;
+	}
+	if (!is_inside_tree() || !active || !processing || !playing || callback_mode_process != ANIMATION_CALLBACK_MODE_PROCESS_IDLE) {
+		return false;
+	}
+	PassiveVatEntry entry;
+	entry.player = this;
+	entry.skeleton = p_skeleton;
+	entry.player_id = get_instance_id();
+	entry.skeleton_id = p_skeleton->get_instance_id();
+	entry.clip_name = p_clip_name;
+	entry.gdr_clip = p_track_cache->gdr_clip;
+	entry.gdr_clip_revision = p_track_cache->gdr_clip_revision;
+	entry.clip_index = p_skeleton->bonevat_get_timeline_clip_index();
+	entry.track_cache = p_track_cache;
+	const AnimationData *animation_data = animation_set.getptr(p_clip_name);
+	entry.animation = animation_data != nullptr ? animation_data->animation : Ref<Animation>();
+	if (entry.animation.is_null()) {
+		return false;
+	}
+	entry.track_cache_generation = animation_track_cache_generation;
+	entry.start = p_start;
+	entry.end = p_end;
+	const uint32_t index = g_passive_vat_entries.size();
+	g_passive_vat_entries.push_back(entry);
+	g_passive_vat_index_by_player[entry.player_id] = index;
+	g_passive_vat_index_by_skeleton[entry.skeleton_id] = index;
+	passive_vat_driven = true;
+	p_skeleton->bonevat_set_passive_player(this);
+	set_process_internal(false);
+	return true;
+}
+
+void AnimationPlayer::_wake_passive_vat(bool p_resume_process) {
+	if (!passive_vat_driven) {
+		return;
+	}
+	passive_vat_driven = false;
+	const ObjectID player_id = get_instance_id();
+	HashMap<ObjectID, uint32_t>::Iterator it = g_passive_vat_index_by_player.find(player_id);
+	if (it) {
+		const uint32_t index = it->value;
+		const PassiveVatEntry entry = g_passive_vat_entries[index];
+		g_passive_vat_index_by_player.erase(player_id);
+		g_passive_vat_index_by_skeleton.erase(entry.skeleton_id);
+		const uint32_t last = g_passive_vat_entries.size() - 1;
+		if (index != last) {
+			g_passive_vat_entries[index] = g_passive_vat_entries[last];
+			g_passive_vat_index_by_player[g_passive_vat_entries[index].player_id] = index;
+			g_passive_vat_index_by_skeleton[g_passive_vat_entries[index].skeleton_id] = index;
+		}
+		g_passive_vat_entries.resize(last);
+		if (entry.skeleton != nullptr && entry.skeleton->bonevat_get_passive_player() == this) {
+			entry.skeleton->bonevat_set_passive_player(nullptr);
+		}
+	}
+	if (p_resume_process && is_inside_tree() && active && processing && callback_mode_process == ANIMATION_CALLBACK_MODE_PROCESS_IDLE && !is_processing_internal()) {
+		set_process_internal(true);
+	}
+}
+
+void AnimationPlayer::wake_passive_vat_for_skeleton(Skeleton3D *p_skeleton) {
+	if (p_skeleton == nullptr) {
+		return;
+	}
+	HashMap<ObjectID, uint32_t>::Iterator it = g_passive_vat_index_by_skeleton.find(p_skeleton->get_instance_id());
+	if (!it) {
+		return;
+	}
+	AnimationPlayer *player = g_passive_vat_entries[it->value].player;
+	if (player != nullptr) {
+		player->_wake_passive_vat(true);
+	}
+}
+
+void AnimationPlayer::advance_passive_vat_players(double p_delta) {
+	if (g_passive_vat_entries.is_empty()) {
+		return;
+	}
+	if (!GDR::is_stage_enabled(GDR::STAGE_GPU_ANIMATION) ||
+			!GDR::is_stage_enabled(GDR::STAGE_GPU_ANIMATION_LOD) ||
+			!GDR::animation_scheduler_is_enabled() ||
+			!GDR::is_gpu_animation_ready()) {
+		while (!g_passive_vat_entries.is_empty()) {
+			AnimationPlayer *player = g_passive_vat_entries[g_passive_vat_entries.size() - 1].player;
+			if (player != nullptr) {
+				player->_wake_passive_vat(true);
+			}
+		}
+		return;
+	}
+	const GDR::AnimationLodProfile profile = GDR::get_animation_lod_profile();
+	const uint8_t max_level = uint8_t(GDR::get_animation_lod_max_level());
+	const uint64_t snapshot_epoch = GDR::animation_scheduler_frame_animation_lod_epoch();
+	uint32_t i = 0;
+	while (i < g_passive_vat_entries.size()) {
+		const PassiveVatEntry &entry = g_passive_vat_entries[i];
+		AnimationPlayer *player = entry.player;
+		Skeleton3D *skeleton = entry.skeleton;
+		if (player == nullptr || skeleton == nullptr) {
+			g_passive_vat_entries.remove_at(i);
+			continue;
+		}
+		const bool valid = player->passive_vat_driven &&
+				player->is_inside_tree() && player->active && player->processing && player->playing &&
+				player->callback_mode_process == ANIMATION_CALLBACK_MODE_PROCESS_IDLE &&
+				player->cache_valid && !player->deterministic &&
+				player->animation_instances.is_empty() && player->playback.blend.is_empty() && player->playback_queue.is_empty() &&
+				!player->end_reached && !player->end_notify && player->capture_cache.animation.is_null() &&
+				!player->playback.started && !player->playback.seeked && !player->playback.internal_seeked &&
+				player->root_motion_track.is_empty() && player->playback.current.is_enabled &&
+				player->playback.current.loop_mode == Animation::LOOP_LINEAR &&
+				player->playback.current.animation_name == entry.clip_name &&
+				player->animation_track_cache_generation == entry.track_cache_generation &&
+				player->get_script_instance() == nullptr &&
+				!player->has_connections_fast(SNAME("mixer_applied")) &&
+				skeleton->bonevat_get_passive_player() == player && skeleton->bonevat_has_valid_cpu_mask() && skeleton->bonevat_is_batch_active();
+		if (!valid) {
+			player->_wake_passive_vat(true);
+			continue;
+		}
+		const double speed = double(player->speed_scale) * player->playback.current.speed_scale;
+		const double raw_pos = player->playback.current.pos + p_delta * speed;
+		double next_pos;
+		if (raw_pos >= entry.start && raw_pos < entry.end) {
+			next_pos = (raw_pos - entry.start) + entry.start;
+		} else {
+			next_pos = Math::fposmod(raw_pos - entry.start, entry.end - entry.start) + entry.start;
+		}
+		const bool skip = skeleton->gdr_animation_lod_should_skip_passive(entry.gdr_clip, entry.gdr_clip_revision, next_pos, profile, max_level, snapshot_epoch);
+		if (!skip) {
+			if (!skeleton->bonevat_passive_queue_gpu_frame(entry.clip_index, next_pos)) {
+				player->_wake_passive_vat(true);
+				continue;
+			}
+			if (skeleton->bonevat_get_cpu_bone_count() > 0) {
+				player->_apply_fast_single_animation_cpu_tracks(static_cast<AnimationMixer::AnimationTrackCache *>(entry.track_cache), skeleton, entry.animation, next_pos, true);
+			}
+		}
+		// Shared batch shader timeline drives rendering; only update the
+		// timeline query fields on passive frames (no batch/topology work).
+		skeleton->bonevat_passive_sync_timeline(next_pos, player->playback.current.animation_length, true, speed, true);
+		player->playback.current.pos = next_pos;
+		player->end_reached = false;
+		player->end_notify = false;
+		player->finished_anim = StringName();
+		player->tmp_from = ObjectID();
+		player->gdr_lod_precheck_valid = false;
+		i++;
+	}
 }
 
 bool AnimationPlayer::_blend_pre_process(double p_delta, int p_track_count, const AHashMap<NodePath, int> &p_track_map) {
@@ -616,6 +810,7 @@ void AnimationPlayer::_blend_post_process() {
 }
 
 void AnimationPlayer::queue(const StringName &p_name) {
+	_wake_passive_vat(true);
 	if (!is_playing()) {
 		play(p_name);
 	} else {
@@ -633,6 +828,7 @@ TypedArray<StringName> AnimationPlayer::get_queue() {
 }
 
 void AnimationPlayer::clear_queue() {
+	_wake_passive_vat(true);
 	playback_queue.clear();
 }
 
@@ -661,6 +857,7 @@ void AnimationPlayer::_play(const StringName &p_name, double p_custom_blend, flo
 }
 
 void AnimationPlayer::play_section_with_markers(const StringName &p_name, const StringName &p_start_marker, const StringName &p_end_marker, double p_custom_blend, float p_custom_scale, bool p_from_end) {
+	_wake_passive_vat(true);
 	StringName name = p_name;
 
 	if (name == StringName()) {
@@ -897,6 +1094,7 @@ void AnimationPlayer::stop(bool p_keep_state) {
 }
 
 void AnimationPlayer::set_speed_scale(float p_speed) {
+	_wake_passive_vat(true);
 	speed_scale = p_speed;
 	_sync_vat_timeline();
 }
@@ -916,6 +1114,7 @@ void AnimationPlayer::seek_internal(double p_time, bool p_update, bool p_update_
 	if (!active) {
 		return;
 	}
+	_wake_passive_vat(true);
 
 	bool is_backward = Animation::is_less_approx(p_time, playback.current.pos);
 
@@ -956,6 +1155,7 @@ void AnimationPlayer::seek(double p_time, bool p_update, bool p_update_only) {
 }
 
 void AnimationPlayer::advance(double p_time) {
+	_wake_passive_vat(true);
 	_check_immediately_after_start();
 	AnimationMixer::advance(p_time);
 }
@@ -997,6 +1197,7 @@ void AnimationPlayer::set_section_with_markers(const StringName &p_start_marker,
 }
 
 void AnimationPlayer::set_section(double p_start_time, double p_end_time) {
+	_wake_passive_vat(true);
 	ERR_FAIL_COND_MSG(!playback.current.is_enabled, "AnimationPlayer has no current animation.");
 	ERR_FAIL_COND_MSG(Animation::is_greater_or_equal_approx(p_start_time, 0) && Animation::is_greater_or_equal_approx(p_end_time, 0) && Animation::is_greater_or_equal_approx(p_start_time, p_end_time), vformat("Start time %f is greater than end time %f.", p_start_time, p_end_time));
 	playback.current.start_time = p_start_time;
@@ -1005,6 +1206,7 @@ void AnimationPlayer::set_section(double p_start_time, double p_end_time) {
 }
 
 void AnimationPlayer::reset_section() {
+	_wake_passive_vat(true);
 	playback.current.start_time = -1;
 	playback.current.end_time = -1;
 }
@@ -1052,6 +1254,7 @@ bool AnimationPlayer::is_clear_cache_on_stop_enabled() const {
 }
 
 void AnimationPlayer::_animation_changed(const StringName &p_name) {
+	_wake_passive_vat(true);
 	AnimationMixer::_animation_changed(p_name);
 	if (playback.current.is_enabled && playback.current.animation_name == p_name && animation_set.has(p_name)) {
 		AnimationData *ad = animation_set.getptr(p_name);
@@ -1061,6 +1264,7 @@ void AnimationPlayer::_animation_changed(const StringName &p_name) {
 }
 
 void AnimationPlayer::_stop_internal(bool p_reset, bool p_keep_state) {
+	_wake_passive_vat(false);
 	_clear_caches(clear_cache_on_stop);
 	Playback &c = playback;
 	double start = c.current.is_enabled ? playback.current.get_start_time() : 0;
@@ -1175,6 +1379,7 @@ void AnimationPlayer::get_argument_options(const StringName &p_function, int p_i
 #endif
 
 void AnimationPlayer::_animation_removed(const StringName &p_name, const StringName &p_library) {
+	_wake_passive_vat(true);
 	AnimationMixer::_animation_removed(p_name, p_library);
 
 	const StringName &name = p_library == StringName() ? p_name : StringName(String(p_library) + "/" + String(p_name));
@@ -1200,6 +1405,7 @@ void AnimationPlayer::_animation_removed(const StringName &p_name, const StringN
 }
 
 void AnimationPlayer::_rename_animation(const StringName &p_from_name, const StringName &p_to_name) {
+	_wake_passive_vat(true);
 	AnimationMixer::_rename_animation(p_from_name, p_to_name);
 
 	// Rename autoplay or blends if needed.
@@ -1328,4 +1534,5 @@ AnimationPlayer::AnimationPlayer() {
 }
 
 AnimationPlayer::~AnimationPlayer() {
+	_wake_passive_vat(false);
 }

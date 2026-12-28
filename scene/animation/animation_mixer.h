@@ -581,6 +581,13 @@ protected:
 	// Runs the compact single-animation sample/apply path (CPU or GPU-driven).
 	// Returns false to continue with the generic blend pipeline.
 	bool _try_fast_single_animation(AnimationTrackCache *p_t_cache, double p_delta, bool p_allow_animation_lod);
+
+	/**
+	 * Samples and applies the fast single-animation transform tracks on CPU.
+	 * When p_gpu_queued is true only bones in the skeleton attachment-chain mask
+	 * are sampled; otherwise every fast track is applied.
+	 */
+	void _apply_fast_single_animation_cpu_tracks(AnimationTrackCache *p_t_cache, Skeleton3D *p_skeleton, const Ref<Animation> &p_animation, double p_time, bool p_gpu_queued);
 	// Generic blend pass; p_fast_single_animation skips redundant per-track
 	// accumulation when the single-animation fast path already computed weights.
 	void _blend_process(double p_delta, bool p_update_only = false, bool p_fast_single_animation = false);
