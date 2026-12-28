@@ -2090,10 +2090,13 @@ bool Skeleton3D::_gdr_can_use_gpu_animation(bool p_stage_ready_prechecked) {
  * Checks whether one MeshInstance3D descendant can run as a GPU attachment prop.
  *
  * Purpose: Conservative visual-only leaf test for M2 GPU attachment props.
- * Rejects skinned/skeleton-bound instances, custom AABBs, transparency/fade,
- * overlay materials, child nodes, scripts and top-level transforms. An
- * ineligible leaf stays on the exact CPU propagation path; eligible sibling
- * leaves under the same attachment may still be registered on the GPU.
+ * Rejects skinned/skeleton-bound instances, custom AABBs, GeometryInstance3D
+ * fade transparency, overlay materials, child nodes, scripts and top-level
+ * transforms. BaseMaterial3D alpha blending is allowed because the attachment
+ * path only updates the instance transform; it does not alter materials or
+ * transparency sorting. An ineligible leaf stays on the exact CPU propagation
+ * path; eligible sibling leaves under the same attachment may still be
+ * registered on the GPU.
  * Parameters: p_prop - candidate prop MeshInstance3D (must be non-null).
  * Returns: true when the prop is eligible for GPU transform/AABB derivation.
  * Side effects: None.
@@ -2112,6 +2115,10 @@ bool Skeleton3D::_gdr_check_attachment_prop_gpu_eligible(MeshInstance3D *p_prop)
 	if (!p_prop->get_skin_reference().is_null() || p_prop->get_skin().is_valid() || !p_prop->get_skeleton_path().is_empty()) {
 		return false;
 	}
+	// Alpha-blended materials (for example the human-priest smoke prop) still
+	// use the standard instance transform path, so material transparency does
+	// not prevent GPU-owned attachment transforms. GeometryInstance3D fade
+	// transparency/custom-AABB/overlay paths remain on CPU propagation.
 	if (p_prop->get_transparency() != 0.0f || p_prop->get_custom_aabb() != AABB() || p_prop->get_material_overlay().is_valid() ||
 			p_prop->get_visibility_range_fade_mode() != GeometryInstance3D::VISIBILITY_RANGE_FADE_DISABLED) {
 		return false;
@@ -2130,7 +2137,7 @@ bool Skeleton3D::_gdr_check_attachment_prop_gpu_eligible(MeshInstance3D *p_prop)
 			return false;
 		}
 		BaseMaterial3D *base_material = Object::cast_to<BaseMaterial3D>(material.ptr());
-		if (base_material == nullptr || base_material->get_transparency() != BaseMaterial3D::TRANSPARENCY_DISABLED) {
+		if (base_material == nullptr) {
 			return false;
 		}
 	}
@@ -2432,6 +2439,17 @@ void Skeleton3D::_gdr_register_attachment_props() {
 	gdr_attachment_prop_skeleton_world = skeleton_world;
 	gdr_attachment_props_gpu_registered = !gdr_attachment_props.is_empty();
 	gdr_attachment_all_props_gpu_owned = gdr_attachment_props_gpu_registered && all_attachments_gpu_owned;
+	uint64_t bone_mask = 0;
+	for (uint32_t i = 0; i < gdr_attachment_props.size(); i++) {
+		const int bone_index = gdr_attachment_props[i].bone_index;
+		if (bone_index >= 0 && bone_index < 64) {
+			bone_mask |= (uint64_t(1) << bone_index);
+		}
+	}
+	gdr_attachment_gpu_bone_mask = bone_mask;
+	if (gdr_anim_instance.is_valid()) {
+		rs->gdr_animation_instance_set_attachment_mask(gdr_anim_instance, bone_mask);
+	}
 }
 
 /**
@@ -2472,9 +2490,23 @@ void Skeleton3D::_gdr_unregister_attachment_props() {
 			bone_attachments[i]->gdr_set_gpu_owned(false);
 		}
 	}
+	if (gdr_attachment_gpu_bone_mask != 0 && gdr_anim_instance.is_valid()) {
+		RenderingServer *rs = RenderingServer::get_singleton();
+		if (rs != nullptr) {
+			rs->gdr_animation_instance_set_attachment_mask(gdr_anim_instance, 0);
+		}
+	}
+	gdr_attachment_gpu_bone_mask = 0;
 	gdr_attachment_props.clear();
 	gdr_attachment_props_gpu_registered = false;
 	gdr_attachment_all_props_gpu_owned = false;
+}
+
+RID Skeleton3D::bonevat_get_gpu_attachment_instance() const {
+	if (!gdr_anim_setup_is_vat || !gdr_attachment_props_gpu_registered || gdr_attachment_gpu_bone_mask == 0 || !gdr_anim_instance.is_valid()) {
+		return RID();
+	}
+	return gdr_anim_instance;
 }
 
 /**

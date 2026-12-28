@@ -362,6 +362,37 @@ public:
 	 */
 	virtual void gdr_animation_evaluate_batch(const Vector<RID> &p_instances, const Vector<float> &p_times) {}
 
+	/**
+	 * Stores the attachment bone mask for a GPU animation instance.
+	 * Purpose: Lets the renderer update only BoneAttachment-driven bones every
+	 * frame from the VAT asset without evaluating the full skeleton.
+	 * Parameters: p_instance - animation instance RID; p_bone_mask - bit mask
+	 * of attachment bone indices (bits 0..63).
+	 * Returns: Nothing.
+	 * Side effects: Backend-specific; clears the mask when zero.
+	 * Thread safety: Render-thread only.
+	 * Performance: O(1).
+	 * Limitations: Supports skeletons up to 64 bones.
+	 */
+	virtual void gdr_animation_instance_set_attachment_mask(RID p_instance, uint64_t p_bone_mask) {}
+
+	/**
+	 * Updates VAT attachment bones for all supplied animation instances.
+	 * Purpose: Recomputes prop attachment transforms every frame from the
+	 * current VAT playback time so props stay in sync with batched VAT avatars
+	 * even when skeleton animation LOD skips full skeleton evaluation.
+	 * Parameters: p_instances - VAT animation instance RIDs; p_times - current
+	 * clip times in seconds.
+	 * Returns: Nothing.
+	 * Side effects: Backend-specific; writes the skeleton global-pose mirror
+	 * entries for masked attachment bones.
+	 * Thread safety: Render-thread only.
+	 * Performance: Backend-specific.
+	 * Limitations: RD storage only; only VAT instances with a non-zero mask are
+	 * updated.
+	 */
+	virtual void gdr_animation_update_vat_attachments(const Vector<RID> &p_instances, const Vector<float> &p_times) {}
+
 	/* INTERPOLATION */
 
 	struct InterpolationData {

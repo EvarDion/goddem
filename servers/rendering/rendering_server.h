@@ -327,6 +327,8 @@ public:
 	virtual RID gdr_animation_instance_create() = 0;
 	virtual void gdr_animation_instance_setup(RID p_instance, RID p_clip, int p_bone_count, const Vector<int> &p_parents, const Vector<int> &p_track_ids, const Vector<float> &p_init_pose, RID p_skeleton, const Vector<float> &p_bind_pose) = 0;
 	virtual void gdr_animation_evaluate_batch(const Vector<RID> &p_instances, const Vector<float> &p_times) = 0;
+	virtual void gdr_animation_instance_set_attachment_mask(RID p_instance, uint64_t p_bone_mask) = 0;
+	virtual void gdr_animation_update_vat_attachments(const Vector<RID> &p_instances, const Vector<float> &p_times) = 0;
 	virtual void skeleton_mark_gpu_animated(RID p_skeleton) = 0;
 
 	/* LIGHT API */

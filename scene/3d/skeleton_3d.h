@@ -232,6 +232,7 @@ private:
 	bool gdr_attachment_all_props_gpu_owned = false; ///< True when every attachment subtree is fully GPU-owned.
 	bool gdr_attachment_gpu_transform_ready = false; ///< Cached availability of the renderer GPU attachment transform pass (VAT path).
 	LocalVector<GdrAttachmentProp> gdr_attachment_props; ///< Registered prop nodes for refresh/disable.
+	uint64_t gdr_attachment_gpu_bone_mask = 0; ///< Attachment bone bits updated per frame from VAT (bits 0..63).
 	Transform3D gdr_attachment_prop_skeleton_world; ///< Last skeleton world transform sent to the renderer.
 	double update_delta = 0.0;
 	// Animation LOD scheduler state (phase-bucket scheduler module).
@@ -713,6 +714,23 @@ public:
 	String bonevat_get_batch_status() const { return bonevat_is_batched() ? "batched" : "per_node"; }
 	int bonevat_get_cpu_bone_count() const { return int(gdr_cpu_bone_count); }
 	bool bonevat_get_attachments_gpu_owned() const { return gdr_are_attachment_props_gpu_owned(); }
+
+	/**
+	 * Returns the VAT GPU animation instance RID when this skeleton needs
+	 * per-frame GPU attachment-bone pose updates.
+	 *
+	 * Purpose: Lets the passive VAT driver collect instances whose props are
+	 * GPU-owned so their attachment bones can be refreshed from the VAT asset
+	 * every frame independently of the full-skeleton animation-LOD decision.
+	 * Parameters: None.
+	 * Returns: Valid animation instance RID when VAT attachments are registered
+	 * with a non-zero bone mask; invalid RID otherwise.
+	 * Side effects: None.
+	 * Thread safety: Main thread only.
+	 * Performance: O(1).
+	 * Limitations: Requires a valid VAT GPU setup and registered attachments.
+	 */
+	RID bonevat_get_gpu_attachment_instance() const;
 
 	/**
 	 * Returns true when this skeleton may resolve p_clip_name through VAT right

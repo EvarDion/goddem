@@ -51,6 +51,8 @@ struct InstanceInfo {
 	uint atlas_offset;
 	uint bind_pose_offset;
 	uint vat_clip_index;
+	uint attachment_mask_lo;
+	uint attachment_mask_hi;
 };
 
 /**

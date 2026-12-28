@@ -487,6 +487,8 @@ public:
 	FUNCRIDSPLIT(gdr_animation_instance)
 	FUNC8(gdr_animation_instance_setup, RID, RID, int, const Vector<int> &, const Vector<int> &, const Vector<float> &, RID, const Vector<float> &)
 	FUNC2(gdr_animation_evaluate_batch, const Vector<RID> &, const Vector<float> &)
+	FUNC2(gdr_animation_instance_set_attachment_mask, RID, uint64_t)
+	FUNC2(gdr_animation_update_vat_attachments, const Vector<RID> &, const Vector<float> &)
 	FUNC1(skeleton_mark_gpu_animated, RID)
 
 	/* Light API */

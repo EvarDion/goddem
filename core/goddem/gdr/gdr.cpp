@@ -120,6 +120,8 @@ std::atomic<int64_t> runtime_passive_vat_entries{ 0 };
 std::atomic<uint64_t> runtime_passive_vat_wakes[PASSIVE_VAT_WAKE_REASON_MAX] = {};
 std::atomic<uint64_t> runtime_passive_vat_unready_frames{ 0 };
 std::atomic<uint64_t> runtime_passive_vat_unready_preserved_entries{ 0 };
+std::atomic<uint64_t> runtime_vat_attachment_updates{ 0 };
+std::atomic<uint64_t> runtime_vat_attachment_instances{ 0 };
 std::atomic<uint32_t> runtime_gdr_transform_walked{ 0 };
 std::atomic<uint32_t> runtime_gdr_transform_processed{ 0 };
 std::atomic<uint32_t> runtime_gdr_bounds_walked{ 0 };
@@ -1108,6 +1110,8 @@ Dictionary get_animation_lod_stats() {
 	d["passive_vat_wakes"] = (int64_t)passive_wakes;
 	d["passive_vat_unready_frames"] = (int64_t)runtime_passive_vat_unready_frames.load(std::memory_order_relaxed);
 	d["passive_vat_unready_preserved_entries"] = (int64_t)runtime_passive_vat_unready_preserved_entries.load(std::memory_order_relaxed);
+	d["vat_attachment_updates"] = (int64_t)runtime_vat_attachment_updates.load(std::memory_order_relaxed);
+	d["vat_attachment_instances"] = (int64_t)runtime_vat_attachment_instances.load(std::memory_order_relaxed);
 	d["gdr_transform_events_walked"] = (int64_t)runtime_gdr_transform_walked.load(std::memory_order_relaxed);
 	d["gdr_transform_events_processed"] = (int64_t)runtime_gdr_transform_processed.load(std::memory_order_relaxed);
 	d["gdr_bounds_events_walked"] = (int64_t)runtime_gdr_bounds_walked.load(std::memory_order_relaxed);
@@ -1244,6 +1248,22 @@ void record_passive_vat_unready_frame(uint32_t p_preserved_entries) {
 }
 
 /**
+ * See gdr.h: records one per-frame VAT attachment pose update dispatch.
+ * Purpose: Confirms attachment props receive per-frame GPU pose updates even
+ * when full-skeleton animation LOD skips evaluation frames.
+ * Parameters: p_instances - attachment instances processed by the dispatch.
+ * Returns: Nothing.
+ * Side effects: Increments dispatch and processed-instance counters.
+ * Thread safety: Render thread; relaxed atomics.
+ * Performance: Two atomic adds per dispatch.
+ * Limitations: Diagnostics only; reset by reset_animation_lod_stats().
+ */
+void record_vat_attachment_update(uint32_t p_instances) {
+	runtime_vat_attachment_updates.fetch_add(1, std::memory_order_relaxed);
+	runtime_vat_attachment_instances.fetch_add(p_instances, std::memory_order_relaxed);
+}
+
+/**
  * See gdr.h: records renderer readiness inputs.
  * Purpose: Helps diagnose GPU-animation fallback during camera movement.
  * Parameters: p_spatial_ready - prerequisite stage state; p_scene_active -
@@ -1377,6 +1397,8 @@ void reset_animation_lod_stats() {
 	}
 	runtime_passive_vat_unready_frames.store(0, std::memory_order_relaxed);
 	runtime_passive_vat_unready_preserved_entries.store(0, std::memory_order_relaxed);
+	runtime_vat_attachment_updates.store(0, std::memory_order_relaxed);
+	runtime_vat_attachment_instances.store(0, std::memory_order_relaxed);
 	runtime_gdr_transform_walked.store(0, std::memory_order_relaxed);
 	runtime_gdr_transform_processed.store(0, std::memory_order_relaxed);
 	runtime_gdr_bounds_walked.store(0, std::memory_order_relaxed);

@@ -993,6 +993,20 @@ void record_passive_vat_wake(uint8_t p_reason);
 void record_passive_vat_unready_frame(uint32_t p_preserved_entries);
 
 /**
+ * Records one per-frame VAT attachment pose update dispatch.
+ *
+ * Purpose: Verifies GPU-owned attachment props are refreshed every frame from
+ * the VAT asset independently of full-skeleton animation LOD evaluation.
+ * Parameters: p_instances - attachment instances processed by the dispatch.
+ * Returns: Nothing.
+ * Side effects: Increments dispatch and processed-instance counters.
+ * Thread safety: Render thread; relaxed atomics.
+ * Performance: Two atomic adds on update frames.
+ * Limitations: Diagnostics only; reset by reset_animation_lod_stats().
+ */
+void record_vat_attachment_update(uint32_t p_instances);
+
+/**
  * Records renderer inputs used for GPU-animation readiness.
  *
  * Purpose: Diagnoses why GPU animation falls back during camera motion.

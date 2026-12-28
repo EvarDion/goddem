@@ -38,6 +38,7 @@
 #include "servers/rendering/parallel_mesh_aabb.h"
 #include "servers/rendering/renderer_compositor.h"
 #include "servers/rendering/renderer_rd/shaders/gdr_animation.glsl.gen.h"
+#include "servers/rendering/renderer_rd/shaders/gdr_attachment_pose.glsl.gen.h"
 #include "servers/rendering/renderer_rd/shaders/skeleton.glsl.gen.h"
 #include "servers/rendering/rendering_server_globals.h"
 #include "servers/rendering/storage/mesh_storage.h"
@@ -454,11 +455,12 @@ private:
 	struct GdrAnimInstance {
 		uint32_t info_index = 0; ///< Index into gdr_anim_instance_infos.
 		uint32_t atlas_offset = 0; ///< Cached skeleton atlas vec4 offset.
+		uint64_t attachment_bone_mask = 0; ///< BoneAttachment bones updated per frame from VAT.
 		RID skeleton; ///< Bound renderer skeleton RID.
 		bool valid = false; ///< True when setup completed successfully.
 	};
 
-	/** Mirrors InstanceInfo in gdr_animation.glsl (32 bytes). */
+	/** Mirrors InstanceInfo in gdr_animation.glsl/gdr_attachment_pose.glsl. */
 	struct GdrAnimInstanceInfo {
 		uint32_t parent_offset;
 		uint32_t track_offset;
@@ -468,6 +470,8 @@ private:
 		uint32_t atlas_offset;
 		uint32_t bind_pose_offset;
 		uint32_t vat_clip_index; // UINT32_MAX for legacy track clip, else VAT clip slot.
+		uint32_t attachment_mask_lo; // Attachment bones 0..31 refreshed each frame from VAT.
+		uint32_t attachment_mask_hi; // Attachment bones 32..63 refreshed each frame from VAT.
 	};
 
 	/** External baked VAT animation asset registered with the renderer. */
@@ -556,6 +560,23 @@ private:
 	RID gdr_animation_uniform_vat_clips;
 	RID gdr_animation_uniform_vat_texels;
 
+	/** Per-frame VAT attachment bone pose update pipeline and buffers. */
+	GdrAttachmentPoseShaderRD gdr_attachment_pose_shader;
+	RID gdr_attachment_pose_shader_version;
+	RID gdr_attachment_pose_pipeline;
+	RID gdr_attachment_pose_uniform_set;
+	RID gdr_attachment_pose_uniform_instances;
+	RID gdr_attachment_pose_uniform_setup_ints;
+	RID gdr_attachment_pose_uniform_setup_floats;
+	RID gdr_attachment_pose_uniform_vat_clips;
+	RID gdr_attachment_pose_uniform_vat_texels;
+	RID gdr_attachment_pose_uniform_global;
+	RID gdr_attachment_pose_uniform_times;
+	LocalVector<float> gdr_anim_attachment_times;
+	RID gdr_anim_attachment_time_buffer;
+	uint32_t gdr_anim_attachment_time_capacity = 0;
+	bool gdr_anim_attachment_times_dirty = false;
+
 	/**
 	 * Ensures a persistent GPU animation storage buffer is large enough.
 	 *
@@ -601,6 +622,23 @@ private:
 	 * Limitations: Requires all animation buffers and the atlas buffer valid.
 	 */
 	RID _gdr_anim_get_uniform_set();
+
+	/**
+	 * Returns the cached VAT attachment-pose uniform set.
+	 *
+	 * Purpose: Binds the GPU animation setup/VAT buffers, skeleton global-pose
+	 * mirror and per-instance current clip times for the lightweight attachment
+	 * bone pose pass.
+	 * Parameters: None.
+	 * Returns: Valid uniform set RID or invalid when required buffers are not
+	 * ready.
+	 * Side effects: May recreate the set when any bound buffer RID changes.
+	 * Thread safety: Render-thread only.
+	 * Performance: O(1) cache hit.
+	 * Limitations: Requires the shared GPU animation setup/VAT buffers and
+	 * skeleton global-pose buffer to be valid.
+	 */
+	RID _gdr_attachment_pose_get_uniform_set();
 
 	struct SkinningDispatchTask {
 		RID instance_uniform_set;
@@ -1530,6 +1568,8 @@ public:
 	virtual void gdr_animation_instance_initialize(RID p_rid) override;
 	virtual void gdr_animation_instance_setup(RID p_instance, RID p_clip, int p_bone_count, const Vector<int> &p_parents, const Vector<int> &p_track_ids, const Vector<float> &p_init_pose, RID p_skeleton, const Vector<float> &p_bind_pose) override;
 	virtual void gdr_animation_evaluate_batch(const Vector<RID> &p_instances, const Vector<float> &p_times) override;
+	virtual void gdr_animation_instance_set_attachment_mask(RID p_instance, uint64_t p_bone_mask) override;
+	virtual void gdr_animation_update_vat_attachments(const Vector<RID> &p_instances, const Vector<float> &p_times) override;
 
 	/** Returns true when at least one GPU animation instance has been set up. */
 	bool gdr_animation_has_instances() const { return !gdr_anim_instance_infos.is_empty(); }

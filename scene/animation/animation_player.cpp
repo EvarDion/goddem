@@ -39,6 +39,7 @@
 #include "main/runtime_profiler.h"
 #include "scene/3d/skeleton_3d.h"
 #include "scene/main/scene_tree.h"
+#include "servers/rendering/rendering_server.h"
 
 #include "core/templates/hash_map.h"
 #include "core/templates/local_vector.h"
@@ -749,6 +750,16 @@ void AnimationPlayer::advance_passive_vat_players(double p_delta) {
 	const GDR::AnimationLodProfile profile = GDR::get_animation_lod_profile();
 	const uint8_t max_level = uint8_t(GDR::get_animation_lod_max_level());
 	const uint64_t snapshot_epoch = GDR::animation_scheduler_frame_animation_lod_epoch();
+	// Per-frame GPU attachment pose inputs. Reused buffers avoid 10K-scale
+	// allocations on every passive driver pass.
+	static thread_local Vector<RID> attachment_instances;
+	static thread_local Vector<float> attachment_times;
+	attachment_instances.clear();
+	attachment_times.clear();
+	if (attachment_gpu_ready) {
+		attachment_instances.reserve(g_passive_vat_entries.size());
+		attachment_times.reserve(g_passive_vat_entries.size());
+	}
 	uint32_t i = 0;
 	while (i < g_passive_vat_entries.size()) {
 		PassiveVatEntry &entry = g_passive_vat_entries[i];
@@ -765,9 +776,15 @@ void AnimationPlayer::advance_passive_vat_players(double p_delta) {
 		}
 		const double next_pos = advance_passive_vat_pos(entry, p_delta);
 		if (gpu_ready) {
-			const GDR::AnimationSchedulerDecision decision = GDR::animation_scheduler_should_skip_passive_lod(
+			GDR::AnimationSchedulerDecision decision = GDR::animation_scheduler_should_skip_passive_lod(
 					entry.schedule, entry.stable_id, entry.lod_slot, entry.lod_slot_handle, snapshot_epoch,
 					max_level, uint8_t(profile), entry.gdr_clip, entry.gdr_clip_revision, next_pos);
+			if (decision != GDR::ANIMATION_SCHEDULER_EVALUATE && entry.skeleton->bonevat_get_cpu_bone_count() > 0) {
+				// CPU fallback attachment chains only have exact prop transforms
+				// after a full skeleton evaluation. Rare unsupported/transparent
+				// fallback rigs stay full-rate so their props do not stutter.
+				decision = GDR::ANIMATION_SCHEDULER_EVALUATE;
+			}
 			if (decision == GDR::ANIMATION_SCHEDULER_EVALUATE) {
 				if (!entry.skeleton->bonevat_passive_queue_gpu_frame(entry.clip_index, next_pos, attachment_gpu_ready)) {
 					entry.player->_wake_passive_vat(true, GDR::PASSIVE_VAT_WAKE_QUEUE_FAILED);
@@ -777,11 +794,24 @@ void AnimationPlayer::advance_passive_vat_players(double p_delta) {
 					entry.player->_apply_fast_single_animation_cpu_tracks(static_cast<AnimationMixer::AnimationTrackCache *>(entry.track_cache), entry.skeleton, entry.animation, next_pos, true);
 				}
 			}
+			if (attachment_gpu_ready) {
+				const RID attachment_instance = entry.skeleton->bonevat_get_gpu_attachment_instance();
+				if (attachment_instance.is_valid()) {
+					attachment_instances.push_back(attachment_instance);
+					attachment_times.push_back(float(next_pos));
+				}
+			}
 		}
 		// Shared batch shader timeline drives rendering. Playback/timeline
 		// object fields stay lazy and are synchronized on wake or API query.
 		entry.pos = next_pos;
 		i++;
+	}
+	if (!attachment_instances.is_empty()) {
+		RenderingServer *rs = RenderingServer::get_singleton();
+		if (rs != nullptr) {
+			rs->gdr_animation_update_vat_attachments(attachment_instances, attachment_times);
+		}
 	}
 	if (!gpu_ready && !g_passive_vat_entries.is_empty()) {
 		GDR::record_passive_vat_unready_frame(g_passive_vat_entries.size());

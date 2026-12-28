@@ -213,6 +213,18 @@ MeshStorage::MeshStorage() {
 		gdr_animation_pipeline = RD::get_singleton()->compute_pipeline_create(gdr_animation_shader.version_get_shader(gdr_animation_shader_version, 0));
 	}
 
+	// Lightweight per-frame VAT attachment-bone pose pass. Updates only
+	// BoneAttachment-driven bones in the global-pose mirror so props stay
+	// synchronized with smoothly advancing batched VAT avatars even when
+	// animation LOD skips full skeleton evaluation.
+	{
+		Vector<String> modes;
+		modes.push_back("\n");
+		gdr_attachment_pose_shader.initialize(modes, "", Vector<RD::PipelineImmutableSampler>(), Vector<uint64_t>());
+		gdr_attachment_pose_shader_version = gdr_attachment_pose_shader.version_create();
+		gdr_attachment_pose_pipeline = RD::get_singleton()->compute_pipeline_create(gdr_attachment_pose_shader.version_get_shader(gdr_attachment_pose_shader_version, 0));
+	}
+
 	// The skeleton atlas collapses per-skeleton uploads into one bulk upload and
 	// enables M4 batched compute skinning. WebGPU writes it directly; other RD
 	// drivers use the staging path, so they are opt-in through the project setting.
@@ -241,6 +253,18 @@ MeshStorage::~MeshStorage() {
 	}
 	if (gdr_animation_uniform_set.is_valid() && RD::get_singleton()->uniform_set_is_valid(gdr_animation_uniform_set)) {
 		RD::get_singleton()->free_rid(gdr_animation_uniform_set);
+	}
+	if (gdr_attachment_pose_shader_version.is_valid()) {
+		gdr_attachment_pose_shader.version_free(gdr_attachment_pose_shader_version);
+	}
+	if (gdr_attachment_pose_uniform_set.is_valid() && RD::get_singleton()->uniform_set_is_valid(gdr_attachment_pose_uniform_set)) {
+		RD::get_singleton()->free_rid(gdr_attachment_pose_uniform_set);
+	}
+	if (gdr_attachment_pose_pipeline.is_valid()) {
+		RD::get_singleton()->free_rid(gdr_attachment_pose_pipeline);
+	}
+	if (gdr_anim_attachment_time_buffer.is_valid()) {
+		RD::get_singleton()->free_rid(gdr_anim_attachment_time_buffer);
 	}
 	RID gdr_anim_buffers[] = {
 		gdr_anim_instance_info_buffer,
@@ -4162,6 +4186,15 @@ void MeshStorage::bonevat_animation_instance_setup(RID p_instance, RID p_asset, 
 	if (instance == nullptr || asset == nullptr || !asset->valid || skeleton == nullptr) {
 		return;
 	}
+	if (instance->valid && instance->info_index < gdr_anim_instance_infos.size()) {
+		// Reset the cached attachment mask on the old info record so a
+		// re-setup instance cannot leave a stale per-frame pose writer active.
+		gdr_anim_instance_infos[instance->info_index].attachment_mask_lo = 0;
+		gdr_anim_instance_infos[instance->info_index].attachment_mask_hi = 0;
+		gdr_anim_instance_buffers_dirty = true;
+	}
+	instance->valid = false;
+	instance->attachment_bone_mask = 0;
 	if (!use_skeleton_atlas || skeleton->use_2d || skeleton->size <= 0 ||
 			p_clip_index < 0 || uint32_t(p_clip_index) >= asset->clip_count ||
 			p_bone_count <= 0 || uint32_t(p_bone_count) > GDR::ANIMATION_MAX_BONES ||
@@ -4189,11 +4222,15 @@ void MeshStorage::bonevat_animation_instance_setup(RID p_instance, RID p_asset, 
 	info.bone_count = bone_count;
 	info.atlas_offset = skeleton->atlas_offset;
 	info.vat_clip_index = asset->clip_base + uint32_t(p_clip_index);
+	info.attachment_mask_lo = 0;
+	info.attachment_mask_hi = 0;
 	instance->info_index = gdr_anim_instance_infos.size();
 	instance->atlas_offset = skeleton->atlas_offset;
+	instance->attachment_bone_mask = 0;
 	instance->skeleton = p_skeleton;
 	instance->valid = true;
 	gdr_anim_instance_infos.push_back(info);
+	gdr_anim_attachment_times.push_back(0.0f);
 	gdr_anim_instance_buffers_dirty = true;
 }
 
@@ -4309,6 +4346,13 @@ void MeshStorage::gdr_animation_instance_setup(RID p_instance, RID p_clip, int p
 	if (instance == nullptr || clip == nullptr || skeleton == nullptr) {
 		return;
 	}
+	if (instance->valid && instance->info_index < gdr_anim_instance_infos.size()) {
+		gdr_anim_instance_infos[instance->info_index].attachment_mask_lo = 0;
+		gdr_anim_instance_infos[instance->info_index].attachment_mask_hi = 0;
+		gdr_anim_instance_buffers_dirty = true;
+	}
+	instance->valid = false;
+	instance->attachment_bone_mask = 0;
 	if (!use_skeleton_atlas || skeleton->use_2d || skeleton->size <= 0 ||
 			p_bone_count <= 0 || uint32_t(p_bone_count) > GDR::ANIMATION_MAX_BONES ||
 			p_parents.size() != p_bone_count || p_track_ids.size() != p_bone_count * 3 ||
@@ -4338,11 +4382,15 @@ void MeshStorage::gdr_animation_instance_setup(RID p_instance, RID p_clip, int p
 	info.bone_count = bone_count;
 	info.atlas_offset = skeleton->atlas_offset;
 	info.vat_clip_index = UINT32_MAX;
+	info.attachment_mask_lo = 0;
+	info.attachment_mask_hi = 0;
 	instance->info_index = gdr_anim_instance_infos.size();
 	instance->atlas_offset = skeleton->atlas_offset;
+	instance->attachment_bone_mask = 0;
 	instance->skeleton = p_skeleton;
 	instance->valid = true;
 	gdr_anim_instance_infos.push_back(info);
+	gdr_anim_attachment_times.push_back(0.0f);
 	gdr_anim_instance_buffers_dirty = true;
 }
 
@@ -4422,6 +4470,181 @@ void MeshStorage::gdr_animation_evaluate_batch(const Vector<RID> &p_instances, c
 	RD::get_singleton()->compute_list_dispatch(compute_list, gdr_anim_batch_items.size(), 1, 1);
 	RD::get_singleton()->compute_list_end();
 	gdr_anim_last_batch_count = gdr_anim_batch_items.size();
+}
+
+/**
+ * Stores an animation instance's per-frame attachment bone mask.
+ *
+ * Purpose: Tells the lightweight VAT attachment pose pass which bones must be
+ * recomputed every frame from the current VAT clip time, independently of the
+ * full-skeleton animation LOD decision.
+ * Parameters: p_instance - GPU animation instance RID; p_bone_mask - bit mask
+ * of BoneAttachment bone indices (bits 0..63).
+ * Returns: Nothing.
+ * Side effects: Updates the CPU mirror and marks instance buffers dirty when
+ * the mask changed.
+ * Thread safety: Render-thread only.
+ * Performance: O(1).
+ * Limitations: Masks bits beyond 63 are unsupported (skeleton bone cap is 64).
+ */
+void MeshStorage::gdr_animation_instance_set_attachment_mask(RID p_instance, uint64_t p_bone_mask) {
+	GdrAnimInstance *instance = gdr_anim_instance_owner.get_or_null(p_instance);
+	if (instance == nullptr || !instance->valid || instance->info_index >= gdr_anim_instance_infos.size()) {
+		return;
+	}
+	GdrAnimInstanceInfo &info = gdr_anim_instance_infos[instance->info_index];
+	const uint32_t mask_lo = uint32_t(p_bone_mask & 0xFFFFFFFFu);
+	const uint32_t mask_hi = uint32_t(p_bone_mask >> 32u);
+	if (instance->attachment_bone_mask == p_bone_mask && info.attachment_mask_lo == mask_lo && info.attachment_mask_hi == mask_hi) {
+		return;
+	}
+	instance->attachment_bone_mask = p_bone_mask;
+	info.attachment_mask_lo = mask_lo;
+	info.attachment_mask_hi = mask_hi;
+	gdr_anim_instance_buffers_dirty = true;
+}
+
+/**
+ * Returns the cached VAT attachment-pose compute uniform set.
+ *
+ * Purpose: Binds the animation setup arrays, VAT clip/texel buffers, skeleton
+ * global-pose mirror and per-instance current clip times for the attachment
+ * pose shader.
+ * Parameters: None.
+ * Returns: Valid uniform set RID, or invalid when required buffers are missing.
+ * Side effects: May free/recreate the cached set.
+ * Thread safety: Render-thread only.
+ * Performance: O(1) cache hit while buffer RIDs are stable.
+ * Limitations: Requires shared GPU animation setup/VAT buffers, the global
+ * pose mirror, and the attachment time buffer.
+ */
+RID MeshStorage::_gdr_attachment_pose_get_uniform_set() {
+	const RID instances = gdr_anim_instance_info_buffer;
+	const RID setup_ints = gdr_anim_setup_int_buffer;
+	const RID setup_floats = gdr_anim_setup_float_buffer;
+	const RID vat_clips = gdr_vat_clip_info_buffer;
+	const RID vat_texels = gdr_vat_texel_buffer;
+	const RID global = skeleton_global_buffer;
+	const RID times = gdr_anim_attachment_time_buffer;
+	if (!instances.is_valid() || !setup_ints.is_valid() || !setup_floats.is_valid() ||
+			!vat_clips.is_valid() || !vat_texels.is_valid() || !global.is_valid() || !times.is_valid()) {
+		return RID();
+	}
+	if (gdr_attachment_pose_uniform_set.is_valid() &&
+			gdr_attachment_pose_uniform_instances == instances &&
+			gdr_attachment_pose_uniform_setup_ints == setup_ints &&
+			gdr_attachment_pose_uniform_setup_floats == setup_floats &&
+			gdr_attachment_pose_uniform_vat_clips == vat_clips &&
+			gdr_attachment_pose_uniform_vat_texels == vat_texels &&
+			gdr_attachment_pose_uniform_global == global &&
+			gdr_attachment_pose_uniform_times == times &&
+			RD::get_singleton()->uniform_set_is_valid(gdr_attachment_pose_uniform_set)) {
+		return gdr_attachment_pose_uniform_set;
+	}
+	if (gdr_attachment_pose_uniform_set.is_valid() && RD::get_singleton()->uniform_set_is_valid(gdr_attachment_pose_uniform_set)) {
+		RD::get_singleton()->free_rid(gdr_attachment_pose_uniform_set);
+	}
+	Vector<RD::Uniform> uniforms;
+	auto add_uniform = [&](uint32_t p_binding, RID p_rid) {
+		RD::Uniform u;
+		u.binding = p_binding;
+		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
+		u.append_id(p_rid);
+		uniforms.push_back(u);
+	};
+	add_uniform(0, instances);
+	add_uniform(1, setup_ints);
+	add_uniform(2, setup_floats);
+	add_uniform(3, vat_clips);
+	add_uniform(4, vat_texels);
+	add_uniform(5, global);
+	add_uniform(6, times);
+	const RID shader = gdr_attachment_pose_shader.version_get_shader(gdr_attachment_pose_shader_version, 0);
+	gdr_attachment_pose_uniform_set = RD::get_singleton()->uniform_set_create(uniforms, shader, 0);
+	gdr_attachment_pose_uniform_instances = instances;
+	gdr_attachment_pose_uniform_setup_ints = setup_ints;
+	gdr_attachment_pose_uniform_setup_floats = setup_floats;
+	gdr_attachment_pose_uniform_vat_clips = vat_clips;
+	gdr_attachment_pose_uniform_vat_texels = vat_texels;
+	gdr_attachment_pose_uniform_global = global;
+	gdr_attachment_pose_uniform_times = times;
+	return gdr_attachment_pose_uniform_set;
+}
+
+/**
+ * Updates per-frame VAT attachment-bone poses for all supplied instances.
+ *
+ * Purpose: Writes current clip times into the renderer time table and
+ * dispatches a lightweight compute pass that samples only BoneAttachment bone
+ * chains from the VAT asset into the skeleton global-pose mirror. Keeps props
+ * in lockstep with batched VAT avatars that render every frame even when the
+ * regular animation-LOD scheduler skips full skeleton evaluation.
+ * Parameters: p_instances - VAT animation instance RIDs; p_times - matching
+ * clip times in seconds.
+ * Returns: Nothing.
+ * Side effects: Uploads instance masks and attachment times, dispatches one
+ * compute pass, writes skeleton_global entries for masked attachment bones.
+ * Thread safety: Render-thread only.
+ * Performance: One buffer upload and one compute dispatch per frame; only
+ * attachment bone chains are sampled.
+ * Limitations: VAT instances only; instances without a registered attachment
+ * mask are skipped.
+ */
+void MeshStorage::gdr_animation_update_vat_attachments(const Vector<RID> &p_instances, const Vector<float> &p_times) {
+	if (!use_skeleton_atlas || !skeleton_global_buffer.is_valid() || !gdr_attachment_pose_pipeline.is_valid() || gdr_anim_instance_infos.is_empty()) {
+		return;
+	}
+	const uint32_t count = MIN(uint32_t(p_instances.size()), uint32_t(p_times.size()));
+	if (count == 0) {
+		return;
+	}
+	_gdr_anim_upload_buffers();
+	const uint32_t info_count = gdr_anim_instance_infos.size();
+	if (gdr_anim_attachment_times.size() < info_count) {
+		gdr_anim_attachment_times.resize(info_count);
+		gdr_anim_attachment_times_dirty = true;
+	}
+	bool any_time_changed = false;
+	uint32_t updated_instances = 0;
+	for (uint32_t i = 0; i < count; i++) {
+		GdrAnimInstance *instance = gdr_anim_instance_owner.get_or_null(p_instances[i]);
+		if (instance == nullptr || !instance->valid || instance->info_index >= info_count) {
+			continue;
+		}
+		if (instance->attachment_bone_mask == 0) {
+			continue;
+		}
+		const uint32_t info_index = instance->info_index;
+		updated_instances++;
+		if (gdr_anim_attachment_times[info_index] != p_times[i]) {
+			gdr_anim_attachment_times[info_index] = p_times[i];
+			any_time_changed = true;
+		}
+	}
+	if (!gdr_anim_attachment_times_dirty && !any_time_changed) {
+		return;
+	}
+	_gdr_anim_ensure_buffer(gdr_anim_attachment_time_buffer, gdr_anim_attachment_time_capacity, info_count, sizeof(float));
+	RD::get_singleton()->buffer_update(gdr_anim_attachment_time_buffer, 0, info_count * sizeof(float), gdr_anim_attachment_times.ptr());
+	gdr_anim_attachment_times_dirty = false;
+	const RID uniform_set = _gdr_attachment_pose_get_uniform_set();
+	if (!uniform_set.is_valid()) {
+		return;
+	}
+	struct AttachmentPoseParams {
+		uint32_t count;
+		uint32_t pad0;
+		uint32_t pad1;
+		uint32_t pad2;
+	};
+	AttachmentPoseParams params = { info_count, 0u, 0u, 0u };
+	RD::ComputeListID compute_list = RD::get_singleton()->compute_list_begin();
+	RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, gdr_attachment_pose_pipeline);
+	RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set, 0);
+	RD::get_singleton()->compute_list_set_push_constant(compute_list, &params, sizeof(params));
+	RD::get_singleton()->compute_list_dispatch_threads(compute_list, info_count, 1, 1);
+	RD::get_singleton()->compute_list_end();
+	GDR::record_vat_attachment_update(updated_instances);
 }
 
 /**
