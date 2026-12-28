@@ -120,6 +120,12 @@ std::atomic<int64_t> runtime_passive_vat_entries{ 0 };
 std::atomic<uint64_t> runtime_passive_vat_wakes[PASSIVE_VAT_WAKE_REASON_MAX] = {};
 std::atomic<uint64_t> runtime_passive_vat_unready_frames{ 0 };
 std::atomic<uint64_t> runtime_passive_vat_unready_preserved_entries{ 0 };
+std::atomic<uint32_t> runtime_gdr_transform_walked{ 0 };
+std::atomic<uint32_t> runtime_gdr_transform_processed{ 0 };
+std::atomic<uint32_t> runtime_gdr_bounds_walked{ 0 };
+std::atomic<uint32_t> runtime_gdr_bounds_processed{ 0 };
+std::atomic<uint32_t> runtime_gdr_dirty_instances{ 0 };
+std::atomic<uint32_t> runtime_gdr_dirty_bounds{ 0 };
 
 /**
  * Sanitises a requested directional-shadow update interval.
@@ -1102,6 +1108,12 @@ Dictionary get_animation_lod_stats() {
 	d["passive_vat_wakes"] = (int64_t)passive_wakes;
 	d["passive_vat_unready_frames"] = (int64_t)runtime_passive_vat_unready_frames.load(std::memory_order_relaxed);
 	d["passive_vat_unready_preserved_entries"] = (int64_t)runtime_passive_vat_unready_preserved_entries.load(std::memory_order_relaxed);
+	d["gdr_transform_events_walked"] = (int64_t)runtime_gdr_transform_walked.load(std::memory_order_relaxed);
+	d["gdr_transform_events_processed"] = (int64_t)runtime_gdr_transform_processed.load(std::memory_order_relaxed);
+	d["gdr_bounds_events_walked"] = (int64_t)runtime_gdr_bounds_walked.load(std::memory_order_relaxed);
+	d["gdr_bounds_events_processed"] = (int64_t)runtime_gdr_bounds_processed.load(std::memory_order_relaxed);
+	d["gdr_dirty_instances_collected"] = (int64_t)runtime_gdr_dirty_instances.load(std::memory_order_relaxed);
+	d["gdr_dirty_bounds_collected"] = (int64_t)runtime_gdr_dirty_bounds.load(std::memory_order_relaxed);
 	const char *reuse_keys[8] = {
 		"gpu_lod_reuse_ok",
 		"gpu_lod_reuse_fail_inactive",
@@ -1256,6 +1268,26 @@ void record_gpu_animation_ready_inputs(bool p_spatial_ready, bool p_scene_active
 }
 
 /**
+ * See gdr.h: records cached render-list event counts for diagnostics.
+ * Purpose: Separates pending transform rollover, bounds-dirty and dirty upload
+ * costs in the cached opaque fill.
+ * Parameters: See gdr.h.
+ * Returns: Nothing.
+ * Side effects: Stores last-frame counts in relaxed atomics.
+ * Thread safety: Render thread writes; stats reads are best effort.
+ * Performance: Six relaxed stores once per frame.
+ * Limitations: Diagnostics only.
+ */
+void record_gdr_cached_event_counts(uint32_t p_transform_walked, uint32_t p_transform_processed, uint32_t p_bounds_walked, uint32_t p_bounds_processed, uint32_t p_dirty_instances, uint32_t p_dirty_bounds) {
+	runtime_gdr_transform_walked.store(p_transform_walked, std::memory_order_relaxed);
+	runtime_gdr_transform_processed.store(p_transform_processed, std::memory_order_relaxed);
+	runtime_gdr_bounds_walked.store(p_bounds_walked, std::memory_order_relaxed);
+	runtime_gdr_bounds_processed.store(p_bounds_processed, std::memory_order_relaxed);
+	runtime_gdr_dirty_instances.store(p_dirty_instances, std::memory_order_relaxed);
+	runtime_gdr_dirty_bounds.store(p_dirty_bounds, std::memory_order_relaxed);
+}
+
+/**
  * See gdr.h: records one GPU-LOD layout-cache reuse outcome.
  * Purpose: Attributes why an opaque layout was or was not reused.
  * Parameters: p_reason - 0 reused, 1 GPU-LOD inactive, 2 cache invalid,
@@ -1345,6 +1377,12 @@ void reset_animation_lod_stats() {
 	}
 	runtime_passive_vat_unready_frames.store(0, std::memory_order_relaxed);
 	runtime_passive_vat_unready_preserved_entries.store(0, std::memory_order_relaxed);
+	runtime_gdr_transform_walked.store(0, std::memory_order_relaxed);
+	runtime_gdr_transform_processed.store(0, std::memory_order_relaxed);
+	runtime_gdr_bounds_walked.store(0, std::memory_order_relaxed);
+	runtime_gdr_bounds_processed.store(0, std::memory_order_relaxed);
+	runtime_gdr_dirty_instances.store(0, std::memory_order_relaxed);
+	runtime_gdr_dirty_bounds.store(0, std::memory_order_relaxed);
 }
 
 /**

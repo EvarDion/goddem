@@ -621,6 +621,8 @@ void Skeleton3D::_notification(int p_what) {
 				update_flags = UPDATE_FLAG_NONE;
 				updating = true;
 				if (!bone_attachments.is_empty() || has_connections_fast(SceneStringName(skeleton_updated))) {
+					GodotProfileZone("Skeleton3D::emit_updated");
+					RuntimeProfileZone(RuntimeProfiler::SUB_SKELETON_EMIT_UPDATED);
 					_emit_skeleton_updated();
 				}
 				updating = false;

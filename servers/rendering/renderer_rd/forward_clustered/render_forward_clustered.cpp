@@ -5635,14 +5635,23 @@ void RenderForwardClustered::_gdr_refresh_cached_render_list_animation_lod(const
 void RenderForwardClustered::_gdr_refresh_cached_render_list_frame(const RenderSceneDataRD *p_scene_data, bool p_track_animation_lod, uint64_t p_frame) {
 	GodotProfileZone("GDR refresh cached pending events");
 	const GdrPersistentRenderListLayout &cache = gdr_persistent_render_list_layout;
+	uint32_t transform_walked = 0;
+	uint32_t transform_processed = 0;
+	uint32_t bounds_walked = 0;
+	uint32_t bounds_processed = 0;
 	gdr_render_list_event_lock.lock();
 	SelfList<GeometryInstanceForwardClustered> *elem = gdr_pending_transform_list.first();
 	while (elem != nullptr) {
+		transform_walked++;
 		SelfList<GeometryInstanceForwardClustered> *next = elem->next();
 		GeometryInstanceForwardClustered *inst = elem->self();
-		if (inst->gdr_render_list_cache_epoch == cache.epoch &&
-				inst->transform_status != GeometryInstanceForwardClustered::TransformStatus::NONE &&
-				p_frame > inst->prev_transform_change_frame && inst->prev_transform_change_frame) {
+		if (inst->gdr_render_list_cache_epoch != cache.epoch ||
+				inst->transform_status == GeometryInstanceForwardClustered::TransformStatus::NONE) {
+			// Stale epoch entries and settled transforms have no cached-fill
+			// rollover work left; leaving them linked made this walk grow with
+			// total spawn history instead of active per-frame transforms.
+			elem->remove_from_list();
+		} else if (p_frame > inst->prev_transform_change_frame && inst->prev_transform_change_frame) {
 			// Mirror the full fill's previous-transform rollover so motion
 			// vectors keep a one-frame-old transform and metadata is re-uploaded.
 			inst->prev_transform = inst->transform;
@@ -5651,21 +5660,29 @@ void RenderForwardClustered::_gdr_refresh_cached_render_list_frame(const RenderS
 				_gdr_mark_instance_dirty(inst);
 			}
 			elem->remove_from_list();
+			transform_processed++;
 		}
 		elem = next;
 	}
 	elem = gdr_bounds_dirty_list.first();
 	while (elem != nullptr) {
+		bounds_walked++;
 		SelfList<GeometryInstanceForwardClustered> *next = elem->next();
 		GeometryInstanceForwardClustered *inst = elem->self();
-		if (inst->gdr_render_list_cache_epoch == cache.epoch && gdr_spatial_bounds_tracking && inst->gdr_bounds_dirty) {
+		if (inst->gdr_render_list_cache_epoch != cache.epoch ||
+				!inst->gdr_bounds_dirty ||
+				!gdr_spatial_bounds_tracking) {
+			elem->remove_from_list();
+		} else {
 			inst->gdr_bounds_dirty = false;
 			_gdr_queue_bounds_dirty(inst);
 			elem->remove_from_list();
+			bounds_processed++;
 		}
 		elem = next;
 	}
 	gdr_render_list_event_lock.unlock();
+	GDR::record_gdr_cached_event_counts(transform_walked, transform_processed, bounds_walked, bounds_processed, uint32_t(gdr_dirty_instance_ids.size()), uint32_t(gdr_dirty_bounds_upload.size()));
 	_gdr_refresh_cached_render_list_alpha_depths(p_scene_data);
 	if (p_track_animation_lod) {
 		_gdr_refresh_cached_render_list_animation_lod(p_scene_data);

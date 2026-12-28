@@ -1008,6 +1008,23 @@ void record_passive_vat_unready_frame(uint32_t p_preserved_entries);
 void record_gpu_animation_ready_inputs(bool p_spatial_ready, bool p_scene_active, uint32_t p_shadow_count);
 
 /**
+ * Records cached render-list event-list and dirty-instance counts per frame.
+ *
+ * Purpose: Attributes cached fill CPU cost between pending transform
+ * rollovers, bounds-dirty events and dirty-instance upload collection.
+ * Parameters: p_transform_walked/p_transform_processed - pending transform
+ * list entries visited/removed; p_bounds_walked/p_bounds_processed - bounds
+ * dirty list entries visited/queued; p_dirty_instances/p_dirty_bounds - entries
+ * collected for GPU metadata upload this frame.
+ * Returns: Nothing.
+ * Side effects: Stores last-frame counts in relaxed atomics.
+ * Thread safety: Render thread writes; stats reads are best effort.
+ * Performance: Six relaxed stores once per frame.
+ * Limitations: Diagnostics only; not used by rendering decisions.
+ */
+void record_gdr_cached_event_counts(uint32_t p_transform_walked, uint32_t p_transform_processed, uint32_t p_bounds_walked, uint32_t p_bounds_processed, uint32_t p_dirty_instances, uint32_t p_dirty_bounds);
+
+/**
  * Records one GPU-LOD layout-cache reuse outcome for diagnostics.
  *
  * Purpose: Attributes why descriptor-build layout reuse succeeded or failed.
