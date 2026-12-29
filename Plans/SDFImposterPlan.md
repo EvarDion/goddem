@@ -1,0 +1,1075 @@
+﻿# Goddem - SDF Impostor System Implementation Plan
+
+**Status:** Proposed plan; initial standalone fixed-colour prototype implemented
+in the working tree (uncommitted; awaiting visual review). No runtime default,
+release pin, benchmark result or external baking contract is changed by this
+document.
+**Date:** 2026-12-29
+**Baseline:** pin `2026-12-29`, tag `goddem-mma-2026-12-29`, code commit
+`4b4442db5bb76c`, version `4.8.stable.mono.2dog.b55.4b4442db5`.
+**Related documents:**
+
+- `Plans/MultiMeshAnimator3D.MD` (population/representations/spatial shards and
+  SAT shadow integration boundaries)
+- `docs/MultiMeshAnimator3D.md` (current user/API guide)
+- `docs/sat-shadows-technical-report.md` and
+  `docs/sat-shadows-msdf-experiment.md`
+- `Plans/SATShadowsOptimizationPlan.MD`
+- `docs/bonevat_engine_integration.md`
+- `Plans/BoneVATAnimationSystem.MD`
+- `AGENTS.md` (mandatory 10K full-detail regression gate, GPU lock, encoding)
+
+---
+
+## 1. Executive summary
+
+The supplied specification describes a useful system, but it is broader than
+the technique can honestly deliver. A directionally baked impostor is a
+**view-dependent 2D image representation with an optional silhouette distance
+field, optional internal colour-region fields and optional palette
+replacement**. It is not a replacement for full-detail geometry, not a
+volumetric representation, and not a general solution for textured, lit,
+close-up assets. Several requirements in the specification are achievable only
+as opt-in far/mid-distance tiers.
+
+The recommended implementation is:
+
+1. **Prove the renderer as a standalone node first, then reuse its core in the
+   population.** Implement `SdfImpostor3D` as an independent scene node so one
+   archetype can be inspected from all angles before any population coupling.
+   Once validated, integrate the same archetype/shader/renderer core into
+   `MultiMeshAnimator3D` for LOD representations while preserving zero
+   per-entity scene nodes and the existing entity IDs, bulk transforms, spatial
+   shards, timeline and statistics.
+2. **Reuse SAT as the foundation where it is strong.** SAT already provides
+   pure C# GLB loading, CPU skinning, clip sampling, silhouette rasterization,
+   tight-rect atlas packing, BC4/DDS encoding, SDF reconstruction math, shared
+   timeline conventions and the per-(archetype, clip, LOD) streaming model.
+   Reuse those pieces. Do **not** reuse SAT's shadow shader, its light-direction
+   atlas semantics or its ground-quad rendering path unchanged; visible
+   impostors need depth-writing cutout quads, camera-relative view selection,
+   colour, palettes and billboard geometry.
+3. **Start with the robust visible profile: silhouette SDF + colour bitmap
+   (Profile D), optionally with a region-index mask.** Prove that vertical slice
+   on a fixed-pose humanoid first, with eye-level and 45-degree downward
+   elevation bands; add static trees/rocks and animation later. The research
+   reference is a 2D clip-art Unity demo with very expensive CPU generation and
+   known failure cases; RegSDF is a later opt-in quality profile, not the
+   foundation.
+4. **Use in-engine Godot capture for appearance, C# for post-processing.**
+   SAT's CPU rasterizer produces silhouettes and is excellent for that. It does
+   not reproduce materials, textures, lighting or alpha. The C# baker should
+   own distance-field generation, palette/region extraction, packing, encoding
+   and validation; a small Godot capture tool should render the source
+   snapshots through the actual engine materials. Pure-C# capture remains a
+   fallback for flat-colour assets and headless tests.
+5. **Use MultiMesh + a custom billboard shader first.** View, elevation, frame
+   and palette selection happen in the shader; they must not multiply draw
+   calls. Hardware instancing is not GPU-driven culling; GPU-driven compaction
+   or indirect drawing is a later optimization only if measurements show a
+   draw-call/CPU bottleneck.
+6. **Keep full-detail and default paths untouched.** SDF impostors are never an
+   automatic fallback, never enabled by default and never part of the legacy
+   10K full-detail gate. Every engine commit still passes the existing 10K gate
+   against pin `2026-12-29`. All GPU capture, visual tests and benchmarks still
+   run under `gpu-lock --access exclusive`.
+
+The plan is deliberately staged: a small vertical slice first, then animated
+clips/timeline and streaming, then multi-colour SDF, then representation/LOD
+switching, then scale optimizations.
+
+---
+
+## 2. Critical review of the supplied specification
+
+### 2.1 What is sound
+
+- **Bake once, share by archetype** is the right ownership model. One set of
+  atlases per archetype/clip/resolution, with per-instance handles, is
+  compatible with both MMA and SAT and avoids per-entity textures.
+- **Separating representation from instance** is correct: an entity record
+  should contain transforms, phase/speed, clip selection, palette selection and
+  flags, not image data.
+- **Directional views, animation samples, palettes and viewing elevation are
+  or can be separate atlas axes.** SAT already proves directional rows and
+  animation columns in one packed atlas.
+- **Distance-field silhouettes improve edge reconstruction at low resolution**
+  and were validated by SAT's SDF experiment: single-channel BC4 SDF matched
+  BC4 raster quality at equal resolution and supports predictable soft-edge math.
+- **Per-clip/per-resolution streaming** is the right granularity for memory;
+  SAT's measured streaming model and atlas sizes are directly relevant.
+- **C# is a good fit for offline baking/tooling**, and `2dogMT` already contains
+  the reusable C# pieces and xUnit test infrastructure.
+- **Palette changes should not require rebaking** when the profile stores region
+  IDs or region fields. This is a real benefit of the multi-colour approach.
+
+### 2.2 Claims that need correction or a narrower contract
+
+| Specification claim | Assessment | Plan correction |
+|---|---|---|
+| "General-purpose" for trees, rocks, buildings, characters, armies, static and animated | Only at an appropriate distance/screen size and with explicit quality limits | Define impostors as an opt-in mid/far tier. Do not claim full-detail parity or use them for close-up/interactive objects. Keep near/hero paths on geometry/VAT. |
+| "Full-detail visual parity" implied by the feature list | Not achievable with a single quad and baked images | Acceptance is visual equivalence to the baked reference at a target projected size, not full-detail parity. Document losses: no parallax, no silhouette-internal depth, no true per-pixel occlusion, fixed baked lighting, no wind/physics, no material dynamics. |
+| "Compatible with depth testing and scene occlusion" | Only partially. A quad has one depth plane. Alpha-blended transparency has sorting/depth problems; `depth_draw_never` is wrong for visible opaque objects | Use a depth-writing, alpha-cutout/discard shader for opaque bodies. Support alpha blend only as an explicit, limited profile with documented sorting limits. Per-pixel depth/normal atlases are later work. Disable conventional billboard shadow casting and use SAT or an explicit shadow policy. |
+| "GPU-driven instance rendering" | MultiMesh is hardware instance rendering, not GPU-driven culling/compaction | Stage 1: CPU-managed MultiMesh batches per spatial shard, GPU instancing in the shader. Stage 5: evaluate GPU-driven indirect/compaction only if measurements require it. |
+| "Minimal CPU work per instance", "no per-instance animation evaluation" | Achievable, but not zero cost | Static populations need no steady-state buffer updates. Animation uses the shared timeline + phase custom data, like MMA. Moving populations still need bulk transforms; view/frame/palette selection stays in shader. |
+| "Never generate a texture per entity" | Correct and mandatory | Enforce per-(archetype, clip, profile, LOD) shared textures. Stats must expose atlas count/bytes; per-entity texture creation is a bug. |
+| Colour/region extraction from arbitrary rendered images | RegSDF works best on clean flat-colour regions. Gradients, shaded PBR textures, anti-aliasing and fine detail are not solved by quantizing RGB | Add source diagnostics. Recommend bitmap hybrid for textured/shaded assets. Treat RegSDF as an opt-in profile for stylized/flat-colour assets, or create explicit palette-override materials. |
+| Per-instance palette overrides | Easy for region-index profiles; impossible for arbitrary shaded bitmap pixels without rebaking | Support shared palette-table rows and a palette ID per instance. Per-instance recolouring is limited to profiles with region masks/fields. Arbitrary per-instance texture or multi-colour overrides are deferred and must not become per-entity textures. |
+| "Optional lighting" / "compatible with normal rendering" | A baked image cannot respond correctly to dynamic lights or moving sun | Record the capture lighting mode in the asset. Initial visible impostors are effectively baked/unlit. Either accept a fixed studio look for distant scenery or define a palette/unlit style. Dynamic relighting or normal/depth reconstruction is a separate project. |
+| "Same shared animation clock" | Correct goal; SAT and VAT assets have different frame counts and interpolation semantics | Use the existing `BoneVAT::TimelineState` / phase conventions and MMA population clock. Share clip/duration/phase, not frame indices. Keep discrete frames initially (SAT uses 16). Do not assume linear interpolation of SDFs is valid. |
+| "8 views, optional elevation, 16 frames" | Reasonable starting point, but 8 x 16 x 3 elevation bands = 384 cells per clip before profiles/LODs | Make view/elevation/frame counts configurable; allow static archetypes to use one frame. Bake only the axes a use case needs. Budget memory before choosing 16 frames or many elevation bands. |
+| "512x512 capture to 64x128 final" | Fixed square capture wastes pixels and can crop tall/wide objects | Capture with per-archetype orthographic bounds and matching aspect; final atlas cells are per-archetype rectangular. Keep padding for SDF range and filtering. |
+| "C# instance record" with `ArchetypeId` and `PaletteId` | Do not make per-entity C# objects or rely on a global numeric archetype ID in the hot path | Store a compact C++ SoA record / MultiMesh instance. Archetype is selected by batch/resource, not a global runtime ID. C# access is generated bindings only. |
+| "Baker independent of runtime rendering" | C# post-processing can be independent, but material-faithful capture needs the engine renderer | Split into capture (orchestrated tool, uses pinned Godot) and independent C# post-process. The runtime only loads the finished versioned asset. |
+| "Reuse the research repository" | Reference is a 2D Unity visual demo, C# code is Apache-2.0, demo assets are separate | Confirm licence scope; reuse only compatible algorithm code with notices/modification statements. Do not copy paper text/figures or OpenClipArt demo images. Record provenance. |
+
+### 2.3 Technical concerns that must shape the plan
+
+1. **This is a 2D view-dependent technique.** Multi-colour distance fields
+   reconstruct regions in the captured image plane. They do not create a 3D
+   shape, internal occlusion, parallax or physically correct outlines from novel
+   viewpoints. The quad billboard and view atlas must be treated as an LOD, not
+   as a geometry substitute.
+2. **RegSDF is the riskiest part of the specification.** The reference demo's
+   own README calls out the 4-colour mapping solver as the main CPU bottleneck,
+   says generation can take seconds to minutes, and documents failure cases for
+   some images. The supplied Profile B is not equivalent to RegSDF and must not
+   be presented as such. The plan must validate the reference behavior on
+   synthetic and 2D images before porting it into a 3D baker.
+3. **Visible colour capture is not SAT.** SAT only needs a projected silhouette,
+   so its CPU rasterizer and light-direction bands are enough. A visible
+   impostor needs actual material appearance; capturing geometry in C# would
+   mean implementing a renderer. That is why the proposed capture path uses
+   Godot, while C# remains the image/field/atlas processor.
+4. **The quad must be a billboard, and billboard choice interacts with elevation.**
+   A purely Y-axis billboard becomes edge-on under a top-down camera; a
+   camera-facing billboard changes the projected ground plane and pivot
+   behaviour. Decide the camera pitch range and billboard mode before designing
+   view selection. Initial scope should target third-person/horizontal-ish
+   cameras with explicit elevation bands; full camera-facing/top-down support is
+   a separate variant.
+5. **Lighting is a product decision, not just a shader detail.** If the game has
+   a moving sun or local lights, a studio-lit impostor will look wrong relative
+   to near geometry. If the look is stylized/unlit, palette profiles are much
+   more honest. SAT shadow direction can continue to follow the sun because it
+   is a projection atlas, but the visible impostor's shading cannot.
+6. **Memory is dominated by view x elevation x frame x profile x channels.**
+   Shared textures make per-instance cost negligible, but an asset library with
+   many archetypes/clips/LODs can still exhaust VRAM. Streaming and eviction are
+   first-class requirements, not final polish.
+7. **Batching must not split by view, elevation or frame.** Those are atlas
+   lookups. Only archetype, clip, LOD/profile and material/palette table should
+   split batches. Clip/LOD splits can still fragment small populations; measure
+   and keep batch count under control.
+8. **What is really new in engine code is small compared with the baker.**
+   The runtime is a shader + atlas loader + MultiMesh batch renderer bolted onto
+   MMA. The risk is in capture quality, colour/region extraction, memory and
+   visual acceptance, not in entity bookkeeping.
+
+---
+
+## 3. Fit with the existing design and codebase
+
+### 3.1 Reuse map
+
+| Existing area | What to reuse | What not to reuse unchanged |
+|---|---|---|
+| `2dogMT/twodog.sat` (`SatBaker`, `GltfDocument`, `GltfGeometry`, `ClipSampler`, `SilhouetteRasterizer`, `SatDistanceFieldExporter`, `PngEncoder/Decoder`, `Bc4Encoder`, `DdsEncoder`, `SatModels`) | GLB parsing, CPU skinning/clip sampling, per-frame pose plan, silhouette rasterization, shelf packing, tight rects, BC4/DDS, PNG, metadata/test patterns | Shadow light model and ground projection for visible views; shadow shader; `packed_v1` semantics as the visible asset schema (reuse layout ideas, define a new format ID) |
+| `goddem/tools/sat-msdf` (`msdfgen` helper) | Single-channel SDF/MSDF generation from contours; fwidth/SDF reconstruction math validated in SAT experiment | MSDF/MTSDF RGBA8 as default (SAT measured 8x memory and a 10K FPS drop); do not require RGBA8 multi-channel fields without evidence |
+| `BoneVAT::SatSdfAsset` / `TemporalSdfAsset` / `bonevat_sat` | Timeline normalization, clip/duration validation, rect-map concepts, BC4/DDS loading pattern, asset validation diagnostics | Engine SAT rendering claim (prototype rendering remains harness-side); light-direction band selection for camera view selection |
+| `MultiMeshAnimator3D` | Entity IDs, SoA slots, visibility, per-entity phase/speed, bulk transforms, representation/shadow enums, spatial shard grid/cell cache, shared timeline, stats, C# binding workflow | Requiring a `MultiMeshAnimatorRig`/VAT asset for impostor entities; rig-only pose query assumptions |
+| `MultiMeshAnimatorRenderer` | MultiMesh per shard, conservative cached bounds, dense active slots, empty-shard reuse, bulk move path, shared shader/material pattern, per-shard flush | Body skinning/palette/skin-cache shader; per-part batching; attachment bone uniforms |
+| `core/goddem/sat` + renderer GDR | LOD/hysteresis concepts, GDR persistent MultiMesh compatibility, benchmark/classification principles | SAT ground-quad slot grid; blending settings; visible-body depth policy |
+| `goddem/tests/bonevat/engine_vat`, `animation-bench-webgpu/main.gd` | Opt-in switches, benchmark capture/log parsing, 10K/50K/100K spiral workloads, GPU-lock recipe, evidence JSON style | Making impostors the default benchmark scene or weakening the 10K gate |
+| `goddem/Plans/MultiMeshAnimator3D.MD` sections 7-8 and 15 | Representation orthogonal to shadow, promotion/demotion state preservation, shared clock, no per-entity nodes, SAT boundary | Treating promotion to conventional proxies as the only way to change representation |
+
+### 3.2 Runtime ownership and implementation sequence (updated after owner review)
+
+The owner chose a **standalone node first**, with MMA integration later:
+
+1. **Phase 1 - standalone `SdfImpostor3D`.** A Node3D-derived scene node shows
+   one baked archetype, selects view/elevation band from the camera, and is
+   tested alone in a scene (camera orbit and visual review). It owns no
+   population/entity machinery. The first prototype derives from
+   `MeshInstance3D` for built-in transform/culling/depth integration.
+2. **Phase 2 - MMA integration.** `MultiMeshAnimator3D` gains
+   `REPRESENTATION_SDF_IMPOSTOR` and a batched `SdfImpostorRenderer` using the
+   same archetype format and shader math. A single configured impostor
+   child/template node may describe the archetype/LOD setup; MMA must **not**
+   create one `SdfImpostor3D` scene node per entity. Entity IDs, bulk transforms,
+   spatial shards, shared timeline and statistics remain MMA-owned.
+
+The classes stay separate: `SdfImpostor3D` is the standalone display node;
+`MultiMeshAnimator3D` is the population manager. Shared resources/helpers
+(`SdfImpostorArchetype`, loader, shader/view-selection core) prevent the two
+paths from drifting. Future `set_entity_representation` switches keep the
+`EntityID` and deactivate/activate ownership atomically.
+
+### 3.3 Relationship to SAT shadows
+
+SAT and visible impostors are complementary:
+
+- SAT answers "what ground shadow silhouette does this animated object cast for
+  this sun direction/elevation/frame?"
+- SDF impostor answers "what does this object look like from this camera
+  direction/elevation/phase?"
+
+They can share the same source model, clip names/durations and palette metadata,
+and an animated impostor archetype should optionally reference an existing SAT
+shadow atlas per clip for the existing SAT shadow workstream. Keep `ShadowMode`
+orthogonal. Do not make visible impostor batches cast conventional billboard
+shadows by default, and do not treat SAT's shadow rendering prototype as an
+already-complete engine feature.
+
+---
+
+## 4. Proposed architecture
+
+### 4.1 Layers and terminology
+
+Use three distinct terms in code and docs to avoid conflating the paper's
+representations:
+
+- **Archetype:** an immutable reusable baked asset for one object identity. It
+  owns views/elevation bands, clips, LOD/profile entries, palette metadata,
+  bounds/pivot and optional SAT shadow references.
+- **Clip/Atlas entry:** one baked `(clip, LOD, profile)` atlas file set and its
+  metadata. Static archetypes may have one implicit frame instead of a clip.
+- **Entity/instance:** a compact population entry selecting an archetype, clip,
+  phase/speed, palette row, transforms and flags. It owns no texture, mesh,
+  node or animation object.
+
+Use these profile names:
+
+- **A - Silhouette:** single-channel SDF/RelSDF + one palette colour or tint.
+- **D - Bitmap hybrid:** silhouette SDF + colour bitmap, with optional region
+  index mask for palette replacement. This is the first visible profile.
+- **C - Regional SDF:** RelSDF silhouette + four region distance channels +
+  four region ID channels + colour LUT/palette (paper RegSDF). Opt-in later.
+- Do not ship **Profile B** as "simple RegSDF". If a compact region-index +
+  palette profile is useful, describe it honestly as a non-paper prototype or
+  fold it into Profile D's region mask.
+
+### 4.2 Representation pipeline
+
+```
+source asset (GLB / scene / template / existing image)
+        |
+        v
+[Godot capture tool]  -- orthographic views/elevation/clip phases -->
+beauty/albedo PNG + alpha + optional region-ID mask + metadata
+        |
+        v
+[C# twodog.sdfimpostor]
+  colour/region extraction -> silhouette SDF/RelSDF -> optional RegSDF
+  -> atlas packing -> BC4/DDS + RGBA/PNG + manifest -> validation
+        |
+        v
+SdfImpostorArchetype resource (versioned manifest + shared atlas files)
+        |
+        v
+MultiMeshAnimator3D entities (REPRESENTATION_SDF_IMPOSTOR)
+        |
+        v
+SdfImpostorRenderer -> per-(archetype, clip, LOD) MultiMesh shards
+        |
+        v
+billboard shader: view/elevation/frame/palette lookup in shared atlas
+```
+
+### 4.3 Capture stages and source paths
+
+Proposed capture tool: a small Godot scene/editor tool plus CLI wrapper,
+using the pinned Godot editor binary. It renders an isolated source subtree
+through the actual engine renderer.
+
+- **Static source:** one pose per view/elevation, one frame. Rock/tree/building
+  archetypes should not pay for 16 duplicate frames.
+- **Animated source:** sample clip phases at configured frame count. Prefer
+  sampling the same source skeleton/VAT clip metadata used at runtime. For
+  `MultiMeshAnimatorRig`-based assets, validate that clip names/durations match;
+  for external VAT/SAT assets, validate against the same `.bvat.json`/SAT
+  metadata where available.
+- **Views:** orthographic camera, per-archetype bounds/aspect, transparent
+  background, no stage/terrain/shadows, explicit padding. Horizontal yaw views
+  and elevation bands are configured per archetype. Do not silently capture a
+  UI/gameplay camera's perspective or environment.
+- **Appearance passes:**
+  - beauty/albedo pass for the colour bitmap;
+  - alpha/silhouette pass;
+  - optional ID pass (flat emissive palette-ID material override) for region
+    extraction, or an explicit palette override material supplied by the asset;
+  - optional future depth/normal passes; not in the first slice.
+- **Capture lighting modes:**
+  - `flat_unlit` (recommended default for stylized/palette work): emit albedo or
+    intended flat colour, no dynamic lighting;
+  - `lit_studio` (optional): fixed documented studio lighting, recorded in
+    metadata; only valid where fixed appearance is acceptable.
+  Dynamic lighting is not reproduced by a baked impostor.
+- **Pure-C# path:** use `twodog.sat` glTF parsing/skinning/rasterization for
+  silhouette-only and flat-colour test assets. Extend colour capture in C# only
+  if a concrete need appears; do not reimplement PBR just to avoid Godot.
+- **Determinism:** record source hash, capture engine version, resolution,
+  bounds, camera FOV/ortho size, padding, view/elevation tables, clip sample
+  times, lighting mode, colour space, and tool version in the manifest. GPU
+  capture runs under `gpu-lock --access exclusive`.
+
+### 4.4 C# post-processing
+
+New project: `2dogMT/twodog.sdfimpostor` with xUnit tests
+`twodog.sdfimpostor.tests`, added to `2dog.slnx`. Build on `twodog.sat` for
+GLB, PNG/DDS/BC4 and existing SDF helper integration.
+
+Proposed modules:
+
+- **Input/normalization:** load capture PNGs + metadata; premultiplied/straight
+  alpha policy; sRGB/linear declaration; clean background; enforce cell padding.
+- **Region extraction:** exact/flat colour grouping, configurable tolerance,
+  optional quantization, manual region overrides, anti-aliasing rejection near
+  boundaries, small-region preservation, outline handling, diagnostics when the
+  source is unsuitable for RegSDF. Never treat antialiasing pixels as regions.
+- **Distance fields:**
+  - silhouette SDF: reuse SAT's raster-to-vector/`msdfgen` path or an exact EDT;
+  - RelSDF: implement only from the paper/reference algorithm and validate
+    against the reference on 2D inputs; do not invent an encoding;
+  - RegSDF: port/validate the 4-colour mapping and region-field construction
+    from the paper/reference; track it as research-risk work. Initially allow it
+    behind a profile flag and keep Profile D as fallback.
+- **Palette:** extract region palette, default palette rows, region IDs;
+  validate overrideable slots.
+- **Packing:** reuse SAT's shelf/tight-rect approach with a new visible atlas
+  layout (Section 4.5). Companion atlases for one profile must share geometry and
+  rects exactly.
+- **Encoding:** BC4/DDS for scalar distance/ID channels where suitable; RGBA8
+  lossless DDS/PNG for colour/region data initially. Do not start with
+  MSDF/MTSDF RGBA8 or BC7 until quality/memory tests justify them. Declare
+  colour space and alpha convention in metadata.
+- **Validation/diagnostics:** dimensions, channel presence, rect bounds, atlas
+  block multiples, palette ranges, no background bleed, silhouette coverage,
+  warnings for flat-colour assumptions, deterministic output hashes.
+- **Performance:** parallelize independent snapshots with bounded workers and
+  reusable buffers; avoid excessive task creation. Measure the known hot spots
+  (4-colour mapping, RelSDF); optimize after correctness.
+
+### 4.5 Asset format v1
+
+New format ID: **`sdf_impostor_v1`**. Do not overload SAT `packed_v1` metadata.
+
+A root manifest per archetype references per-(clip, LOD, profile) atlas files so
+clip/LOD atlases can be streamed independently:
+
+```
+{
+  "format": "sdf_impostor_v1",
+  "generator": "...", "source_hash": "...",
+  "bounds": { "min": [...], "max": [...] },
+  "pivot": [...], "up_axis": "y",
+  "billboard_mode": "yaw_upright",
+  "clips": [
+    { "name": "Walk", "duration": 1.3333, "looping": true,
+      "static": false, "sat_shadow": "optional/path/..." }
+  ],
+  "profiles": {
+    "hybrid": {
+      "atlas_files": { "color": "...", "silhouette": "...", "region_mask": "..." },
+      "color_space": "srgb", "alpha": "straight",
+      "palette_slots": 6, "override_mask": 63
+    }
+  },
+  "lods": [
+    { "index": 0, "cell_width": 64, "cell_height": 128,
+      "views": 8, "yaw_offset_deg": 0,
+      "elevation_bands": [ { "lo_deg": 0, "hi_deg": 35, "rep_deg": 17 } ],
+      "frames": 16, "atlas_w": 1024, "atlas_h": 1024,
+      "rows": 16, "blocks": 1, "rows_per_block": 16,
+      "atlas_rects": [ ... ], "front_view_bounds": [ ... ]
+    }
+  ],
+  "clip_lods": [ { "clip": "Walk", "lod": 0, "profile": "hybrid",
+                   "file": "human_walk_lod0_hybrid.sdi.json" } ]
+}
+```
+
+The per-clip/LOD atlas metadata uses SAT-like packed rows but with visible
+semantics:
+
+- `row = elevation_band * view_count + view`;
+- `col = frame`;
+- blocks wrap rows when the atlas would exceed max dimension;
+- per-row tight rects are in cell-normalized space; atlas rects are in pixels;
+- frame, view and elevation are shader lookups, never draw-call splits;
+- every atlas in one profile entry shares row/rect geometry so one `rect_map`
+  works for silhouette, colour and region ID;
+- static clips have `frames = 1` and no phase dependence.
+
+Atlas rect maps are generated from metadata at load (or baked as a small
+`rows x 1` RGBA texture like SAT); they do not need to be authored separately.
+Naming suggestion: `<archetype>_<clip>_lod<N>_<profile>.<ext>` plus a shared
+manifest; JSON and atlas files are external-bake outputs, matching the existing
+external `twodog.bonevat` / `twodog.sat` contract. The runtime never runs the
+baker.
+
+### 4.6 Memory model
+
+Memory is shared per archetype, not per entity. Illustrative raw cost for a
+`64x128` cell, before tight rects/compression/blocks:
+
+- Silhouette only (1 byte/texel): ~8 KiB per cell; `8 views x 16 frames` =
+  ~1 MiB per clip/elevation band.
+- Bitmap hybrid (silhouette + RGBA8): ~40 KiB per cell (~5 MiB per
+  clip/elevation band at `8x16`).
+- RegSDF with four 8-bit distance + four 8-bit ID channels + silhouette:
+  ~72 KiB per cell (~9 MiB per clip/elevation band at `8x16`).
+
+BC4/DDS and tight rects reduce scalar fields substantially, but colour/ID
+channels remain significant. SAT's measured per-character/per-clip LOD0 BC4
+atlas was around 3.5 MB for its much larger 16-orientation x 9-elevation-band x
+16-frame set, so the exact budget must be measured per layout rather than
+assumed. Budget targets for this work:
+
+- no per-instance texture allocation ever;
+- one shared LOD/profile atlas set per archetype/clip, loaded lazily;
+- bounded atlas VRAM with refcounted cache and eviction policy before scale
+  claims;
+- stats reporting atlas count/bytes, resident clip/LODs and uploads;
+- avoid RGBA8 MSDF full atlases by default (SAT measured 8x texture memory and a
+  ~23% 10K FPS drop in its shadow workload).
+
+---
+
+## 5. Runtime design
+
+### 5.1 Resource and loader
+
+`SdfImpostorArchetype : Resource` (proposed name):
+
+- `manifest_path`, `load_manifest()`, `is_valid()`, `get_validation_error()`;
+- clip metadata queries (`get_clip_count`, `find_clip`, duration, looping,
+  static flag, optional SAT shadow ref);
+- LOD/profile/view/elevation/frame queries;
+- palette metadata and palette-table access;
+- refcounted shared atlas state keyed by manifest path/content hash, reused by
+  all populations; atlas textures loaded per active `(clip, LOD, profile)`;
+- lazy/async decode and bounded upload stage is required before scale claims;
+  an initial synchronous small-asset implementation is acceptable only for the
+  vertical slice and must be replaced before 100K/extensive clip tests;
+- validate format ID, bounds, row/rect counts, image dimensions, color space,
+  palette IDs and atlas block sizes on load; reject with explicit diagnostics.
+
+Use a new core/resource loader similar in spirit to `bonevat_sat` for external
+JSON+DDS/PNG, but keep the visible-atlas format separate. No per-entity resource
+instances or per-node texture duplicates.
+
+### 5.2 Entity integration in `MultiMeshAnimator3D`
+
+Proposed API sketch (names to be finalized through the normal C++ binding
+workflow; no hand-written C# wrappers):
+
+- `add_impostor_entity(transform, archetype, clip_id = -1) -> EntityID`
+  for impostor-only entities; static archetypes use `clip_id = -1`.
+- `set_entity_impostor_lod(entity, lod)` (manual first; policy later).
+- `set_entity_palette(entity, palette_id)`, `get_entity_palette(entity)`.
+- Existing `set_entity_transform`, `set_entity_transforms`,
+  `set_entity_visible`, `remove_entity`, `play`, `stop`, `seek`,
+  `set_animation_speed`, `set_animation_phase`, and animation getters operate on
+  both VAT and impostor entities through the shared SoA state.
+- `REPRESENTATION_SDF_IMPOSTOR` added to the representation enum and accepted by
+  `set_entity_representation` when the entity has a valid impostor archetype.
+  Switching from/to `REPRESENTATION_BONEVAT_BATCH` keeps the `EntityID`, world
+  transform, visibility, clip/time/phase/speed and active ownership; deactivate
+  old + activate new atomically. If clip mapping is ambiguous, reject explicitly
+  rather than restarting at frame 0. A VAT entity that should be switchable
+  carries an impostor archetype binding; the exact binding API is finalized in
+  implementation design.
+- Pose queries for impostor entities return an explicit invalid/no-pose result;
+  they must not fabricate bones or read GPU images. Gameplay collision/pose
+  queries remain the responsibility of gameplay or a promoted full/proxy
+  representation.
+- Statistics: entity counts by representation, active impostor shards, draw
+  calls, atlas count/bytes, loaded clips/LODs, cache hits/misses, uploads.
+
+### 5.3 Renderer and batching
+
+`SdfImpostorRenderer` owns a cache of `ArchetypeState` records. A batch key is
+conceptually:
+
+```
+(archetype, profile, clip, LOD, palette_table, spatial_cell)
+```
+
+Within a batch/shard:
+
+- one shared quad mesh + one shared material/texture set;
+- one MultiMesh with active instances packed densely;
+- one conservative cached AABB, widened for billboard extents and maximum
+  instance scale; update only when movement escapes/bloats bounds, following
+  the MMA bounds-cache pattern;
+- transforms/buffers reuse the existing dense-slot and bulk update approach;
+  empty shards are recycled. View, elevation, frame and palette do not split
+  batches;
+- per-instance steady state: 64 B style record (12-float transform + 4-float
+  custom data) like MMA. Custom data proposal:
+  - `x` = phase offset (0..1);
+  - `y` = palette row/index;
+  - `z` = normalized phase rate (speed);
+  - `w` = flags (debug/view override, opacity/mode bits as needed).
+- no extra per-instance storage buffer in the first slice; add one only if
+  palette overrides or flags exceed the 4-float budget, and document it as a
+  versioned layout change.
+
+Batching/clip/LOD fragmentation is the main scaling risk: many clips or small
+shards can create many MultiMeshes. Keep clip/LOD atlases shared per archetype,
+only create batches for active groups, and tune shard cell size separately for
+impostor workloads if needed (sharing MMA's 38 m default initially is fine).
+Spatial sharding is important because billboards at 100K need frustum culling;
+do not fall back to one whole-population MultiMesh.
+
+### 5.4 Billboard geometry, view selection and shader
+
+The shared mesh is a unit quad. The shader expands/places it as a billboard and
+selects the atlas tile.
+
+Implemented first billboard mode: **full camera-facing** (camera right/up
+basis). This supports eye-level and 45-degree downward cameras without
+foreshortening a vertical card; elevation bands select the baked view. The quad
+is centered on the manifest `center_offset` transformed by the node (world
+origin + rotation/scale * offset). Capture framing must map the feet/contact
+line to the intended world anchor; a yaw-upright mode can be added later for
+special cases, but it was not used for the first two-band humanoid because a
+vertical card would become edge-on at high camera pitch.
+
+Vertex stage computes camera direction relative to the instance/archetype
+orientation:
+
+1. world camera position -> instance local space using the MultiMesh instance
+   transform (accounting for the population node transform);
+2. horizontal yaw relative to the object's forward axis -> nearest baked view
+   (round to configured yaw step, wrap modulo view count);
+3. camera elevation -> configured elevation band (nearest/interpolated band
+   index; no crossfade initially);
+4. phase = `fract(phase_offset + timeline_time * phase_rate)`;
+5. frame = discrete frame index for the clip (`static` always 0);
+6. look up row/rect metadata and transform quad UV to the atlas cell; expand
+   quad in camera-facing plane and apply instance scale/pivot.
+
+Fragment stage samples the selected profile:
+
+- silhouette SDF: reconstruct coverage with the SAT-validated fwidth/range
+  formula (single-channel fetch); apply threshold/discard for cutout, or
+  controlled softness only in an explicit blend mode;
+- bitmap hybrid: sample RGBA colour at the same rect/UV, apply alpha
+  cutout/discard for opaque bodies; optional region mask + palette lookup;
+- regional SDF: reconstruct four region fields, select region/channel and
+  palette colour; only after field tests pass;
+- palette lookup uses a shared palette table texture/buffer indexed by custom
+  data; no per-instance palette texture.
+
+Depth/alpha policy:
+
+- opaque/cutout visible path: depth test/write on, alpha discard at coverage
+  threshold; no `depth_draw_never`;
+- no alpha blending for ordinary opaque bodies; transparent/foliage blend mode
+  is opt-in and must declare its sorting/occlusion limits;
+- disable conventional shadow casting on impostor batches (`cast_shadows = off`)
+  and use SAT shadow mode or explicit none; a billboard quad must never cast a
+  rectangular shadow silently;
+- no dynamic lights by default; material is unshaded/baked or palette-driven.
+  Any lit profile requires an explicit normal/lighting design, not accidental
+  PBR on a flat quad.
+
+Before committing to the shader, build a tiny shader-only spike to verify the
+Godot 4.8 built-ins (`INSTANCE_CUSTOM`, `MODEL_MATRIX` with MultiMesh,
+`CAMERA_POSITION_WORLD`, `INV_VIEW_MATRIX`, `fwidth` in texture-atlas UV space)
+and the exact MultiMesh instance transform semantics. This is a validation step,
+not a place to discover the design late.
+
+### 5.5 Animation and timeline
+
+- Reuse the population's shared timeline (`batch_timeline_time`) and per-entity
+  clip/time/duration/speed convention. For VAT-backed entities, keep clip name,
+  phase and speed continuous across a representation switch; for SAT shadows,
+  validate clip/duration compatibility separately.
+- Initial animation sampling is discrete, matching SAT's 16-frame approach. Do
+  not blend adjacent frames by default: linearly blending SDFs can corrupt
+  topology/silhouettes. Crossfade/dither is a later experiment with visual
+  gates.
+- Clip is batch-level metadata; clip changes migrate the affected entity to the
+  right batch. Phase/speed changes update only that entity's custom data.
+- Static archetypes have no animation state requirement; calls that require a
+  valid clip reject cleanly or are documented as no-ops.
+
+### 5.6 Palettes
+
+Support `SdfImpostorPaletteTable`/palette rows with palette IDs. Requirements:
+
+- shared palette table per archetype or material group; palette row index in
+  custom data;
+- default palette is row 0; named/team/season palettes are additional rows;
+- palette changes never rebake SDF/colour fields;
+- only profiles with region IDs can recolour; bitmap-only pixels keep baked
+  colours. Per-instance arbitrary overrides are limited to the supported
+  override mask and must not create textures per entity;
+- if per-instance tint/override is needed later, use a bounded shared palette
+  atlas/SSBO row allocator with deduplication and update limits, and measure it.
+  It is not required for the first slices.
+
+### 5.7 LOD, streaming and transitions
+
+- Bake a small number of LODs initially (e.g. two resolutions); do not assume
+  four LODs for every archetype. LOD selection must be explicit/manual in the
+  first slice, then automatic policy with hysteresis. Since LOD is batch-level,
+  resolve it at entity or shard granularity without a per-entity per-frame loop
+  where possible; update only on threshold/hysteresis crossings or movement.
+- Stream/decode atlases asynchronously per `(clip, LOD)`; bounded uploads per
+  frame; refcount by active entities; evict unused entries under a configured
+  VRAM budget. SAT's prototype preload/streaming approach is the reference.
+- Full geometry -> impostor switch is a visual pop. Initially require explicit
+  opt-in; distance thresholds and hysteresis come after visual validation.
+  Do not blend full geometry with an impostor by default. Dither/fade is later.
+- Never auto-select impostors for entities with gameplay pose queries, IK,
+  physics, ragdoll or custom materials that require geometry; those stay on
+  VAT/proxy paths.
+
+---
+
+## 6. Implementation stages and exit criteria
+
+Each stage is independently reviewable. No stage changes stock defaults or
+the external VAT/SAT baking contract. All visual/GPU validation uses pinned
+Godot plus `gpu-lock --access exclusive`.
+
+### Stage 0 - Reference validation and decisions
+
+Deliverables:
+
+- inspect and record the Hlynka/Mould repository LICENSE and file/provenance
+  scope; write a short provenance note;
+- reproduce the reference 2D SDF/RelSDF/RegSDF outputs on a small clip-art set
+  (not copied into product assets);
+- run a feasibility capture on one static tree/rock and one humanoid at the
+  target projected size; compare bitmap hybrid vs silhouette vs RegSDF;
+- decide capture lighting mode, billboard/pitch scope, initial target assets and
+  visual quality bar;
+- validate the proposed billboard shader built-ins in a throwaway spike;
+- define the v1 manifest schema and memory budget in writing.
+
+Exit: owner signs off on scope/lighting/capture/distance limits; no unresolved
+licence question; RegSDF go/no-go criteria documented.
+
+### Stage 1 - Vertical slice: silhouette + bitmap hybrid, static archetype
+
+Deliverables:
+
+- `twodog.sdfimpostor` scaffold, format v1 reader/writer, atlas packing,
+  BC4/DDS + RGBA encoding, xUnit tests, reuse of `twodog.sat` utilities;
+- Godot capture tool for static orthographic snapshots (beauty/alpha, optional
+  ID pass);
+- `SdfImpostorArchetype` loader and `SdfImpostorRenderer` + billboard shader;
+- `MultiMeshAnimator3D.add_impostor_entity`, palette row, stats;
+- one static tree/rock archetype with 8 views, one elevation band, one frame;
+- visual test scene with thousands of shared instances, GDR on/off.
+
+Exit: shared atlas rendered on 1K+ instances; view selection matches reference
+at test angles; no seams/bleeding; depth/cutout correct; no per-entity nodes or
+textures; GDR works; screenshots reviewed.
+
+### Stage 2 - Animated characters, clips, timeline and moving populations
+
+Deliverables:
+
+- animated capture sampling clips/phases; static/animated dual handling;
+- 16-frame clip atlases, per-clip manifests, clip switching, seek/stop/speed/
+  phase; shared timeline sync with MMA and SAT conventions;
+- lazy per-(clip, LOD) atlas load, shared cache, initial streaming;
+- spatial shard batching, bulk transforms/moving migration, conservative AABB
+  cache, empty-shard reuse;
+- 10K/50K/100K opt-in harness paths and evidence JSON.
+
+Exit: animated 10K/50K runs; clip switch preserves phase; steady-state animation
+uploads no per-instance data; moving bulk path matches MMA update guarantees;
+atlas VRAM/static RAM reported; no shader/pipeline stalls in load/switch tests.
+
+### Stage 3 - Palette and multi-colour SDF
+
+Deliverables:
+
+- region extraction/palette table and palette override for hybrid mask;
+- RelSDF/RegSDF implementation only after reference equivalence tests; source
+  diagnostics; profile selection/config;
+- BC4/compact channel layout experiments and quality/memory comparison against
+  bitmap hybrid;
+- drop or clearly label unproven profile variants.
+
+Exit: palette override tests for team/season palettes; RegSDF accepted only if
+it meets the agreed visual bar on supported assets and memory budget; unsupported
+assets fail/warn clearly and fall back to hybrid only when explicitly requested.
+
+### Stage 4 - Representation switching, LOD and SAT pairing
+
+Deliverables:
+
+- `REPRESENTATION_SDF_IMPOSTOR` enum/binding, switch entity between VAT and
+  impostor preserving ID/state, atomic ownership; explicit query failure on
+  impostors;
+- manual LOD selection and automatic hysteresis policy (opt-in), transition
+  tests; optional dither/fade only if validated;
+- SAT shadow metadata/reference hookup and explicit shadow-mode behavior;
+- full-detail 10K regression gate on pinned baseline; legacy path unchanged.
+
+Exit: no double draw/restart on transition; entity IDs stable; shadow behavior
+documented and tested; legacy 10K gate passes; full visual review of transition
+pop.
+
+### Stage 5 - Scale, GPU-driven evaluation and hardening
+
+Deliverables (only if measurements justify):
+
+- per-shard partial uploads/capacity trim, batch compaction/GPU-driven indirect
+  path, shard/cell-size tuning for impostor batches;
+- async streaming/eviction with VRAM budget, prefetch hints, atlas compression
+  experiments;
+- mixed-archetype/palette/clip 50K/100K benchmarks, static + moving;
+- user/API guide, docs/release pin only after acceptance and the mandatory gate.
+
+Exit: 50K/100K evidence with FPS/frame quantiles, draw calls, primitives, VRAM,
+static/system RAM; no per-entity nodes/textures; documented limits; no engine
+regression gate violation.
+
+---
+
+## 7. Validation and benchmark plan
+
+### 7.1 Correctness tests
+
+C# unit tests:
+
+- synthetic single/multi-region images, 4+ colours, thin features, holes,
+  disconnected regions, antialiasing, gradients/unsuitable input;
+- reference-equivalence tests for RelSDF/RegSDF where implemented;
+- atlas packing/rect-map consistency, BC4 round-trip, PNG/DDS, manifest
+  validation, determinism, block padding, streaming/cache metadata.
+
+Engine tests:
+
+- shader compile and view selection at every yaw/elevation boundary and wrap;
+- no texture bleeding at tile edges; padding and nearest/linear filter behavior;
+- alpha cutout/depth vs opaque geometry, occlusion and ground contact;
+- phase/frame mapping, seek/stop/speed, clip switch, static clip, palette row
+  override and unsupported-override diagnostics;
+- entity lifecycle: add/remove/hide/show, stale IDs, bulk transforms, shard
+  migration, empty-shard reuse, live cell-size rebin, atlas unload/leak checks;
+- GDR on/off visual parity, shutdown/cleanup, C# binding compile against the
+  pinned GodotSharp API.
+
+### 7.2 Visual acceptance
+
+Compare each profile against a reference in-engine orthographic capture at the
+same target projected size, not against the full 3D scene at close range. Define
+per-profile thresholds after Stage 0/1 (silhouette IoU, per-region colour error,
+edge stability), plus human side-by-side review. Test view boundaries, phase
+boundaries, scale changes and the intended distance range. No profile is
+accepted merely because it compiles or runs fast.
+
+### 7.3 Performance benchmarks
+
+Use the pinned `2026-12-29` binary as the baseline and record exact commands,
+scene, resolution, camera path, counts, shader flags and GPU-lock conditions.
+
+Workload matrix:
+
+- static 10K/50K/100K single archetype (tree/rock), spiral flyby;
+- animated 10K/50K/100K humanoid, Walk, one clip, 8 views, 16 frames, LOD set;
+- mixed 4 archetypes/clips/palettes at 50K to expose batch fragmentation;
+- moving 10K/50K with bulk transforms; keep `--sat=0` for moving root tests
+  where SAT rebuild prevents warmup stability, and test SAT shadow pairing
+  separately;
+- A/B against the same population on full-detail MMA/VAT at the same counts
+  where meaningful; do not compare visual-different paths as a regression.
+
+Record: `avg_fps`, median/p95/p99 frame time, frame count, draw calls,
+primitives, VRAM peak/delta, static peak/delta, sys RAM delta, entity update
+CPU, atlas decode/upload stalls, atlas count/bytes, loaded clips/LODs. Set
+numeric targets after Stage 1 establishes a baseline; prior to that, gates are
+structural (shared atlas, no per-instance texture, no per-frame animation
+uploads, bounded streaming) and visual.
+
+### 7.4 Mandatory gate
+
+Every engine commit (regardless of stage) still runs the full-detail 10K
+regression gate against pin `2026-12-29` under `gpu-lock --access exclusive`.
+SDF impostor benchmarks are opt-in and never replace or weaken that gate.
+Do not commit a regression in legacy 10K FPS/median/p95, VRAM or static/system
+RAM; report and stop per `AGENTS.md`.
+
+---
+
+## 8. Risks and mitigations
+
+| Risk | Impact | Mitigation |
+|---|---|---|
+| Visual quality/flatness much worse than geometry at intended distances | Feature not accepted | Stage 0 captures + distance/size limits; bitmap hybrid first; acceptance against reference; keep opt-in. |
+| Lighting mismatch with dynamic sun/local lights | Inconsistent look | Explicit capture lighting mode; `flat_unlit` default for stylized work; document fixed-light limit; no false dynamic lighting. |
+| RegSDF reference fragility/expense | Baker stalls/failures | Treat as research profile after hybrid; validate reference on 2D/synthetic; diagnostics; fall back to bitmap/hybrid with explicit user choice. |
+| Colour capture differs from game material | Visual mismatch | In-engine Godot capture; record settings/version; test actual game materials; avoid CPU-reimplemented PBR. |
+| View/elevation count x frames x profiles explodes VRAM | Scale failure | Per-archetype axes; static 1 frame; tight rects/BC4; lazy streaming/eviction; memory budget and stats from Stage 2. |
+| Clip/LOD/shard batching fragments draw calls | CPU/GPU overhead | Only active batches; view/frame/palette in shader; tune cells; GPU-driven/compaction only if measured. |
+| Billboard/depth/top-down edge cases | Visual artifacts | Validate yaw-upright pitch range; full-billboard mode if needed; depth-writing cutout; explicit alpha-blend limits; ground-contact tests. |
+| Transparency sorting/shadows | Artifacts/missing shadows | Cutout opaque first; alpha blend opt-in with limits; no billboard conventional shadows; SAT shadow pairing explicit. |
+| Per-instance palette/SSBO complexity | Scope creep | Shared palette rows now; arbitrary overrides deferred; profile must support region masks. |
+| MMA refactor regresses legacy path | Gate failure | Additive representation/renderer; default/legacy untouched; run 10K gate; no changes to current renderer hot paths unless isolated and gated. |
+| C# glue/binding drift | API break | Regenerate glue and C# API via normal workflow; C# compile check; no hand-written wrappers. |
+| Licensing/provenance | Distribution risk | Confirm root Apache-2.0 scope; retain notices/modification statements; no paper figures/OpenClipArt assets; provenance note. |
+| In-engine capture needs GPU/reproducibility | Tooling friction | Pinned Godot + gpu-lock; record settings/source hashes; deterministic phase sampling; CPU path for flat/silhouette tests. |
+| Many API/asset-format iterations | Rework | Freeze v1 format after Stage 1 with versioning; keep SAT format untouched. |
+
+---
+
+## 9. Decisions resolved with the owner
+
+1. **Lighting/appearance contract:** fixed baked/unlit colours for now. Later we
+   can consider darkening/tinting an impostor when its entity lies in SAT shadow
+   coverage; that is a later milestone.
+2. **Capture environment:** Godot offscreen capture is accepted for material
+   fidelity, with C# as the post-processor. Captures run under GPU lock and the
+   pinned/build engine.
+3. **Runtime host and sequence:** build and validate a separate `SdfImpostor3D`
+   node first as one item in a scene; integrate it with `MultiMeshAnimator3D`
+   and other areas later. Keep separate classes; a configured child/template and
+   shared renderer core are the intended LOD path without per-entity nodes.
+4. **First asset:** a humanoid first, using the existing `human-priest` Walk
+   pose with fixed vertex colours.
+5. **Camera/billboard scope:** eye-level orbit and 45-degree downward (bird's-eye)
+   orbit; plan for two elevation bands and test whether one 45-degree set can be
+   reused at eye level. The first orbit used 8 horizontal views per band and a
+   full camera-facing billboard.
+6. **Palette scope:** shared palette rows/team palettes later; arbitrary
+   per-instance recolouring deferred.
+7. **RegSDF priority:** bitmap hybrid + silhouette first; multi-colour RegSDF is
+   a later opt-in profile.
+8. **LOD/promotion:** manual/opt-in first; automatic distance switching later.
+9. **SAT shadow ownership:** an in-engine SAT renderer is the eventual goal;
+   cross that bridge when reached and prefer an in-engine implementation over
+   retrofitting the harness if that is cleaner. It is not a prerequisite for the
+   standalone impostor node.
+
+---
+
+## 10. Provenance and licensing notes
+
+- Paper: Andrew W. Hlynka and David Mould, *Multi-Colour Distance Fields*
+  (Graphics Interface 2026). Use the paper for algorithm understanding; do not
+  copy paper text, figures or PDFs into Goddem docs/assets without permission.
+- Repository: `https://github.com/hlynka-a/multicolourdistancefields` root
+  `LICENSE` is Apache License 2.0. If any code is copied/adapted, preserve the
+  license and notices, mark modified files, and record the exact source commit
+  and modifications in a provenance document. Check third-party/demo asset
+  licences separately; the OpenClipArt example images are not automatically
+  Apache-2.0 and must not be shipped as Goddem assets.
+- Prefer implementing the algorithms in Goddem's own C# bake project with a
+  documented reference/port relationship, keeping reference code isolated and
+  tests explicit. Any native `msdfgen` reuse follows its existing licence in
+  `thirdparty/msdfgen` and the SAT helper's established pattern.
+- SAT's C# Baker/DDS/BC4/PNG code is project-owned and reusable within the
+  repository; keep SAT's asset format and tests intact when extracting shared
+  helpers.
+
+---
+
+## 11. Proposed file map and first actions
+
+Planning artifacts (this stage only):
+
+- `goddem/Plans/SDFImposterPlan.md` (this document).
+
+Expected implementation locations (not created yet):
+
+- `2dogMT/twodog.sdfimpostor/` - C# asset format, region/palette extraction,
+  distance fields, packing/encoding, validation;
+- `2dogMT/twodog.sdfimpostor.tests/` - xUnit tests; add projects to
+  `2dogMT/2dog.slnx`;
+- Godot capture tool/CLI under an editor/tool location to be agreed (likely
+  `goddem/tools/sdf_impostor_capture/` or a dedicated editor plugin), using a
+  pinned Godot binary and `gpu-lock` for captures;
+- `goddem/core/goddem/sdfimpostor/` or resource-specific loader for manifest
+  and atlas metadata (follow existing `bonevat_sat` validation/loading style);
+- `goddem/scene/resources/3d/sdf_impostor_archetype.{h,cpp}`;
+- `goddem/scene/3d/sdf_impostor_renderer.{h,cpp}`;
+- `goddem/scene/3d/multimesh_animator_3d.{h,cpp}` extension for impostor
+  entities/representation;
+- `goddem/tests/sdfimpostor/` or `goddem/tests/bonevat/engine_vat/` harness
+  additions and evidence JSON; `animation-bench-webgpu/main.gd` opt-in flags;
+- `goddem/docs/SDFImpostor.md` (usage/limits) and updates to
+  `Plans/MultiMeshAnimator3D.MD`, `docs/bonevat_engine_integration.md` and
+  handover only after implementation/acceptance.
+
+First actions after owner approval:
+
+1. Approve/narrow the open decisions in Section 9.
+2. Run Stage 0 reference and capture feasibility under `gpu-lock`.
+3. Freeze the v1 manifest/atlas schema and the single-channel SDF reconstruction
+   contract.
+4. Build the static bitmap-hybrid vertical slice before any RegSDF or engine
+   default work.
+5. Keep all work additive; do not touch stock/VAT defaults, SurvivorDemo,
+   external VAT/SAT contracts or the pinned release until a validated stage is
+   ready for its own gate and release decision.
+
+---
+
+## 12. Initial standalone milestone (2026-12-29, working tree)
+
+Implemented as an uncommitted first slice for visual review:
+
+- Native `SdfImpostor3D` (`scene/3d/sdf_impostor_3d.{h,cpp}`, registered in
+  `scene/register_scene_types.cpp`): standalone `MeshInstance3D`-derived node
+  loading a manifest and colour/silhouette PNG atlases, full camera-facing
+  billboard shader, 8 yaw view selection, elevation band selection, SDF
+  coverage cutout, depth write, shadows off, `view_override`/`band_override`
+  debug properties and `get_impostor_info()`.
+- C# baker (`2dogMT/twodog.sdfimpostor`): RGBA PNG I/O, premultiplied-alpha box
+  downsample, exact Euclidean silhouette SDF, colour/silhouette atlas packing,
+  contact sheet and `sdf_impostor_v1` manifest writer.
+- Capture/test harness (snapshotted in `goddem/tests/sdfimpostor/` and run in
+  `animation-bench-webgpu`): orthographic 8-view captures at 0 and 45 degrees
+  for `human-priest` Walk pose at 0.25 s, fixed-colour unshaded capture.
+- Generated test asset under
+  `animation-bench-webgpu/sdfimpostor/human_priest/`: 288x384 cells, 8 views x 2
+  bands, colour/silhouette atlases 288x6144, manifest.json, contact_sheet.png.
+
+Validation so far:
+
+- Engine build succeeded; standalone scene loaded the manifest (`valid=true`,
+  `view_count=8`, `band_count=2`) and rendered 25 screenshots without runtime or
+  shader errors (only the known shutdown warning).
+- Eye-level orbit auto-selected band 0 and showed correct front/side/back views
+  at 45-degree yaw steps.
+- 45-degree-down orbit auto-selected band 1 and showed correct bird's-eye views.
+- Forcing band 1 at eye level clearly changed the silhouette (top of head and
+  shoulders visible, feet/torso foreshortened). A 2D scale/stretch cannot recover
+  the missing eye-level shape, so two captured bands are required for this use
+  case.
+- Review sheets: `W:\Work\Godot\artifacts\sdfimpostor\rendered_eye_orbit.png`,
+  `rendered_down45_orbit.png`, `rendered_eye_forced45.png`,
+  `eye_vs_forced45.png`, `reference_capture_sheet.png`; HTML viewer
+  `W:\Work\Godot\artifacts\sdfimpostor\review.html`.
+
+### 12.1 Animation and palette slice (2026-12-29, working tree)
+
+- Capture now samples clip phases; `human-priest` Walk captured as 16 frames x
+  8 views x 2 bands at 576x768 (256 reference PNGs).
+- Baker supports `--frames`, `--duration`, `--looping`, `--static`, horizontal
+  frame columns (`row = band*views + view`, `col = frame`), 16-frame animated
+  atlas (3072x4096 per colour/silhouette), and optional extracted
+  `region_atlas.png` + shared `palette.png` rows (`--palette-regions 12
+  --palette-variants 2` -> `default`, `azure`, `forest`).
+- `SdfImpostor3D` now has `play()` / `stop()` / `seek(seconds)` /
+  `set_animation_phase` / `set_animation_speed` and `palette_id`; shader selects
+  frame from `phase_offset + timeline_time * speed / duration` and looks up
+  shared palette rows only for classified region pixels (row 0 keeps the exact
+  colour atlas).
+- Validation: animated 16-frame eye-level and 45-degree-down frame sheets
+  rendered; playback advanced phase 0.0125 -> 0.3676 over 12 frames and stopped
+  cleanly; palette rows rendered at both elevations; static orbit still passes.
+  C# tests: 4 passed (PNG roundtrip, SDF polarity, static bake, animated/palette
+  bake).
+- Review sheets: `rendered_anim_eye_frames.png`,
+  `rendered_anim_down45_frames.png`, `rendered_palette_rows.png` under
+  `W:\Work\Godot\artifacts\sdfimpostor\`; HTML viewer includes them.
+
+### 12.2 Batched MultiMeshAnimator3D integration (2026-12-29, working tree)
+
+- New `SdfImpostorRenderer` (`scene/3d/sdf_impostor_renderer.{h,cpp}`) loads one
+  manifest per archetype, creates shared colour/silhouette/region/palette
+  textures and one MultiMesh per archetype, packs active entity transforms plus
+  per-instance custom data (phase offset, palette id, normalized phase rate)
+  and draws through the shared shader (`sdf_impostor_shader.h` now serves both
+  the standalone node and the batched renderer).
+- `MultiMeshAnimator3D` additions:
+  - `REPRESENTATION_SDF_IMPOSTOR` (value 5) in the representation enum;
+  - `add_impostor_entity(transform, manifest_path, clip_id=0)`;
+  - `set_entity_impostor_archetype(entity, manifest_path, clip_id=0)` to bind an
+    impostor archetype to an existing VAT entity for representation switching;
+  - `set_entity_palette` / `get_entity_palette`;
+  - transforms, bulk transforms, visibility, play/stop/seek/speed/phase,
+    remove and statistics route through the impostor path when the entity's
+    active representation is `SDF_IMPOSTOR`.
+- Standalone `SdfImpostor3D` now also supports frame/palette uniforms through the
+  shared shader; `use_instance_data` switches between standalone uniforms and
+  MultiMesh `INSTANCE_CUSTOM`.
+- Validation: `sdf_impostor_population_test.tscn` with 64 grid entities + one
+  VAT entity switched `BONEVAT -> SDF_IMPOSTOR -> BONEVAT -> SDF_IMPOSTOR`.
+  Stats reported 65 entities, 1 impostor archetype, 1 impostor batch, 65 active
+  impostor entries, 4 shared atlas textures; hide/show toggled active 64/65;
+  bulk update applied 64/64. Representation switch log: `id=4294967360
+  impostor=5 vat=0 impostor_again=5`. The switch entity remained one EntityID.
+  Rendered 8 screenshots at eye level and 45-degree down across 4 yaw angles with
+  mixed local facing and palettes (`rendered_mma_population.png`).
+- Limitations of this slice: one batch per archetype (no per-archetype spatial
+  shards yet), archetypes cached until renderer shutdown, automatic distance
+  LOD/hysteresis not yet added, no C# glue regeneration yet, no SAT shadow
+  darkening yet.
+
+### 12.3 Automatic distance LOD with hysteresis (2026-12-29, working tree)
+
+- `MultiMeshAnimator3D` now supports per-entity `set_entity_lod_distance(entity,
+  metres)` (0 disables) and population `lod_hysteresis` (`set_lod_hysteresis`,
+  default 0.15, range 0..0.5). Automatic switching requires a VAT rig plus a
+  bound impostor archetype and skips interactive/physics/capability-promoted
+  entities.
+- Once per population internal tick, camera distance drives:
+  - switch VAT -> impostor above `threshold * (1 + hysteresis)`;
+  - switch impostor -> VAT below `threshold * (1 - hysteresis)`;
+  - remain in the current representation inside the band.
+  Entities keep their `EntityID`, normalized phase, speed, playing state,
+  transform, visibility and palette binding. Switching preserves stopped/running
+  state (fixed during validation so a stopped entity no longer resumes on
+  switch-back).
+- Validation: one VAT/impostor-bound humanoid, threshold 8 m, hysteresis 0.2
+  (switch band 6.4..9.6 m), camera distances: 4.123 m (VAT), 8.062 m stays VAT,
+  11.045 m switches to impostor, 8.062 m stays impostor, 5.099 m switches back
+  to VAT, 11.045 m switches to impostor again. All 6 checks passed
+  (`failed=0`); review sheet `rendered_mma_lod.png`.
+- Still no fade/dither at the transition; visual pop is accepted for this
+  opt-in test. No spatial shards/eviction yet.
+
+### 12.4 Per-archetype spatial shards (2026-12-29, working tree)
+
+- `SdfImpostorRenderer` now owns a centered XZ spatial shard grid per archetype
+  (default 38 m, configurable through `MultiMeshAnimator3D.spatial_shard_cell_size`;
+  range 16..4096, max 512 shards per archetype with overflow to shard 0).
+  Each shard gets its own MultiMesh/instance, active entry pack, conservative
+  cached AABB and empty-shard reuse; the archetype material/atlases remain
+  shared.
+- Entities store shard index, dense slot and last cell key; single and bulk
+  transforms migrate entries when the cell changes; visibility, palette and
+  animation updates route to the current shard entry. Empty shards stay in the
+  lookup for reuse (not freed until renderer shutdown in this slice).
+- Validation (`sdf_impostor_population_test.tscn`, 16 m cells, 8x8 grid at
+  2.6 m spacing plus one switched VAT entity): 9 shards, 9 populated before
+  bulk, bulk move applied 64/64 and migrated entries leaving 9 total / 6
+  populated while all 65 entities stayed active. Rendered review sheet updated.
+
+### 12.5 C# bindings and 10K regression gate (2026-12-29)
+
+- Regenerated Mono glue from the built engine. `SdfImpostor3D` is now generated
+  in C# (`ManifestPath`, `ViewOverride`, `BandOverride`, `Play/Stop/Seek`,
+  `SetAnimationPhase/Speed`, `SetPaletteId`, `GetImpostorInfo`, etc.) and
+  `MultiMeshAnimator3D` exposes `AddImpostorEntity`,
+  `SetEntityImpostorArchetype`, `SetEntityPalette/GetEntityPalette`,
+  `SetEntityLodDistance/GetEntityLodDistance`, `LodHysteresis`, and
+  `Representation.SdfImpostor`.
+- C# compile test against the newly built `goddem/bin/GodotSharp/Api/Release/
+  GodotSharp.dll` passed (uses standalone node controls, archetype/palette/LOD
+  APIs, representation enum, bulk transforms).
+- Mandatory full-detail 10K legacy gate, two clean 3 s runs on the new binary
+  and two same-session pinned `2026-12-29` control runs:
+  - new: 66.91 / 67.11 FPS, median 15.31 / 15.20 ms, p95 16.31 / 16.35 ms,
+    VRAM 314.4 MB, static 1486.4 MB, sys delta 1712.4 / 1677.6 MB;
+  - pinned control same session: 67.34 / 66.65 FPS, median 15.22 / 15.22 ms,
+    p95 16.26 / 16.32 ms, VRAM 314.4 MB, static 1486.4 MB, sys delta
+    1661.0 / 1708.2 MB.
+  - All within observed run-to-run noise; static/VRAM identical. Logs:
+    `W:\Work\Godot\.tmp\sdf_gate_new*.log`, `sdf_gate_pin*.log`.
+- Checkpoint committed after gate; next: cache eviction under a VRAM budget,
+  BC4/DDS compression, tightening framing/contact, SAT shadow darkening and
+  engine SAT renderer later.

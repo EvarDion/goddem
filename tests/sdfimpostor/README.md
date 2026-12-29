@@ -1,0 +1,123 @@
+﻿# SDF Impostor standalone slice - validation notes (2026-12-29)
+
+This directory snapshots the first standalone-node validation scripts. They are
+run from `W:\Work\Godot\animation-bench-webgpu` so the imported `human-priest`
+GLB is available at `res://assets/avatars/human-priest.glb`; the generated test
+asset lives at `animation-bench-webgpu/sdfimpostor/human_priest/`.
+
+## What is validated
+
+- `SdfImpostor3D` loads a `sdf_impostor_v1` manifest with colour and silhouette
+  atlases, 8 yaw views and 2 elevation bands (0 and 45 degrees).
+- Eye-level camera orbit auto-selects band 0; 45-degree downward orbit
+  auto-selects band 1.
+- Forcing band 1 at eye level produces the wrong top-down silhouette, proving
+  that one 45-degree set is not sufficient for eye-level use in this case.
+
+## Commands
+
+Each GPU run was wrapped in:
+
+```powershell
+& "W:\Work\Tools\OpenCode.CLI\AlphiSoft.OpenCode.CLI.exe" gpu-lock run `
+  --session $env:OPENCODE_SESSION_ID --access exclusive --json --timeout 300 `
+  --quiet-seconds 5 -- <command>
+```
+
+Capture (run with the pinned or built engine):
+
+```powershell
+<godot-console.exe> --path W:\Work\Godot\animation-bench-webgpu `
+  res://sdf_impostor_capture.tscn --rendering-method forward_plus `
+  --rendering-driver vulkan --resolution 800x600 --audio-driver Dummy -- `
+  --out=W:/Work/Godot/.tmp/sdfimpostor/captures
+```
+
+Bake (C#):
+
+```powershell
+dotnet run --project W:\Work\Godot\2dogMT\twodog.sdfimpostor\twodog.sdfimpostor.csproj `
+  -c Release -- bake `
+  --capture-dir W:/Work/Godot/.tmp/sdfimpostor/captures `
+  --out-dir W:/Work/Godot/animation-bench-webgpu/sdfimpostor/human_priest `
+  --name human-priest --clip Walk --views 8 --band-reps 0,45 `
+  --cell-width 288 --cell-height 384 --world-width 2.175 --world-height 2.9 `
+  --center-y 0.7 --pixel-range 16
+```
+
+Visual validation:
+
+```powershell
+<godot-console.exe> --path W:\Work\Godot\animation-bench-webgpu `
+  res://sdf_impostor_visual_test.tscn --rendering-method forward_plus `
+  --rendering-driver vulkan --resolution 640x640 --audio-driver Dummy -- `
+  --out=W:/Work/Godot/.tmp/sdfimpostor/render
+```
+
+Review sheets from this run are in `W:\Work\Godot\artifacts\sdfimpostor\`
+(`review.html`, `rendered_eye_orbit.png`, `rendered_down45_orbit.png`,
+`rendered_eye_forced45.png`, `eye_vs_forced45.png`).
+
+## Animation and palette slice
+
+Animated asset: `animation-bench-webgpu/sdfimpostor/human_priest_anim/`
+(16 Walk frames, 8 views, 2 bands, 192x256 cells, 3072x4096 atlases, 12-region
+palette with `default`/`azure`/`forest` rows).
+
+- Capture: add `--frames=16 --clip=Walk` to the capture command (256 PNGs in
+  `captures_anim`).
+- Bake: add `--static 0 --frames 16 --duration 1.3333 --looping 1
+  --palette-regions 12 --palette-variants 2`.
+- Render: run `res://sdf_impostor_animation_test.tscn` with
+  `--out=W:/Work/Godot/.tmp/sdfimpostor/render_anim`.
+
+Validation on the built engine: `SDF_IMPOSTOR_ANIM_INFO` reported 16 frames,
+`frame_count=16`, duration 1.3333, palette rows 3/regions 12; playback check
+advanced phase from 0.0125 to 0.3676 across 12 frames and stopped cleanly;
+32 frame images + 6 palette images rendered with no errors (only known shutdown
+warning). `rendered_anim_eye_frames.png`, `rendered_anim_down45_frames.png` and
+`rendered_palette_rows.png` are in `W:\Work\Godot\artifacts\sdfimpostor\`.
+C# tests: 4 passed (PNG, SDF polarity, static bake, animated frame/palette bake).
+
+## MultiMeshAnimator3D batched integration
+
+Run `res://sdf_impostor_population_test.tscn` from `animation-bench-webgpu`
+(`--resolution 1280x720 --out=W:/Work/Godot/.tmp/sdfimpostor/render_pop`).
+
+- Adds 64 grid entities with `add_impostor_entity(transform, manifest, 0)`,
+  mixed local yaw and palette rows 0/1/2, and stops each at a deterministic
+  phase.
+- Adds one VAT rig entity, binds the manifest with
+  `set_entity_impostor_archetype`, then switches representation
+  `5 -> 0 -> 5` while checking the EntityID remains valid.
+- Exercises hide/show and a 64-entity bulk transform update.
+- Test uses 16 m spatial shard cells and a 2.6 m-spaced grid: 9 impostor shards
+  (9 populated) before the bulk update; after the bulk move 9 total / 6
+  populated with all 65 entries active. Hide/show active 64/65; bulk applied
+  64/64; representation switch returned `5/0/5`. Review sheet:
+  `W:\Work\Godot\artifacts\sdfimpostor\rendered_mma_population.png`.
+- Automatic LOD test: 8 m threshold, 0.2 hysteresis; all six transitions passed
+  and stopped phase stayed 0.2500. Shard count/cell size are exposed in
+  `get_population_statistics()["impostor"]`.
+
+## Automatic distance LOD with hysteresis
+
+Run `res://sdf_impostor_lod_test.tscn` from `animation-bench-webgpu`
+(`--resolution 640x640 --out=W:/Work/Godot/.tmp/sdfimpostor/render_lod`).
+
+- One humanoid VAT entity bound to the animated impostor manifest;
+  threshold 8 m, hysteresis 0.2 (switch band 6.4..9.6 m).
+- Results: 4.123 m VAT (0), 8.062 m stays VAT, 11.045 m switches to impostor
+  (5), 8.062 m stays impostor, 5.099 m switches back to VAT, 11.045 m switches
+  to impostor again; all 6 checks passed, `failed=0`.
+- Stopped phase stayed 0.2500 before/after (switch-back no longer resumes
+  stopped entities).
+- Review sheet: `W:\Work\Godot\artifacts\sdfimpostor\rendered_mma_lod.png`.
+
+## Current limitations
+
+Fixed/unlit colours; PNG atlases (not BC4/DDS yet); one batch per archetype
+(no spatial shards/cache eviction yet); no transition fade/dither; no SAT
+shadow, C# glue or BC4/streaming yet. The standalone node is
+`MeshInstance3D`-derived; population batching uses the shared asset/shader core
+without creating one scene node per entity.

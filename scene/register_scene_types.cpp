@@ -259,6 +259,7 @@
 #include "scene/3d/mesh_instance_3d.h"
 #include "scene/3d/modifier_bone_target_3d.h"
 #include "scene/3d/multimesh_animator_3d.h"
+#include "scene/3d/sdf_impostor_3d.h"
 #include "scene/3d/multimesh_instance_3d.h"
 #include "scene/3d/node_3d.h"
 #include "scene/3d/occluder_instance_3d.h"
@@ -768,6 +769,7 @@ void register_scene_types() {
 #endif // PHYSICS_3D_DISABLED
 	GDREGISTER_CLASS(MultiMeshInstance3D);
 	GDREGISTER_CLASS(MultiMeshAnimator3D);
+	GDREGISTER_CLASS(SdfImpostor3D);
 
 	GDREGISTER_CLASS(Curve3D);
 	GDREGISTER_CLASS(Path3D);

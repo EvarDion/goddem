@@ -35,6 +35,7 @@
  * later plan stages.
  */
 class MultiMeshAnimatorRenderer;
+class SdfImpostorRenderer;
 
 class MultiMeshAnimator3D : public Node3D {
 	GDCLASS(MultiMeshAnimator3D, Node3D);
@@ -49,6 +50,7 @@ public:
 		REPRESENTATION_CPU_SKELETAL = 2,
 		REPRESENTATION_STATIC_MESH = 3,
 		REPRESENTATION_RAGDOLL = 4,
+		REPRESENTATION_SDF_IMPOSTOR = 5,
 	};
 
 	/** Orthogonal shadow-caster mode; SAT is a shadow tier, not a body mesh. */
@@ -72,6 +74,9 @@ private:
 	LocalVector<uint32_t> rig_ref_counts;
 	LocalVector<ObjectID> rig_object_ids;
 	HashMap<ObjectID, uint32_t> rig_lookup;
+	LocalVector<String> impostor_manifest_paths;
+	LocalVector<uint32_t> impostor_ref_counts;
+	HashMap<String, uint32_t> impostor_lookup;
 
 	LocalVector<Transform3D> entity_transforms;
 	LocalVector<Vector3> entity_velocities;
@@ -80,6 +85,10 @@ private:
 	LocalVector<float> entity_speeds;
 	LocalVector<int32_t> entity_animation_ids;
 	LocalVector<uint32_t> entity_rig_indices;
+	LocalVector<uint32_t> entity_impostor_indices;
+	LocalVector<int32_t> entity_impostor_clips;
+	LocalVector<int32_t> entity_palette_ids;
+	LocalVector<float> entity_lod_distances;
 	LocalVector<uint32_t> entity_generations;
 	LocalVector<uint8_t> entity_representations;
 	LocalVector<uint8_t> entity_shadow_modes;
@@ -94,9 +103,14 @@ private:
 	LocalVector<LocalVector<uint32_t>> bulk_local_indices;
 	LocalVector<LocalVector<Transform3D>> bulk_transforms;
 	LocalVector<uint32_t> bulk_used_rigs;
+	LocalVector<LocalVector<uint32_t>> bulk_impostor_local_indices;
+	LocalVector<LocalVector<Transform3D>> bulk_impostor_transforms;
+	LocalVector<uint32_t> bulk_used_impostors;
 	int entity_count = 0;
 	MultiMeshAnimatorRenderer *renderer = nullptr;
+	SdfImpostorRenderer *impostor_renderer = nullptr;
 	double batch_timeline_time = 0.0;
+	float lod_hysteresis = 0.15f;
 
 	bool _decode_entity(EntityID p_entity, uint32_t &r_slot) const;
 	void _initialize_entity_slot(uint32_t p_slot);
@@ -104,9 +118,14 @@ private:
 	uint32_t _allocate_entity_slot();
 	uint32_t _acquire_rig(const Ref<MultiMeshAnimatorRig> &p_rig, String &r_error);
 	void _release_rig(uint32_t p_rig_index);
+	bool _acquire_impostor(const String &p_manifest_path, uint32_t &r_index, String &r_error);
+	void _release_impostor(uint32_t p_index);
+	bool _is_impostor_entity(uint32_t p_slot) const;
+	uint32_t _add_impostor_render_entry(uint32_t p_slot, String &r_error);
 
 	bool _evaluate_entity_pose(uint32_t p_slot, Vector<float> &r_local_pose,
 			Vector<float> &r_global_pose, Vector<float> &r_skin_matrices) const;
+	void _update_automatic_lod();
 	void _advance_population(double p_delta);
 	void _sync_entity_animation_to_renderer(uint32_t p_slot);
 	void _remove_entity_from_renderer(uint32_t p_slot);
@@ -124,6 +143,79 @@ public:
 	EntityID add_entity(const Transform3D &p_transform,
 			Ref<MultiMeshAnimatorRig> p_rig,
 			int p_animation_id);
+
+	/**
+	 * Adds an entity rendered with a shared SDF impostor archetype and no rig.
+	 * Purpose: Integrates baked SDF impostors into the population as a batched
+	 * representation without creating per-entity scene nodes.
+	 * Parameters: p_transform - entity root transform; p_manifest_path - sdf_impostor_v1
+	 * manifest; p_clip_id - source clip index metadata (0 for the current one-clip assets).
+	 * Returns: Generation-tagged EntityID, or 0 on failure.
+	 * Side effects: Acquires/caches the archetype, adds one MultiMesh entry and compact SoA state.
+	 * Thread safety: Main thread only.
+	 * Performance: Shared atlas load once per manifest; O(1) insert plus batch dirty flags.
+	 * Limitations: Manual representation; no automatic distance LOD yet.
+	 */
+	EntityID add_impostor_entity(const Transform3D &p_transform, const String &p_manifest_path, int p_clip_id = 0);
+
+	/**
+	 * Binds an SDF impostor archetype to an existing entity for later representation switching.
+	 * Purpose: Lets a VAT entity toggle to REPRESENTATION_SDF_IMPOSTOR while preserving its EntityID.
+	 * Parameters: p_entity - existing entity; p_manifest_path - sdf_impostor_v1 manifest;
+	 * p_clip_id - source clip index metadata.
+	 * Returns: Nothing; invalid/stale entities and bad manifests are rejected with errors.
+	 * Side effects: Acquires/caches archetype and stores its index; does not change the active representation.
+	 * Thread safety: Main thread only.
+	 * Performance: One-time atlas load if not already cached.
+	 * Limitations: Binding a second archetype releases the previous binding reference.
+	 */
+	void set_entity_impostor_archetype(EntityID p_entity, const String &p_manifest_path, int p_clip_id = 0);
+
+	/**
+	 * Selects a shared palette row for an entity.
+	 * Purpose: Recolours region-classified impostor pixels from the shared palette texture.
+	 * Parameters: p_entity - existing entity; p_palette_id - row in the archetype palette.
+	 * Returns: Nothing; out-of-range ids are rejected with errors.
+	 * Side effects: Updates the entity's palette id and its active impostor render entry if any.
+	 * Thread safety: Main thread only.
+	 * Performance: O(1) plus one batch buffer dirty flag.
+	 * Limitations: Only affects impostor entities/profiles with an extracted region mask.
+	 */
+	void set_entity_palette(EntityID p_entity, int p_palette_id);
+	int get_entity_palette(EntityID p_entity) const;
+
+	/**
+	 * Enables automatic VAT/impostor LOD switching for one entity.
+	 * Purpose: Uses camera distance to switch a VAT-and-impostor-bound entity to
+	 * the batched SDF impostor beyond the threshold and back to VAT inside the
+	 * hysteresis band.
+	 * Parameters: p_entity - entity with both a VAT rig and bound impostor archetype;
+	 * p_distance - positive threshold in metres; 0 disables automatic LOD.
+	 * Returns: Nothing; unsupported entities or invalid distances are rejected with errors.
+	 * Side effects: Stores the threshold and lets the population internal process
+	 * switch representations while preserving the EntityID and normalized phase.
+	 * Thread safety: Main thread only.
+	 * Performance: O(1) per entity distance check per population tick when enabled.
+	 * Limitations: Manual set_entity_representation remains authoritative when no
+	 * threshold is set; switching can still pop without a fade.
+	 */
+	void set_entity_lod_distance(EntityID p_entity, float p_distance);
+	float get_entity_lod_distance(EntityID p_entity) const;
+
+	/**
+	 * Sets the automatic LOD hysteresis ratio.
+	 * Purpose: Prevents flicker around the impostor switch threshold.
+	 * Parameters: p_hysteresis - ratio in [0, 0.5]; switch to impostor above
+	 * threshold*(1+hysteresis), switch back below threshold*(1-hysteresis).
+	 * Returns: Nothing; out-of-range values are rejected.
+	 * Side effects: Applies to all automatically switched entities.
+	 * Thread safety: Main thread only.
+	 * Performance: O(1).
+	 * Limitations: Hysteresis is symmetric around the per-entity threshold.
+	 */
+	void set_lod_hysteresis(float p_hysteresis);
+	float get_lod_hysteresis() const { return lod_hysteresis; }
+
 	void remove_entity(EntityID p_entity);
 	bool has_entity(EntityID p_entity) const;
 	int get_entity_count() const { return entity_count; }
