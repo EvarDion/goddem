@@ -1,9 +1,9 @@
 ﻿# Goddem - SDF Impostor System Implementation Plan
 
-**Status:** Proposed plan; initial standalone fixed-colour prototype implemented
-in the working tree (uncommitted; awaiting visual review). No runtime default,
-release pin, benchmark result or external baking contract is changed by this
-document.
+**Status:** Implemented through committed checkpoints `7a19a8c0249dd2` and
+`68de744e3231d9` on branch `BoneVATAnimations` (clean engine tree, 2026-12-29).
+No new release tag/pin has been created for SDF impostors yet; defaults remain
+legacy and the existing `2026-12-29` pin is unchanged.
 **Date:** 2026-12-29
 **Baseline:** pin `2026-12-29`, tag `goddem-mma-2026-12-29`, code commit
 `4b4442db5bb76c`, version `4.8.stable.mono.2dog.b55.4b4442db5`.
@@ -916,7 +916,7 @@ First actions after owner approval:
 
 ---
 
-## 12. Initial standalone milestone (2026-12-29, working tree)
+## 12. Implemented SDF impostor milestones (2026-12-29)
 
 Implemented as an uncommitted first slice for visual review:
 
@@ -953,7 +953,7 @@ Validation so far:
   `eye_vs_forced45.png`, `reference_capture_sheet.png`; HTML viewer
   `W:\Work\Godot\artifacts\sdfimpostor\review.html`.
 
-### 12.1 Animation and palette slice (2026-12-29, working tree)
+### 12.1 Initial slice, animation and palette (2026-12-29, committed `7a19a8c0249dd2`)
 
 - Capture now samples clip phases; `human-priest` Walk captured as 16 frames x
   8 views x 2 bands at 576x768 (256 reference PNGs).
@@ -976,7 +976,7 @@ Validation so far:
   `rendered_anim_down45_frames.png`, `rendered_palette_rows.png` under
   `W:\Work\Godot\artifacts\sdfimpostor\`; HTML viewer includes them.
 
-### 12.2 Batched MultiMeshAnimator3D integration (2026-12-29, working tree)
+### 12.2 Batched MultiMeshAnimator3D integration (2026-12-29, committed `7a19a8c0249dd2`)
 
 - New `SdfImpostorRenderer` (`scene/3d/sdf_impostor_renderer.{h,cpp}`) loads one
   manifest per archetype, creates shared colour/silhouette/region/palette
@@ -1009,7 +1009,7 @@ Validation so far:
   LOD/hysteresis not yet added, no C# glue regeneration yet, no SAT shadow
   darkening yet.
 
-### 12.3 Automatic distance LOD with hysteresis (2026-12-29, working tree)
+### 12.3 Automatic distance LOD with hysteresis (2026-12-29, committed `7a19a8c0249dd2`)
 
 - `MultiMeshAnimator3D` now supports per-entity `set_entity_lod_distance(entity,
   metres)` (0 disables) and population `lod_hysteresis` (`set_lod_hysteresis`,
@@ -1032,7 +1032,7 @@ Validation so far:
 - Still no fade/dither at the transition; visual pop is accepted for this
   opt-in test. No spatial shards/eviction yet.
 
-### 12.4 Per-archetype spatial shards (2026-12-29, working tree)
+### 12.4 Per-archetype spatial shards (2026-12-29, committed `7a19a8c0249dd2`)
 
 - `SdfImpostorRenderer` now owns a centered XZ spatial shard grid per archetype
   (default 38 m, configurable through `MultiMeshAnimator3D.spatial_shard_cell_size`;
@@ -1074,7 +1074,7 @@ Validation so far:
   BC4/DDS compression, tightening framing/contact, SAT shadow darkening and
   engine SAT renderer later.
 
-### 12.6 Archetype eviction and compact atlas encodings (2026-12-29, working tree)
+### 12.6 Archetype eviction and compact atlas encodings (2026-12-29, committed `68de744e3231d9`)
 
 - `SdfImpostorRenderer::release_archetype` now evicts an archetype when its last
   reference is released: frees shards, MultiMesh/instance RIDs, textures,
@@ -1107,3 +1107,55 @@ Validation so far:
   16.25 ms, VRAM 314.4 MB, static 1486.4 MB, sys delta 1707.7 / 1723.4 MB.
   Within noise; logs `W:\Work\Godot\.tmp\sdf2_gate_new*.log` and
   `sdf2_gate_pin*.log`.
+
+
+### 12.7 Current state and next session
+
+- Engine branch `BoneVATAnimations` is clean; code checkpoints are
+  `7a19a8c0249dd2` and `68de744e3231d9` (with this docs handover commit on top).
+  Key code commits:
+  - `7a19a8c0249dd2` - standalone `SdfImpostor3D`, C# baker, MMA batched
+    representation, automatic LOD/hysteresis, per-archetype shards, C# glue,
+    first 10K gate;
+  - `68de744e3231d9` - archetype eviction and BC4 silhouette / R8 region
+    encodings, second 10K gate.
+- C# `2dogMT` repo: commits `13a4fc26` (baker + 4 tests) and `9e667942`
+  (BC4/R8 encodings). Unrelated pre-existing `AGENTS.md` changes remain on that
+  working tree; do not include them in SDF commits.
+- No new release pin/tag. Existing stable pin remains `2026-12-29` / tag
+  `goddem-mma-2026-12-29` / code `4b4442db5bb76c` / version
+  `4.8.stable.mono.2dog.b55.4b4442db5`; `pinned/goddem-gdr/current` still points
+  there. Do not overwrite that pin when SDF is eventually pinned.
+- Implemented for SDF: fixed baked/unlit colours; standalone 8-view/2-band
+  billboard node; 16-frame Walk animation with play/stop/seek/speed/phase; shared
+  palette rows (`default`/`azure`/`forest`); batched MMA `SDF_IMPOSTOR`
+  representation; manual and automatic 8 m + 0.2 hysteresis LOD switching;
+  per-archetype XZ shards; eviction on last reference release; compressed
+  silhouette/region atlases; C# glue/API; GDScript validation scenes.
+- Next likely work, in priority order:
+  1. Add a transition treatment (dithered/fade) at the automatic LOD boundary
+     without breaking cutoff/depth.
+  2. SAT shadow interaction for fixed-colour impostors: darken/tint when the
+     entity is in SAT shadow coverage. This is deferred and should reuse SAT
+     coverage/tier data rather than baking a new shadow system.
+  3. Decide the eventual engine SAT renderer approach (in-engine implementation
+     preferred over retrofitting the harness) - not a prerequisite for impostor
+     rendering.
+  4. Tune capture framing/ground contact, especially 45-degree-down full
+     camera-facing billboard pivot; add family/LOD manifests beyond one clip/LOD.
+  5. Add 50K/100K impostor population benchmarks using the existing 50 s spiral
+     harness, measure shards/draws/VRAM/static/RAM and compare with full MMA.
+  6. When stable, create a new SDF impostor release label/tag and pin directory;
+     preserve `2026-12-29` and all older pins. Before any new engine commit run
+     the mandatory full-detail 10K gate.
+- Review artifacts: `W:\Work\Godot\artifacts\sdfimpostor\review.html` with
+  `reference_capture_sheet.png`, `rendered_eye_orbit.png`,
+  `rendered_down45_orbit.png`, `rendered_eye_forced45.png`,
+  `eye_vs_forced45.png`, `rendered_anim_eye_frames.png`,
+  `rendered_anim_down45_frames.png`, `rendered_palette_rows.png`,
+  `rendered_mma_population.png`, `rendered_mma_lod.png`.
+- Generated test assets (local, not tracked): `animation-bench-webgpu/sdfimpostor/
+  human_priest/` (static, old PNG silhouette) and `human_priest_anim/`
+  (16 frames + palette, BC4/R8 compressed). Validation scripts are in
+  `animation-bench-webgpu/sdf_impostor_*.gd/.tscn` and archived in
+  `goddem/tests/sdfimpostor/`.
