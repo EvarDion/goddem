@@ -110,6 +110,8 @@ private:
 		float phase_offset = 0.0f;
 		float phase_rate = 1.0f;
 		int row = 0;
+		int row_b = -1;
+		float row_blend = 0.0f;
 		int tier = 0;
 		bool visible = true;
 		bool active = false;
@@ -127,6 +129,12 @@ private:
 		int atlas_height = 0;
 		float duration = 1.0f;
 		float pixel_range = 8.0f;
+		// Linear fit of baked row shadow support along light travel versus
+		// cot(elevation): extent = shadow_height_slope * cot(elev) + shadow_footprint_extent.
+		// Used by continuous sun-row warp so elevation scaling stays continuous
+		// across bands (the footprint term stops high-sun shadows over-stretching).
+		float shadow_height_slope = 1.0f;
+		float shadow_footprint_extent = 0.0f;
 		int64_t atlas_bytes = 0;
 		LocalVector<Band> bands;
 		LocalVector<Vector4> rects;
@@ -206,7 +214,10 @@ private:
 	void _apply_light_to_material(AtlasState *p_state);
 	void _apply_terrain_to_material(AtlasState *p_state);
 	int _classify_row(const AtlasState *p_state, const Transform3D &p_entity_transform) const;
-	Transform3D _make_shadow_transform(const AtlasState *p_state, const Transform3D &p_entity_transform, int p_row) const;
+	int _classify_row_for_band(const AtlasState *p_state, const Transform3D &p_entity_transform, int p_band_index) const;
+	Transform3D _make_row_transform(const AtlasState *p_state, const Transform3D &p_entity_transform, int p_row) const;
+	Transform3D _make_shadow_transform(const AtlasState *p_state, const Transform3D &p_entity_transform, int p_row,
+			int p_row_b, float p_blend) const;
 	void _update_entry_row_and_transform(AtlasState *p_state, Entry &r_entry) const;
 	void _flush_state(AtlasState *p_state, double p_timeline_time);
 	void _write_entry_buffer(const AtlasState *p_state, const Entry &p_entry, float *r_dst) const;

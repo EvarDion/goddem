@@ -237,6 +237,48 @@ bool SatShadowRenderer::_load_atlas(AtlasState *p_state, String &r_error) {
 			!_read_rects(root, "atlas_rects", rows, p_state->atlas_rects, r_error)) {
 		return false;
 	}
+	// Fit the baked shadow extents along each row's light travel axis against
+	// cot(band.rep). The footprint term keeps elevation scaling continuous across
+	// elevation bands without over-stretching high-sun body footprints.
+	{
+		double sum_x = 0.0;
+		double sum_y = 0.0;
+		double sum_xx = 0.0;
+		double sum_xy = 0.0;
+		int fit_count = 0;
+		const int orientation_count = MAX(orientations, 1);
+		for (int band_index = 0; band_index < int(p_state->bands.size()); band_index++) {
+			const Band &band = p_state->bands[band_index];
+			const float rep_radians = Math::deg_to_rad(band.rep);
+			const float cot_rep = std::cos(rep_radians) / MAX(std::sin(rep_radians), 0.001f);
+			for (int orientation = 0; orientation < orientation_count; orientation++) {
+				const int row = band_index * orientation_count + orientation;
+				if (row >= int(p_state->rects.size())) {
+					break;
+				}
+				const Vector4 rect = p_state->rects[row];
+				const float row_width = 2.0f * band.radius * rect.z;
+				const float row_depth = 2.0f * band.radius * rect.w;
+				const float row_phi = float(orientation) * Math::TAU / float(orientation_count);
+				const float support = row_width * std::fabs(std::sin(row_phi)) +
+						row_depth * std::fabs(std::cos(row_phi));
+				sum_x += cot_rep;
+				sum_y += support;
+				sum_xx += cot_rep * cot_rep;
+				sum_xy += cot_rep * support;
+				fit_count++;
+			}
+		}
+		const double denominator = double(fit_count) * sum_xx - sum_x * sum_x;
+		if (fit_count > 1 && std::fabs(denominator) > 1e-9) {
+			const double slope = (double(fit_count) * sum_xy - sum_x * sum_y) / denominator;
+			const double base = (sum_y - slope * sum_x) / double(fit_count);
+			if (std::isfinite(slope) && std::isfinite(base) && slope > 1e-4) {
+				p_state->shadow_height_slope = float(slope);
+				p_state->shadow_footprint_extent = MAX(float(base), 0.0f);
+			}
+		}
+	}
 	Ref<Texture2D> atlas_texture;
 	if (!_load_atlas_texture(p_state->json_path, root.get("stem", ""), atlas_texture, r_error)) {
 		return false;
@@ -484,6 +526,25 @@ void SatShadowRenderer::_apply_terrain_to_material(AtlasState *p_state) {
 	p_state->material->set_shader_parameter("terrain_bias", terrain_bias);
 }
 
+int SatShadowRenderer::_classify_row_for_band(const AtlasState *p_state, const Transform3D &p_entity_transform, int p_band_index) const {
+	if (p_state == nullptr || p_state->orientations <= 0 || p_state->bands.is_empty()) {
+		return 0;
+	}
+	const Basis inverse_basis = p_entity_transform.basis.inverse();
+	Vector3 local_dir = inverse_basis.xform(light_direction);
+	const float length_squared = local_dir.length_squared();
+	if (!(length_squared > 1e-12f) || !std::isfinite(length_squared)) {
+		local_dir = Vector3(0.0f, -1.0f, 0.0f);
+	} else {
+		local_dir /= std::sqrt(length_squared);
+	}
+	const float orientation_step = Math::TAU / float(p_state->orientations);
+	int orientation = int(std::round(std::atan2(local_dir.x, local_dir.z) / orientation_step));
+	orientation = Math::posmod(orientation, p_state->orientations);
+	const int clamped_band = CLAMP(p_band_index, 0, int(p_state->bands.size()) - 1);
+	return CLAMP(clamped_band * p_state->orientations + orientation, 0, MAX(p_state->rows - 1, 0));
+}
+
 int SatShadowRenderer::_classify_row(const AtlasState *p_state, const Transform3D &p_entity_transform) const {
 	if (p_state == nullptr || p_state->orientations <= 0 || p_state->bands.is_empty()) {
 		return 0;
@@ -504,14 +565,10 @@ int SatShadowRenderer::_classify_row(const AtlasState *p_state, const Transform3
 			break;
 		}
 	}
-	const float orientation_step = Math::TAU / float(p_state->orientations);
-	int orientation = int(std::round(std::atan2(local_dir.x, local_dir.z) / orientation_step));
-	orientation = Math::posmod(orientation, p_state->orientations);
-	const int row = CLAMP(band_index * p_state->orientations + orientation, 0, MAX(p_state->rows - 1, 0));
-	return row;
+	return _classify_row_for_band(p_state, p_entity_transform, band_index);
 }
 
-Transform3D SatShadowRenderer::_make_shadow_transform(const AtlasState *p_state, const Transform3D &p_entity_transform, int p_row) const {
+Transform3D SatShadowRenderer::_make_row_transform(const AtlasState *p_state, const Transform3D &p_entity_transform, int p_row) const {
 	if (p_state == nullptr || p_state->bands.is_empty()) {
 		return p_entity_transform;
 	}
@@ -557,15 +614,15 @@ Transform3D SatShadowRenderer::_make_shadow_transform(const AtlasState *p_state,
 			}
 			const float sin_elevation = CLAMP(-local_light.y, 0.0f, 1.0f);
 			const float cos_elevation = std::sqrt(MAX(1.0f - sin_elevation * sin_elevation, 0.0f));
-			const float rep_radians = Math::deg_to_rad(p_state->bands[band_index].rep);
-			const float sin_rep = MAX(std::sin(rep_radians), 0.001f);
-			const float cot_rep = std::cos(rep_radians) / sin_rep;
-			float stretch = 1.0f;
-			if (cot_rep > 1e-4f && sin_elevation > 1e-4f) {
-				stretch = CLAMP((cos_elevation / sin_elevation) / cot_rep, 0.25f, 3.0f);
-			}
 			const float ux = std::sin(row_phi);
 			const float uz = std::cos(row_phi);
+			const float support = width * std::fabs(ux) + depth * std::fabs(uz);
+			const float cot_actual = cos_elevation / MAX(sin_elevation, 0.02f);
+			const float target_extent = p_state->shadow_height_slope * cot_actual + p_state->shadow_footprint_extent;
+			float stretch = 1.0f;
+			if (support > 1e-4f && target_extent > 1e-4f) {
+				stretch = CLAMP(target_extent / support, 0.1f, 4.0f);
+			}
 			const float sm1 = stretch - 1.0f;
 			const float s00 = 1.0f + sm1 * ux * ux;
 			const float s01 = sm1 * ux * uz;
@@ -592,9 +649,74 @@ Transform3D SatShadowRenderer::_make_shadow_transform(const AtlasState *p_state,
 	return Transform3D(shadow_basis, center);
 }
 
+Transform3D SatShadowRenderer::_make_shadow_transform(const AtlasState *p_state, const Transform3D &p_entity_transform,
+		int p_row, int p_row_b, float p_blend) const {
+	const Transform3D transform_a = _make_row_transform(p_state, p_entity_transform, p_row);
+	if (p_row_b < 0 || p_blend <= 0.001f) {
+		return transform_a;
+	}
+	const Transform3D transform_b = _make_row_transform(p_state, p_entity_transform, p_row_b);
+	if (p_blend >= 0.999f) {
+		return transform_b;
+	}
+	const Vector3 col_x = transform_a.basis.get_column(0).lerp(transform_b.basis.get_column(0), p_blend);
+	const Vector3 col_y = transform_a.basis.get_column(1).lerp(transform_b.basis.get_column(1), p_blend);
+	const Vector3 col_z = transform_a.basis.get_column(2).lerp(transform_b.basis.get_column(2), p_blend);
+	const Vector3 origin = transform_a.origin.lerp(transform_b.origin, p_blend);
+	return Transform3D(Basis(col_x, col_y, col_z), origin);
+}
+
 void SatShadowRenderer::_update_entry_row_and_transform(AtlasState *p_state, Entry &r_entry) const {
-	r_entry.row = _classify_row(p_state, r_entry.entity_transform);
-	r_entry.shadow_transform = _make_shadow_transform(p_state, r_entry.entity_transform, r_entry.row);
+	r_entry.row_b = -1;
+	r_entry.row_blend = 0.0f;
+	if (p_state == nullptr || p_state->orientations <= 0 || p_state->bands.is_empty()) {
+		r_entry.row = 0;
+		r_entry.shadow_transform = r_entry.entity_transform;
+		return;
+	}
+	Vector3 local_dir = r_entry.entity_transform.basis.inverse().xform(light_direction);
+	const float length_squared = local_dir.length_squared();
+	if (!(length_squared > 1e-12f) || !std::isfinite(length_squared)) {
+		local_dir = Vector3(0.0f, -1.0f, 0.0f);
+	} else {
+		local_dir /= std::sqrt(length_squared);
+	}
+	const float elevation = Math::rad_to_deg(std::asin(CLAMP(-local_dir.y, -1.0f, 1.0f)));
+	int band_index = int(p_state->bands.size()) - 1;
+	for (int i = 0; i < int(p_state->bands.size()); i++) {
+		if (elevation < p_state->bands[i].hi) {
+			band_index = i;
+			break;
+		}
+	}
+	r_entry.row = _classify_row_for_band(p_state, r_entry.entity_transform, band_index);
+	// Crossfade adjacent elevation bands inside a short blend zone around each
+	// boundary so crisp high-sun shadows do not pop between baked silhouettes.
+	const int band_count = int(p_state->bands.size());
+	for (int i = 0; i + 1 < band_count; i++) {
+		const float boundary = p_state->bands[i].hi;
+		const float lower_width = p_state->bands[i].hi - p_state->bands[i].lo;
+		const float upper_width = p_state->bands[i + 1].hi - p_state->bands[i + 1].lo;
+		const float zone = MIN(1.5f, 0.35f * MIN(lower_width, upper_width));
+		if (!(zone > 1e-4f) || std::fabs(elevation - boundary) >= zone) {
+			continue;
+		}
+		const float t = CLAMP((elevation - (boundary - zone)) / (2.0f * zone), 0.0f, 1.0f);
+		const float blend = t * t * (3.0f - 2.0f * t);
+		const int row_low = _classify_row_for_band(p_state, r_entry.entity_transform, i);
+		const int row_high = _classify_row_for_band(p_state, r_entry.entity_transform, i + 1);
+		if (blend >= 0.999f) {
+			r_entry.row = row_high;
+		} else if (blend > 0.001f) {
+			r_entry.row = row_low;
+			r_entry.row_b = row_high;
+			r_entry.row_blend = blend;
+		} else {
+			r_entry.row = row_low;
+		}
+		break;
+	}
+	r_entry.shadow_transform = _make_shadow_transform(p_state, r_entry.entity_transform, r_entry.row, r_entry.row_b, r_entry.row_blend);
 }
 
 uint32_t SatShadowRenderer::_allocate_local_index(AtlasState *p_state) {
@@ -868,8 +990,11 @@ void SatShadowRenderer::clear_terrain_state() {
 }
 
 void SatShadowRenderer::_write_entry_buffer(const AtlasState *p_state, const Entry &p_entry, float *r_dst) const {
+	// MultiMesh stride with colors + custom data: transform 0..11, color 12..15,
+	// custom 16..19. Color carries (row_b, row_blend, 0, 0) for elevation-band
+	// crossfades; custom carries phase offset, row + tier*256, rate, origin_rel.
 	if (!p_entry.visible) {
-		for (int j = 0; j < 16; j++) {
+		for (int j = 0; j < 20; j++) {
 			r_dst[j] = 0.0f;
 		}
 		return;
@@ -887,9 +1012,13 @@ void SatShadowRenderer::_write_entry_buffer(const AtlasState *p_state, const Ent
 	r_dst[9] = t.basis.rows[2][1];
 	r_dst[10] = t.basis.rows[2][2];
 	r_dst[11] = t.origin.z;
-	r_dst[12] = p_entry.phase_offset;
-	r_dst[13] = float(p_entry.row) + float(CLAMP(p_entry.tier, 0, 8)) * 256.0f;
-	r_dst[14] = p_entry.phase_rate;
+	r_dst[12] = p_entry.row_b >= 0 ? float(p_entry.row_b) : 0.0f;
+	r_dst[13] = p_entry.row_b >= 0 ? CLAMP(p_entry.row_blend, 0.0f, 1.0f) : 0.0f;
+	r_dst[14] = 0.0f;
+	r_dst[15] = 0.0f;
+	r_dst[16] = p_entry.phase_offset;
+	r_dst[17] = float(p_entry.row) + float(CLAMP(p_entry.tier, 0, 8)) * 256.0f;
+	r_dst[18] = p_entry.phase_rate;
 	// Per-instance quad-center offset from the entity origin along the horizontal
 	// light travel direction: fragment adds dot(world - quad_center, travel) and
 	// this value to recover dot(world - entity_origin, travel), which maps a
@@ -897,7 +1026,7 @@ void SatShadowRenderer::_write_entry_buffer(const AtlasState *p_state, const Ent
 	const Vector3 entity_origin = p_entry.entity_transform.origin;
 	const float origin_rel = (t.origin.x - entity_origin.x) * penumbra_travel_xz.x +
 			(t.origin.z - entity_origin.z) * penumbra_travel_xz.y;
-	r_dst[15] = origin_rel;
+	r_dst[19] = origin_rel;
 }
 
 void SatShadowRenderer::_flush_state(AtlasState *p_state, double p_timeline_time) {
@@ -920,7 +1049,7 @@ void SatShadowRenderer::_flush_state(AtlasState *p_state, double p_timeline_time
 		while (new_capacity < active_count) {
 			new_capacity *= 2;
 		}
-		rs->multimesh_allocate_data(p_state->multimesh, new_capacity, RSE::MULTIMESH_TRANSFORM_3D, false, true);
+		rs->multimesh_allocate_data(p_state->multimesh, new_capacity, RSE::MULTIMESH_TRANSFORM_3D, true, true);
 		rs->multimesh_set_mesh(p_state->multimesh, grid_mesh->get_rid());
 		p_state->capacity = new_capacity;
 		p_state->buffer_dirty = true;
@@ -942,15 +1071,15 @@ void SatShadowRenderer::_flush_state(AtlasState *p_state, double p_timeline_time
 	}
 	if (p_state->buffer_dirty) {
 		const int capacity = p_state->capacity;
-		p_state->buffer.resize(capacity * 16);
+		p_state->buffer.resize(capacity * 20);
 		float *out = p_state->buffer.ptrw();
 		for (int i = 0; i < active_count; i++) {
 			const Entry &entry = p_state->entries[p_state->active_entries[i]];
-			_write_entry_buffer(p_state, entry, out + i * 16);
+			_write_entry_buffer(p_state, entry, out + i * 20);
 		}
 		for (int i = active_count; i < capacity; i++) {
-			float *dst = out + i * 16;
-			for (int j = 0; j < 16; j++) {
+			float *dst = out + i * 20;
+			for (int j = 0; j < 20; j++) {
 				dst[j] = 0.0f;
 			}
 		}
