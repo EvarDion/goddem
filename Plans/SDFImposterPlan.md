@@ -1,9 +1,10 @@
 ﻿# Goddem - SDF Impostor System Implementation Plan
 
-**Status:** Implemented through committed checkpoints `7a19a8c0249dd2` and
-`68de744e3231d9` on branch `BoneVATAnimations` (clean engine tree, 2026-12-29).
-No new release tag/pin has been created for SDF impostors yet; defaults remain
-legacy and the existing `2026-12-29` pin is unchanged.
+**Status:** Implemented through committed checkpoints `7a19a8c0249dd2`,
+`68de744e3231d9`, `056aa3d7c95cf4` and `60f9c3fef90863` on branch
+`BoneVATAnimations` (clean engine tree, 2026-12-29). No new release tag/pin has
+been created for SDF impostors yet; defaults remain legacy and the existing
+`2026-12-29` pin is unchanged.
 **Date:** 2026-12-29
 **Baseline:** pin `2026-12-29`, tag `goddem-mma-2026-12-29`, code commit
 `4b4442db5bb76c`, version `4.8.stable.mono.2dog.b55.4b4442db5`.
@@ -1133,8 +1134,9 @@ Validation so far:
   per-archetype XZ shards; eviction on last reference release; compressed
   silhouette/region atlases; C# glue/API; GDScript validation scenes.
 - Next likely work, in priority order:
-  1. Add a transition treatment (dithered/fade) at the automatic LOD boundary
-     without breaking cutoff/depth.
+  1. (Completed in section 12.8 / commit `60f9c3fef90863`) Add a transition
+     treatment (dithered/fade) at the automatic LOD boundary without breaking
+     cutoff/depth.
   2. SAT shadow interaction for fixed-colour impostors: darken/tint when the
      entity is in SAT shadow coverage. This is deferred and should reuse SAT
      coverage/tier data rather than baking a new shadow system.
@@ -1159,3 +1161,58 @@ Validation so far:
   (16 frames + palette, BC4/R8 compressed). Validation scripts are in
   `animation-bench-webgpu/sdf_impostor_*.gd/.tscn` and archived in
   `goddem/tests/sdfimpostor/`.
+
+### 12.8 Opt-in dithered LOD crossfade (2026-12-29, committed `60f9c3fef90863`)
+
+- `MultiMeshAnimator3D` adds `lod_transition_duration` property plus
+  `set_lod_transition_duration(float)` / `get_lod_transition_duration()`
+  (seconds in `[0, 2]`, default `0` = previous instant remove/add switch).
+  `get_population_statistics()` adds `lod = {active_transition_count,
+  transition_duration, hysteresis}`.
+- When enabled and the old entry exists, `set_entity_representation` keeps the
+  outgoing render entry (alpha `1`) and adds the incoming entry (alpha `0`),
+  recording outgoing render index/representation/elapsed. `_update_lod_transitions`
+  ramps progress `0 -> 1` over the duration each population tick: incoming alpha
+  = progress, outgoing alpha = `1 - progress`; at completion incoming snaps to
+  alpha `1` and outgoing is removed. Hysteresis and target representation
+  semantics stay unchanged (`get_entity_representation` reports the target).
+- Complementary screen-door dither shared by both shaders: interleaved gradient
+  noise from `FRAGCOORD.xy`; VAT keeps `dither < alpha` (discard otherwise) and
+  SDF impostor keeps `dither >= 1 - alpha`, applied after the existing SDF
+  coverage cutoff. Thus each screen pixel belongs to exactly one representation
+  during the crossfade, SDF cutout/depth-write stays intact, and VAT keeps its
+  opaque depth behavior (`discard` only; no alpha blending/extra material modes).
+- Per-instance alpha transport: VAT packs `skin_cache_slot + alpha * 0.499` in
+  `INSTANCE_CUSTOM.w` (shader decodes slot via `floor(w + 0.5)` and alpha via
+  `fract(w) / 0.499`); SDF impostor uses `INSTANCE_CUSTOM.w` as alpha and keeps
+  the standalone uniform `transition_alpha` default `1.0`.
+- During transition, single/bulk transforms, visibility and palette update both
+  entries. Animation-control calls (`play`/`stop`/`seek`/`set_animation_speed`/
+  `set_animation_phase`), non-looping clip end, `set_entity_impostor_archetype`
+  and entity removal clear/settle the outgoing entry; no stale entries or
+  eviction while referenced. Both entries are drawn during the opt-in window.
+- Validation (`sdf_impostor_transition_test.tscn`; 8 m threshold, 0.2
+  hysteresis, 0.8 s transition): all checks passed (`failed=0`). Near VAT: 10
+  body + 4 attachment active, 0 impostor; far switch: target 5,
+  `active_transition_count=1`, both entries active (10 body + 4 attachment VAT
+  + 1 impostor); after completion: single impostor entry (VAT 0/0); reverse
+  completes to VAT (0 impostor); hide/show mid-transition toggles both entries;
+  `set_animation_phase` finishes immediately and keeps target; stopped phase
+  preserved at `0.2500`. Existing instant LOD test (6/6, default duration 0),
+  population test (shards 9/9 -> 9/6, eviction/reload), and standalone animation
+  test still pass. C# glue regenerated and `GodotSharp.dll` API rebuilt;
+  `build_assemblies.py` still exits 1 only at the unrelated Android.targets
+  packaging step; C# compile test using `LodTransitionDuration` passed.
+- Third 10K full-detail gate (2 new + 2 same-session pinned `2026-12-29`
+  controls): new 67.62 / 67.25 FPS, median 14.96 / 15.06 ms, p95 16.12 / 16.08
+  ms, VRAM 314.4 MB, static 1488.3 MB, sys delta 1700.2 / 1708.5 MB; pinned
+  67.82 / 67.85 FPS, median 14.98 / 15.00 ms, p95 16.09 / 16.03 ms, VRAM
+  314.4 MB, static 1488.3 MB, sys delta 1714.5 / 1481.4 MB. Within noise;
+  logs `W:\Work\Godot\.tmp\sdf3_gate_new*.log` and `sdf3_gate_pin*.log`.
+- Review sheet:
+  `W:\Work\Godot\artifacts\sdfimpostor\rendered_mma_lod_transition.png`
+  (VAT -> impostor at 11 m and reverse at 5 m, cropped around the character).
+- Remaining next work: SAT shadow darkening (reuse SAT coverage/tier data),
+  engine SAT renderer decision (in-engine preferred), capture framing/ground
+  contact tuning and multi-clip/multi-LOD manifests, 50K/100K impostor
+  population benchmarks, and eventual release tag/pin preserving `2026-12-29`.

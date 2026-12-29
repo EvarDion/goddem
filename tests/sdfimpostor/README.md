@@ -114,6 +114,38 @@ Run `res://sdf_impostor_lod_test.tscn` from `animation-bench-webgpu`
   stopped entities).
 - Review sheet: `W:\Work\Godot\artifacts\sdfimpostor\rendered_mma_lod.png`.
 
+## Opt-in dithered LOD crossfade
+
+Run `res://sdf_impostor_transition_test.tscn` from `animation-bench-webgpu`
+(`--resolution 640x640 --out=W:/Work/Godot/.tmp/sdfimpostor/render_transition`).
+
+- `MultiMeshAnimator3D.lod_transition_duration` (`set_lod_transition_duration`,
+  `get_lod_transition_duration`, seconds in `[0, 2]`, default `0` = instant
+  switch). This test uses `0.8` s with the same 8 m threshold and 0.2
+  hysteresis.
+- During a switch the outgoing entry stays visible and the incoming entry is
+  added with alpha `0`; a per-tick ramp drives incoming alpha `0 -> 1` and
+  outgoing `1 -> 0`. VAT and SDF impostor shaders use matching complementary
+  screen-space dither (`VAT keeps dither < alpha`; `impostor keeps dither >=
+  1 - alpha`), so every pixel belongs to exactly one representation while the
+  SDF coverage cutout/depth-write path and opaque VAT depth behavior stay
+  unchanged.
+- Results: all checks passed (`failed=0`) for both directions: near VAT has
+  10 body + 4 attachment entries and 0 impostor entries; after the far switch
+  target representation is 5 with `active_transition_count=1` and both entries
+  active (10 body + 4 attachment VAT entries, 1 impostor entry); after the
+  crossfade only the impostor entry remains (VAT 0/0); reverse completes back to
+  VAT (0 impostor); hide/show mid-transition toggles both entries; an
+  animation-control call finishes the transition immediately and keeps the
+  target; stopped phase stayed `0.2500`. Statistics add
+  `get_population_statistics()["lod"] = {active_transition_count,
+  transition_duration, hysteresis}`.
+- Note: both representations are drawn for the opt-in transition window. The
+  default `0` duration keeps the previous instant switch path (existing LOD
+  test still passes 6/6).
+- Review sheet:
+  `W:\Work\Godot\artifacts\sdfimpostor\rendered_mma_lod_transition.png`.
+
 ## Cache eviction and compact encodings
 
 - The population test removes all entities after rendering: stats go to
@@ -130,8 +162,8 @@ Run `res://sdf_impostor_lod_test.tscn` from `animation-bench-webgpu`
 
 ## Current limitations
 
-Fixed/unlit colours; no transition fade/dither; no SAT shadow or engine SAT
-renderer; no per-archetype VRAM budget beyond evict-on-last-release; C# glue is
-generated but not needed by the harness scripts. The standalone node is
-`MeshInstance3D`-derived; population batching uses the shared asset/shader core
-without creating one scene node per entity.
+Fixed/unlit colours; opt-in dithered crossfade only on the VAT <-> SDF impostor
+switch (no SAT shadow or engine SAT renderer yet); no per-archetype VRAM budget
+beyond evict-on-last-release; C# glue is generated but not needed by the harness
+scripts. The standalone node is `MeshInstance3D`-derived; population batching
+uses the shared asset/shader core without creating one scene node per entity.

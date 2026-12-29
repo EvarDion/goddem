@@ -2,10 +2,11 @@
 
 > **Current workstream note (2026-12-29):** The active SDF impostor handover is
 > `W:\Work\Godot\handover.md`, with the implementation plan in
-> `Plans/SDFImposterPlan.md` sections 12.1-12.7. Engine branch
-> `BoneVATAnimations` is clean at `68de744e3231d9`; SDF is not yet release-pinned.
-> The MultiMeshAnimator3D release notes below remain the historical record for
-> pin `2026-12-29` (`goddem-mma-2026-12-29`).
+> `Plans/SDFImposterPlan.md` sections 12.1-12.8 (latest code checkpoint
+> `60f9c3fef90863`, opt-in dithered LOD crossfade). Engine branch
+> `BoneVATAnimations` is clean; SDF is not yet release-pinned. The
+> MultiMeshAnimator3D release notes below remain the historical record for pin
+> `2026-12-29` (`goddem-mma-2026-12-29`).
 
 ## Current state
 
