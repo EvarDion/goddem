@@ -1,0 +1,77 @@
+﻿{
+  "format": "sdf_lod_forward_offset_v1",
+  "code_commit": "94f3925fa41385",
+  "pin_label": "2026-12-29.1",
+  "pin_tag": "goddem-sdf-2026-12-29.1",
+  "version": "4.8.stable.mono.2dog.b57.94f3925fa",
+  "changes": [
+    "AdaptiveHybrid uses one forward-shifted 3D LOD origin for every LOD level: camera + forward * 8.0 m (full LOD0 distance)",
+    "Canonical FPS radii [8,16,24,32,48,64,96,128] m stay unchanged and are measured from the shared origin",
+    "Canonical 8-ring/9-level ladder shared by mesh, SAT shadow and animation; 9-colour debug palette and 9 SAT shadow tiers",
+    "F2 overlay draws eight ground rings around the shifted origin with LOD0..LOD8 counts; F1 cycles Mesh/Animation/Shadow/Off",
+    "Animation-rate floor: VAT and SDF impostors sample animation_lod 0 (stride 1) at every LOD; SAT phase follows the MMA/VAT reference phase"
+  ],
+  "validation": {
+    "build": "BUILD_EXIT=0",
+    "topdown_capture": "400 entities, flat ground, camera 8 m above ground pointing down, FOV 100: red LOD0 circle of characters centred on screen (tier0_avg=60)",
+    "ground_capture": "2000 entities, terrain, camera near ground: red characters directly in front, red F2 ring matches boundary (tier0_avg=49)",
+    "csharp_api": "dotnet build CSharpMmaTest.csproj exit 0; generated SdfLodSettings exposes FpsLodDistances, FovLodRadii, CanonicalLodLevelCount",
+    "full_rate_animation": "100K interactive preview ran smoothly with all VAT/SDF LODs at stride 1; user accepted ~30 FPS 100K full animation"
+  },
+  "gate_10k_pin_binary_vs_2026-12-29": {
+    "new1": {
+      "avg_fps": 62.11,
+      "median_frame_ms": 15.58,
+      "p95_frame_ms": 20.02,
+      "vram_peak_mb": 314.4,
+      "vram_delta_mb": 314.4,
+      "static_peak_mb": 1494.9,
+      "sys_ram_delta_mb": 1661.6
+    },
+    "new2": {
+      "avg_fps": 62.33,
+      "median_frame_ms": 15.54,
+      "p95_frame_ms": 19.71,
+      "vram_peak_mb": 314.4,
+      "vram_delta_mb": 314.4,
+      "static_peak_mb": 1494.9,
+      "sys_ram_delta_mb": 1696.5
+    },
+    "prev1": {
+      "avg_fps": 62.15,
+      "median_frame_ms": 15.58,
+      "p95_frame_ms": 19.81,
+      "vram_peak_mb": 314.4,
+      "vram_delta_mb": 314.4,
+      "static_peak_mb": 1494.8,
+      "sys_ram_delta_mb": 1713.7
+    },
+    "prev2": {
+      "avg_fps": 62.46,
+      "median_frame_ms": 15.48,
+      "p95_frame_ms": 19.97,
+      "vram_peak_mb": 314.4,
+      "vram_delta_mb": 314.4,
+      "static_peak_mb": 1494.8,
+      "sys_ram_delta_mb": 1706.4
+    }
+  },
+  "unresolved_issues": [
+    {
+      "id": "impostor-mesh-transition-flicker",
+      "status": "open",
+      "summary": "At the impostor<->mesh transition boundary, flickering is not isolated to the switching character; almost the entire screen flickers. Suspected cache clear, full-frame hitch/drop or other transition side effect. Not investigated in this pass; reproduce/profile next."
+    }
+  ],
+  "visual_artifacts": [
+    "artifacts/sdfimpostor/forward_lod_topdown_fov100.png",
+    "artifacts/sdfimpostor/forward_lod_ground_view.png"
+  ],
+  "logs": [
+    ".tmp/pin20261229_1_gate_new1.log",
+    ".tmp/pin20261229_1_gate_new2.log",
+    ".tmp/pin20261229_1_gate_prev1.log",
+    ".tmp/pin20261229_1_gate_prev2.log",
+    ".tmp/forward_csharp_build.log"
+  ]
+}

@@ -479,3 +479,35 @@ throttle CPU AnimationPlayer/Skeleton updates. Native engine-shadow tiers use
 the existing SAT tint path when mapped to atlas shadows; native-only levels are
 not individually recolourable in production shadow rendering. F1 debug tinting
 is opt-in and disabled in production.
+
+## Forward-offset 3D LOD origin, 9-level rings and full-rate animation (2026-12-29.1)
+
+- AdaptiveHybrid now uses one shared forward-shifted origin for every LOD level:
+  `camera_position + camera_forward * 8.0 m` (full LOD0 distance, full 3D
+  forward including pitch). Canonical radii stay `8, 16, 24, 32, 48, 64, 96,
+  128 m` and are measured from that origin; mesh, SAT shadow and animation all
+  receive the same ring level `0..8` (9-colour palette, 9 SAT shadow tiers,
+  16x1 SAT tint texture, 4-bit VAT/SDF packing).
+- F2 overlay draws the eight FPS rings around the shifted origin with counts and
+  timings; F1 cycles Mesh -> Animation -> Shadow -> Off.
+- Animation-rate floor: VAT and SDF impostors always sample `animation_lod = 0`
+  (stride 1) at every LOD; SAT shadow phase follows the MMA/VAT reference
+  phase, keeping shadows and meshes in sync. This removes the old SDF freeze at
+  LOD4+ (16-frame atlas vs stride 16/32).
+- Validation evidence: `results_sdf_lod_forward_offset.json`; captures
+  `artifacts/sdfimpostor/forward_lod_topdown_fov100.png` (8 m top-down red
+  circle centred on screen) and `forward_lod_ground_view.png` (red characters
+  directly in front at ground level). C# compile check passed with
+  `FpsLodDistances`, `FovLodRadii`, `CanonicalLodLevelCount`.
+- Mandatory 10K full-detail gate on pin binary vs `2026-12-29`: new
+  62.11 / 62.33 FPS, median 15.58 / 15.54 ms, p95 20.02 / 19.71 ms, VRAM
+  314.4 MB, static 1494.9 MB; pinned control 62.15 / 62.46 FPS, median
+  15.58 / 15.48 ms, p95 19.81 / 19.97 ms, VRAM 314.4 MB, static 1494.8 MB;
+  sys RAM within noise. Logs `.tmp/pin20261229_1_gate_*.log`.
+- **Unresolved issue:** near-full-screen flicker at the impostor <-> mesh
+  transition boundary (suspected cache clear/full-frame hitch, not yet
+  investigated). Tracked in `Plans/SDFImposterPlan.md` section 12.15.
+- New baseline pin: label `2026-12-29.1`, tag `goddem-sdf-2026-12-29.1`,
+  code commit `94f3925fa41385`, version `4.8.stable.mono.2dog.b57.94f3925fa`,
+  pin dir `W:/Work/Godot/pinned/goddem-gdr/2026-12-29.1`; old `2026-12-29`
+  preserved.

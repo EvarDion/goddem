@@ -2,15 +2,17 @@
 
 > **Current workstream note (2026-12-29):** The active SDF impostor handover is
 > `W:\Work\Godot\handover.md`, with the implementation plan in
-> `Plans/SDFImposterPlan.md` sections 12.1-12.13 (latest engine changes in
-> 12.13: adaptive CameraDistance / ScreenEccentricity / GroundFocus /
-> AdaptiveHybrid LOD modes, terrain callbacks, parallel selection, debug API and
-> impostor level 6 / 96 m demo default; earlier shade/live levels/transition
-> hardening in 12.12, baseline/spike in 12.10, moving/cell follow-up in 12.11).
-> Engine branch `BoneVATAnimations` is clean after the 12.13 commit; SDF is not
-> yet release-pinned. The
-> MultiMeshAnimator3D release notes below remain the historical record for pin
-> `2026-12-29` (`goddem-mma-2026-12-29`).
+> `Plans/SDFImposterPlan.md` sections 12.1-12.15. Latest engine changes are in
+> 12.15: forward-offset 3D LOD origin (`camera + forward * 8 m`) for every LOD
+> level, canonical 8-ring/9-level shared ladder, 9-colour debug tint, and
+> full-rate animation floor for VAT/SDF impostors pegged to SAT shadow phase.
+> Engine branch `BoneVATAnimations` is pinned at **`2026-12-29.1`** (tag
+> `goddem-sdf-2026-12-29.1`, code commit `94f3925fa41385`, version
+> `4.8.stable.mono.2dog.b57.94f3925fa`); predecessor `2026-12-29`
+> (`goddem-mma-2026-12-29`) is preserved. Unresolved issue: near-full-screen
+> flicker at the impostor <-> mesh transition boundary (section 12.15, not yet
+> investigated). The MultiMeshAnimator3D release notes below remain the
+> historical record for pin `2026-12-29` (`goddem-mma-2026-12-29`).
 
 ## Current state
 

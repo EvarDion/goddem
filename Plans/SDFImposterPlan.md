@@ -1563,3 +1563,66 @@ Validation so far:
   bench 10K 271.59/3.64ms, 100K 165.86/5.83ms at ~60% blend. Gate 9: new
   67.38/67.39 vs pin 67.32/67.20 FPS, VRAM 314.4 MB, static 1493.2 vs 1493.1 MB.
   Evidence `tests/sdfimpostor/results_sdf_lod_unified.json`.
+
+## 12.15 Forward-offset 3D LOD origin, 9-level rings and full-rate animation (2026-12-29, commit 94f3925fa41385)
+
+- **Shared forward-offset origin (all LOD levels):** AdaptiveHybrid computes one
+  virtual origin `lod_origin = camera_position + camera_forward * 8.0 m`
+  (full canonical LOD0 distance, i.e. the initial 4 m offset plus another 50%).
+  The camera's actual 3D forward vector is used, including vertical pitch; the
+  origin is not flattened to XZ. Every mesh, SAT shadow and animation LOD level
+  measures distance from this same origin. Canonical FPS radii remain unchanged:
+  `8, 16, 24, 32, 48, 64, 96, 128 m`; the camera sits on the LOD0 boundary and
+  forward on-axis cutoffs remain 8..128 m while behind/periphery coarsens.
+  Explicit CameraDistance / ScreenEccentricity / GroundFocus modes stay
+  available.
+- **Canonical 8-ring/9-level ladder:** shared ring level `0..8` is resolved once
+  per entity with shared hysteresis and assigned verbatim to mesh tiers, SAT
+  shadow levels and animation levels. `fps_lod_distances` and `fov_lod_radii`
+  are exposed on `SdfLodSettings` (defaults above / `[0.20,0.40,0.60,0.80,1.00,
+  1.20,1.50,1.85]`). SAT supports `MAX_SHADOW_LOD_LEVELS = 9` with a 16x1 tint
+  texture; VAT/SDF debug and animation packing use 4-bit fields over the 9-colour
+  palette (LOD0 red, LOD1 green, LOD2 blue, LOD3 yellow, LOD4 magenta, LOD5 cyan,
+  LOD6 orange, LOD7 white, LOD8 violet). Mesh VAT/SDF split thresholds map to
+  the first canonical boundary at or beyond the threshold.
+- **Debug overlay/tint:** F2 draws the eight FPS rings on the terrain around
+  `lod_origin`, marks the origin and shows offset/radii/counts/timings; FOV rings
+  and adaptive blend readouts were removed from the overlay. F1 still cycles
+  exactly one tint track: Mesh -> Animation -> Shadow -> Off.
+- **Animation-rate floor:** mesh/VAT and SDF impostors must never refresh slower
+  than the SAT/VAT reference animation. This build's reference is full-rate, so
+  every LOD samples `animation_lod = 0` (stride 1) for both VAT and SDF
+  impostors; previously the 16-frame SDF atlas froze at LOD4+ because stride
+  16/32 collapsed all frames to frame 0. SAT shadow phase is driven from the
+  MMA/VAT reference animation phase, keeping shadows and mesh/VAT in sync. The
+  shared ring levels remain recorded for diagnostics/F1 animation tint.
+- **Validation:** engine build `BUILD_EXIT=0`; top-down capture (400 entities,
+  flat ground, camera 8 m above ground pointing down, FOV 100) shows the red
+  LOD0 circle of characters centred on screen (`tier0_avg=60`); near-ground
+  terrain capture (2000 entities) shows red characters directly in front with
+  the red F2 ring matching the boundary (`tier0_avg=49`); C# compile check
+  passed including `FpsLodDistances`, `FovLodRadii`, `CanonicalLodLevelCount`.
+  100K interactive preview accepted by user (~30 FPS with full-rate animation).
+- **Mandatory 10K full-detail gate (pin binary vs 2026-12-29):** new
+  `62.11 / 62.33 FPS`, median `15.58 / 15.54 ms`, p95 `20.02 / 19.71 ms`,
+  VRAM peak/delta `314.4 MB`, static peak `1494.9 MB`, sys RAM delta
+  `1661.6 / 1696.5 MB`; same-session pinned `2026-12-29` control
+  `62.15 / 62.46 FPS`, median `15.58 / 15.48 ms`, p95 `19.81 / 19.97 ms`,
+  VRAM `314.4 MB`, static `1494.8 MB`, sys delta `1713.7 / 1706.4 MB`. Within
+  run-to-run noise; no VRAM/static regression. Logs
+  `.tmp/pin20261229_1_gate_*.log`; evidence
+  `tests/sdfimpostor/results_sdf_lod_forward_offset.json`.
+- **New baseline pin:** label `2026-12-29.1`, tag `goddem-sdf-2026-12-29.1`,
+  code commit `94f3925fa41385`, version `4.8.stable.mono.2dog.b57.94f3925fa`,
+  pin dir `W:\Work\Godot\pinned\goddem-gdr\2026-12-29.1`; `current` junction
+  repointed to it. Predecessor `2026-12-29` and all older pins preserved.
+  Visual evidence: `artifacts/sdfimpostor/forward_lod_topdown_fov100.png`,
+  `forward_lod_ground_view.png`.
+- **UNRESOLVED ISSUE - impostor/mesh transition flicker:** at the transition
+  boundary between impostor and mesh, flickering is not isolated to the
+  switching character; almost the entire screen flickers. This suggests a cache
+  clear, full-frame hitch/drop or other transition side effect rather than
+  normal dithered edge noise. Per user instruction it was not investigated in
+  this pass. Keep open as a priority follow-up: reproduce and profile the
+  transition, checking full-frame cache invalidation, SAT rebuild, renderer
+  buffer/rebuild and GDR/SAT synchronization.
