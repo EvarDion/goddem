@@ -1073,3 +1073,37 @@ Validation so far:
 - Checkpoint committed after gate; next: cache eviction under a VRAM budget,
   BC4/DDS compression, tightening framing/contact, SAT shadow darkening and
   engine SAT renderer later.
+
+### 12.6 Archetype eviction and compact atlas encodings (2026-12-29, working tree)
+
+- `SdfImpostorRenderer::release_archetype` now evicts an archetype when its last
+  reference is released: frees shards, MultiMesh/instance RIDs, textures,
+  material/shader refs and per-entity mapping arrays, sets `loaded=false`, and
+  keeps the archetype index/path. A later `acquire_archetype` lazily reloads the
+  manifest and GPU resources. Stats add `loaded_archetype_count` and report bytes
+  from manifest GPU-size fields (`color_bytes`, `silhouette_bytes`, `region_bytes`,
+  `palette.bytes`) rather than assuming RGBA8 for every texture.
+- C# baker encodings:
+  - colour atlas stays RGBA8 PNG (`color_atlas.png`, 50,331,648 B at 3072x4096);
+  - silhouette becomes BC4 DDS (`silhouette_atlas.dds`, 6,291,584 B) using the
+    existing `twodog.sat` `DdsEncoder.EncodeBc4`/`Bc4Encoder`;
+  - region IDs become grayscale R8 PNG (`region_atlas.png`, 12,582,912 B) instead
+    of RGBA8, with nearest filtering in the shader;
+  - palette stays tiny RGBA8 PNG (144 B GPU bytes for 12x3).
+  - Total test-asset atlas bytes: 150,995,088 -> 69,206,288 B (~54% lower;
+    ~144 MiB -> ~66 MiB GPU estimate). Engine loaders accept `.dds` or `.png` and
+    only force RGBA8 for colour/palette, preserving BC4/R8 formats.
+- Validation: population test after compression + eviction: shards 9/9 before
+  bulk, 9 total / 6 populated after bulk, all 65 active; empty population evicted
+  to `entity_count=0 loaded_archetypes=0 shards=0 atlas_textures=0`; re-adding one
+  entity reloaded `loaded_archetypes=1 active=1 atlas_textures=4`; stats
+  `atlas_bytes=69,206,288`; standalone animated/palette tests and visual sheets
+  still pass with BC4 silhouette + R8 region. C# tests: 4 passed (static/animated
+  bake assertions updated for DDS silhouette/grayscale region).
+- Second 10K full-detail gate after this memory pass (2 new + 2 same-session
+  pinned 2026-12-29 control runs): new 66.94 / 67.12 FPS, median 15.34 / 15.24 ms,
+  p95 16.26 / 16.16 ms, VRAM 314.4 MB, static 1486.4 MB, sys delta 1726.6 /
+  1713.2 MB; pinned 67.04 / 66.98 FPS, median 15.27 / 15.25 ms, p95 16.26 /
+  16.25 ms, VRAM 314.4 MB, static 1486.4 MB, sys delta 1707.7 / 1723.4 MB.
+  Within noise; logs `W:\Work\Godot\.tmp\sdf2_gate_new*.log` and
+  `sdf2_gate_pin*.log`.

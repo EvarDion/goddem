@@ -108,8 +108,32 @@ func _run() -> void:
 		for yaw in [0.0, 45.0, 90.0, 135.0]:
 			_place_camera(elevation, yaw)
 			await _save_frame("pop_%d_%03d.png" % [int(elevation), int(yaw)])
+	await _test_cache_eviction(switch_id)
 	print("SDF_POP_TEST_DONE out=%s" % _out_dir)
 	get_tree().quit(0)
+
+
+func _test_cache_eviction(switch_id: int) -> void:
+	for id in _ids:
+		_mma.call("remove_entity", id)
+	if switch_id > 0:
+		_mma.call("remove_entity", switch_id)
+	await get_tree().process_frame
+	var stats_unloaded: Dictionary = _mma.call("get_population_statistics")
+	var impostor_unloaded: Dictionary = stats_unloaded.get("impostor", {})
+	print("SDF_POP_TEST_EVICT entity_count=%d loaded_archetypes=%d shards=%d atlas_textures=%d" % [int(stats_unloaded.get("entity_count", 0)), int(impostor_unloaded.get("loaded_archetype_count", 0)), int(impostor_unloaded.get("shard_count", 0)), int(impostor_unloaded.get("atlas_texture_count", 0))])
+	var evicted_ok := int(stats_unloaded.get("entity_count", 0)) == 0 and int(impostor_unloaded.get("loaded_archetype_count", 0)) == 0 and int(impostor_unloaded.get("shard_count", 0)) == 0 and int(impostor_unloaded.get("atlas_texture_count", 0)) == 0
+	var reload_id: int = _mma.call("add_impostor_entity", Transform3D(Basis.IDENTITY, Vector3(0, 0, 0)), MANIFEST_PATH, 0)
+	await get_tree().process_frame
+	var stats_reloaded: Dictionary = _mma.call("get_population_statistics")
+	var impostor_reloaded: Dictionary = stats_reloaded.get("impostor", {})
+	print("SDF_POP_TEST_RELOAD id=%d loaded_archetypes=%d active=%d atlas_textures=%d" % [reload_id, int(impostor_reloaded.get("loaded_archetype_count", 0)), int(impostor_reloaded.get("active_entity_count", 0)), int(impostor_reloaded.get("atlas_texture_count", 0))])
+	var reload_ok := reload_id > 0 and int(impostor_reloaded.get("loaded_archetype_count", 0)) == 1 and int(impostor_reloaded.get("active_entity_count", 0)) == 1 and int(impostor_reloaded.get("atlas_texture_count", 0)) == 4
+	print("SDF_POP_TEST_CACHE evicted_ok=%s reload_ok=%s" % [str(evicted_ok), str(reload_ok)])
+	if not evicted_ok or not reload_ok:
+		push_error("SDF_POP_TEST_FAILED cache eviction/reload validation")
+	if reload_id > 0:
+		_mma.call("remove_entity", reload_id)
 
 
 func _add_representation_switch_entity() -> int:

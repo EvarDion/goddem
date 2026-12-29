@@ -126,6 +126,7 @@ private:
 	struct ArchetypeState {
 		String manifest_path;
 		uint32_t ref_count = 0;
+		bool loaded = false;
 		Ref<Texture2D> color_texture;
 		Ref<Texture2D> silhouette_texture;
 		Ref<Texture2D> region_texture;
@@ -147,6 +148,10 @@ private:
 		bool is_static = true;
 		Vector2 world_size;
 		Vector3 center_offset;
+		int64_t color_bytes = 0;
+		int64_t silhouette_bytes = 0;
+		int64_t region_bytes = 0;
+		int64_t palette_bytes = 0;
 		LocalVector<uint32_t> free_local_indices;
 		uint32_t next_local_index = 0;
 	};

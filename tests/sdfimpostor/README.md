@@ -114,10 +114,24 @@ Run `res://sdf_impostor_lod_test.tscn` from `animation-bench-webgpu`
   stopped entities).
 - Review sheet: `W:\Work\Godot\artifacts\sdfimpostor\rendered_mma_lod.png`.
 
+## Cache eviction and compact encodings
+
+- The population test removes all entities after rendering: stats go to
+  `entity_count=0`, `loaded_archetype_count=0`, `shard_count=0`,
+  `atlas_texture_count=0`; re-adding one entity lazily reloads the manifest
+  (`loaded=1`, `active=1`, 4 atlas textures).
+- Animated atlas now uses BC4 DDS for silhouette (`silhouette_atlas.dds`), R8
+  grayscale PNG for region IDs (`region_atlas.png`), RGBA8 PNG for colour, and a
+  tiny RGBA8 palette. Stats `atlas_bytes`: 150,995,088 -> **69,206,288 B**
+  (~54% lower; 3072x4096: colour 50,331,648 + BC4 6,291,584 + R8 12,582,912 +
+  palette 144).
+- Engine loaders accept DDS or PNG and preserve BC4/R8 formats for silhouette and
+  region textures.
+
 ## Current limitations
 
-Fixed/unlit colours; PNG atlases (not BC4/DDS yet); one batch per archetype
-(no spatial shards/cache eviction yet); no transition fade/dither; no SAT
-shadow, C# glue or BC4/streaming yet. The standalone node is
+Fixed/unlit colours; no transition fade/dither; no SAT shadow or engine SAT
+renderer; no per-archetype VRAM budget beyond evict-on-last-release; C# glue is
+generated but not needed by the harness scripts. The standalone node is
 `MeshInstance3D`-derived; population batching uses the shared asset/shader core
 without creating one scene node per entity.

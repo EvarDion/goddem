@@ -42,11 +42,19 @@ bool _load_png_texture(const String &p_path, const String &p_role, Ref<Texture2D
 	}
 	Ref<Image> image;
 	image.instantiate();
-	if (image->load_png_from_buffer(bytes) != OK) {
+	const String extension = p_path.get_extension().to_lower();
+	Error load_error = ERR_FILE_UNRECOGNIZED;
+	if (extension == "dds") {
+		load_error = image->load_dds_from_buffer(bytes);
+	} else if (extension == "png") {
+		load_error = image->load_png_from_buffer(bytes);
+	}
+	if (load_error != OK) {
 		r_error = vformat("failed to decode %s atlas '%s'", p_role, p_path);
 		return false;
 	}
-	if (image->get_format() != Image::FORMAT_RGBA8) {
+	const bool force_rgba = p_role == "colour" || p_role == "palette";
+	if (force_rgba && image->get_format() != Image::FORMAT_RGBA8) {
 		image->convert(Image::FORMAT_RGBA8);
 	}
 	r_texture = ImageTexture::create_from_image(image);
@@ -280,6 +288,22 @@ bool SdfImpostorRenderer::_load_manifest(ArchetypeState *p_state, String &r_erro
 		}
 	}
 
+	p_state->color_bytes = int64_t(atlas.get("color_bytes", 0));
+	p_state->silhouette_bytes = int64_t(atlas.get("silhouette_bytes", 0));
+	p_state->region_bytes = int64_t(atlas.get("region_bytes", 0));
+	p_state->palette_bytes = int64_t(palette.get("bytes", 0));
+	if (p_state->color_bytes <= 0) {
+		p_state->color_bytes = int64_t(atlas_width) * atlas_height * 4;
+	}
+	if (p_state->silhouette_bytes <= 0) {
+		p_state->silhouette_bytes = int64_t(atlas_width) * atlas_height * 4;
+	}
+	if (p_state->region_bytes <= 0) {
+		p_state->region_bytes = int64_t(atlas_width) * atlas_height * 4;
+	}
+	if (p_state->palette_bytes <= 0) {
+		p_state->palette_bytes = palette_texture.is_valid() ? int64_t(palette_texture->get_width()) * palette_texture->get_height() * 4 : 0;
+	}
 	p_state->color_texture = color_texture;
 	p_state->silhouette_texture = silhouette_texture;
 	p_state->region_texture = region_texture;
@@ -309,6 +333,7 @@ bool SdfImpostorRenderer::_load_manifest(ArchetypeState *p_state, String &r_erro
 	}
 	p_state->material->set_shader_parameter("band_edges", uniform_edges);
 	p_state->material->set_shader_parameter("band_edge_count", int(band_edges.size()));
+	p_state->loaded = true;
 	return true;
 }
 
@@ -318,7 +343,14 @@ bool SdfImpostorRenderer::acquire_archetype(const String &p_manifest_path, uint3
 		return false;
 	}
 	if (uint32_t *found = archetype_lookup.getptr(p_manifest_path)) {
-		archetypes[*found]->ref_count++;
+		ArchetypeState *state = archetypes[*found];
+		if (!state->loaded) {
+			if (!_load_manifest(state, r_error)) {
+				_free_state(state);
+				return false;
+			}
+		}
+		state->ref_count++;
 		r_index = *found;
 		return true;
 	}
@@ -344,6 +376,9 @@ void SdfImpostorRenderer::release_archetype(uint32_t p_index) {
 	}
 	if (state->ref_count > 0) {
 		state->ref_count--;
+	}
+	if (state->ref_count == 0 && state->loaded) {
+		_free_state(state);
 	}
 }
 
@@ -886,6 +921,12 @@ void SdfImpostorRenderer::_free_state(ArchetypeState *p_state) {
 	}
 	p_state->shards.clear();
 	p_state->shard_lookup.clear();
+	p_state->entity_shard_indices.clear();
+	p_state->entity_dense_slots.clear();
+	p_state->entity_cell_keys.clear();
+	p_state->free_local_indices.clear();
+	p_state->next_local_index = 0;
+	p_state->loaded = false;
 	p_state->material = Ref<ShaderMaterial>();
 	p_state->shader = Ref<Shader>();
 	p_state->color_texture = Ref<Texture2D>();
@@ -914,10 +955,14 @@ Dictionary SdfImpostorRenderer::get_statistics() const {
 	int active_count = 0;
 	int shard_count = 0;
 	int populated_shard_count = 0;
+	int loaded_archetype_count = 0;
 	int atlas_textures = 0;
 	int64_t atlas_bytes = 0;
 	for (uint32_t i = 0; i < archetypes.size(); i++) {
 		const ArchetypeState *state = archetypes[i];
+		if (state->loaded) {
+			loaded_archetype_count++;
+		}
 		shard_count += int(state->shards.size());
 		for (uint32_t s = 0; s < state->shards.size(); s++) {
 			const SpatialShard &shard = state->shards[s];
@@ -927,15 +972,25 @@ Dictionary SdfImpostorRenderer::get_statistics() const {
 				populated_shard_count++;
 			}
 		}
-		Ref<Texture2D> textures[4] = { state->color_texture, state->silhouette_texture, state->region_texture, state->palette_texture };
-		for (int t = 0; t < 4; t++) {
-			if (textures[t].is_valid()) {
-				atlas_textures++;
-				atlas_bytes += int64_t(textures[t]->get_width()) * int64_t(textures[t]->get_height()) * 4;
-			}
+		if (state->color_texture.is_valid()) {
+			atlas_textures++;
+			atlas_bytes += state->color_bytes;
+		}
+		if (state->silhouette_texture.is_valid()) {
+			atlas_textures++;
+			atlas_bytes += state->silhouette_bytes;
+		}
+		if (state->region_texture.is_valid()) {
+			atlas_textures++;
+			atlas_bytes += state->region_bytes;
+		}
+		if (state->palette_texture.is_valid()) {
+			atlas_textures++;
+			atlas_bytes += state->palette_bytes;
 		}
 	}
 	stats["archetype_count"] = int(archetypes.size());
+	stats["loaded_archetype_count"] = loaded_archetype_count;
 	stats["shard_count"] = shard_count;
 	stats["populated_shard_count"] = populated_shard_count;
 	stats["batch_count"] = populated_shard_count;

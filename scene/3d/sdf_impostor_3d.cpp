@@ -55,11 +55,19 @@ bool _load_png_texture(const String &p_path, const String &p_role, Ref<Texture2D
 	}
 	Ref<Image> image;
 	image.instantiate();
-	if (image->load_png_from_buffer(bytes) != OK) {
+	const String extension = p_path.get_extension().to_lower();
+	Error load_error = ERR_FILE_UNRECOGNIZED;
+	if (extension == "dds") {
+		load_error = image->load_dds_from_buffer(bytes);
+	} else if (extension == "png") {
+		load_error = image->load_png_from_buffer(bytes);
+	}
+	if (load_error != OK) {
 		r_error = vformat("failed to decode %s atlas '%s'", p_role, p_path);
 		return false;
 	}
-	if (image->get_format() != Image::FORMAT_RGBA8) {
+	const bool force_rgba = p_role == "colour" || p_role == "palette";
+	if (force_rgba && image->get_format() != Image::FORMAT_RGBA8) {
 		image->convert(Image::FORMAT_RGBA8);
 	}
 	r_texture = ImageTexture::create_from_image(image);
