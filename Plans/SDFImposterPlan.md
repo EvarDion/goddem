@@ -1,10 +1,10 @@
 ﻿# Goddem - SDF Impostor System Implementation Plan
 
 **Status:** Implemented through committed checkpoints `7a19a8c0249dd2`,
-`68de744e3231d9`, `056aa3d7c95cf4` and `60f9c3fef90863` on branch
-`BoneVATAnimations` (clean engine tree, 2026-12-29). No new release tag/pin has
-been created for SDF impostors yet; defaults remain legacy and the existing
-`2026-12-29` pin is unchanged.
+`68de744e3231d9`, `056aa3d7c95cf4`, `60f9c3fef90863` and `71232df75e842d` on
+branch `BoneVATAnimations` (clean engine tree, 2026-12-29). No new release
+tag/pin has been created for SDF impostors yet; defaults remain legacy and the
+existing `2026-12-29` pin is unchanged.
 **Date:** 2026-12-29
 **Baseline:** pin `2026-12-29`, tag `goddem-mma-2026-12-29`, code commit
 `4b4442db5bb76c`, version `4.8.stable.mono.2dog.b55.4b4442db5`.
@@ -1137,9 +1137,10 @@ Validation so far:
   1. (Completed in section 12.8 / commit `60f9c3fef90863`) Add a transition
      treatment (dithered/fade) at the automatic LOD boundary without breaking
      cutoff/depth.
-  2. SAT shadow interaction for fixed-colour impostors: darken/tint when the
-     entity is in SAT shadow coverage. This is deferred and should reuse SAT
-     coverage/tier data rather than baking a new shadow system.
+  2. (Completed in section 12.9 / commit `71232df75e842d`) SAT shadow
+     interaction for fixed-colour impostors: darken/tint when the entity is in
+     SAT shadow coverage, reusing SAT coverage/tier data rather than baking a
+     new shadow system.
   3. Decide the eventual engine SAT renderer approach (in-engine implementation
      preferred over retrofitting the harness) - not a prerequisite for impostor
      rendering.
@@ -1212,7 +1213,60 @@ Validation so far:
 - Review sheet:
   `W:\Work\Godot\artifacts\sdfimpostor\rendered_mma_lod_transition.png`
   (VAT -> impostor at 11 m and reverse at 5 m, cropped around the character).
-- Remaining next work: SAT shadow darkening (reuse SAT coverage/tier data),
-  engine SAT renderer decision (in-engine preferred), capture framing/ground
-  contact tuning and multi-clip/multi-LOD manifests, 50K/100K impostor
-  population benchmarks, and eventual release tag/pin preserving `2026-12-29`.
+- Remaining next work (SAT shadow darkening completed in 12.9): engine SAT
+  renderer/coverage sampler decision (in-engine preferred), capture
+  framing/ground contact tuning and multi-clip/multi-LOD manifests, 50K/100K
+  impostor population benchmarks, and eventual release tag/pin preserving
+  `2026-12-29`.
+
+### 12.9 SAT shadow coverage/tier darkening (2026-12-29, committed `71232df75e842d`)
+
+- Engine-side per-entity inputs:
+  - `MultiMeshAnimator3D.set_entity_shadow_coverage(entity, 0..1)` /
+    `get_entity_shadow_coverage(entity)` and
+    `set_entity_shadow_tier(entity, 0..7)` / `get_entity_shadow_tier(entity)`;
+  - matching standalone `SdfImpostor3D.shadow_coverage` / `shadow_tier`
+    properties and `set/get_` methods (also included in `get_impostor_info()`).
+  - Both store/validate state per entity; MMA syncs active and transition-outgoing
+    impostor entries. VAT representation is unaffected (normal engine lighting).
+- Rendering without baking a shadow system:
+  - the SDF impostor shader adds `shadow_tints` (8x1 RGBA8), `shadow_opacity`,
+    `shadow_coverage`, and `shadow_tier` uniforms;
+  - `SdfImpostorRenderer` refreshes opacity and the 8 per-tier colours live from
+    the existing `SAT::ShadowLodConfig` (`SAT::get_config()`); tint is the
+    configured per-tier display colour when `tint_enabled`, otherwise black
+    (natural darkening). No shadow atlas is baked into SDF assets and no engine
+    SAT coverage sampler/renderer is duplicated;
+  - fragment shading mixes sampled colour toward the tier tint by
+    `clamp(coverage * opacity, 0, 1)`, mirroring SAT ground-shadow blend_mix
+    semantics (black tint => multiplicative-looking darkening; debug tint =>
+    coloured tint);
+  - per-instance packing for `use_instance_data=1`:
+    `INSTANCE_CUSTOM.y = palette_id + shadow_tier * 65536`,
+    `INSTANCE_CUSTOM.w = transition_alpha_byte + shadow_coverage_byte * 256`
+    (8-bit quantisation each, decoded in the shared shader).
+  - The SAT runtime/game supplies sampled coverage and tier; this milestone
+    explicitly does not sample SAT atlases or build an engine SAT renderer.
+- Validation (`sdf_impostor_shadow_test.tscn`): all checks passed
+  (`failed=0`). Patch average RGB: baseline `0.814/0.704/0.560`; coverage 0.5 ->
+  `0.647/0.558/0.441`; coverage 1.0/opacity 0.8 -> `0.388/0.332/0.261`;
+  opacity 0.5 -> `0.597/0.513/0.407`; debug tint enabled tier 2 (green) ->
+  `0.388/0.952/0.261`; tier 3 (blue) -> `0.388/0.332/0.937`; standalone tier 2
+  matched MMA (`0.388/0.952/0.261`); getters matched. Re-ran existing
+  transition (`failed=0`), instant LOD (`failed=0`), population, and animation
+  tests: all pass. C# glue regenerated and `GodotSharp.dll` rebuilt; C# compile
+  test covering MMA/standalone shadow methods/properties passed
+  (`build_assemblies.py` still exits 1 only at unrelated Android.targets).
+- Fourth 10K full-detail gate (2 new + 2 same-session pinned `2026-12-29`
+  controls): new 67.65 / 67.55 FPS, median 15.02 / 15.02 ms, p95 16.13 / 15.94
+  ms, VRAM 314.4 MB, static 1488.7 MB, sys delta 1652.4 / 1673.3 MB; pinned
+  67.64 / 67.59 FPS, median 15.01 / 15.06 ms, p95 16.09 / 16.03 ms, VRAM
+  314.4 MB, static 1488.7 MB, sys delta 1048.0 / 1675.4 MB (pinned run 1 sys
+  delta low outlier; run 2 matches new). Within noise; logs
+  `W:\Work\Godot\.tmp\sdf4_gate_new*.log` and `sdf4_gate_pin*.log`.
+- Review sheet:
+  `W:\Work\Godot\artifacts\sdfimpostor\rendered_sdf_sat_shadow.png`.
+- Remaining next work: decide/build engine SAT renderer or coverage sampler
+  (in-engine preferred), capture framing/ground-contact tuning and
+  multi-clip/multi-LOD manifests, 50K/100K impostor population benchmarks, and
+  eventual release tag/pin preserving `2026-12-29`.

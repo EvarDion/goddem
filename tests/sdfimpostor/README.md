@@ -146,6 +146,31 @@ Run `res://sdf_impostor_transition_test.tscn` from `animation-bench-webgpu`
 - Review sheet:
   `W:\Work\Godot\artifacts\sdfimpostor\rendered_mma_lod_transition.png`.
 
+## SAT shadow coverage/tier darkening
+
+Run `res://sdf_impostor_shadow_test.tscn` from `animation-bench-webgpu`
+(`--resolution 640x640 --out=W:/Work/Godot/.tmp/sdfimpostor/render_shadow`).
+
+- `MultiMeshAnimator3D` adds `set_entity_shadow_coverage(entity, 0..1)` /
+  `get_entity_shadow_coverage(entity)` and `set_entity_shadow_tier(entity, 0..7)`
+  / `get_entity_shadow_tier(entity)`. The standalone `SdfImpostor3D` exposes the
+  matching `shadow_coverage` / `shadow_tier` properties and methods.
+- The SAT runtime/game supplies sampled shadow coverage and tier; no shadow
+  atlas is baked into SDF assets. The impostor shader mixes sampled colour
+  toward the engine SAT per-tier display tint by `coverage * opacity`. Default
+  engine SAT tinting is disabled (black tint), so coverage produces natural
+  darkening; enabling SAT debug tinting (`get_sat_shadow_lod_shadow_color`)
+  tints by tier. Opacity and tier colours are read live from the existing
+  engine SAT shadow config (`SAT::get_config()`), no duplicated shadow config.
+- Results: all checks passed (`failed=0`): baseline average patch colour
+  `0.814/0.704/0.560`; coverage 0.5 -> `0.647/0.558/0.441`; coverage 1.0,
+  opacity 0.8 -> `0.388/0.332/0.261`; opacity 0.5 -> `0.597/0.513/0.407`;
+  debug tint enabled with tier 2 (green) -> `0.388/0.952/0.261`, tier 3 (blue)
+  -> `0.388/0.332/0.937`; MMA and standalone getters matched; standalone tier 2
+  green output matched the MMA result. Existing transition (failed=0), instant
+  LOD (failed=0), population, and animation tests still pass.
+- Review sheet: `W:\Work\Godot\artifacts\sdfimpostor\rendered_sdf_sat_shadow.png`.
+
 ## Cache eviction and compact encodings
 
 - The population test removes all entities after rendering: stats go to
@@ -162,8 +187,10 @@ Run `res://sdf_impostor_transition_test.tscn` from `animation-bench-webgpu`
 
 ## Current limitations
 
-Fixed/unlit colours; opt-in dithered crossfade only on the VAT <-> SDF impostor
-switch (no SAT shadow or engine SAT renderer yet); no per-archetype VRAM budget
-beyond evict-on-last-release; C# glue is generated but not needed by the harness
-scripts. The standalone node is `MeshInstance3D`-derived; population batching
-uses the shared asset/shader core without creating one scene node per entity.
+Fixed/unlit colours with opt-in SAT shadow coverage/tier darkening/tint
+(coverage/tier supplied by the SAT runtime; no engine SAT coverage sampler or
+engine SAT renderer yet); opt-in dithered crossfade only on the VAT <-> SDF
+impostor switch; no per-archetype VRAM budget beyond evict-on-last-release;
+C# glue is generated but not needed by the harness scripts. The standalone node
+is `MeshInstance3D`-derived; population batching uses the shared asset/shader
+core without creating one scene node per entity.
