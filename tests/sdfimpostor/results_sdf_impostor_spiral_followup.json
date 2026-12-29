@@ -1,0 +1,645 @@
+﻿{
+  "format": "sdf_impostor_spiral_followup_v1",
+  "date": "2026-12-29",
+  "status": "follow-up moving-crowd A/B (SAT off per plan) and 100K impostor shard-cell tuning; opt-in harness only",
+  "engine": {
+    "branch": "BoneVATAnimations",
+    "head_commit": "ad2f00b16fae23",
+    "binary_banner": "Godot Engine v4.8.stable.mono.2dog.b55.3902394d7"
+  },
+  "moving": {
+    "workload": "50 s spiral, 1280x720 Vulkan Forward+, 4 models Walk, terrain=1, shadows=1, sat=0, GDR enabled, HUD off, move=1; full --impostor=0 vs --impostor=1 distance 8 m/0.15/instant; 38 m default shards",
+    "results": {
+      "10000": {
+        "full_detail": {
+          "metrics": {
+            "avg_fps": 27.18,
+            "median_frame_ms": 36.31,
+            "p95_frame_ms": 39.77,
+            "p99_frame_ms": 41.08,
+            "max_frame_ms": 43.45,
+            "frames": 1359,
+            "draws": 1052,
+            "primitives": 2262929,
+            "vram_peak_mb": 178.6,
+            "static_peak_mb": 166.8,
+            "static_delta_mb": 68.9,
+            "sys_ram_delta_mb": 214.0,
+            "warmup_s": 2.019,
+            "sample_wall_s": 50.004
+          },
+          "phases": {
+            "closeup_hold": {
+              "avg_fps": 25.987,
+              "median_frame_ms": 38.575,
+              "p95_frame_ms": 40.794,
+              "p99_frame_ms": 42.131,
+              "frames": 208.0
+            },
+            "motion": {
+              "avg_fps": 27.076,
+              "median_frame_ms": 36.412,
+              "p95_frame_ms": 39.893,
+              "p99_frame_ms": 41.119,
+              "frames": 1138.0
+            },
+            "spiral_down": {
+              "avg_fps": 27.521,
+              "median_frame_ms": 36.092,
+              "p95_frame_ms": 38.426,
+              "p99_frame_ms": 40.25,
+              "frames": 385.0
+            },
+            "spiral_up": {
+              "avg_fps": 27.2,
+              "median_frame_ms": 36.308,
+              "p95_frame_ms": 39.585,
+              "p99_frame_ms": 41.065,
+              "frames": 545.0
+            },
+            "top_settle": {
+              "avg_fps": 27.714,
+              "median_frame_ms": 35.809,
+              "p95_frame_ms": 38.573,
+              "p99_frame_ms": 40.225,
+              "frames": 221.0
+            }
+          },
+          "phase_lod": [],
+          "impostor_result": null
+        },
+        "impostor_lod_8m": {
+          "metrics": {
+            "avg_fps": 34.13,
+            "median_frame_ms": 29.18,
+            "p95_frame_ms": 30.33,
+            "p99_frame_ms": 31.14,
+            "max_frame_ms": 32.41,
+            "frames": 1707,
+            "draws": 102,
+            "primitives": 71202,
+            "vram_peak_mb": 477.0,
+            "static_peak_mb": 132.5,
+            "static_delta_mb": 34.6,
+            "sys_ram_delta_mb": 267.8,
+            "warmup_s": 2.008,
+            "sample_wall_s": 50.016
+          },
+          "phases": {
+            "closeup_hold": {
+              "avg_fps": 33.908,
+              "median_frame_ms": 29.298,
+              "p95_frame_ms": 30.531,
+              "p99_frame_ms": 31.772,
+              "frames": 271.0
+            },
+            "motion": {
+              "avg_fps": 34.101,
+              "median_frame_ms": 29.193,
+              "p95_frame_ms": 30.333,
+              "p99_frame_ms": 31.189,
+              "frames": 1433.0
+            },
+            "spiral_down": {
+              "avg_fps": 34.154,
+              "median_frame_ms": 29.116,
+              "p95_frame_ms": 30.173,
+              "p99_frame_ms": 31.189,
+              "frames": 478.0
+            },
+            "spiral_up": {
+              "avg_fps": 34.14,
+              "median_frame_ms": 29.183,
+              "p95_frame_ms": 30.328,
+              "p99_frame_ms": 30.905,
+              "frames": 684.0
+            },
+            "top_settle": {
+              "avg_fps": 34.277,
+              "median_frame_ms": 29.107,
+              "p95_frame_ms": 30.259,
+              "p99_frame_ms": 30.99,
+              "frames": 274.0
+            }
+          },
+          "phase_lod": [
+            {
+              "phase": "spiral_down",
+              "elapsed": "8.023",
+              "representation_counts": "{\"5\":10000}",
+              "active_impostor_entities": "10000",
+              "loaded_archetypes": "4",
+              "shards": "100",
+              "populated_shards": "100",
+              "active_transitions": "0"
+            },
+            {
+              "phase": "closeup_hold",
+              "elapsed": "22.018",
+              "representation_counts": "{\"0\":14,\"5\":9986}",
+              "active_impostor_entities": "9986",
+              "loaded_archetypes": "4",
+              "shards": "100",
+              "populated_shards": "100",
+              "active_transitions": "0"
+            },
+            {
+              "phase": "spiral_up",
+              "elapsed": "30.011",
+              "representation_counts": "{\"0\":17,\"5\":9983}",
+              "active_impostor_entities": "9983",
+              "loaded_archetypes": "4",
+              "shards": "100",
+              "populated_shards": "100",
+              "active_transitions": "0"
+            }
+          ],
+          "impostor_result": "enabled=1 distance=8.000 hysteresis=0.150 transition=0.000 archetypes=4 loaded_archetypes=4 shards=100 populated_shards=100 active_impostor_entities=10000 atlas_bytes=276825152 active_transitions=0 representation_counts={\"5\":10000}"
+        },
+        "avg_fps_speedup": 1.26,
+        "median_ratio": 1.24
+      },
+      "50000": {
+        "full_detail": {
+          "metrics": {
+            "avg_fps": 4.6,
+            "median_frame_ms": 217.94,
+            "p95_frame_ms": 222.57,
+            "p99_frame_ms": 224.52,
+            "max_frame_ms": 229.96,
+            "frames": 230,
+            "draws": 5084,
+            "primitives": 10798485,
+            "vram_peak_mb": 291.1,
+            "static_peak_mb": 392.5,
+            "static_delta_mb": 294.6,
+            "sys_ram_delta_mb": 574.0,
+            "warmup_s": 4.357,
+            "sample_wall_s": 50.025
+          },
+          "phases": {
+            "closeup_hold": {
+              "avg_fps": 4.573,
+              "median_frame_ms": 218.906,
+              "p95_frame_ms": 223.141,
+              "p99_frame_ms": 223.218,
+              "frames": 37.0
+            },
+            "motion": {
+              "avg_fps": 4.58,
+              "median_frame_ms": 218.306,
+              "p95_frame_ms": 222.576,
+              "p99_frame_ms": 228.183,
+              "frames": 193.0
+            },
+            "spiral_down": {
+              "avg_fps": 4.587,
+              "median_frame_ms": 217.725,
+              "p95_frame_ms": 222.343,
+              "p99_frame_ms": 224.35,
+              "frames": 64.0
+            },
+            "spiral_up": {
+              "avg_fps": 4.577,
+              "median_frame_ms": 218.322,
+              "p95_frame_ms": 222.764,
+              "p99_frame_ms": 229.964,
+              "frames": 92.0
+            },
+            "top_settle": {
+              "avg_fps": 4.694,
+              "median_frame_ms": 216.663,
+              "p95_frame_ms": 221.271,
+              "p99_frame_ms": 222.914,
+              "frames": 37.0
+            }
+          },
+          "phase_lod": [],
+          "impostor_result": null
+        },
+        "impostor_lod_8m": {
+          "metrics": {
+            "avg_fps": 6.81,
+            "median_frame_ms": 146.57,
+            "p95_frame_ms": 150.58,
+            "p99_frame_ms": 152.9,
+            "max_frame_ms": 159.43,
+            "frames": 341,
+            "draws": 486,
+            "primitives": 151202,
+            "vram_peak_mb": 487.4,
+            "static_peak_mb": 221.3,
+            "static_delta_mb": 123.3,
+            "sys_ram_delta_mb": 392.0,
+            "warmup_s": 2.922,
+            "sample_wall_s": 50.093
+          },
+          "phases": {
+            "closeup_hold": {
+              "avg_fps": 6.77,
+              "median_frame_ms": 146.987,
+              "p95_frame_ms": 151.211,
+              "p99_frame_ms": 159.434,
+              "frames": 54.0
+            },
+            "motion": {
+              "avg_fps": 6.791,
+              "median_frame_ms": 146.522,
+              "p95_frame_ms": 150.706,
+              "p99_frame_ms": 157.068,
+              "frames": 286.0
+            },
+            "spiral_down": {
+              "avg_fps": 6.798,
+              "median_frame_ms": 146.401,
+              "p95_frame_ms": 150.194,
+              "p99_frame_ms": 157.441,
+              "frames": 95.0
+            },
+            "spiral_up": {
+              "avg_fps": 6.794,
+              "median_frame_ms": 146.509,
+              "p95_frame_ms": 150.577,
+              "p99_frame_ms": 152.896,
+              "frames": 137.0
+            },
+            "top_settle": {
+              "avg_fps": 6.894,
+              "median_frame_ms": 147.088,
+              "p95_frame_ms": 150.005,
+              "p99_frame_ms": 151.614,
+              "frames": 55.0
+            }
+          },
+          "phase_lod": [
+            {
+              "phase": "spiral_down",
+              "elapsed": "8.126",
+              "representation_counts": "{\"5\":50000}",
+              "active_impostor_entities": "50000",
+              "loaded_archetypes": "4",
+              "shards": "484",
+              "populated_shards": "484",
+              "active_transitions": "0"
+            },
+            {
+              "phase": "closeup_hold",
+              "elapsed": "22.104",
+              "representation_counts": "{\"0\":11,\"5\":49989}",
+              "active_impostor_entities": "49989",
+              "loaded_archetypes": "4",
+              "shards": "484",
+              "populated_shards": "484",
+              "active_transitions": "0"
+            },
+            {
+              "phase": "spiral_up",
+              "elapsed": "30.075",
+              "representation_counts": "{\"0\":15,\"5\":49985}",
+              "active_impostor_entities": "49985",
+              "loaded_archetypes": "4",
+              "shards": "484",
+              "populated_shards": "484",
+              "active_transitions": "0"
+            }
+          ],
+          "impostor_result": "enabled=1 distance=8.000 hysteresis=0.150 transition=0.000 archetypes=4 loaded_archetypes=4 shards=484 populated_shards=484 active_impostor_entities=50000 atlas_bytes=276825152 active_transitions=0 representation_counts={\"5\":50000}"
+        },
+        "avg_fps_speedup": 1.48,
+        "median_ratio": 1.49
+      }
+    },
+    "sat_note": "SAT-on moving 50K was not usable: the GDScript SAT shadow scan+rebuild (~280+345 ms per avatar rotation) prevents warmup stability; plan already says keep --sat=0 for moving root tests and test SAT pairing separately. The SAT-on 50K impostor process was stopped after it failed to leave warmup.",
+    "finding": "Moving crowds are dominated by per-frame transform/LOD update cost, not geometry: impostor advantage falls from 12.5x static to 1.48x at 50K moving (34.13 vs 27.18 FPS at 10K; 6.81 vs 4.60 FPS at 50K). Profile the bulk transform + automatic-LOD path next."
+  },
+  "shard_cell_tuning_100k": {
+    "workload": "100K static spiral, same flags as baseline (SAT on, 8 m impostor LOD, GDR enabled), only --mma_shard_cell_size varies",
+    "results": {
+      "default_38m": {
+        "metrics": {
+          "avg_fps": 285.85,
+          "median_frame_ms": 2.78,
+          "p95_frame_ms": 4.16,
+          "p99_frame_ms": 38.89,
+          "max_frame_ms": 46.1,
+          "frames": 14293,
+          "draws": 906,
+          "primitives": 13051202,
+          "vram_peak_mb": 591.1,
+          "static_peak_mb": 340.7,
+          "static_delta_mb": 242.9,
+          "sys_ram_delta_mb": 577.3,
+          "warmup_s": 2.002,
+          "sample_wall_s": 50.001
+        },
+        "phases": {
+          "closeup_hold": {
+            "avg_fps": 338.915,
+            "median_frame_ms": 2.471,
+            "p95_frame_ms": 2.797,
+            "p99_frame_ms": 39.266,
+            "frames": 2711.0
+          },
+          "motion": {
+            "avg_fps": 291.028,
+            "median_frame_ms": 2.634,
+            "p95_frame_ms": 4.098,
+            "p99_frame_ms": 39.015,
+            "frames": 12224.0
+          },
+          "spiral_down": {
+            "avg_fps": 270.554,
+            "median_frame_ms": 3.183,
+            "p95_frame_ms": 4.189,
+            "p99_frame_ms": 39.038,
+            "frames": 3788.0
+          },
+          "spiral_up": {
+            "avg_fps": 286.209,
+            "median_frame_ms": 2.721,
+            "p95_frame_ms": 4.095,
+            "p99_frame_ms": 38.936,
+            "frames": 5725.0
+          },
+          "top_settle": {
+            "avg_fps": 258.678,
+            "median_frame_ms": 3.825,
+            "p95_frame_ms": 4.253,
+            "p99_frame_ms": 4.592,
+            "frames": 2069.0
+          }
+        },
+        "impostor_result": "enabled=1 distance=8.000 hysteresis=0.150 transition=0.000 archetypes=4 loaded_archetypes=4 shards=900 populated_shards=900 active_impostor_entities=100000 atlas_bytes=276825152 active_transitions=0 representation_counts={\"5\":100000}"
+      },
+      "64m": {
+        "metrics": {
+          "avg_fps": 298.77,
+          "median_frame_ms": 2.64,
+          "p95_frame_ms": 4.08,
+          "p99_frame_ms": 38.05,
+          "max_frame_ms": 45.07,
+          "frames": 14939,
+          "draws": 330,
+          "primitives": 13051202,
+          "vram_peak_mb": 589.5,
+          "static_peak_mb": 293.6,
+          "static_delta_mb": 195.7,
+          "sys_ram_delta_mb": 485.1,
+          "warmup_s": 2.002,
+          "sample_wall_s": 50.002
+        },
+        "phases": {
+          "closeup_hold": {
+            "avg_fps": 346.648,
+            "median_frame_ms": 2.438,
+            "p95_frame_ms": 2.75,
+            "p99_frame_ms": 38.448,
+            "frames": 2773.0
+          },
+          "motion": {
+            "avg_fps": 305.698,
+            "median_frame_ms": 2.489,
+            "p95_frame_ms": 4.027,
+            "p99_frame_ms": 38.188,
+            "frames": 12840.0
+          },
+          "spiral_down": {
+            "avg_fps": 281.731,
+            "median_frame_ms": 3.036,
+            "p95_frame_ms": 4.117,
+            "p99_frame_ms": 38.251,
+            "frames": 3944.0
+          },
+          "spiral_up": {
+            "avg_fps": 306.095,
+            "median_frame_ms": 2.553,
+            "p95_frame_ms": 4.014,
+            "p99_frame_ms": 38.119,
+            "frames": 6123.0
+          },
+          "top_settle": {
+            "avg_fps": 262.397,
+            "median_frame_ms": 3.794,
+            "p95_frame_ms": 4.173,
+            "p99_frame_ms": 4.515,
+            "frames": 2099.0
+          }
+        },
+        "phase_lod": [
+          {
+            "phase": "spiral_down",
+            "elapsed": "8.003",
+            "representation_counts": "{\"5\":100000}",
+            "active_impostor_entities": "100000",
+            "loaded_archetypes": "4",
+            "shards": "324",
+            "populated_shards": "324",
+            "active_transitions": "0"
+          },
+          {
+            "phase": "closeup_hold",
+            "elapsed": "22.001",
+            "representation_counts": "{\"0\":12,\"5\":99988}",
+            "active_impostor_entities": "99988",
+            "loaded_archetypes": "4",
+            "shards": "324",
+            "populated_shards": "324",
+            "active_transitions": "0"
+          },
+          {
+            "phase": "spiral_up",
+            "elapsed": "30.000",
+            "representation_counts": "{\"0\":13,\"5\":99987}",
+            "active_impostor_entities": "99987",
+            "loaded_archetypes": "4",
+            "shards": "324",
+            "populated_shards": "324",
+            "active_transitions": "0"
+          }
+        ],
+        "impostor_result": "enabled=1 distance=8.000 hysteresis=0.150 transition=0.000 archetypes=4 loaded_archetypes=4 shards=324 populated_shards=324 active_impostor_entities=100000 atlas_bytes=276825152 active_transitions=0 representation_counts={\"5\":100000}"
+      },
+      "128m": {
+        "metrics": {
+          "avg_fps": 296.77,
+          "median_frame_ms": 2.66,
+          "p95_frame_ms": 4.05,
+          "p99_frame_ms": 38.28,
+          "max_frame_ms": 250.91,
+          "frames": 14839,
+          "draws": 106,
+          "primitives": 13051202,
+          "vram_peak_mb": 588.9,
+          "static_peak_mb": 293.6,
+          "static_delta_mb": 195.6,
+          "sys_ram_delta_mb": 521.7,
+          "warmup_s": 2.001,
+          "sample_wall_s": 50.001
+        },
+        "phases": {
+          "closeup_hold": {
+            "avg_fps": 344.922,
+            "median_frame_ms": 2.45,
+            "p95_frame_ms": 2.765,
+            "p99_frame_ms": 38.545,
+            "frames": 2759.0
+          },
+          "motion": {
+            "avg_fps": 303.367,
+            "median_frame_ms": 2.5,
+            "p95_frame_ms": 3.988,
+            "p99_frame_ms": 38.431,
+            "frames": 12742.0
+          },
+          "spiral_down": {
+            "avg_fps": 281.638,
+            "median_frame_ms": 3.048,
+            "p95_frame_ms": 4.118,
+            "p99_frame_ms": 38.376,
+            "frames": 3943.0
+          },
+          "spiral_up": {
+            "avg_fps": 301.957,
+            "median_frame_ms": 2.591,
+            "p95_frame_ms": 3.934,
+            "p99_frame_ms": 38.431,
+            "frames": 6040.0
+          },
+          "top_settle": {
+            "avg_fps": 262.152,
+            "median_frame_ms": 3.794,
+            "p95_frame_ms": 4.176,
+            "p99_frame_ms": 4.51,
+            "frames": 2097.0
+          }
+        },
+        "phase_lod": [
+          {
+            "phase": "spiral_down",
+            "elapsed": "8.003",
+            "representation_counts": "{\"5\":100000}",
+            "active_impostor_entities": "100000",
+            "loaded_archetypes": "4",
+            "shards": "100",
+            "populated_shards": "100",
+            "active_transitions": "0"
+          },
+          {
+            "phase": "closeup_hold",
+            "elapsed": "22.002",
+            "representation_counts": "{\"0\":12,\"5\":99988}",
+            "active_impostor_entities": "99988",
+            "loaded_archetypes": "4",
+            "shards": "100",
+            "populated_shards": "100",
+            "active_transitions": "0"
+          },
+          {
+            "phase": "spiral_up",
+            "elapsed": "30.001",
+            "representation_counts": "{\"0\":13,\"5\":99987}",
+            "active_impostor_entities": "99987",
+            "loaded_archetypes": "4",
+            "shards": "100",
+            "populated_shards": "100",
+            "active_transitions": "0"
+          }
+        ],
+        "impostor_result": "enabled=1 distance=8.000 hysteresis=0.150 transition=0.000 archetypes=4 loaded_archetypes=4 shards=100 populated_shards=100 active_impostor_entities=100000 atlas_bytes=276825152 active_transitions=0 representation_counts={\"5\":100000}"
+      },
+      "256m": {
+        "metrics": {
+          "avg_fps": 296.95,
+          "median_frame_ms": 2.71,
+          "p95_frame_ms": 4.05,
+          "p99_frame_ms": 38.07,
+          "max_frame_ms": 45.21,
+          "frames": 14848,
+          "draws": 42,
+          "primitives": 13051202,
+          "vram_peak_mb": 589.1,
+          "static_peak_mb": 289.0,
+          "static_delta_mb": 191.0,
+          "sys_ram_delta_mb": 419.6,
+          "warmup_s": 2.003,
+          "sample_wall_s": 50.002
+        },
+        "phases": {
+          "closeup_hold": {
+            "avg_fps": 343.958,
+            "median_frame_ms": 2.457,
+            "p95_frame_ms": 2.79,
+            "p99_frame_ms": 38.39,
+            "frames": 2752.0
+          },
+          "motion": {
+            "avg_fps": 303.49,
+            "median_frame_ms": 2.522,
+            "p95_frame_ms": 4.002,
+            "p99_frame_ms": 38.258,
+            "frames": 12748.0
+          },
+          "spiral_down": {
+            "avg_fps": 281.251,
+            "median_frame_ms": 3.079,
+            "p95_frame_ms": 4.091,
+            "p99_frame_ms": 38.311,
+            "frames": 3938.0
+          },
+          "spiral_up": {
+            "avg_fps": 302.869,
+            "median_frame_ms": 2.625,
+            "p95_frame_ms": 4.004,
+            "p99_frame_ms": 38.125,
+            "frames": 6058.0
+          },
+          "top_settle": {
+            "avg_fps": 262.598,
+            "median_frame_ms": 3.788,
+            "p95_frame_ms": 4.178,
+            "p99_frame_ms": 4.431,
+            "frames": 2100.0
+          }
+        },
+        "phase_lod": [
+          {
+            "phase": "spiral_down",
+            "elapsed": "8.001",
+            "representation_counts": "{\"5\":100000}",
+            "active_impostor_entities": "100000",
+            "loaded_archetypes": "4",
+            "shards": "36",
+            "populated_shards": "36",
+            "active_transitions": "0"
+          },
+          {
+            "phase": "closeup_hold",
+            "elapsed": "22.001",
+            "representation_counts": "{\"0\":12,\"5\":99988}",
+            "active_impostor_entities": "99988",
+            "loaded_archetypes": "4",
+            "shards": "36",
+            "populated_shards": "36",
+            "active_transitions": "0"
+          },
+          {
+            "phase": "spiral_up",
+            "elapsed": "30.002",
+            "representation_counts": "{\"0\":13,\"5\":99987}",
+            "active_impostor_entities": "99987",
+            "loaded_archetypes": "4",
+            "shards": "36",
+            "populated_shards": "36",
+            "active_transitions": "0"
+          }
+        ],
+        "impostor_result": "enabled=1 distance=8.000 hysteresis=0.150 transition=0.000 archetypes=4 loaded_archetypes=4 shards=36 populated_shards=36 active_impostor_entities=100000 atlas_bytes=276825152 active_transitions=0 representation_counts={\"5\":100000}"
+      }
+    },
+    "finding": "64 m cells gave the best measured average FPS (+4.5% vs default 38 m: 298.77 vs 285.85) while cutting shards/draws 900/906 -> 324/330; 128 m and 256 m cut draws further (106/42) with similar FPS. p99 in all rows is the SAT scan (~38 ms), not impostor rendering. Default remains 38 m; 64 m is a good candidate for large populations pending mixed/closeup checks."
+  },
+  "logs": {
+    "experiments": "W:\\Work\\Godot\\.tmp\\sdf_experiments",
+    "baseline": "W:\\Work\\Godot\\.tmp\\sdf_spiral_baseline"
+  }
+}

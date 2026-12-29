@@ -4,8 +4,9 @@
 `68de744e3231d9`, `056aa3d7c95cf4`, `60f9c3fef90863`, `71232df75e842d` and
 `020d6dcfd605a2` on branch `BoneVATAnimations` (clean engine tree, 2026-12-29).
 All-model spiral baseline and 100K spike attribution are recorded in section
-12.10. No new release tag/pin has been created for SDF impostors yet; defaults
-remain legacy and the existing `2026-12-29` pin is unchanged.
+12.10; the moving-crowd A/B and 100K shard-cell follow-up are in section 12.11.
+No new release tag/pin has been created for SDF impostors yet; defaults remain
+legacy and the existing `2026-12-29` pin is unchanged.
 **Date:** 2026-12-29
 **Baseline:** pin `2026-12-29`, tag `goddem-mma-2026-12-29`, code commit
 `4b4442db5bb76c`, version `4.8.stable.mono.2dog.b55.4b4442db5`.
@@ -1339,3 +1340,52 @@ Validation so far:
   budget beyond evict-on-last-release; add multi-clip/multi-LOD manifests;
   create a new SDF tag/pin only after acceptance while preserving
   `2026-12-29`.
+
+### 12.11 Moving-crowd A/B and 100K shard-cell follow-up (2026-12-29)
+
+- Moving-crowd 10K/50K A/B (same 50 s spiral, 4 models Walk, terrain, shadows,
+  GDR enabled, HUD off, `--move=1`, 38 m default impostor shards; full =
+  `--impostor=0`, impostor = `--impostor=1` at 8 m / 0.15 / instant). SAT is
+  **off** (`--sat=0`) per the plan's moving-root rule: SAT-on 50K keeps the
+  run in warmup because the harness SAT scan+rebuild (~280 + 345 ms per avatar
+  rotation) exceeds warmup stability; that run was stopped and not used.
+  - 10K moving: full 27.18 FPS / 36.31 ms median / 39.77 ms p95; impostor
+    34.13 FPS / 29.18 / 30.33 ms; **1.26x** avg FPS; VRAM 178.6 -> 477.0 MB;
+    static peak 166.8 -> 132.5 MB; sys delta 214.0 -> 267.8 MB.
+  - 50K moving: full 4.60 FPS / 217.94 / 222.57 ms; impostor 6.81 FPS / 146.57
+    / 150.58 ms; **1.48x**; VRAM 291.1 -> 487.4 MB; static peak 392.5 -> 221.3
+    MB; sys delta 574.0 -> 392.0 MB. Close-up LOD mix: 11-15 VAT / 49,985+
+    impostor of 50K (14-17 VAT at 10K), same near-all-impostor behaviour as the
+    static 8 m arm.
+  - Moving performance is dominated by per-frame root transform + automatic
+    LOD update cost, not geometry: the 50K impostor advantage falls from 12.5x
+    static to 1.48x moving. Profiling the `set_entity_transforms` + auto-LOD
+    path is the next performance task before tuning GPU shards further.
+- 100K static impostor shard-cell tuning (same baseline flags: SAT on, 8 m LOD,
+  GDR enabled, 100K, 4 models; only `--mma_shard_cell_size` changes):
+  - default 38 m: 285.85 FPS / 2.78 ms median / 4.16 ms p95 / 340.7 MB static
+    peak / 900 shards / 906 end-of-sample draws.
+  - 64 m: **298.77 FPS** / 2.64 / 4.08 ms / 293.6 MB / 324 shards / 330 draws
+    (+4.5% avg FPS vs default).
+  - 128 m: 296.77 FPS / 2.66 / 4.05 ms / 293.6 MB / 100 shards / 106 draws.
+  - 256 m: 296.95 FPS / 2.71 / 4.05 ms / 289.0 MB / 36 shards / 42 draws.
+  - 64 m is the best measured average FPS and a good candidate for very large
+    populations; 128/256 m reduce draws further with similar FPS. All rows
+    keep the SAT-scan p99 (~38 ms); default remains 38 m until mixed-archetype
+    and close-up culling checks are added.
+- Evidence:
+  `goddem/tests/sdfimpostor/results_sdf_impostor_spiral_followup.json`,
+  `goddem/tests/sdfimpostor/run_sdf_spiral_experiment.ps1`, raw logs
+  `.tmp/sdf_experiments/sdf_moving_nosat_*` and `sdf_cell_*`.
+- Sixth mandatory full-detail 10K gate (2 new + 2 same-session pinned
+  `2026-12-29` controls) before this docs/evidence commit: new 67.37 / 67.20
+  FPS, median 15.18 / 15.20 ms, p95 16.22 / 16.33 ms, VRAM 314.4 MB, static
+  1488.9 MB, sys delta 1694.1 / 1687.9 MB; pinned 67.30 / 67.13 FPS, median
+  15.21 / 15.12 ms, p95 16.19 / 16.24 ms, VRAM 314.4 MB, static 1488.8 MB, sys
+  delta 1718.5 / 1682.6 MB. Within noise; logs `.tmp/sdf6_gate_new*.log` and
+  `sdf6_gate_pin*.log`.
+- Remaining next work: profile/optimize the moving crowd bulk-transform +
+  automatic-LOD path; GDR off/on and 32/64 m cell checks with moving/mixed
+  populations; build the engine SAT renderer/coverage sampler (also removes
+  the harness SAT-scan p99 and moving SAT warmup failure); add multi-clip/
+  multi-LOD manifests; VRAM budget; release pin preserving `2026-12-29`.

@@ -225,6 +225,33 @@ Run `res://sdf_impostor_shadow_test.tscn` from `animation-bench-webgpu`
 - Evidence: `goddem/tests/sdfimpostor/results_sdf_impostor_spiral_baseline.json`,
   logs `.tmp/sdf_spiral_baseline/`, traces `.tmp/sdf_spike_trace/`.
 
+## Moving-crowd A/B and 100K shard-cell follow-up
+
+- Moving runs use `--move=1 --sat=0` (same 50 s spiral, 4 models Walk, terrain,
+  shadows, GDR enabled, HUD off, 8 m impostor LOD, default 38 m shards).
+  SAT-on moving 50K is not usable because the harness SAT scan+rebuild keeps
+  the run in warmup; the plan already requires SAT-off for moving-root tests.
+- 10K moving: full 27.18 FPS / 36.31 ms median / 39.77 ms p95; impostor 34.13
+  FPS / 29.18 / 30.33 ms; 1.26x avg FPS; VRAM 178.6 -> 477.0 MB; static peak
+  166.8 -> 132.5 MB.
+- 50K moving: full 4.60 FPS / 217.94 / 222.57 ms; impostor 6.81 FPS / 146.57 /
+  150.58 ms; 1.48x; VRAM 291.1 -> 487.4 MB; static peak 392.5 -> 221.3 MB.
+  Close-up kept 11-15 VAT / 49,985+ impostor of 50K.
+- Moving performance is dominated by per-frame root transform + automatic-LOD
+  update cost, not geometry; profiling that path is the next performance task.
+- 100K static impostor shard-cell tuning (SAT on, 8 m LOD, GDR enabled):
+  - 38 m default: 285.85 FPS / 2.78 ms median / 4.16 ms p95 / 340.7 MB static
+    peak / 900 shards / 906 end-of-sample draws.
+  - 64 m: 298.77 FPS / 2.64 / 4.08 ms / 293.6 MB / 324 shards / 330 draws
+    (+4.5% avg FPS; best measured).
+  - 128 m: 296.77 FPS / 2.66 / 4.05 ms / 293.6 MB / 100 shards / 106 draws.
+  - 256 m: 296.95 FPS / 2.71 / 4.05 ms / 289.0 MB / 36 shards / 42 draws.
+  - All rows retain the SAT-scan p99 (~38 ms); default stays 38 m pending
+    mixed/closeup checks; 64 m is a good candidate for very large populations.
+- Evidence: `goddem/tests/sdfimpostor/results_sdf_impostor_spiral_followup.json`,
+  runner `goddem/tests/sdfimpostor/run_sdf_spiral_experiment.ps1`, logs
+  `.tmp/sdf_experiments/sdf_moving_nosat_*` and `sdf_cell_*`.
+
 ## Current limitations
 
 Fixed/unlit colours with opt-in SAT shadow coverage/tier darkening/tint
@@ -235,4 +262,6 @@ C# glue is generated but not needed by the harness scripts. The standalone node
 is `MeshInstance3D`-derived; population batching uses the shared asset/shader
 core without creating one scene node per entity. Each manifest still has one
 clip and one LOD; all four benchmark avatars currently share Walk/8 views/2
-bands/16 frames. Moving-crowd, GDR-off and shard-cell sweeps remain open.
+bands/16 frames. Moving-crowd SAT pairing, GDR-off, mixed clip/LOD and
+mixed-archetype shard checks remain open; moving crowdedness is currently
+dominated by CPU transform/LOD updates.
