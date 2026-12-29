@@ -242,13 +242,18 @@ SdfLodEntityMetrics SdfLodSelector::compute_metrics(const SdfLodCameraContext &p
 	SdfLodEntityMetrics metrics;
 	const SdfLodSettings::LodSelectionMode mode = p_context.mode;
 	const float blend = p_context.eccentricity_blend;
-	const bool need_distance = mode == SdfLodSettings::LOD_SELECTION_CAMERA_DISTANCE ||
-			(mode == SdfLodSettings::LOD_SELECTION_ADAPTIVE_HYBRID && blend < 1.0f - LOD_EPSILON);
-	if (need_distance) {
+	const bool forward_shifted = mode == SdfLodSettings::LOD_SELECTION_ADAPTIVE_HYBRID &&
+			p_context.use_forward_shifted_ladder;
+	if (mode == SdfLodSettings::LOD_SELECTION_CAMERA_DISTANCE ||
+			(mode == SdfLodSettings::LOD_SELECTION_ADAPTIVE_HYBRID && !forward_shifted)) {
 		metrics.distance = p_context.camera_position.distance_to(p_entity_position);
 	}
+	if (forward_shifted) {
+		metrics.forward_distance = p_context.lod_origin.distance_to(p_entity_position);
+		metrics.distance = metrics.forward_distance;
+	}
 	const bool need_eccentricity = mode == SdfLodSettings::LOD_SELECTION_SCREEN_ECCENTRICITY ||
-			(mode == SdfLodSettings::LOD_SELECTION_ADAPTIVE_HYBRID && blend > LOD_EPSILON);
+			(mode == SdfLodSettings::LOD_SELECTION_ADAPTIVE_HYBRID && !forward_shifted && blend > LOD_EPSILON);
 	if (need_eccentricity) {
 		metrics.eccentricity = evaluate_eccentricity(p_context, p_entity_position, &metrics.eccentricity_tier);
 	}
@@ -292,11 +297,13 @@ SdfLodSelection SdfLodSelector::evaluate(const SdfLodCameraContext &p_context,
 		selection.score = focus_distance / MAX(p_context.ground_focus_boundary, LOD_EPSILON);
 		selection.logical_tier = ground_focus_tier(p_context, focus_distance);
 	} else {
-		const float blend = p_context.eccentricity_blend;
+		const bool forward_shifted = p_context.use_forward_shifted_ladder;
+		const float blend = forward_shifted ? 0.0f : p_context.eccentricity_blend;
+		const float hybrid_distance = forward_shifted ? metrics.forward_distance : metrics.distance;
 		float camera_score = 0.0f;
 		if (blend < 1.0f - LOD_EPSILON && p_distance_threshold > LOD_EPSILON) {
-			camera_score = metrics.distance / p_distance_threshold;
-			selection.metric = metrics.distance;
+			camera_score = hybrid_distance / p_distance_threshold;
+			selection.metric = hybrid_distance;
 		}
 		float screen_score = 0.0f;
 		if (blend > LOD_EPSILON) {
@@ -334,6 +341,72 @@ SdfLodSelection SdfLodSelector::evaluate(const SdfLodCameraContext &p_context,
 		}
 	}
 	return selection;
+}
+
+int SdfLodSelector::evaluate_canonical_level(const SdfLodCameraContext &p_context,
+		const SdfLodEntityMetrics &p_metrics, int p_previous_level, float p_hysteresis) {
+	const int level_count = CLAMP(p_context.canonical_lod_level_count, 1, 9);
+	if (level_count <= 1) {
+		return 0;
+	}
+	const int max_level = level_count - 1;
+	const int boundary_count = MIN(int(p_context.canonical_fps_distances.size()),
+			int(p_context.canonical_fov_radii.size()));
+	const float hysteresis = CLAMP(p_hysteresis, 0.0f, 0.5f);
+	const SdfLodSettings::LodSelectionMode mode = p_context.mode;
+	const bool valid_previous = p_previous_level >= 0 && p_previous_level <= max_level;
+
+	if (mode == SdfLodSettings::LOD_SELECTION_CAMERA_DISTANCE) {
+		return resolve_level(p_metrics.distance, p_context.canonical_fps_distances, level_count, p_previous_level, hysteresis);
+	}
+	if (mode == SdfLodSettings::LOD_SELECTION_GROUND_FOCUS) {
+		return resolve_level(p_metrics.focus_distance, p_context.canonical_fps_distances, level_count, p_previous_level, hysteresis);
+	}
+	if (mode == SdfLodSettings::LOD_SELECTION_SCREEN_ECCENTRICITY) {
+		return resolve_level(p_metrics.eccentricity, p_context.canonical_fov_radii, level_count, p_previous_level, hysteresis);
+	}
+	if (p_context.use_forward_shifted_ladder) {
+		return resolve_level(p_metrics.forward_distance, p_context.canonical_forward_radii, level_count,
+				p_previous_level, hysteresis);
+	}
+
+	const float gated_eccentricity = p_metrics.eccentricity * p_context.eccentricity_blend;
+	if (valid_previous) {
+		int level = p_previous_level;
+		while (level < boundary_count && (p_metrics.distance > p_context.canonical_fps_distances[level] * (1.0f + hysteresis) ||
+				gated_eccentricity > p_context.canonical_fov_radii[level] * (1.0f + hysteresis))) {
+			level++;
+		}
+		while (level > 0 && p_metrics.distance < p_context.canonical_fps_distances[level - 1] * (1.0f - hysteresis) &&
+				gated_eccentricity < p_context.canonical_fov_radii[level - 1] * (1.0f - hysteresis)) {
+			level--;
+		}
+		return CLAMP(level, 0, max_level);
+	}
+	int fps_level = 0;
+	int fov_level = 0;
+	for (int i = 0; i < boundary_count; i++) {
+		if (p_metrics.distance > p_context.canonical_fps_distances[i]) {
+			fps_level = i + 1;
+		}
+		if (gated_eccentricity > p_context.canonical_fov_radii[i]) {
+			fov_level = i + 1;
+		}
+	}
+	return CLAMP(MAX(fps_level, fov_level), 0, max_level);
+}
+
+int SdfLodSelector::canonical_mesh_split_level(const SdfLodCameraContext &p_context, float p_distance_threshold) {
+	const int count = int(p_context.canonical_fps_distances.size());
+	if (count <= 0 || !(p_distance_threshold > 0.0f)) {
+		return 0;
+	}
+	for (int i = 0; i < count; i++) {
+		if (p_distance_threshold <= p_context.canonical_fps_distances[i]) {
+			return i + 1;
+		}
+	}
+	return count + 1;
 }
 
 SdfLodSystemLevels SdfLodSelector::evaluate_system_levels(const SdfLodCameraContext &p_context,

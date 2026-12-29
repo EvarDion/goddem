@@ -1,4 +1,4 @@
-/**************************************************************************/
+﻿/**************************************************************************/
 /*  sat_shadow_config.h                                                   */
 /**************************************************************************/
 /* Project Goddem - SAT (Shadow Animation Texture) shadow LOD config.      */
@@ -14,7 +14,7 @@
 namespace SAT {
 
 /** Maximum number of configurable shadow LOD levels (tiers). */
-constexpr int MAX_SHADOW_LOD_LEVELS = 8;
+constexpr int MAX_SHADOW_LOD_LEVELS = 9;
 
 /**
  * Sentinel atlas mapping value selecting conventional engine shadows instead

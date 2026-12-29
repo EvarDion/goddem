@@ -220,15 +220,15 @@ constexpr int LOD_MAX_CHUNKS = LOD_MAX_TASKS + 1;
 
 struct LodClassificationTaskStats {
 	uint32_t evaluated = 0;
-	uint32_t tiers[3] = { 0, 0, 0 };
-	uint32_t shadow_counts[8] = {};
-	uint32_t animation_counts[8] = {};
+	uint32_t tiers[9] = {};
+	uint32_t shadow_counts[9] = {};
+	uint32_t animation_counts[9] = {};
 };
 
-const Color LOD_DEBUG_PALETTE[8] = {
+const Color LOD_DEBUG_PALETTE[9] = {
 	Color(1.0f, 0.15f, 0.15f), Color(0.15f, 0.9f, 0.3f), Color(0.2f, 0.4f, 1.0f),
 	Color(0.95f, 0.85f, 0.15f), Color(0.9f, 0.2f, 0.9f), Color(0.15f, 0.9f, 0.9f),
-	Color(1.0f, 0.5f, 0.1f), Color(1.0f, 1.0f, 1.0f)
+	Color(1.0f, 0.5f, 0.1f), Color(1.0f, 1.0f, 1.0f), Color(0.65f, 0.3f, 1.0f)
 };
 
 struct LodClassificationJob {
@@ -260,13 +260,8 @@ struct LodClassificationJob {
 void _classify_lod_range(const LodClassificationJob &p_job, uint32_t p_begin, uint32_t p_end,
 		LodClassificationTaskStats &r_stats) {
 	const SdfLodCameraContext &ctx = *p_job.context;
-	const float upper = 1.0f + p_job.hysteresis;
-	const float lower = 1.0f - p_job.hysteresis;
-	const bool pure_camera = ctx.mode == SdfLodSettings::LOD_SELECTION_CAMERA_DISTANCE ||
-			(ctx.mode == SdfLodSettings::LOD_SELECTION_ADAPTIVE_HYBRID &&
-					ctx.eccentricity_blend <= 1e-6f);
-	const bool direct_camera = pure_camera && !ctx.use_projected_size;
 	for (uint32_t i = p_begin; i < p_end; i++) {
+		const int previous_level = p_job.tiers[i] == 255 ? -1 : int(p_job.tiers[i]);
 		p_job.actions[i] = 0;
 		p_job.tiers[i] = 255;
 		p_job.shadow_levels[i] = 255;
@@ -275,18 +270,16 @@ void _classify_lod_range(const LodClassificationJob &p_job, uint32_t p_begin, ui
 			continue;
 		}
 		const Transform3D &transform = p_job.transforms[i];
-		const float vertical_scale = ctx.use_projected_size ? transform.basis.get_column(1).length() : 1.0f;
 		const SdfLodEntityMetrics metrics = SdfLodSelector::compute_metrics(ctx, transform.origin);
-		const int previous_shadow = p_job.previous_shadow_levels[i] == 255 ? -1 : int(p_job.previous_shadow_levels[i]);
-		const int previous_animation = p_job.previous_animation_levels[i] == 255 ? -1 : int(p_job.previous_animation_levels[i]);
-		const SdfLodSystemLevels system_levels = SdfLodSelector::evaluate_system_levels(ctx, metrics,
-				p_job.entity_heights[i], vertical_scale, previous_shadow, previous_animation);
-		const int shadow_level = CLAMP(system_levels.shadow_level, 0, 7);
-		const int animation_level = CLAMP(system_levels.animation_level, 0, 7);
-		p_job.shadow_levels[i] = uint8_t(shadow_level);
-		p_job.animation_levels[i] = uint8_t(animation_level);
-		r_stats.shadow_counts[shadow_level]++;
-		r_stats.animation_counts[animation_level]++;
+		// Canonical ring level is shared verbatim by mesh, shadow and animation.
+		const int ring_level = CLAMP(SdfLodSelector::evaluate_canonical_level(ctx, metrics, previous_level,
+				p_job.hysteresis), 0, 8);
+		p_job.tiers[i] = uint8_t(ring_level);
+		p_job.shadow_levels[i] = uint8_t(ring_level);
+		p_job.animation_levels[i] = uint8_t(ring_level);
+		r_stats.tiers[ring_level]++;
+		r_stats.shadow_counts[ring_level]++;
+		r_stats.animation_counts[ring_level]++;
 
 		const uint8_t representation = p_job.representations[i];
 		if (representation != uint8_t(MultiMeshAnimator3D::REPRESENTATION_BONEVAT_BATCH) &&
@@ -294,7 +287,8 @@ void _classify_lod_range(const LodClassificationJob &p_job, uint32_t p_begin, ui
 			continue;
 		}
 		const float threshold = p_job.thresholds[i];
-		if (!(threshold > 0.0f)) {
+		const int split_level = SdfLodSelector::canonical_mesh_split_level(ctx, threshold);
+		if (split_level <= 0) {
 			continue;
 		}
 		if (p_job.capabilities[i] != 0 || p_job.interactive[i] != 0 || p_job.physics[i] != 0) {
@@ -308,31 +302,9 @@ void _classify_lod_range(const LodClassificationJob &p_job, uint32_t p_begin, ui
 			continue;
 		}
 		r_stats.evaluated++;
-		if (direct_camera) {
-			const float distance = metrics.distance;
-			const float score = distance / threshold;
-			const int tier = score < 0.5f ? 0 : (score < 1.0f ? 1 : 2);
-			p_job.tiers[i] = uint8_t(tier);
-			r_stats.tiers[tier]++;
-			if (is_vat) {
-				if (distance > threshold * upper) {
-					p_job.actions[i] = 1;
-				}
-			} else if (distance < threshold * lower) {
-				p_job.actions[i] = 2;
-			}
-			continue;
-		}
-		const SdfLodSelection selection = SdfLodSelector::evaluate(ctx, transform.origin,
-				threshold, p_job.entity_heights[i], vertical_scale, &metrics);
-		const int tier = CLAMP(selection.logical_tier, 0, 2);
-		p_job.tiers[i] = uint8_t(tier);
-		r_stats.tiers[tier]++;
-		if (is_vat) {
-			if (selection.score > upper) {
-				p_job.actions[i] = 1;
-			}
-		} else if (selection.score < lower) {
+		if (is_vat && ring_level >= split_level) {
+			p_job.actions[i] = 1;
+		} else if (!is_vat && ring_level < split_level) {
 			p_job.actions[i] = 2;
 		}
 	}
@@ -991,6 +963,10 @@ bool MultiMeshAnimator3D::_build_lod_camera_context(Camera3D *p_camera, Viewport
 	lod_context.use_projected_size = use_projected_size;
 	lod_context.orthographic = p_camera->get_projection() == Camera3D::PROJECTION_ORTHOGONAL;
 	lod_context.camera_position = camera_transform.origin;
+	lod_context.lod_origin = camera_transform.origin;
+	lod_context.lod_origin_forward_offset = 0.0f;
+	lod_context.use_forward_shifted_ladder = false;
+	lod_context.canonical_forward_radii.clear();
 	lod_context.camera_altitude = 0.0f;
 	lod_context.camera_down_degrees = 0.0f;
 	lod_context.altitude_component_blend = 0.0f;
@@ -1024,22 +1000,33 @@ bool MultiMeshAnimator3D::_build_lod_camera_context(Camera3D *p_camera, Viewport
 		lod_context.projection_yy = lod_context.camera_projection[1][1];
 	}
 
+	// Canonical eight-ring ladder shared by mesh, shadows and animation.
+	lod_context.canonical_fps_distances.clear();
+	lod_context.canonical_fov_radii.clear();
+	const PackedFloat32Array fps_distances = settings->get_fps_lod_distances();
+	const PackedFloat32Array fov_radii = settings->get_fov_lod_radii();
+	for (int i = 0; i < fps_distances.size(); i++) {
+		lod_context.canonical_fps_distances.push_back(fps_distances[i]);
+	}
+	for (int i = 0; i < fov_radii.size(); i++) {
+		lod_context.canonical_fov_radii.push_back(fov_radii[i]);
+	}
+	lod_context.canonical_lod_level_count = CLAMP(int(fps_distances.size()) + 1, 1, 9);
+
+	// AdaptiveHybrid uses one forward-shifted origin for every LOD level in full 3D.
+	// The origin sits a full LOD0 distance ahead along the camera's actual forward vector,
+	// so with unchanged canonical radii the camera lies on the LOD0 boundary.
 	if (mode == SdfLodSettings::LOD_SELECTION_ADAPTIVE_HYBRID) {
-		const float ground_height = _query_lod_terrain_height(camera_transform.origin.x, camera_transform.origin.z);
-		lod_context.camera_altitude = camera_transform.origin.y - ground_height;
 		const Vector3 camera_forward = -camera_transform.basis.get_column(2);
-		const float down_component = CLAMP(-camera_forward.y, -1.0f, 1.0f);
-		lod_context.camera_down_degrees = MAX(0.0f, Math::rad_to_deg(Math::asin(down_component)));
-		lod_context.altitude_raw_blend = SdfLodSelector::compute_mode_blend(
-				lod_context.camera_altitude, settings->get_hybrid_start_altitude(),
-				settings->get_hybrid_full_altitude(), lod_context.camera_down_degrees,
-				settings->get_hybrid_tilt_start_degrees(), settings->get_hybrid_tilt_full_degrees(),
-				settings->is_using_automatic_altitude_blend(), settings->get_hybrid_manual_blend(),
-				settings->get_hybrid_transition_curve(), &lod_context.altitude_component_blend,
-				&lod_context.tilt_component_blend);
-		lod_context.eccentricity_blend = SdfLodSelector::compute_weighted_eccentricity_blend(
-				settings->get_camera_distance_weight(), settings->get_screen_eccentricity_weight(),
-				lod_context.altitude_raw_blend);
+		const float lod0_distance = lod_context.canonical_fps_distances.size() > 0
+				? lod_context.canonical_fps_distances[0] : 0.0f;
+		const float forward_offset = lod0_distance;
+		lod_context.lod_origin_forward_offset = forward_offset;
+		lod_context.lod_origin = camera_transform.origin + camera_forward.normalized() * forward_offset;
+		lod_context.use_forward_shifted_ladder = true;
+		for (uint32_t i = 0; i < lod_context.canonical_fps_distances.size(); i++) {
+			lod_context.canonical_forward_radii.push_back(lod_context.canonical_fps_distances[i]);
+		}
 	}
 
 	// Shared system ladders. Shadow camera/ground ladders come from SAT config;
@@ -1172,26 +1159,22 @@ void MultiMeshAnimator3D::_classify_lod_entities(const SdfLodCameraContext &p_co
 	}
 
 	uint32_t evaluated = 0;
-	uint32_t tier_counts[3] = { 0, 0, 0 };
-	uint32_t shadow_counts[8] = {};
-	uint32_t animation_counts[8] = {};
+	uint32_t tier_counts[9] = {};
+	uint32_t shadow_counts[9] = {};
+	uint32_t animation_counts[9] = {};
 	for (int i = 0; i < chunk_count; i++) {
 		evaluated += task_stats[i].evaluated;
-		for (int tier = 0; tier < 3; tier++) {
+		for (int tier = 0; tier < 9; tier++) {
 			tier_counts[tier] += task_stats[i].tiers[tier];
-		}
-		for (int level = 0; level < 8; level++) {
-			shadow_counts[level] += task_stats[i].shadow_counts[level];
-			animation_counts[level] += task_stats[i].animation_counts[level];
+			shadow_counts[tier] += task_stats[i].shadow_counts[tier];
+			animation_counts[tier] += task_stats[i].animation_counts[tier];
 		}
 	}
 	lod_last_evaluated = evaluated;
-	for (int tier = 0; tier < 3; tier++) {
+	for (int tier = 0; tier < 9; tier++) {
 		lod_last_tier_counts[tier] = tier_counts[tier];
-	}
-	for (int level = 0; level < 8; level++) {
-		lod_last_shadow_counts[level] = shadow_counts[level];
-		lod_last_animation_counts[level] = animation_counts[level];
+		lod_last_shadow_counts[tier] = shadow_counts[tier];
+		lod_last_animation_counts[tier] = animation_counts[tier];
 	}
 	lod_last_parallel = use_parallel;
 	lod_last_tasks = task_count;
@@ -1228,7 +1211,11 @@ void MultiMeshAnimator3D::_set_entity_renderer_lod(uint32_t p_slot, uint8_t p_re
 	if (p_render_index == UINT32_MAX) {
 		return;
 	}
-	const int animation_lod = entity_lod_animation_levels[p_slot] == 255 ? 0 : int(entity_lod_animation_levels[p_slot]);
+	// Animation-rate floor: mesh/VAT and SDF impostors must never refresh slower than the
+	// SAT/VAT reference animation. This build's reference is full-rate (stride 1), so every
+	// LOD samples animation_lod 0; shared ring levels stay in entity_lod_animation_levels
+	// for diagnostics/tinting.
+	const int animation_lod = 0;
 	const int debug_level = int(entity_lod_debug_levels[p_slot]);
 	if (p_representation == uint8_t(REPRESENTATION_SDF_IMPOSTOR)) {
 		const uint32_t archetype_index = entity_impostor_indices[p_slot];
@@ -1315,8 +1302,10 @@ void MultiMeshAnimator3D::_update_automatic_lod() {
 		lod_last_switches = 0;
 		lod_last_classify_usec = 0;
 		lod_last_apply_usec = 0;
-		for (int tier = 0; tier < 3; tier++) {
+		for (int tier = 0; tier < 9; tier++) {
 			lod_last_tier_counts[tier] = 0;
+			lod_last_shadow_counts[tier] = 0;
+			lod_last_animation_counts[tier] = 0;
 		}
 		lod_total_frames++;
 		return;
@@ -1690,7 +1679,7 @@ void MultiMeshAnimator3D::set_lod_settings(const Ref<SdfLodSettings> &p_settings
 	}
 	lod_has_cached_focus = false;
 	lod_cached_focus_point = Vector3();
-	for (int tier = 0; tier < 3; tier++) {
+	for (int tier = 0; tier < 9; tier++) {
 		lod_last_tier_counts[tier] = 0;
 	}
 }
@@ -1792,6 +1781,9 @@ Dictionary MultiMeshAnimator3D::get_lod_debug_info() const {
 	info["selection_mode_name"] = MODE_NAMES[CLAMP(int(mode), 0, 3)];
 	info["context_valid"] = lod_context.context_valid;
 	info["camera_position"] = lod_context.camera_position;
+	info["lod_origin"] = lod_context.lod_origin;
+	info["lod_origin_forward_offset"] = lod_context.lod_origin_forward_offset;
+	info["use_forward_shifted_ladder"] = lod_context.use_forward_shifted_ladder;
 	info["camera_altitude"] = lod_context.camera_altitude;
 	info["camera_down_degrees"] = lod_context.camera_down_degrees;
 	info["altitude_component_blend"] = lod_context.altitude_component_blend;
@@ -1820,18 +1812,33 @@ Dictionary MultiMeshAnimator3D::get_lod_debug_info() const {
 	info["projected_size_threshold_pixels"] = lod_context.projected_size_threshold_pixels;
 	info["evaluated_entities"] = lod_last_evaluated;
 	Array tier_counts;
-	tier_counts.push_back(lod_last_tier_counts[0]);
-	tier_counts.push_back(lod_last_tier_counts[1]);
-	tier_counts.push_back(lod_last_tier_counts[2]);
-	info["tier_counts"] = tier_counts;
 	Array shadow_counts;
 	Array animation_counts;
-	for (int level = 0; level < 8; level++) {
+	for (int level = 0; level < 9; level++) {
+		tier_counts.push_back(lod_last_tier_counts[level]);
 		shadow_counts.push_back(lod_last_shadow_counts[level]);
 		animation_counts.push_back(lod_last_animation_counts[level]);
 	}
+	info["tier_counts"] = tier_counts;
 	info["shadow_level_counts"] = shadow_counts;
 	info["animation_level_counts"] = animation_counts;
+	PackedFloat32Array fps_rings;
+	PackedFloat32Array fov_rings;
+	for (uint32_t i = 0; i < lod_context.canonical_fps_distances.size(); i++) {
+		fps_rings.push_back(lod_context.canonical_fps_distances[i]);
+	}
+	for (uint32_t i = 0; i < lod_context.canonical_fov_radii.size(); i++) {
+		fov_rings.push_back(lod_context.canonical_fov_radii[i]);
+	}
+	info["fps_lod_distances"] = fps_rings;
+	info["fov_lod_radii"] = fov_rings;
+	PackedFloat32Array forward_radii;
+	for (uint32_t i = 0; i < lod_context.canonical_forward_radii.size(); i++) {
+		forward_radii.push_back(lod_context.canonical_forward_radii[i]);
+	}
+	info["forward_lod_radii"] = forward_radii;
+	info["canonical_lod_level_count"] = lod_context.canonical_lod_level_count;
+	info["canonical_lod_distances"] = fps_rings;
 	info["last_switch_count"] = int(lod_last_switches);
 	info["total_switch_count"] = int(lod_total_switches);
 	info["last_context_usec"] = int(lod_last_context_usec);
@@ -2678,9 +2685,9 @@ Dictionary MultiMeshAnimator3D::get_population_statistics() const {
 	lod_stats["focus_point"] = lod_context.focus_point;
 	lod_stats["evaluated_count"] = lod_last_evaluated;
 	Array tier_counts;
-	tier_counts.push_back(lod_last_tier_counts[0]);
-	tier_counts.push_back(lod_last_tier_counts[1]);
-	tier_counts.push_back(lod_last_tier_counts[2]);
+	for (int level = 0; level < 9; level++) {
+		tier_counts.push_back(lod_last_tier_counts[level]);
+	}
 	lod_stats["tier_counts"] = tier_counts;
 	lod_stats["last_switch_count"] = int(lod_last_switches);
 	lod_stats["total_switch_count"] = int(lod_total_switches);

@@ -140,7 +140,7 @@ private:
 	SdfLodCameraContext lod_context;
 	Vector3 lod_cached_focus_point;
 	bool lod_has_cached_focus = false;
-	uint32_t lod_last_tier_counts[3] = { 0, 0, 0 };
+	uint32_t lod_last_tier_counts[9] = {};
 	uint32_t lod_last_evaluated = 0;
 	uint64_t lod_last_context_usec = 0;
 	uint64_t lod_last_classify_usec = 0;
@@ -152,8 +152,8 @@ private:
 	uint64_t lod_total_frames = 0;
 	bool lod_last_parallel = false;
 	int lod_last_tasks = 0;
-	uint32_t lod_last_shadow_counts[8] = {};
-	uint32_t lod_last_animation_counts[8] = {};
+	uint32_t lod_last_shadow_counts[9] = {};
+	uint32_t lod_last_animation_counts[9] = {};
 	int lod_debug_track = 0;
 
 	bool _decode_entity(EntityID p_entity, uint32_t &r_slot) const;

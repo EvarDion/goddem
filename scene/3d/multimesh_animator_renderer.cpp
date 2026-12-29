@@ -79,6 +79,7 @@ uniform vec3 lod_debug_color_4 = vec3(0.9, 0.2, 0.9);
 uniform vec3 lod_debug_color_5 = vec3(0.15, 0.9, 0.9);
 uniform vec3 lod_debug_color_6 = vec3(1.0, 0.5, 0.1);
 uniform vec3 lod_debug_color_7 = vec3(1.0, 1.0, 1.0);
+uniform vec3 lod_debug_color_8 = vec3(0.65, 0.3, 1.0);
 varying float v_transition_alpha;
 varying float v_debug_level;
 
@@ -91,7 +92,7 @@ vec3 apply_rows4(vec4 r0, vec4 r1, vec4 r2, vec3 v) {
 }
 
 vec3 lod_debug_pick(float p_level) {
-	int level = clamp(int(floor(p_level + 0.5)), 0, 7);
+	int level = clamp(int(floor(p_level + 0.5)), 0, 8);
 	if (level == 0) { return lod_debug_color_0; }
 	if (level == 1) { return lod_debug_color_1; }
 	if (level == 2) { return lod_debug_color_2; }
@@ -99,16 +100,17 @@ vec3 lod_debug_pick(float p_level) {
 	if (level == 4) { return lod_debug_color_4; }
 	if (level == 5) { return lod_debug_color_5; }
 	if (level == 6) { return lod_debug_color_6; }
-	return lod_debug_color_7;
+	if (level == 7) { return lod_debug_color_7; }
+	return lod_debug_color_8;
 }
 
 void vertex() {
 	float packed_clip = INSTANCE_CUSTOM.y;
 	float clip_row = floor(packed_clip + 0.5);
 	float frac = packed_clip - floor(packed_clip);
-	int lod_code = int(floor(frac * 128.0 + 0.5));
-	int anim_lod = int(mod(float(lod_code), 8.0));
-	int debug_level = int(floor(float(lod_code) / 8.0));
+	int lod_code = int(floor(frac * 512.0 + 0.5));
+	int anim_lod = int(mod(float(lod_code), 16.0));
+	int debug_level = int(floor(float(lod_code) / 16.0));
 	v_debug_level = float(debug_level);
 	float phase = fract(INSTANCE_CUSTOM.x + timeline_time * INSTANCE_CUSTOM.z);
 	int bucket = int(floor(phase * float(phase_buckets) + 0.5)) % phase_buckets;
@@ -972,7 +974,7 @@ Ref<ShaderMaterial> _create_batch_material(const MaterialSpec &p_spec, const Ref
 } // namespace
 
 MultiMeshAnimatorRenderer::MultiMeshAnimatorRenderer() {
-	for (int i = 0; i < 8; i++) {
+	for (int i = 0; i < 9; i++) {
 		lod_debug_colors[i] = Color(1.0f, 1.0f, 1.0f);
 	}
 	active = true;
@@ -1867,7 +1869,7 @@ void MultiMeshAnimatorRenderer::_apply_lod_debug_material(const Ref<ShaderMateri
 		return;
 	}
 	p_material->set_shader_parameter("lod_debug_tint_enabled", lod_debug_enabled);
-	for (int i = 0; i < 8; i++) {
+	for (int i = 0; i < 9; i++) {
 		p_material->set_shader_parameter(String("lod_debug_color_") + itos(i), lod_debug_colors[i]);
 	}
 }
@@ -1875,7 +1877,7 @@ void MultiMeshAnimatorRenderer::_apply_lod_debug_material(const Ref<ShaderMateri
 void MultiMeshAnimatorRenderer::set_lod_debug_tint(bool p_enabled, const Color *p_colors) {
 	lod_debug_enabled = p_enabled;
 	if (p_colors != nullptr) {
-		for (int i = 0; i < 8; i++) {
+		for (int i = 0; i < 9; i++) {
 			lod_debug_colors[i] = p_colors[i];
 		}
 	}
@@ -1900,8 +1902,8 @@ void MultiMeshAnimatorRenderer::set_entity_lod(ObjectID p_rig_id, uint32_t p_loc
 	if (dense < 0) {
 		return;
 	}
-	const uint8_t animation_lod = uint8_t(CLAMP(p_animation_lod, 0, 7));
-	const uint8_t debug_level = uint8_t(CLAMP(p_debug_level, 0, 7));
+	const uint8_t animation_lod = uint8_t(CLAMP(p_animation_lod, 0, 8));
+	const uint8_t debug_level = uint8_t(CLAMP(p_debug_level, 0, 8));
 	for (uint32_t i = 0; i < state->batches.size(); i++) {
 		Batch &batch = state->batches[i];
 		if (shard_index >= int(batch.shards.size())) {
@@ -2140,8 +2142,8 @@ void MultiMeshAnimatorRenderer::_flush_shard(const Batch &p_batch, SpatialShard 
 			dst[10] = t.basis.rows[2][2];
 			dst[11] = t.origin.z;
 			dst[12] = entry.phase_offset;
-			const int lod_code = int(entry.animation_lod) + int(entry.debug_lod_level) * 8;
-			dst[13] = entry.clip_row + float(lod_code) / 128.0f;
+			const int lod_code = int(entry.animation_lod) + int(entry.debug_lod_level) * 16;
+			dst[13] = entry.clip_row + float(lod_code) / 512.0f;
 			dst[14] = entry.phase_rate;
 			dst[15] = float(entry.skin_cache_slot) + CLAMP(entry.transition_alpha, 0.0f, 1.0f) * 0.499f;
 			if (bounds_in_pack) {

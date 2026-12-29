@@ -185,10 +185,10 @@ private:
 	Ref<Mesh> quad_mesh;
 	Ref<Texture2D> shadow_tint_texture;
 	float shadow_cache_opacity = -1.0f;
-	Color shadow_cache_tints[8];
+	Color shadow_cache_tints[9];
 	bool shadow_cache_valid = false;
 	bool lod_debug_enabled = false;
-	Color lod_debug_colors[8];
+	Color lod_debug_colors[9];
 	RID scenario;
 	bool active = true;
 	bool shutdown_done = false;

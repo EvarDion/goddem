@@ -62,6 +62,7 @@ uniform vec3 lod_debug_color_4 = vec3(0.9, 0.2, 0.9);
 uniform vec3 lod_debug_color_5 = vec3(0.15, 0.9, 0.9);
 uniform vec3 lod_debug_color_6 = vec3(1.0, 0.5, 0.1);
 uniform vec3 lod_debug_color_7 = vec3(1.0, 1.0, 1.0);
+uniform vec3 lod_debug_color_8 = vec3(0.65, 0.3, 1.0);
 varying vec2 v_atlas_uv;
 varying float v_palette_id;
 varying float v_transition_alpha;
@@ -70,7 +71,7 @@ varying float v_shadow_tier;
 varying float v_debug_level;
 
 vec3 lod_debug_pick(float p_level) {
-	int level = clamp(int(floor(p_level + 0.5)), 0, 7);
+	int level = clamp(int(floor(p_level + 0.5)), 0, 8);
 	if (level == 0) { return lod_debug_color_0; }
 	if (level == 1) { return lod_debug_color_1; }
 	if (level == 2) { return lod_debug_color_2; }
@@ -78,7 +79,8 @@ vec3 lod_debug_pick(float p_level) {
 	if (level == 4) { return lod_debug_color_4; }
 	if (level == 5) { return lod_debug_color_5; }
 	if (level == 6) { return lod_debug_color_6; }
-	return lod_debug_color_7;
+	if (level == 7) { return lod_debug_color_7; }
+	return lod_debug_color_8;
 }
 
 void vertex() {
@@ -128,9 +130,9 @@ void vertex() {
 		local_phase_offset = INSTANCE_CUSTOM.x;
 		float packed_palette = floor(INSTANCE_CUSTOM.y + 0.5);
 		local_palette_id = mod(packed_palette, 4096.0);
-		local_shadow_tier = mod(floor(packed_palette / 4096.0), 8.0);
-		animation_lod = int(mod(floor(packed_palette / 32768.0), 8.0));
-		local_debug_level = floor(packed_palette / 262144.0);
+		local_shadow_tier = mod(floor(packed_palette / 4096.0), 16.0);
+		animation_lod = int(mod(floor(packed_palette / 65536.0), 16.0));
+		local_debug_level = floor(packed_palette / 1048576.0);
 		local_phase_scale = INSTANCE_CUSTOM.z;
 		float packed_alpha = floor(INSTANCE_CUSTOM.w + 0.5);
 		local_transition_alpha = mod(packed_alpha, 256.0) / 255.0;
@@ -199,7 +201,7 @@ void fragment() {
 	}
 	color *= clamp(impostor_shade, 0.0, 2.0);
 	if (v_shadow_coverage > 0.001 && shadow_opacity > 0.001) {
-		int tier = clamp(int(floor(v_shadow_tier + 0.5)), 0, 7);
+		int tier = clamp(int(floor(v_shadow_tier + 0.5)), 0, 8);
 		vec3 shadow_tint = texelFetch(shadow_tints, ivec2(tier, 0), 0).rgb;
 		float shadow_strength = clamp(v_shadow_coverage * shadow_opacity, 0.0, 1.0);
 		color = mix(color, shadow_tint, shadow_strength);

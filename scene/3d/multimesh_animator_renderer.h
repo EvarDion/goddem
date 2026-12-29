@@ -184,7 +184,7 @@ private:
 	bool active = true;
 	bool shadow_casting_enabled = true;
 	bool lod_debug_enabled = false;
-	Color lod_debug_colors[8];
+	Color lod_debug_colors[9];
 	void _apply_lod_debug_material(const Ref<ShaderMaterial> &p_material) const;
 	float spatial_shard_cell_size = DEFAULT_SPATIAL_SHARD_CELL_SIZE;
 

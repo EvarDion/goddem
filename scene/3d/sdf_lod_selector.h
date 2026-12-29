@@ -50,6 +50,18 @@ struct SdfLodCameraContext {
 	LocalVector<float> shadow_eccentricity_boundaries;
 	LocalVector<float> shadow_ground_boundaries;
 
+	LocalVector<float> canonical_fps_distances;
+	LocalVector<float> canonical_fov_radii;
+	LocalVector<float> canonical_forward_radii;
+	int canonical_lod_level_count = 9;
+
+	// Forward-shifted 3D FPS ladder used by AdaptiveHybrid: the shared origin for
+	// every LOD level sits a full LOD0 distance ahead along the camera's full
+	// forward vector. Canonical radii stay unchanged and are measured from there.
+	Vector3 lod_origin;
+	float lod_origin_forward_offset = 0.0f;
+	bool use_forward_shifted_ladder = false;
+
 	int animation_level_count = 1;
 	float animation_hysteresis = 0.15f;
 	LocalVector<float> animation_camera_boundaries;
@@ -83,6 +95,7 @@ struct SdfLodSelection {
 
 struct SdfLodEntityMetrics {
 	float distance = 0.0f;
+	float forward_distance = 0.0f;
 	float eccentricity = 0.0f;
 	int eccentricity_tier = 0;
 	float focus_distance = 0.0f;
@@ -115,6 +128,9 @@ public:
 	static SdfLodSystemLevels evaluate_system_levels(const SdfLodCameraContext &p_context,
 			const SdfLodEntityMetrics &p_metrics, float p_entity_height, float p_vertical_scale,
 			int p_previous_shadow, int p_previous_animation);
+	static int evaluate_canonical_level(const SdfLodCameraContext &p_context,
+			const SdfLodEntityMetrics &p_metrics, int p_previous_level, float p_hysteresis);
+	static int canonical_mesh_split_level(const SdfLodCameraContext &p_context, float p_distance_threshold);
 	static float evaluate_eccentricity(const SdfLodCameraContext &p_context,
 			const Vector3 &p_entity_position, int *r_discrete_tier = nullptr);
 	static int ground_focus_tier(const SdfLodCameraContext &p_context, float p_focus_distance);

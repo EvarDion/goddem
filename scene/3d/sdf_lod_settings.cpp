@@ -51,6 +51,11 @@ void SdfLodSettings::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_debug_visualization_enabled", "enabled"), &SdfLodSettings::set_debug_visualization_enabled);
 	ClassDB::bind_method(D_METHOD("is_debug_visualization_enabled"), &SdfLodSettings::is_debug_visualization_enabled);
 	ClassDB::bind_method(D_METHOD("get_ground_focus_boundary"), &SdfLodSettings::get_ground_focus_boundary);
+	ClassDB::bind_method(D_METHOD("set_fps_lod_distances", "distances"), &SdfLodSettings::set_fps_lod_distances);
+	ClassDB::bind_method(D_METHOD("get_fps_lod_distances"), &SdfLodSettings::get_fps_lod_distances);
+	ClassDB::bind_method(D_METHOD("set_fov_lod_radii", "radii"), &SdfLodSettings::set_fov_lod_radii);
+	ClassDB::bind_method(D_METHOD("get_fov_lod_radii"), &SdfLodSettings::get_fov_lod_radii);
+	ClassDB::bind_method(D_METHOD("get_canonical_lod_level_count"), &SdfLodSettings::get_canonical_lod_level_count);
 	ClassDB::bind_method(D_METHOD("set_shadow_eccentricity_boundaries", "boundaries"), &SdfLodSettings::set_shadow_eccentricity_boundaries);
 	ClassDB::bind_method(D_METHOD("get_shadow_eccentricity_boundaries"), &SdfLodSettings::get_shadow_eccentricity_boundaries);
 	ClassDB::bind_method(D_METHOD("set_animation_camera_thresholds", "thresholds"), &SdfLodSettings::set_animation_camera_thresholds);
@@ -101,6 +106,10 @@ void SdfLodSettings::_bind_methods() {
 			"set_reference_ground_height", "get_reference_ground_height");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "debug_visualization_enabled"),
 			"set_debug_visualization_enabled", "is_debug_visualization_enabled");
+	ADD_PROPERTY(PropertyInfo(Variant::PACKED_FLOAT32_ARRAY, "fps_lod_distances"),
+			"set_fps_lod_distances", "get_fps_lod_distances");
+	ADD_PROPERTY(PropertyInfo(Variant::PACKED_FLOAT32_ARRAY, "fov_lod_radii"),
+			"set_fov_lod_radii", "get_fov_lod_radii");
 	ADD_PROPERTY(PropertyInfo(Variant::PACKED_FLOAT32_ARRAY, "shadow_eccentricity_boundaries"),
 			"set_shadow_eccentricity_boundaries", "get_shadow_eccentricity_boundaries");
 	ADD_PROPERTY(PropertyInfo(Variant::PACKED_FLOAT32_ARRAY, "animation_camera_thresholds"),
@@ -121,6 +130,12 @@ void SdfLodSettings::_bind_methods() {
 SdfLodSettings::SdfLodSettings() {
 	ground_focus_thresholds.push_back(48.0f);
 	ground_focus_thresholds.push_back(96.0f);
+	const float default_fps[8] = { 8.0f, 16.0f, 24.0f, 32.0f, 48.0f, 64.0f, 96.0f, 128.0f };
+	const float default_fov[8] = { 0.20f, 0.40f, 0.60f, 0.80f, 1.00f, 1.20f, 1.50f, 1.85f };
+	for (int i = 0; i < 8; i++) {
+		fps_lod_distances.push_back(default_fps[i]);
+		fov_lod_radii.push_back(default_fov[i]);
+	}
 	shadow_eccentricity_boundaries.push_back(0.20f);
 	shadow_eccentricity_boundaries.push_back(0.45f);
 	shadow_eccentricity_boundaries.push_back(0.75f);
@@ -250,6 +265,42 @@ void SdfLodSettings::set_hybrid_tilt_full_degrees(float p_degrees) {
 		return;
 	}
 	hybrid_tilt_full_degrees = p_degrees;
+	emit_changed();
+}
+
+void SdfLodSettings::set_fps_lod_distances(const PackedFloat32Array &p_distances) {
+	if (p_distances.is_empty() || p_distances.size() > 8 || p_distances.size() != fov_lod_radii.size()) {
+		ERR_PRINT("SdfLodSettings: fps_lod_distances requires 1..8 entries matching fov_lod_radii.");
+		return;
+	}
+	float previous = 0.0f;
+	for (int i = 0; i < p_distances.size(); i++) {
+		const float value = p_distances[i];
+		if (!std::isfinite(value) || value <= previous) {
+			ERR_PRINT("SdfLodSettings: FPS LOD distances must be finite, positive and increasing.");
+			return;
+		}
+		previous = value;
+	}
+	fps_lod_distances = p_distances;
+	emit_changed();
+}
+
+void SdfLodSettings::set_fov_lod_radii(const PackedFloat32Array &p_radii) {
+	if (p_radii.is_empty() || p_radii.size() > 8 || p_radii.size() != fps_lod_distances.size()) {
+		ERR_PRINT("SdfLodSettings: fov_lod_radii requires 1..8 entries matching fps_lod_distances.");
+		return;
+	}
+	float previous = 0.0f;
+	for (int i = 0; i < p_radii.size(); i++) {
+		const float value = p_radii[i];
+		if (!std::isfinite(value) || value <= previous) {
+			ERR_PRINT("SdfLodSettings: FOV LOD radii must be finite, positive and increasing.");
+			return;
+		}
+		previous = value;
+	}
+	fov_lod_radii = p_radii;
 	emit_changed();
 }
 

@@ -57,6 +57,8 @@ private:
 	float reference_ground_height = 0.0f;
 	bool debug_visualization_enabled = false;
 
+	PackedFloat32Array fps_lod_distances;
+	PackedFloat32Array fov_lod_radii;
 	PackedFloat32Array shadow_eccentricity_boundaries;
 	PackedFloat32Array animation_camera_thresholds;
 	PackedFloat32Array animation_ground_focus_thresholds;
@@ -113,6 +115,11 @@ public:
 	void set_debug_visualization_enabled(bool p_enabled);
 	bool is_debug_visualization_enabled() const { return debug_visualization_enabled; }
 
+	void set_fps_lod_distances(const PackedFloat32Array &p_distances);
+	PackedFloat32Array get_fps_lod_distances() const { return fps_lod_distances; }
+	void set_fov_lod_radii(const PackedFloat32Array &p_radii);
+	PackedFloat32Array get_fov_lod_radii() const { return fov_lod_radii; }
+	int get_canonical_lod_level_count() const { return int(fps_lod_distances.size()) + 1; }
 	void set_shadow_eccentricity_boundaries(const PackedFloat32Array &p_boundaries);
 	PackedFloat32Array get_shadow_eccentricity_boundaries() const { return shadow_eccentricity_boundaries; }
 	void set_animation_camera_thresholds(const PackedFloat32Array &p_thresholds);
