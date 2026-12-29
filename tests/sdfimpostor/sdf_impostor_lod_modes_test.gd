@@ -15,6 +15,8 @@ var _left_id := 0
 var _far_id := 0
 var _behind_id := 0
 var _failed := 0
+var _camera_far_shadow_level := -1
+var _camera_far_animation_level := -1
 var _terrain_height_queries := 0
 var _terrain_focus_queries := 0
 var _terrain_base_height := 0.0
@@ -233,6 +235,9 @@ func _test_camera_distance() -> void:
 	_mma.set_all_entity_lod_distances(20.0)
 	await _wait_frames(2)
 	_expect("camera_per_entity_threshold_split", _is_vat(_center_id) and _is_vat(_right_id) and _is_impostor(_far_id), _summary())
+	_camera_far_shadow_level = _mma.get_entity_lod_shadow_level(_far_id)
+	_camera_far_animation_level = _mma.get_entity_lod_animation_level(_far_id)
+	_expect("camera_shared_systems_resolved", _camera_far_shadow_level > 0 and _camera_far_animation_level > 0, "shadow=%d anim=%d" % [_camera_far_shadow_level, _camera_far_animation_level])
 	_mma.set_all_entity_lod_distances(96.0)
 	_mma.set_entity_lod_distance(_center_id, 0.0)
 	_mma.set_entity_lod_distance(_right_id, 0.0)
@@ -251,6 +256,8 @@ func _test_screen_eccentricity() -> void:
 	_expect("eccentricity_edge_switches_impostor", _is_impostor(_right_id) and _is_impostor(_left_id), _summary())
 	_expect("eccentricity_behind_camera_impostor", _is_impostor(_behind_id), _summary())
 	_expect("eccentricity_tiers", _mma.get_entity_lod_tier(_center_id) == 0 and _mma.get_entity_lod_tier(_right_id) == 2, _summary())
+	_expect("eccentricity_changes_shadow_level", _mma.get_entity_lod_shadow_level(_far_id) == 0 and _mma.get_entity_lod_shadow_level(_right_id) == 3 and _camera_far_shadow_level > 0, "far=%d camera_far=%d right=%d" % [_mma.get_entity_lod_shadow_level(_far_id), _camera_far_shadow_level, _mma.get_entity_lod_shadow_level(_right_id)])
+	_expect("eccentricity_changes_animation_level", _mma.get_entity_lod_animation_level(_far_id) == 0 and _mma.get_entity_lod_animation_level(_right_id) == 3 and _camera_far_animation_level > 0, "far=%d camera_far=%d right=%d" % [_mma.get_entity_lod_animation_level(_far_id), _camera_far_animation_level, _mma.get_entity_lod_animation_level(_right_id)])
 	var info: Dictionary = _mma.get_lod_debug_info()
 	_expect("eccentricity_context_valid", bool(info.get("context_valid", false)) and str(info.get("selection_mode_name", "")) == "ScreenEccentricity", str(info.get("selection_mode_name", "")))
 
@@ -339,6 +346,30 @@ func _test_adaptive_hybrid() -> void:
 	_expect("hybrid_high_center_vat", _is_vat(_center_id), _summary())
 	_expect("hybrid_high_edge_impostor", _is_impostor(_right_id), _summary())
 
+	# Intermediate altitude/tilt must blend between camera-distance and foveated.
+	_reset_positions()
+	_place_perspective(Vector3(0.0, 45.0, 55.0), Vector3(0.0, 0.85, 0.0), 50.0)
+	await _wait_frames(2)
+	info = _mma.get_lod_debug_info()
+	var medium_blend := float(info.get("mode_blend", 0.0))
+	_expect("hybrid_medium_blend_between", medium_blend > 0.1 and medium_blend < 0.9, "alt=%.1f tilt=%.1f%% blend=%.3f ecc=%.3f" % [
+		float(info.get("altitude_component_blend", 0.0)), float(info.get("tilt_component_blend", 0.0)) * 100.0,
+		medium_blend, float(info.get("eccentricity_blend", 0.0))])
+
+	# High but horizontal camera: tilt component gates foveation back to distance.
+	_place_perspective(Vector3(0.0, 50.0, 10.0), Vector3(0.0, 50.0, 0.0), 60.0)
+	await _wait_frames(2)
+	info = _mma.get_lod_debug_info()
+	_expect("hybrid_horizontal_altitude_active", float(info.get("altitude_component_blend", 0.0)) > 0.1, "alt_comp=%.3f" % float(info.get("altitude_component_blend", 0.0)))
+	_expect("hybrid_horizontal_tilt_zero", float(info.get("tilt_component_blend", 0.0)) < 0.01 and float(info.get("mode_blend", 0.0)) < 0.01, "tilt=%.3f blend=%.3f" % [
+		float(info.get("tilt_component_blend", 0.0)), float(info.get("mode_blend", 0.0))])
+	_expect("hybrid_horizontal_camera_distance", _is_vat(_right_id), _summary())
+
+	_mma.set_entity_transform(_right_id, Transform3D(Basis.IDENTITY, Vector3(100.0, 0.85, 0.0)))
+	_place_perspective(Vector3(0.0, 100.0, 10.0), Vector3(0.0, 0.85, 0.85), 60.0)
+	await _wait_frames(2)
+	info = _mma.get_lod_debug_info()
+	_expect("hybrid_high_altitude_after_horizontal", float(info.get("mode_blend", 0.0)) > 0.6 and _is_impostor(_right_id), "blend=%.3f %s" % [float(info.get("mode_blend", 0.0)), _summary()])
 	_callbacks.base_height = 30.0
 	await _wait_frames(2)
 	info = _mma.get_lod_debug_info()
@@ -424,6 +455,14 @@ func _test_runtime_switching() -> void:
 		await _wait_frames(1)
 		var info: Dictionary = _mma.get_lod_debug_info()
 		_expect("runtime_mode_%d" % mode, str(info.get("selection_mode_name", "")) == names[mode], str(info.get("selection_mode_name", "")))
+	for track in [1, 2, 0]:
+		_mma.set_lod_debug_track(track)
+		await _wait_frames(1)
+		var debug_info: Dictionary = _mma.get_lod_debug_info()
+		_expect("debug_track_%d" % track, int(debug_info.get("lod_debug_track", -1)) == track, "track=%d" % int(debug_info.get("lod_debug_track", -1)))
+	# AdaptiveHybrid is the engine default mode.
+	var fresh_settings = ClassDB.instantiate("SdfLodSettings")
+	_expect("adaptive_is_default_mode", int(fresh_settings.get_selection_mode()) == SdfLodSettings.LOD_SELECTION_ADAPTIVE_HYBRID, "mode=%d" % int(fresh_settings.get_selection_mode()))
 	# Switch while transitions are active to ensure classification and reversal paths coexist.
 	_mma.set_lod_transition_duration(0.4)
 	_mma.set_lod_hysteresis(0.1)

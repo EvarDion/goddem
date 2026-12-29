@@ -32,7 +32,7 @@ public:
 	};
 
 private:
-	LodSelectionMode selection_mode = LOD_SELECTION_CAMERA_DISTANCE;
+	LodSelectionMode selection_mode = LOD_SELECTION_ADAPTIVE_HYBRID;
 
 	float eccentricity_inner_radius = 0.20f;
 	float eccentricity_middle_radius = 0.55f;
@@ -41,8 +41,10 @@ private:
 
 	PackedFloat32Array ground_focus_thresholds;
 
-	float hybrid_start_altitude = 5.0f;
-	float hybrid_full_altitude = 150.0f;
+	float hybrid_start_altitude = 2.0f;
+	float hybrid_full_altitude = 80.0f;
+	float hybrid_tilt_start_degrees = 5.0f;
+	float hybrid_tilt_full_degrees = 45.0f;
 	float hybrid_manual_blend = 0.5f;
 	bool use_automatic_altitude_blend = true;
 	float camera_distance_weight = 1.0f;
@@ -54,6 +56,12 @@ private:
 
 	float reference_ground_height = 0.0f;
 	bool debug_visualization_enabled = false;
+
+	PackedFloat32Array shadow_eccentricity_boundaries;
+	PackedFloat32Array animation_camera_thresholds;
+	PackedFloat32Array animation_ground_focus_thresholds;
+	PackedFloat32Array animation_eccentricity_boundaries;
+	PackedInt32Array animation_sample_strides;
 
 protected:
 	static void _bind_methods();
@@ -80,6 +88,10 @@ public:
 	float get_hybrid_start_altitude() const { return hybrid_start_altitude; }
 	void set_hybrid_full_altitude(float p_altitude);
 	float get_hybrid_full_altitude() const { return hybrid_full_altitude; }
+	void set_hybrid_tilt_start_degrees(float p_degrees);
+	float get_hybrid_tilt_start_degrees() const { return hybrid_tilt_start_degrees; }
+	void set_hybrid_tilt_full_degrees(float p_degrees);
+	float get_hybrid_tilt_full_degrees() const { return hybrid_tilt_full_degrees; }
 	void set_hybrid_manual_blend(float p_blend);
 	float get_hybrid_manual_blend() const { return hybrid_manual_blend; }
 	void set_use_automatic_altitude_blend(bool p_enabled);
@@ -100,6 +112,17 @@ public:
 	float get_reference_ground_height() const { return reference_ground_height; }
 	void set_debug_visualization_enabled(bool p_enabled);
 	bool is_debug_visualization_enabled() const { return debug_visualization_enabled; }
+
+	void set_shadow_eccentricity_boundaries(const PackedFloat32Array &p_boundaries);
+	PackedFloat32Array get_shadow_eccentricity_boundaries() const { return shadow_eccentricity_boundaries; }
+	void set_animation_camera_thresholds(const PackedFloat32Array &p_thresholds);
+	PackedFloat32Array get_animation_camera_thresholds() const { return animation_camera_thresholds; }
+	void set_animation_ground_focus_thresholds(const PackedFloat32Array &p_thresholds);
+	PackedFloat32Array get_animation_ground_focus_thresholds() const { return animation_ground_focus_thresholds; }
+	void set_animation_eccentricity_boundaries(const PackedFloat32Array &p_boundaries);
+	PackedFloat32Array get_animation_eccentricity_boundaries() const { return animation_eccentricity_boundaries; }
+	void set_animation_sample_strides(const PackedInt32Array &p_strides);
+	PackedInt32Array get_animation_sample_strides() const { return animation_sample_strides; }
 
 	float get_impostor_boundary_score() const { return 1.0f; }
 	float get_ground_focus_boundary() const;

@@ -116,8 +116,9 @@ uint64_t _impostor_shard_cell_key(const Transform3D &p_transform, float p_cell_s
 	return (uint64_t(uint32_t(cell_x)) << 32) | uint64_t(uint32_t(cell_z));
 }
 
-float _pack_palette_and_tier(int p_palette_id, int p_shadow_tier) {
-	return float(p_palette_id) + float(CLAMP(p_shadow_tier, 0, 7)) * 65536.0f;
+float _pack_palette_and_tier(int p_palette_id, int p_shadow_tier, int p_animation_lod, int p_debug_level) {
+	return float(p_palette_id) + float(CLAMP(p_shadow_tier, 0, 7)) * 4096.0f +
+			float(CLAMP(p_animation_lod, 0, 7)) * 32768.0f + float(CLAMP(p_debug_level, 0, 7)) * 262144.0f;
 }
 
 float _pack_transition_and_coverage(float p_alpha, float p_coverage) {
@@ -134,6 +135,9 @@ bool _color_parts_equal(const Color &p_a, const Color &p_b) {
 
 SdfImpostorRenderer::SdfImpostorRenderer() {
 	quad_mesh = _create_quad_mesh();
+	for (int i = 0; i < 8; i++) {
+		lod_debug_colors[i] = Color(1.0f, 1.0f, 1.0f);
+	}
 }
 
 SdfImpostorRenderer::~SdfImpostorRenderer() {
@@ -191,6 +195,10 @@ bool SdfImpostorRenderer::_create_material(ArchetypeState *p_state, String &r_er
 	p_state->material->set_shader_parameter("impostor_shade", impostor_shade);
 	p_state->material->set_shader_parameter("shadow_coverage", 0.0f);
 	p_state->material->set_shader_parameter("shadow_tier", 0);
+	p_state->material->set_shader_parameter("lod_debug_tint_enabled", lod_debug_enabled);
+	for (int i = 0; i < 8; i++) {
+		p_state->material->set_shader_parameter(String("lod_debug_color_") + itos(i), lod_debug_colors[i]);
+	}
 	p_state->material->set_shader_parameter("shadow_tints", shadow_tint_texture);
 	p_state->material->set_shader_parameter("shadow_opacity", MAX(shadow_cache_opacity, 0.0f));
 	p_state->material->set_shader_parameter("frame_count", p_state->frame_count);
@@ -823,6 +831,43 @@ void SdfImpostorRenderer::set_entity_transition_alpha(uint32_t p_archetype_index
 	shard.buffer_dirty = true;
 }
 
+void SdfImpostorRenderer::set_lod_debug_tint(bool p_enabled, const Color *p_colors) {
+	lod_debug_enabled = p_enabled;
+	if (p_colors != nullptr) {
+		for (int i = 0; i < 8; i++) {
+			lod_debug_colors[i] = p_colors[i];
+		}
+	}
+	for (ArchetypeState *state : archetypes) {
+		if (state != nullptr && state->material.is_valid()) {
+			state->material->set_shader_parameter("lod_debug_tint_enabled", lod_debug_enabled);
+			for (int i = 0; i < 8; i++) {
+				state->material->set_shader_parameter(String("lod_debug_color_") + itos(i), lod_debug_colors[i]);
+			}
+		}
+	}
+}
+
+void SdfImpostorRenderer::set_entity_lod(uint32_t p_archetype_index, uint32_t p_local_index,
+		int p_animation_lod, int p_debug_level) {
+	ArchetypeState *state = _get_state(p_archetype_index);
+	const int shard_index = state != nullptr ? _shard_for_local(state, p_local_index) : -1;
+	const int32_t dense = state != nullptr ? _dense_for_local(state, p_local_index) : -1;
+	if (state == nullptr || shard_index < 0 || dense < 0) {
+		return;
+	}
+	SpatialShard &shard = state->shards[shard_index];
+	ImpostorEntry &entry = shard.entries[dense];
+	const uint8_t animation_lod = uint8_t(CLAMP(p_animation_lod, 0, 7));
+	const uint8_t debug_level = uint8_t(CLAMP(p_debug_level, 0, 7));
+	if (entry.animation_lod == animation_lod && entry.debug_lod_level == debug_level) {
+		return;
+	}
+	entry.animation_lod = animation_lod;
+	entry.debug_lod_level = debug_level;
+	shard.buffer_dirty = true;
+}
+
 void SdfImpostorRenderer::set_entity_shadow(uint32_t p_archetype_index, uint32_t p_local_index, float p_coverage, int p_tier) {
 	ArchetypeState *state = _get_state(p_archetype_index);
 	const int shard_index = state != nullptr ? _shard_for_local(state, p_local_index) : -1;
@@ -906,7 +951,7 @@ void SdfImpostorRenderer::_flush_shard(const ArchetypeState &p_state, SpatialSha
 			dst[10] = t.basis.rows[2][2];
 			dst[11] = t.origin.z;
 			dst[12] = entry.phase_offset;
-			dst[13] = _pack_palette_and_tier(entry.palette_id, entry.shadow_tier);
+			dst[13] = _pack_palette_and_tier(entry.palette_id, entry.shadow_tier, entry.animation_lod, entry.debug_lod_level);
 			dst[14] = entry.phase_rate;
 			dst[15] = _pack_transition_and_coverage(entry.transition_alpha, entry.shadow_coverage);
 		}

@@ -70,7 +70,17 @@ uniform int attachment_bone = 0;
 uniform vec4 attachment_row0 = vec4(1.0, 0.0, 0.0, 0.0);
 uniform vec4 attachment_row1 = vec4(0.0, 1.0, 0.0, 0.0);
 uniform vec4 attachment_row2 = vec4(0.0, 0.0, 1.0, 0.0);
+uniform bool lod_debug_tint_enabled = false;
+uniform vec3 lod_debug_color_0 = vec3(1.0, 0.15, 0.15);
+uniform vec3 lod_debug_color_1 = vec3(0.15, 0.9, 0.3);
+uniform vec3 lod_debug_color_2 = vec3(0.2, 0.4, 1.0);
+uniform vec3 lod_debug_color_3 = vec3(0.95, 0.85, 0.15);
+uniform vec3 lod_debug_color_4 = vec3(0.9, 0.2, 0.9);
+uniform vec3 lod_debug_color_5 = vec3(0.15, 0.9, 0.9);
+uniform vec3 lod_debug_color_6 = vec3(1.0, 0.5, 0.1);
+uniform vec3 lod_debug_color_7 = vec3(1.0, 1.0, 1.0);
 varying float v_transition_alpha;
+varying float v_debug_level;
 
 vec3 apply_rows3(vec4 r0, vec4 r1, vec4 r2, vec3 v) {
 	return vec3(dot(r0.xyz, v), dot(r1.xyz, v), dot(r2.xyz, v));
@@ -80,10 +90,30 @@ vec3 apply_rows4(vec4 r0, vec4 r1, vec4 r2, vec3 v) {
 	return apply_rows3(r0, r1, r2, v) + vec3(r0.w, r1.w, r2.w);
 }
 
+vec3 lod_debug_pick(float p_level) {
+	int level = clamp(int(floor(p_level + 0.5)), 0, 7);
+	if (level == 0) { return lod_debug_color_0; }
+	if (level == 1) { return lod_debug_color_1; }
+	if (level == 2) { return lod_debug_color_2; }
+	if (level == 3) { return lod_debug_color_3; }
+	if (level == 4) { return lod_debug_color_4; }
+	if (level == 5) { return lod_debug_color_5; }
+	if (level == 6) { return lod_debug_color_6; }
+	return lod_debug_color_7;
+}
+
 void vertex() {
+	float packed_clip = INSTANCE_CUSTOM.y;
+	float clip_row = floor(packed_clip + 0.5);
+	float frac = packed_clip - floor(packed_clip);
+	int lod_code = int(floor(frac * 128.0 + 0.5));
+	int anim_lod = int(mod(float(lod_code), 8.0));
+	int debug_level = int(floor(float(lod_code) / 8.0));
+	v_debug_level = float(debug_level);
 	float phase = fract(INSTANCE_CUSTOM.x + timeline_time * INSTANCE_CUSTOM.z);
-	float clip_row = floor(INSTANCE_CUSTOM.y + 0.5);
 	int bucket = int(floor(phase * float(phase_buckets) + 0.5)) % phase_buckets;
+	int stride = int(pow(2.0, float(min(anim_lod, 5))));
+	bucket = int(floor(float(bucket) / float(stride))) * stride;
 	int palette_row = int(clip_row) * phase_buckets + bucket;
 	v_transition_alpha = floor(clamp(fract(INSTANCE_CUSTOM.w) / 0.499, 0.0, 1.0) * 255.0 + 0.5) / 255.0;
 __VERTEX_TRANSFORM__
@@ -942,6 +972,9 @@ Ref<ShaderMaterial> _create_batch_material(const MaterialSpec &p_spec, const Ref
 } // namespace
 
 MultiMeshAnimatorRenderer::MultiMeshAnimatorRenderer() {
+	for (int i = 0; i < 8; i++) {
+		lod_debug_colors[i] = Color(1.0f, 1.0f, 1.0f);
+	}
 	active = true;
 }
 
@@ -1040,6 +1073,7 @@ Ref<Shader> MultiMeshAnimatorRenderer::_get_shader_variant(bool p_attachment, in
 		fragment_body += "\talbedo_texel *= COLOR;\n";
 	}
 	fragment_body += "\tvec4 albedo = albedo_color * albedo_texel;\n";
+	fragment_body += "\tif (lod_debug_tint_enabled) { albedo.rgb = mix(albedo.rgb, lod_debug_pick(v_debug_level), 0.85); }\n";
 	fragment_body += "\tALBEDO = albedo.rgb;\n";
 	if (!p_unshaded) {
 		fragment_body += "\tROUGHNESS = roughness;\n\tMETALLIC = metallic;\n\tSPECULAR = specular;\n";
@@ -1156,6 +1190,7 @@ bool MultiMeshAnimatorRenderer::_create_and_add_batch(RigState *p_state, const R
 		r_error = "failed to create batch material";
 		return false;
 	}
+	_apply_lod_debug_material(batch.material);
 	p_state->batches.push_back(batch);
 	return true;
 }
@@ -1827,6 +1862,61 @@ void MultiMeshAnimatorRenderer::set_entity_visibility(ObjectID p_rig_id, uint32_
 	}
 }
 
+void MultiMeshAnimatorRenderer::_apply_lod_debug_material(const Ref<ShaderMaterial> &p_material) const {
+	if (p_material.is_null()) {
+		return;
+	}
+	p_material->set_shader_parameter("lod_debug_tint_enabled", lod_debug_enabled);
+	for (int i = 0; i < 8; i++) {
+		p_material->set_shader_parameter(String("lod_debug_color_") + itos(i), lod_debug_colors[i]);
+	}
+}
+
+void MultiMeshAnimatorRenderer::set_lod_debug_tint(bool p_enabled, const Color *p_colors) {
+	lod_debug_enabled = p_enabled;
+	if (p_colors != nullptr) {
+		for (int i = 0; i < 8; i++) {
+			lod_debug_colors[i] = p_colors[i];
+		}
+	}
+	for (RigState *state : rig_state_list) {
+		for (uint32_t i = 0; i < state->batches.size(); i++) {
+			_apply_lod_debug_material(state->batches[i].material);
+		}
+	}
+}
+
+void MultiMeshAnimatorRenderer::set_entity_lod(ObjectID p_rig_id, uint32_t p_local_index,
+		int p_animation_lod, int p_debug_level) {
+	RigState *state = _get_state(p_rig_id);
+	if (state == nullptr || p_local_index >= uint32_t(state->entity_shard_indices.size())) {
+		return;
+	}
+	const int shard_index = state->entity_shard_indices[p_local_index];
+	if (shard_index < 0) {
+		return;
+	}
+	const int32_t dense = _find_dense(state->entity_dense_slots, p_local_index);
+	if (dense < 0) {
+		return;
+	}
+	const uint8_t animation_lod = uint8_t(CLAMP(p_animation_lod, 0, 7));
+	const uint8_t debug_level = uint8_t(CLAMP(p_debug_level, 0, 7));
+	for (uint32_t i = 0; i < state->batches.size(); i++) {
+		Batch &batch = state->batches[i];
+		if (shard_index >= int(batch.shards.size())) {
+			continue;
+		}
+		BatchEntry &entry = batch.shards[shard_index].entries[dense];
+		if (entry.animation_lod == animation_lod && entry.debug_lod_level == debug_level) {
+			continue;
+		}
+		entry.animation_lod = animation_lod;
+		entry.debug_lod_level = debug_level;
+		batch.shards[shard_index].buffer_dirty = true;
+	}
+}
+
 void MultiMeshAnimatorRenderer::set_entity_animation(ObjectID p_rig_id, uint32_t p_local_index,
 		float p_phase_offset, float p_clip_row, float p_phase_rate) {
 	RigState *state = _get_state(p_rig_id);
@@ -2050,7 +2140,8 @@ void MultiMeshAnimatorRenderer::_flush_shard(const Batch &p_batch, SpatialShard 
 			dst[10] = t.basis.rows[2][2];
 			dst[11] = t.origin.z;
 			dst[12] = entry.phase_offset;
-			dst[13] = entry.clip_row;
+			const int lod_code = int(entry.animation_lod) + int(entry.debug_lod_level) * 8;
+			dst[13] = entry.clip_row + float(lod_code) / 128.0f;
 			dst[14] = entry.phase_rate;
 			dst[15] = float(entry.skin_cache_slot) + CLAMP(entry.transition_alpha, 0.0f, 1.0f) * 0.499f;
 			if (bounds_in_pack) {

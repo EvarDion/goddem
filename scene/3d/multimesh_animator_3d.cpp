@@ -12,6 +12,7 @@
 #include "core/object/worker_thread_pool.h"
 #include "core/math/math_funcs.h"
 #include "core/os/os.h"
+#include "core/goddem/sat/sat_shadow_config.h"
 #include "scene/3d/camera_3d.h"
 #include "scene/3d/multimesh_animator_renderer.h"
 #include "scene/3d/sdf_impostor_renderer.h"
@@ -220,6 +221,14 @@ constexpr int LOD_MAX_CHUNKS = LOD_MAX_TASKS + 1;
 struct LodClassificationTaskStats {
 	uint32_t evaluated = 0;
 	uint32_t tiers[3] = { 0, 0, 0 };
+	uint32_t shadow_counts[8] = {};
+	uint32_t animation_counts[8] = {};
+};
+
+const Color LOD_DEBUG_PALETTE[8] = {
+	Color(1.0f, 0.15f, 0.15f), Color(0.15f, 0.9f, 0.3f), Color(0.2f, 0.4f, 1.0f),
+	Color(0.95f, 0.85f, 0.15f), Color(0.9f, 0.2f, 0.9f), Color(0.15f, 0.9f, 0.9f),
+	Color(1.0f, 0.5f, 0.1f), Color(1.0f, 1.0f, 1.0f)
 };
 
 struct LodClassificationJob {
@@ -235,8 +244,12 @@ struct LodClassificationJob {
 	const uint32_t *capabilities = nullptr;
 	const uint8_t *interactive = nullptr;
 	const uint8_t *physics = nullptr;
+	const uint8_t *previous_shadow_levels = nullptr;
+	const uint8_t *previous_animation_levels = nullptr;
 	uint8_t *actions = nullptr;
 	uint8_t *tiers = nullptr;
+	uint8_t *shadow_levels = nullptr;
+	uint8_t *animation_levels = nullptr;
 	LodClassificationTaskStats *task_stats = nullptr;
 	uint32_t capacity = 0;
 	uint32_t rig_count = 0;
@@ -256,9 +269,25 @@ void _classify_lod_range(const LodClassificationJob &p_job, uint32_t p_begin, ui
 	for (uint32_t i = p_begin; i < p_end; i++) {
 		p_job.actions[i] = 0;
 		p_job.tiers[i] = 255;
+		p_job.shadow_levels[i] = 255;
+		p_job.animation_levels[i] = 255;
 		if (!p_job.alive[i]) {
 			continue;
 		}
+		const Transform3D &transform = p_job.transforms[i];
+		const float vertical_scale = ctx.use_projected_size ? transform.basis.get_column(1).length() : 1.0f;
+		const SdfLodEntityMetrics metrics = SdfLodSelector::compute_metrics(ctx, transform.origin);
+		const int previous_shadow = p_job.previous_shadow_levels[i] == 255 ? -1 : int(p_job.previous_shadow_levels[i]);
+		const int previous_animation = p_job.previous_animation_levels[i] == 255 ? -1 : int(p_job.previous_animation_levels[i]);
+		const SdfLodSystemLevels system_levels = SdfLodSelector::evaluate_system_levels(ctx, metrics,
+				p_job.entity_heights[i], vertical_scale, previous_shadow, previous_animation);
+		const int shadow_level = CLAMP(system_levels.shadow_level, 0, 7);
+		const int animation_level = CLAMP(system_levels.animation_level, 0, 7);
+		p_job.shadow_levels[i] = uint8_t(shadow_level);
+		p_job.animation_levels[i] = uint8_t(animation_level);
+		r_stats.shadow_counts[shadow_level]++;
+		r_stats.animation_counts[animation_level]++;
+
 		const uint8_t representation = p_job.representations[i];
 		if (representation != uint8_t(MultiMeshAnimator3D::REPRESENTATION_BONEVAT_BATCH) &&
 				representation != uint8_t(MultiMeshAnimator3D::REPRESENTATION_SDF_IMPOSTOR)) {
@@ -279,9 +308,8 @@ void _classify_lod_range(const LodClassificationJob &p_job, uint32_t p_begin, ui
 			continue;
 		}
 		r_stats.evaluated++;
-		const Transform3D &transform = p_job.transforms[i];
 		if (direct_camera) {
-			const float distance = ctx.camera_position.distance_to(transform.origin);
+			const float distance = metrics.distance;
 			const float score = distance / threshold;
 			const int tier = score < 0.5f ? 0 : (score < 1.0f ? 1 : 2);
 			p_job.tiers[i] = uint8_t(tier);
@@ -295,9 +323,8 @@ void _classify_lod_range(const LodClassificationJob &p_job, uint32_t p_begin, ui
 			}
 			continue;
 		}
-		const float vertical_scale = ctx.use_projected_size ? transform.basis.get_column(1).length() : 1.0f;
 		const SdfLodSelection selection = SdfLodSelector::evaluate(ctx, transform.origin,
-				threshold, p_job.entity_heights[i], vertical_scale);
+				threshold, p_job.entity_heights[i], vertical_scale, &metrics);
 		const int tier = CLAMP(selection.logical_tier, 0, 2);
 		p_job.tiers[i] = uint8_t(tier);
 		r_stats.tiers[tier]++;
@@ -381,7 +408,13 @@ void MultiMeshAnimator3D::_initialize_entity_slot(uint32_t p_slot) {
 	entity_lod_distances[p_slot] = 0.0f;
 	entity_lod_heights[p_slot] = 0.0f;
 	entity_lod_tiers[p_slot] = 255;
+	entity_lod_shadow_levels[p_slot] = 255;
+	entity_lod_animation_levels[p_slot] = 255;
+	entity_lod_debug_levels[p_slot] = 0;
 	lod_batch_actions[p_slot] = 0;
+	lod_batch_shadow_levels[p_slot] = 255;
+	lod_batch_animation_levels[p_slot] = 255;
+	lod_batch_renderer_changed[p_slot] = 0;
 	entity_transition_render_indices[p_slot] = UINT32_MAX;
 	entity_transition_representations[p_slot] = uint8_t(REPRESENTATION_BONEVAT_BATCH);
 	entity_transition_elapsed[p_slot] = 0.0;
@@ -413,7 +446,13 @@ void MultiMeshAnimator3D::_resize_entity_arrays(uint32_t p_new_size) {
 	entity_lod_distances.resize(p_new_size);
 	entity_lod_heights.resize(p_new_size);
 	entity_lod_tiers.resize(p_new_size);
+	entity_lod_shadow_levels.resize(p_new_size);
+	entity_lod_animation_levels.resize(p_new_size);
+	entity_lod_debug_levels.resize(p_new_size);
 	lod_batch_actions.resize(p_new_size);
+	lod_batch_shadow_levels.resize(p_new_size);
+	lod_batch_animation_levels.resize(p_new_size);
+	lod_batch_renderer_changed.resize(p_new_size);
 	entity_transition_render_indices.resize(p_new_size);
 	entity_transition_representations.resize(p_new_size);
 	entity_transition_elapsed.resize(p_new_size);
@@ -560,6 +599,7 @@ uint32_t MultiMeshAnimator3D::_add_impostor_render_entry(uint32_t p_slot, String
 			entity_impostor_clips[p_slot], rate, entity_palette_ids[p_slot], entity_visible[p_slot] != 0, r_error);
 	if (local_index != UINT32_MAX) {
 		impostor_renderer->set_entity_shadow(archetype_index, local_index, entity_shadow_coverages[p_slot], entity_shadow_tiers[p_slot]);
+		_set_entity_renderer_lod(p_slot, uint8_t(REPRESENTATION_SDF_IMPOSTOR), local_index);
 	}
 	return local_index;
 }
@@ -952,6 +992,9 @@ bool MultiMeshAnimator3D::_build_lod_camera_context(Camera3D *p_camera, Viewport
 	lod_context.orthographic = p_camera->get_projection() == Camera3D::PROJECTION_ORTHOGONAL;
 	lod_context.camera_position = camera_transform.origin;
 	lod_context.camera_altitude = 0.0f;
+	lod_context.camera_down_degrees = 0.0f;
+	lod_context.altitude_component_blend = 0.0f;
+	lod_context.tilt_component_blend = 0.0f;
 	lod_context.altitude_raw_blend = 0.0f;
 	lod_context.eccentricity_blend = 0.0f;
 	lod_context.focus_valid = false;
@@ -984,13 +1027,75 @@ bool MultiMeshAnimator3D::_build_lod_camera_context(Camera3D *p_camera, Viewport
 	if (mode == SdfLodSettings::LOD_SELECTION_ADAPTIVE_HYBRID) {
 		const float ground_height = _query_lod_terrain_height(camera_transform.origin.x, camera_transform.origin.z);
 		lod_context.camera_altitude = camera_transform.origin.y - ground_height;
-		lod_context.altitude_raw_blend = SdfLodSelector::compute_altitude_raw_blend(
+		const Vector3 camera_forward = -camera_transform.basis.get_column(2);
+		const float down_component = CLAMP(-camera_forward.y, -1.0f, 1.0f);
+		lod_context.camera_down_degrees = MAX(0.0f, Math::rad_to_deg(Math::asin(down_component)));
+		lod_context.altitude_raw_blend = SdfLodSelector::compute_mode_blend(
 				lod_context.camera_altitude, settings->get_hybrid_start_altitude(),
-				settings->get_hybrid_full_altitude(), settings->is_using_automatic_altitude_blend(),
-				settings->get_hybrid_manual_blend(), settings->get_hybrid_transition_curve());
+				settings->get_hybrid_full_altitude(), lod_context.camera_down_degrees,
+				settings->get_hybrid_tilt_start_degrees(), settings->get_hybrid_tilt_full_degrees(),
+				settings->is_using_automatic_altitude_blend(), settings->get_hybrid_manual_blend(),
+				settings->get_hybrid_transition_curve(), &lod_context.altitude_component_blend,
+				&lod_context.tilt_component_blend);
 		lod_context.eccentricity_blend = SdfLodSelector::compute_weighted_eccentricity_blend(
 				settings->get_camera_distance_weight(), settings->get_screen_eccentricity_weight(),
 				lod_context.altitude_raw_blend);
+	}
+
+	// Shared system ladders. Shadow camera/ground ladders come from SAT config;
+	// animation ladders come from settings; all resolve through the same mode.
+	const SAT::ShadowLodConfig sat_config = SAT::get_config();
+	lod_context.shadow_level_count = MAX(1, int(sat_config.lod_atlas_map.size()));
+	lod_context.shadow_hysteresis = sat_config.hysteresis;
+	lod_context.shadow_camera_boundaries.clear();
+	lod_context.shadow_ground_boundaries.clear();
+	for (int i = 0; i < sat_config.lod_distances.size(); i++) {
+		lod_context.shadow_camera_boundaries.push_back(sat_config.lod_distances[i]);
+		lod_context.shadow_ground_boundaries.push_back(sat_config.lod_distances[i]);
+	}
+	lod_context.shadow_eccentricity_boundaries.clear();
+	const PackedFloat32Array shadow_ecc = settings->get_shadow_eccentricity_boundaries();
+	if (shadow_ecc.size() == lod_context.shadow_level_count - 1) {
+		for (int i = 0; i < shadow_ecc.size(); i++) {
+			lod_context.shadow_eccentricity_boundaries.push_back(shadow_ecc[i]);
+		}
+	} else {
+		for (int i = 1; i < lod_context.shadow_level_count; i++) {
+			const float t = float(i) / float(lod_context.shadow_level_count);
+			lod_context.shadow_eccentricity_boundaries.push_back(
+					lod_context.eccentricity_inner + (lod_context.eccentricity_outer - lod_context.eccentricity_inner) * t);
+		}
+	}
+
+	const PackedInt32Array animation_strides = settings->get_animation_sample_strides();
+	lod_context.animation_level_count = MAX(1, animation_strides.size());
+	lod_context.animation_hysteresis = lod_hysteresis;
+	lod_context.animation_sample_strides.clear();
+	for (int i = 0; i < animation_strides.size(); i++) {
+		lod_context.animation_sample_strides.push_back(animation_strides[i]);
+	}
+	lod_context.animation_camera_boundaries.clear();
+	const PackedFloat32Array anim_camera = settings->get_animation_camera_thresholds();
+	for (int i = 0; i < anim_camera.size(); i++) {
+		lod_context.animation_camera_boundaries.push_back(anim_camera[i]);
+	}
+	lod_context.animation_ground_boundaries.clear();
+	const PackedFloat32Array anim_ground = settings->get_animation_ground_focus_thresholds();
+	for (int i = 0; i < anim_ground.size(); i++) {
+		lod_context.animation_ground_boundaries.push_back(anim_ground[i]);
+	}
+	lod_context.animation_eccentricity_boundaries.clear();
+	const PackedFloat32Array anim_ecc = settings->get_animation_eccentricity_boundaries();
+	if (anim_ecc.size() == lod_context.animation_level_count - 1) {
+		for (int i = 0; i < anim_ecc.size(); i++) {
+			lod_context.animation_eccentricity_boundaries.push_back(anim_ecc[i]);
+		}
+	} else {
+		for (int i = 1; i < lod_context.animation_level_count; i++) {
+			const float t = float(i) / float(lod_context.animation_level_count);
+			lod_context.animation_eccentricity_boundaries.push_back(
+					lod_context.eccentricity_inner + (lod_context.eccentricity_outer - lod_context.eccentricity_inner) * t);
+		}
 	}
 
 	if (mode == SdfLodSettings::LOD_SELECTION_GROUND_FOCUS && needs_projection) {
@@ -1012,7 +1117,9 @@ void MultiMeshAnimator3D::_classify_lod_entities(const SdfLodCameraContext &p_co
 	const uint32_t capacity = uint32_t(entity_alive.size());
 	if (capacity == 0 || entity_transforms.size() != capacity || entity_lod_distances.size() != capacity ||
 			entity_lod_heights.size() != capacity || entity_lod_tiers.size() != capacity ||
-			lod_batch_actions.size() != capacity) {
+			entity_lod_shadow_levels.size() != capacity || entity_lod_animation_levels.size() != capacity ||
+			lod_batch_actions.size() != capacity || lod_batch_shadow_levels.size() != capacity ||
+			lod_batch_animation_levels.size() != capacity) {
 		return;
 	}
 	LodClassificationJob job;
@@ -1028,8 +1135,12 @@ void MultiMeshAnimator3D::_classify_lod_entities(const SdfLodCameraContext &p_co
 	job.capabilities = entity_capabilities.ptr();
 	job.interactive = entity_interactive.ptr();
 	job.physics = entity_physics.ptr();
+	job.previous_shadow_levels = entity_lod_shadow_levels.ptr();
+	job.previous_animation_levels = entity_lod_animation_levels.ptr();
 	job.actions = lod_batch_actions.ptr();
 	job.tiers = entity_lod_tiers.ptr();
+	job.shadow_levels = lod_batch_shadow_levels.ptr();
+	job.animation_levels = lod_batch_animation_levels.ptr();
 	job.capacity = capacity;
 	job.rig_count = uint32_t(rigs.size());
 	job.hysteresis = lod_hysteresis;
@@ -1062,15 +1173,25 @@ void MultiMeshAnimator3D::_classify_lod_entities(const SdfLodCameraContext &p_co
 
 	uint32_t evaluated = 0;
 	uint32_t tier_counts[3] = { 0, 0, 0 };
+	uint32_t shadow_counts[8] = {};
+	uint32_t animation_counts[8] = {};
 	for (int i = 0; i < chunk_count; i++) {
 		evaluated += task_stats[i].evaluated;
 		for (int tier = 0; tier < 3; tier++) {
 			tier_counts[tier] += task_stats[i].tiers[tier];
 		}
+		for (int level = 0; level < 8; level++) {
+			shadow_counts[level] += task_stats[i].shadow_counts[level];
+			animation_counts[level] += task_stats[i].animation_counts[level];
+		}
 	}
 	lod_last_evaluated = evaluated;
 	for (int tier = 0; tier < 3; tier++) {
 		lod_last_tier_counts[tier] = tier_counts[tier];
+	}
+	for (int level = 0; level < 8; level++) {
+		lod_last_shadow_counts[level] = shadow_counts[level];
+		lod_last_animation_counts[level] = animation_counts[level];
 	}
 	lod_last_parallel = use_parallel;
 	lod_last_tasks = task_count;
@@ -1103,6 +1224,81 @@ void MultiMeshAnimator3D::_apply_lod_batch() {
 	lod_last_apply_usec = OS::get_singleton()->get_ticks_usec() - start_usec;
 }
 
+void MultiMeshAnimator3D::_set_entity_renderer_lod(uint32_t p_slot, uint8_t p_representation, uint32_t p_render_index) {
+	if (p_render_index == UINT32_MAX) {
+		return;
+	}
+	const int animation_lod = entity_lod_animation_levels[p_slot] == 255 ? 0 : int(entity_lod_animation_levels[p_slot]);
+	const int debug_level = int(entity_lod_debug_levels[p_slot]);
+	if (p_representation == uint8_t(REPRESENTATION_SDF_IMPOSTOR)) {
+		const uint32_t archetype_index = entity_impostor_indices[p_slot];
+		if (impostor_renderer != nullptr && archetype_index != UINT32_MAX) {
+			impostor_renderer->set_entity_lod(archetype_index, p_render_index, animation_lod, debug_level);
+		}
+		return;
+	}
+	if (p_representation != uint8_t(REPRESENTATION_BONEVAT_BATCH) || renderer == nullptr) {
+		return;
+	}
+	const uint32_t rig_index = entity_rig_indices[p_slot];
+	if (rig_index < rigs.size()) {
+		renderer->set_entity_lod(rigs[rig_index]->get_instance_id(), p_render_index, animation_lod, debug_level);
+	}
+}
+
+void MultiMeshAnimator3D::_sync_entity_lod_renderer_state(uint32_t p_slot) {
+	if (!entity_alive[p_slot]) {
+		return;
+	}
+	_set_entity_renderer_lod(p_slot, entity_representations[p_slot], entity_render_indices[p_slot]);
+	if (entity_transition_render_indices[p_slot] != UINT32_MAX) {
+		_set_entity_renderer_lod(p_slot, entity_transition_representations[p_slot], entity_transition_render_indices[p_slot]);
+	}
+}
+
+void MultiMeshAnimator3D::_apply_lod_system_levels() {
+	const uint32_t capacity = uint32_t(lod_batch_shadow_levels.size());
+	if (lod_batch_shadow_levels.size() != entity_lod_shadow_levels.size() ||
+			lod_batch_animation_levels.size() != entity_lod_animation_levels.size() ||
+			lod_batch_renderer_changed.size() != entity_lod_debug_levels.size()) {
+		return;
+	}
+	for (uint32_t i = 0; i < capacity; i++) {
+		lod_batch_renderer_changed[i] = 0;
+		if (!entity_alive[i]) {
+			continue;
+		}
+		const uint8_t new_shadow = lod_batch_shadow_levels[i];
+		if (new_shadow != 255 && new_shadow != entity_lod_shadow_levels[i]) {
+			entity_lod_shadow_levels[i] = new_shadow;
+		}
+		const uint8_t new_animation = lod_batch_animation_levels[i];
+		if (new_animation != 255 && new_animation != entity_lod_animation_levels[i]) {
+			entity_lod_animation_levels[i] = new_animation;
+			lod_batch_renderer_changed[i] = 1;
+		}
+		uint8_t debug_level = 0;
+		if (lod_debug_track == 1) {
+			if (entity_lod_tiers[i] != 255) {
+				debug_level = entity_lod_tiers[i];
+			} else {
+				debug_level = entity_representations[i] == uint8_t(REPRESENTATION_SDF_IMPOSTOR) ? 2 : 0;
+			}
+		} else if (lod_debug_track == 2) {
+			debug_level = entity_lod_animation_levels[i] == 255 ? 0 : entity_lod_animation_levels[i];
+		}
+		if (debug_level != entity_lod_debug_levels[i]) {
+			entity_lod_debug_levels[i] = debug_level;
+			lod_batch_renderer_changed[i] = 1;
+		}
+	}
+	for (uint32_t i = 0; i < capacity; i++) {
+		if (lod_batch_renderer_changed[i] != 0) {
+			_sync_entity_lod_renderer_state(i);
+		}
+	}
+}
+
 void MultiMeshAnimator3D::_update_automatic_lod() {
 	Viewport *viewport = get_viewport();
 	Camera3D *camera = viewport != nullptr ? viewport->get_camera_3d() : nullptr;
@@ -1127,6 +1323,7 @@ void MultiMeshAnimator3D::_update_automatic_lod() {
 	}
 	_classify_lod_entities(lod_context);
 	_apply_lod_batch();
+	_apply_lod_system_levels();
 	lod_total_frames++;
 }
 
@@ -1256,6 +1453,7 @@ MultiMeshAnimator3D::EntityID MultiMeshAnimator3D::add_entity(const Transform3D 
 			return 0;
 		}
 		entity_render_indices[slot] = local_index;
+		_set_entity_renderer_lod(slot, uint8_t(REPRESENTATION_BONEVAT_BATCH), local_index);
 	}
 	entity_count++;
 	const uint64_t raw = (uint64_t(entity_generations[slot]) << 32u) | uint64_t(slot);
@@ -1531,6 +1729,59 @@ int MultiMeshAnimator3D::get_entity_lod_tier(EntityID p_entity) const {
 	return entity_lod_tiers[slot] == 255 ? -1 : int(entity_lod_tiers[slot]);
 }
 
+int MultiMeshAnimator3D::get_entity_lod_shadow_level(EntityID p_entity) const {
+	uint32_t slot;
+	if (!_decode_entity(p_entity, slot)) {
+		return -1;
+	}
+	return entity_lod_shadow_levels[slot] == 255 ? -1 : int(entity_lod_shadow_levels[slot]);
+}
+
+int MultiMeshAnimator3D::get_entity_lod_animation_level(EntityID p_entity) const {
+	uint32_t slot;
+	if (!_decode_entity(p_entity, slot)) {
+		return -1;
+	}
+	return entity_lod_animation_levels[slot] == 255 ? -1 : int(entity_lod_animation_levels[slot]);
+}
+
+PackedInt32Array MultiMeshAnimator3D::get_lod_shadow_levels_aligned(const PackedInt64Array &p_entities) const {
+	PackedInt32Array result;
+	result.resize(p_entities.size());
+	for (int i = 0; i < p_entities.size(); i++) {
+		uint32_t slot;
+		if (!_decode_entity(EntityID(p_entities[i]), slot) || entity_lod_shadow_levels[slot] == 255) {
+			result.set(i, -1);
+		} else {
+			result.set(i, int(entity_lod_shadow_levels[slot]));
+		}
+	}
+	return result;
+}
+
+void MultiMeshAnimator3D::set_lod_debug_track(int p_track) {
+	if (p_track < 0 || p_track > 2) {
+		ERR_PRINT("MultiMeshAnimator3D: lod_debug_track must be 0 (off), 1 (mesh) or 2 (animation).");
+		return;
+	}
+	const bool was_enabled = lod_debug_track != 0;
+	lod_debug_track = p_track;
+	const bool enabled = lod_debug_track != 0;
+	if (renderer != nullptr && (enabled || was_enabled)) {
+		renderer->set_lod_debug_tint(enabled, LOD_DEBUG_PALETTE);
+	}
+	if (impostor_renderer != nullptr && (enabled || was_enabled)) {
+		impostor_renderer->set_lod_debug_tint(enabled, LOD_DEBUG_PALETTE);
+	}
+	if (was_enabled != enabled || p_track != 0) {
+		for (uint32_t i = 0; i < entity_alive.size(); i++) {
+			if (entity_alive[i]) {
+				entity_lod_debug_levels[i] = 255;
+			}
+		}
+	}
+}
+
 Dictionary MultiMeshAnimator3D::get_lod_debug_info() const {
 	Dictionary info;
 	const SdfLodSettings::LodSelectionMode mode = get_lod_selection_mode();
@@ -1542,8 +1793,15 @@ Dictionary MultiMeshAnimator3D::get_lod_debug_info() const {
 	info["context_valid"] = lod_context.context_valid;
 	info["camera_position"] = lod_context.camera_position;
 	info["camera_altitude"] = lod_context.camera_altitude;
+	info["camera_down_degrees"] = lod_context.camera_down_degrees;
+	info["altitude_component_blend"] = lod_context.altitude_component_blend;
+	info["tilt_component_blend"] = lod_context.tilt_component_blend;
 	info["altitude_blend"] = lod_context.altitude_raw_blend;
+	info["mode_blend"] = lod_context.altitude_raw_blend;
 	info["eccentricity_blend"] = lod_context.eccentricity_blend;
+	info["shadow_level_count"] = lod_context.shadow_level_count;
+	info["animation_level_count"] = lod_context.animation_level_count;
+	info["lod_debug_track"] = lod_debug_track;
 	info["focus_valid"] = lod_context.focus_valid;
 	info["focus_point"] = lod_context.focus_point;
 	info["viewport_size"] = lod_context.viewport_size;
@@ -1566,6 +1824,14 @@ Dictionary MultiMeshAnimator3D::get_lod_debug_info() const {
 	tier_counts.push_back(lod_last_tier_counts[1]);
 	tier_counts.push_back(lod_last_tier_counts[2]);
 	info["tier_counts"] = tier_counts;
+	Array shadow_counts;
+	Array animation_counts;
+	for (int level = 0; level < 8; level++) {
+		shadow_counts.push_back(lod_last_shadow_counts[level]);
+		animation_counts.push_back(lod_last_animation_counts[level]);
+	}
+	info["shadow_level_counts"] = shadow_counts;
+	info["animation_level_counts"] = animation_counts;
 	info["last_switch_count"] = int(lod_last_switches);
 	info["total_switch_count"] = int(lod_total_switches);
 	info["last_context_usec"] = int(lod_last_context_usec);
@@ -1579,6 +1845,8 @@ Dictionary MultiMeshAnimator3D::get_lod_debug_info() const {
 	if (lod_settings.is_valid()) {
 		info["hybrid_start_altitude"] = lod_settings->get_hybrid_start_altitude();
 		info["hybrid_full_altitude"] = lod_settings->get_hybrid_full_altitude();
+		info["hybrid_tilt_start_degrees"] = lod_settings->get_hybrid_tilt_start_degrees();
+		info["hybrid_tilt_full_degrees"] = lod_settings->get_hybrid_tilt_full_degrees();
 		info["use_automatic_altitude_blend"] = lod_settings->is_using_automatic_altitude_blend();
 		info["hybrid_manual_blend"] = lod_settings->get_hybrid_manual_blend();
 		info["camera_distance_weight"] = lod_settings->get_camera_distance_weight();
@@ -2050,6 +2318,7 @@ void MultiMeshAnimator3D::set_entity_representation(EntityID p_entity, Represent
 				return;
 			}
 			entity_render_indices[slot] = local_index;
+			_set_entity_renderer_lod(slot, uint8_t(REPRESENTATION_BONEVAT_BATCH), local_index);
 		}
 		_commit_representation_switch(slot, smooth, old_render_index, old_representation);
 		return;
@@ -2454,6 +2723,11 @@ void MultiMeshAnimator3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_lod_terrain_focus_callable", "callable"), &MultiMeshAnimator3D::set_lod_terrain_focus_callable);
 	ClassDB::bind_method(D_METHOD("get_lod_terrain_focus_callable"), &MultiMeshAnimator3D::get_lod_terrain_focus_callable);
 	ClassDB::bind_method(D_METHOD("get_entity_lod_tier", "entity"), &MultiMeshAnimator3D::get_entity_lod_tier);
+	ClassDB::bind_method(D_METHOD("get_entity_lod_shadow_level", "entity"), &MultiMeshAnimator3D::get_entity_lod_shadow_level);
+	ClassDB::bind_method(D_METHOD("get_entity_lod_animation_level", "entity"), &MultiMeshAnimator3D::get_entity_lod_animation_level);
+	ClassDB::bind_method(D_METHOD("get_lod_shadow_levels_aligned", "entities"), &MultiMeshAnimator3D::get_lod_shadow_levels_aligned);
+	ClassDB::bind_method(D_METHOD("set_lod_debug_track", "track"), &MultiMeshAnimator3D::set_lod_debug_track);
+	ClassDB::bind_method(D_METHOD("get_lod_debug_track"), &MultiMeshAnimator3D::get_lod_debug_track);
 	ClassDB::bind_method(D_METHOD("get_lod_debug_info"), &MultiMeshAnimator3D::get_lod_debug_info);
 	ClassDB::bind_method(D_METHOD("set_impostor_shade", "shade"), &MultiMeshAnimator3D::set_impostor_shade);
 	ClassDB::bind_method(D_METHOD("get_impostor_shade"), &MultiMeshAnimator3D::get_impostor_shade);
@@ -2491,6 +2765,8 @@ void MultiMeshAnimator3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "lod_selection_mode", PROPERTY_HINT_ENUM,
 					 "Camera Distance,Screen Eccentricity,Ground Focus,Adaptive Hybrid"),
 			"set_lod_selection_mode", "get_lod_selection_mode");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "lod_debug_track", PROPERTY_HINT_ENUM, "Off,Mesh,Animation"),
+			"set_lod_debug_track", "get_lod_debug_track");
 	ClassDB::bind_method(D_METHOD("set_entity_visible", "entity", "visible"), &MultiMeshAnimator3D::set_entity_visible);
 	ClassDB::bind_method(D_METHOD("is_entity_visible", "entity"), &MultiMeshAnimator3D::is_entity_visible);
 	ClassDB::bind_method(D_METHOD("set_entity_representation", "entity", "representation"), &MultiMeshAnimator3D::set_entity_representation);

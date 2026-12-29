@@ -1,7 +1,7 @@
 ﻿/**************************************************************************/
 /*  sdf_lod_selector.cpp                                                  */
 /**************************************************************************/
-/* Project Goddem - pure SDF impostor LOD selection math.                 */
+/* Project Goddem - pure SDF/system LOD selection math.                   */
 /* MIT licensed, see LICENSE.txt.                                         */
 /**************************************************************************/
 
@@ -61,6 +61,46 @@ float _camera_logical_tier(float p_score) {
 	return 2.0f;
 }
 
+int _resolve_ladder(const SdfLodCameraContext &p_context, const SdfLodEntityMetrics &p_metrics,
+		const LocalVector<float> &p_camera_boundaries, const LocalVector<float> &p_eccentricity_boundaries,
+		const LocalVector<float> &p_ground_boundaries, int p_level_count, int p_previous,
+		float p_hysteresis, float p_blend) {
+	if (p_level_count <= 1) {
+		return 0;
+	}
+	const SdfLodSettings::LodSelectionMode mode = p_context.mode;
+	if (mode == SdfLodSettings::LOD_SELECTION_CAMERA_DISTANCE) {
+		return SdfLodSelector::resolve_level(p_metrics.distance, p_camera_boundaries, p_level_count, p_previous, p_hysteresis);
+	}
+	if (mode == SdfLodSettings::LOD_SELECTION_SCREEN_ECCENTRICITY) {
+		return SdfLodSelector::resolve_level(p_metrics.eccentricity, p_eccentricity_boundaries, p_level_count, p_previous, p_hysteresis);
+	}
+	if (mode == SdfLodSettings::LOD_SELECTION_GROUND_FOCUS) {
+		return SdfLodSelector::resolve_level(p_metrics.focus_distance, p_ground_boundaries, p_level_count, p_previous, p_hysteresis);
+	}
+	if (p_blend <= LOD_EPSILON) {
+		return SdfLodSelector::resolve_level(p_metrics.distance, p_camera_boundaries, p_level_count, p_previous, p_hysteresis);
+	}
+	if (p_blend >= 1.0f - LOD_EPSILON) {
+		return SdfLodSelector::resolve_level(p_metrics.eccentricity, p_eccentricity_boundaries, p_level_count, p_previous, p_hysteresis);
+	}
+	// Hybrid blends continuous level coordinates from the two ladders, then
+	// resolves to an integer level with hysteresis around half-level boundaries.
+	const int camera_level = SdfLodSelector::resolve_level(p_metrics.distance, p_camera_boundaries, p_level_count, -1, 0.0f);
+	const int eccentricity_level = SdfLodSelector::resolve_level(p_metrics.eccentricity, p_eccentricity_boundaries, p_level_count, -1, 0.0f);
+	const float blended = float(camera_level) * (1.0f - p_blend) + float(eccentricity_level) * p_blend;
+	const int max_level = p_level_count - 1;
+	const int rounded = CLAMP(int(Math::floor(blended + 0.5f)), 0, max_level);
+	if (p_previous >= 0 && p_previous <= max_level) {
+		const float lower = float(p_previous) - 0.5f - p_hysteresis * 0.5f;
+		const float upper = float(p_previous) + 0.5f + p_hysteresis * 0.5f;
+		if (blended >= lower && blended <= upper) {
+			return p_previous;
+		}
+	}
+	return rounded;
+}
+
 } // namespace
 
 float SdfLodSelector::smoothstep(float p_value) {
@@ -68,27 +108,52 @@ float SdfLodSelector::smoothstep(float p_value) {
 	return clamped * clamped * (3.0f - 2.0f * clamped);
 }
 
-float SdfLodSelector::compute_altitude_raw_blend(float p_altitude, float p_start_altitude,
-		float p_full_altitude, bool p_automatic, float p_manual_blend, const Ref<Curve> &p_curve) {
+float SdfLodSelector::compute_mode_blend(float p_altitude, float p_start_altitude,
+		float p_full_altitude, float p_down_degrees, float p_tilt_start, float p_tilt_full,
+		bool p_automatic, float p_manual_blend, const Ref<Curve> &p_curve,
+		float *r_altitude_component, float *r_tilt_component) {
 	if (!p_automatic) {
+		if (r_altitude_component != nullptr) {
+			*r_altitude_component = 0.0f;
+		}
+		if (r_tilt_component != nullptr) {
+			*r_tilt_component = 0.0f;
+		}
 		return CLAMP(p_manual_blend, 0.0f, 1.0f);
 	}
-	const float span = p_full_altitude - p_start_altitude;
-	if (span <= LOD_EPSILON) {
-		return p_altitude >= p_full_altitude ? 1.0f : 0.0f;
+	float altitude_blend = 0.0f;
+	const float altitude_span = p_full_altitude - p_start_altitude;
+	if (altitude_span > LOD_EPSILON) {
+		altitude_blend = smoothstep(CLAMP((p_altitude - p_start_altitude) / altitude_span, 0.0f, 1.0f));
+	} else {
+		altitude_blend = p_altitude >= p_full_altitude ? 1.0f : 0.0f;
 	}
-	const float normalized = CLAMP((p_altitude - p_start_altitude) / span, 0.0f, 1.0f);
+	float tilt_blend = 0.0f;
+	const float tilt_span = p_tilt_full - p_tilt_start;
+	const float downward = CLAMP(p_down_degrees, 0.0f, 89.0f);
+	if (tilt_span > LOD_EPSILON) {
+		tilt_blend = smoothstep(CLAMP((downward - p_tilt_start) / tilt_span, 0.0f, 1.0f));
+	} else {
+		tilt_blend = downward >= p_tilt_full ? 1.0f : 0.0f;
+	}
+	if (r_altitude_component != nullptr) {
+		*r_altitude_component = altitude_blend;
+	}
+	if (r_tilt_component != nullptr) {
+		*r_tilt_component = tilt_blend;
+	}
+	float combined = CLAMP(altitude_blend * tilt_blend, 0.0f, 1.0f);
 	if (p_curve.is_valid()) {
-		return CLAMP(p_curve->sample_baked(normalized), 0.0f, 1.0f);
+		combined = CLAMP(p_curve->sample_baked(combined), 0.0f, 1.0f);
 	}
-	return smoothstep(normalized);
+	return combined;
 }
 
 float SdfLodSelector::compute_weighted_eccentricity_blend(float p_camera_weight,
-		float p_screen_weight, float p_altitude_raw_blend) {
+		float p_screen_weight, float p_mode_blend) {
 	const float camera_weight = MAX(p_camera_weight, 0.0f);
 	const float screen_weight = MAX(p_screen_weight, 0.0f);
-	const float blend = CLAMP(p_altitude_raw_blend, 0.0f, 1.0f);
+	const float blend = CLAMP(p_mode_blend, 0.0f, 1.0f);
 	const float camera_part = camera_weight * (1.0f - blend);
 	const float screen_part = screen_weight * blend;
 	const float total = camera_part + screen_part;
@@ -102,6 +167,33 @@ float SdfLodSelector::compute_weighted_eccentricity_blend(float p_camera_weight,
 		return blend;
 	}
 	return CLAMP(screen_part / total, 0.0f, 1.0f);
+}
+
+int SdfLodSelector::resolve_level(float p_metric, const LocalVector<float> &p_boundaries,
+		int p_level_count, int p_previous_level, float p_hysteresis) {
+	if (p_level_count <= 1) {
+		return 0;
+	}
+	const int max_level = p_level_count - 1;
+	const int boundary_count = MIN(int(p_boundaries.size()), max_level);
+	const float hysteresis = CLAMP(p_hysteresis, 0.0f, 0.5f);
+	if (p_previous_level >= 0 && p_previous_level < p_level_count) {
+		int level = p_previous_level;
+		while (level < boundary_count && p_metric > p_boundaries[level] * (1.0f + hysteresis)) {
+			level++;
+		}
+		while (level > 0 && p_metric < p_boundaries[level - 1] * (1.0f - hysteresis)) {
+			level--;
+		}
+		return CLAMP(level, 0, max_level);
+	}
+	int level = 0;
+	for (int i = 0; i < boundary_count; i++) {
+		if (p_metric > p_boundaries[i]) {
+			level = i + 1;
+		}
+	}
+	return CLAMP(level, 0, max_level);
 }
 
 float SdfLodSelector::evaluate_eccentricity(const SdfLodCameraContext &p_context,
@@ -119,7 +211,6 @@ float SdfLodSelector::evaluate_eccentricity(const SdfLodCameraContext &p_context
 	if (w > LOD_EPSILON) {
 		const float ndc_x = clip.x / w;
 		const float ndc_y = clip.y / w;
-		// NDC radial distance with horizontal pixels normalised by half viewport height.
 		eccentricity = Math::sqrt(ndc_x * ndc_x * p_context.viewport_aspect * p_context.viewport_aspect +
 				ndc_y * ndc_y);
 	}
@@ -146,35 +237,57 @@ int SdfLodSelector::ground_focus_tier(const SdfLodCameraContext &p_context, floa
 	return passed > 0 ? 1 : 0;
 }
 
+SdfLodEntityMetrics SdfLodSelector::compute_metrics(const SdfLodCameraContext &p_context,
+		const Vector3 &p_entity_position) {
+	SdfLodEntityMetrics metrics;
+	const SdfLodSettings::LodSelectionMode mode = p_context.mode;
+	const float blend = p_context.eccentricity_blend;
+	const bool need_distance = mode == SdfLodSettings::LOD_SELECTION_CAMERA_DISTANCE ||
+			(mode == SdfLodSettings::LOD_SELECTION_ADAPTIVE_HYBRID && blend < 1.0f - LOD_EPSILON);
+	if (need_distance) {
+		metrics.distance = p_context.camera_position.distance_to(p_entity_position);
+	}
+	const bool need_eccentricity = mode == SdfLodSettings::LOD_SELECTION_SCREEN_ECCENTRICITY ||
+			(mode == SdfLodSettings::LOD_SELECTION_ADAPTIVE_HYBRID && blend > LOD_EPSILON);
+	if (need_eccentricity) {
+		metrics.eccentricity = evaluate_eccentricity(p_context, p_entity_position, &metrics.eccentricity_tier);
+	}
+	if (mode == SdfLodSettings::LOD_SELECTION_GROUND_FOCUS) {
+		const float dx = p_entity_position.x - p_context.focus_point.x;
+		const float dz = p_entity_position.z - p_context.focus_point.z;
+		metrics.focus_distance = Math::sqrt(dx * dx + dz * dz);
+	}
+	return metrics;
+}
+
 SdfLodSelection SdfLodSelector::evaluate(const SdfLodCameraContext &p_context,
 		const Vector3 &p_entity_position, float p_distance_threshold,
-		float p_entity_height, float p_vertical_scale) {
+		float p_entity_height, float p_vertical_scale, const SdfLodEntityMetrics *p_metrics) {
+	SdfLodEntityMetrics own_metrics;
+	const SdfLodEntityMetrics &metrics = p_metrics != nullptr ? *p_metrics : own_metrics;
+	if (p_metrics == nullptr) {
+		own_metrics = compute_metrics(p_context, p_entity_position);
+	}
 	SdfLodSelection selection;
 	const SdfLodSettings::LodSelectionMode mode = p_context.mode;
 
 	if (mode == SdfLodSettings::LOD_SELECTION_CAMERA_DISTANCE) {
-		const float distance = p_context.camera_position.distance_to(p_entity_position);
-		selection.metric = distance;
+		selection.metric = metrics.distance;
 		if (p_distance_threshold > LOD_EPSILON) {
-			selection.score = distance / p_distance_threshold;
+			selection.score = metrics.distance / p_distance_threshold;
 		}
 		selection.logical_tier = int(_camera_logical_tier(selection.score));
 	} else if (mode == SdfLodSettings::LOD_SELECTION_SCREEN_ECCENTRICITY) {
-		int discrete_tier = 0;
-		const float eccentricity = evaluate_eccentricity(p_context, p_entity_position, &discrete_tier);
+		const float eccentricity = metrics.eccentricity;
 		selection.metric = eccentricity;
 		if (p_context.continuous_eccentricity) {
 			selection.score = _eccentricity_to_score(p_context, eccentricity);
 		} else {
-			// Discrete tier labels still keep a normalised boundary score so the
-			// shared hysteresis band remains effective around the middle radius.
 			selection.score = eccentricity / MAX(p_context.eccentricity_middle, LOD_EPSILON);
 		}
-		selection.logical_tier = discrete_tier;
+		selection.logical_tier = metrics.eccentricity_tier;
 	} else if (mode == SdfLodSettings::LOD_SELECTION_GROUND_FOCUS) {
-		const float dx = p_entity_position.x - p_context.focus_point.x;
-		const float dz = p_entity_position.z - p_context.focus_point.z;
-		const float focus_distance = Math::sqrt(dx * dx + dz * dz);
+		const float focus_distance = metrics.focus_distance;
 		selection.metric = focus_distance;
 		selection.score = focus_distance / MAX(p_context.ground_focus_boundary, LOD_EPSILON);
 		selection.logical_tier = ground_focus_tier(p_context, focus_distance);
@@ -182,31 +295,27 @@ SdfLodSelection SdfLodSelector::evaluate(const SdfLodCameraContext &p_context,
 		const float blend = p_context.eccentricity_blend;
 		float camera_score = 0.0f;
 		if (blend < 1.0f - LOD_EPSILON && p_distance_threshold > LOD_EPSILON) {
-			const float distance = p_context.camera_position.distance_to(p_entity_position);
-			camera_score = distance / p_distance_threshold;
-			selection.metric = distance;
+			camera_score = metrics.distance / p_distance_threshold;
+			selection.metric = metrics.distance;
 		}
 		float screen_score = 0.0f;
-		int discrete_eccentricity_tier = 0;
 		if (blend > LOD_EPSILON) {
-			const float eccentricity = evaluate_eccentricity(p_context, p_entity_position,
-					&discrete_eccentricity_tier);
 			if (blend >= 1.0f - LOD_EPSILON) {
-				selection.metric = eccentricity;
+				selection.metric = metrics.eccentricity;
 			}
 			screen_score = p_context.continuous_eccentricity
-					? _eccentricity_to_score(p_context, eccentricity)
-					: eccentricity / MAX(p_context.eccentricity_middle, LOD_EPSILON);
+					? _eccentricity_to_score(p_context, metrics.eccentricity)
+					: metrics.eccentricity / MAX(p_context.eccentricity_middle, LOD_EPSILON);
 		}
 		selection.score = camera_score * (1.0f - blend) + screen_score * blend;
 		if (blend >= 1.0f - LOD_EPSILON) {
-			selection.logical_tier = discrete_eccentricity_tier;
+			selection.logical_tier = metrics.eccentricity_tier;
 		} else if (blend <= LOD_EPSILON) {
 			selection.logical_tier = int(_camera_logical_tier(camera_score));
 		} else {
 			const float camera_tier = _camera_logical_tier(camera_score);
 			const float blended_tier = camera_tier * (1.0f - blend) +
-					float(discrete_eccentricity_tier) * blend;
+					float(metrics.eccentricity_tier) * blend;
 			selection.logical_tier = CLAMP(int(Math::round(blended_tier)), 0, 2);
 		}
 	}
@@ -225,4 +334,19 @@ SdfLodSelection SdfLodSelector::evaluate(const SdfLodCameraContext &p_context,
 		}
 	}
 	return selection;
+}
+
+SdfLodSystemLevels SdfLodSelector::evaluate_system_levels(const SdfLodCameraContext &p_context,
+		const SdfLodEntityMetrics &p_metrics, float p_entity_height, float p_vertical_scale,
+		int p_previous_shadow, int p_previous_animation) {
+	SdfLodSystemLevels levels;
+	levels.shadow_level = _resolve_ladder(p_context, p_metrics, p_context.shadow_camera_boundaries,
+			p_context.shadow_eccentricity_boundaries, p_context.shadow_ground_boundaries,
+			p_context.shadow_level_count, p_previous_shadow, p_context.shadow_hysteresis,
+			p_context.eccentricity_blend);
+	levels.animation_level = _resolve_ladder(p_context, p_metrics, p_context.animation_camera_boundaries,
+			p_context.animation_eccentricity_boundaries, p_context.animation_ground_boundaries,
+			p_context.animation_level_count, p_previous_animation, p_context.animation_hysteresis,
+			p_context.eccentricity_blend);
+	return levels;
 }

@@ -98,7 +98,13 @@ private:
 	LocalVector<float> entity_lod_distances;
 	LocalVector<float> entity_lod_heights;
 	LocalVector<uint8_t> entity_lod_tiers;
+	LocalVector<uint8_t> entity_lod_shadow_levels;
+	LocalVector<uint8_t> entity_lod_animation_levels;
+	LocalVector<uint8_t> entity_lod_debug_levels;
 	LocalVector<uint8_t> lod_batch_actions;
+	LocalVector<uint8_t> lod_batch_shadow_levels;
+	LocalVector<uint8_t> lod_batch_animation_levels;
+	LocalVector<uint8_t> lod_batch_renderer_changed;
 	LocalVector<uint32_t> entity_transition_render_indices;
 	LocalVector<uint8_t> entity_transition_representations;
 	LocalVector<double> entity_transition_elapsed;
@@ -146,6 +152,9 @@ private:
 	uint64_t lod_total_frames = 0;
 	bool lod_last_parallel = false;
 	int lod_last_tasks = 0;
+	uint32_t lod_last_shadow_counts[8] = {};
+	uint32_t lod_last_animation_counts[8] = {};
+	int lod_debug_track = 0;
 
 	bool _decode_entity(EntityID p_entity, uint32_t &r_slot) const;
 	void _initialize_entity_slot(uint32_t p_slot);
@@ -176,6 +185,9 @@ private:
 	void _update_automatic_lod();
 	void _classify_lod_entities(const SdfLodCameraContext &p_context);
 	void _apply_lod_batch();
+	void _apply_lod_system_levels();
+	void _set_entity_renderer_lod(uint32_t p_slot, uint8_t p_representation, uint32_t p_render_index);
+	void _sync_entity_lod_renderer_state(uint32_t p_slot);
 	void _advance_population(double p_delta);
 	void _sync_entity_animation_to_renderer(uint32_t p_slot);
 	void _remove_entity_from_renderer(uint32_t p_slot);
@@ -331,6 +343,16 @@ public:
 
 	/** Returns the most recent logical LOD tier (0/1/2) for an entity, or -1. */
 	int get_entity_lod_tier(EntityID p_entity) const;
+	int get_entity_lod_shadow_level(EntityID p_entity) const;
+	int get_entity_lod_animation_level(EntityID p_entity) const;
+	PackedInt32Array get_lod_shadow_levels_aligned(const PackedInt64Array &p_entities) const;
+
+	/**
+	 * Selects which LOD track tints entity surfaces in debug mode.
+	 * Parameters: p_track - 0 off, 1 mesh tier, 2 animation level.
+	 */
+	void set_lod_debug_track(int p_track);
+	int get_lod_debug_track() const { return lod_debug_track; }
 
 	/**
 	 * Returns camera-context, per-tier counts, switching and timing diagnostics

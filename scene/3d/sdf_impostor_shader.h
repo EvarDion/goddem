@@ -53,11 +53,33 @@ uniform sampler2D shadow_tints : filter_nearest, repeat_disable;
 uniform float shadow_opacity = 0.8;
 uniform float shadow_coverage = 0.0;
 uniform int shadow_tier = 0;
+uniform bool lod_debug_tint_enabled = false;
+uniform vec3 lod_debug_color_0 = vec3(1.0, 0.15, 0.15);
+uniform vec3 lod_debug_color_1 = vec3(0.15, 0.9, 0.3);
+uniform vec3 lod_debug_color_2 = vec3(0.2, 0.4, 1.0);
+uniform vec3 lod_debug_color_3 = vec3(0.95, 0.85, 0.15);
+uniform vec3 lod_debug_color_4 = vec3(0.9, 0.2, 0.9);
+uniform vec3 lod_debug_color_5 = vec3(0.15, 0.9, 0.9);
+uniform vec3 lod_debug_color_6 = vec3(1.0, 0.5, 0.1);
+uniform vec3 lod_debug_color_7 = vec3(1.0, 1.0, 1.0);
 varying vec2 v_atlas_uv;
 varying float v_palette_id;
 varying float v_transition_alpha;
 varying float v_shadow_coverage;
 varying float v_shadow_tier;
+varying float v_debug_level;
+
+vec3 lod_debug_pick(float p_level) {
+	int level = clamp(int(floor(p_level + 0.5)), 0, 7);
+	if (level == 0) { return lod_debug_color_0; }
+	if (level == 1) { return lod_debug_color_1; }
+	if (level == 2) { return lod_debug_color_2; }
+	if (level == 3) { return lod_debug_color_3; }
+	if (level == 4) { return lod_debug_color_4; }
+	if (level == 5) { return lod_debug_color_5; }
+	if (level == 6) { return lod_debug_color_6; }
+	return lod_debug_color_7;
+}
 
 void vertex() {
 	vec3 center = (MODEL_MATRIX * vec4(center_offset, 1.0)).xyz;
@@ -100,11 +122,15 @@ void vertex() {
 	float local_transition_alpha = transition_alpha;
 	float local_shadow_coverage = shadow_coverage;
 	float local_shadow_tier = float(shadow_tier);
+	int animation_lod = 0;
+	float local_debug_level = 0.0;
 	if (use_instance_data > 0) {
 		local_phase_offset = INSTANCE_CUSTOM.x;
 		float packed_palette = floor(INSTANCE_CUSTOM.y + 0.5);
-		local_palette_id = mod(packed_palette, 65536.0);
-		local_shadow_tier = floor(packed_palette / 65536.0);
+		local_palette_id = mod(packed_palette, 4096.0);
+		local_shadow_tier = mod(floor(packed_palette / 4096.0), 8.0);
+		animation_lod = int(mod(floor(packed_palette / 32768.0), 8.0));
+		local_debug_level = floor(packed_palette / 262144.0);
 		local_phase_scale = INSTANCE_CUSTOM.z;
 		float packed_alpha = floor(INSTANCE_CUSTOM.w + 0.5);
 		local_transition_alpha = mod(packed_alpha, 256.0) / 255.0;
@@ -116,11 +142,15 @@ void vertex() {
 	v_transition_alpha = floor(clamp(local_transition_alpha, 0.0, 1.0) * 255.0 + 0.5) / 255.0;
 	v_shadow_coverage = clamp(local_shadow_coverage, 0.0, 1.0);
 	v_shadow_tier = local_shadow_tier;
+	v_debug_level = local_debug_level;
 	int frame = 0;
 	if (frame_count > 1) {
 		float raw_phase = local_phase_offset + timeline_time * local_phase_scale;
 		float phase = looping > 0.5 ? fract(raw_phase) : clamp(raw_phase, 0.0, 0.999999);
 		frame = min(int(floor(phase * float(frame_count))), frame_count - 1);
+		int stride = int(pow(2.0, float(min(animation_lod, 5))));
+		frame = int(floor(float(frame) / float(stride))) * stride;
+		frame = min(frame, frame_count - 1);
 	}
 
 	int row = band * view_count + view;
@@ -173,6 +203,9 @@ void fragment() {
 		vec3 shadow_tint = texelFetch(shadow_tints, ivec2(tier, 0), 0).rgb;
 		float shadow_strength = clamp(v_shadow_coverage * shadow_opacity, 0.0, 1.0);
 		color = mix(color, shadow_tint, shadow_strength);
+	}
+	if (lod_debug_tint_enabled) {
+		color = mix(color, lod_debug_pick(v_debug_level), 0.85);
 	}
 	ALBEDO = color;
 }

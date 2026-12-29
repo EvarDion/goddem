@@ -70,6 +70,8 @@ public:
 	void set_entity_visibility(ObjectID p_rig_id, uint32_t p_local_index, bool p_visible);
 	void set_entity_animation(ObjectID p_rig_id, uint32_t p_local_index,
 			float p_phase_offset, float p_clip_row, float p_phase_rate);
+	void set_entity_lod(ObjectID p_rig_id, uint32_t p_local_index, int p_animation_lod, int p_debug_level);
+	void set_lod_debug_tint(bool p_enabled, const Color *p_colors);
 	/**
 	 * Sets one entity's dithered crossfade coverage for LOD transitions.
 	 * Purpose: Ramps a VAT entity in or out during a representation switch while
@@ -100,6 +102,8 @@ private:
 		float phase_offset = 0.0f;
 		float clip_row = 0.0f;
 		float phase_rate = 0.0f;
+		uint8_t animation_lod = 0;
+		uint8_t debug_lod_level = 0;
 		float transition_alpha = 1.0f; ///< LOD crossfade coverage packed with the cache slot in INSTANCE_CUSTOM.w.
 		int skin_cache_slot = 0; ///< Cache texture clip slot packed in the integer part of INSTANCE_CUSTOM.w.
 		bool active = false;
@@ -179,6 +183,9 @@ private:
 	RID scenario;
 	bool active = true;
 	bool shadow_casting_enabled = true;
+	bool lod_debug_enabled = false;
+	Color lod_debug_colors[8];
+	void _apply_lod_debug_material(const Ref<ShaderMaterial> &p_material) const;
 	float spatial_shard_cell_size = DEFAULT_SPATIAL_SHARD_CELL_SIZE;
 
 	int _batch_shadow_setting(const Batch &p_batch) const;

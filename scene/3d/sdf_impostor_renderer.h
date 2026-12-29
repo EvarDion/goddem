@@ -102,6 +102,8 @@ public:
 	 * Limitations: Does not sample SAT atlases; no baked shadow data is stored.
 	 */
 	void set_entity_shadow(uint32_t p_archetype_index, uint32_t p_local_index, float p_coverage, int p_tier);
+	void set_entity_lod(uint32_t p_archetype_index, uint32_t p_local_index, int p_animation_lod, int p_debug_level);
+	void set_lod_debug_tint(bool p_enabled, const Color *p_colors);
 
 	void set_scenario(RID p_scenario);
 	void set_active(bool p_active);
@@ -123,6 +125,8 @@ private:
 		float shadow_coverage = 0.0f;
 		int shadow_tier = 0;
 		int clip_id = 0;
+		uint8_t animation_lod = 0;
+		uint8_t debug_lod_level = 0;
 		int palette_id = 0;
 		bool active = false;
 	};
@@ -183,6 +187,8 @@ private:
 	float shadow_cache_opacity = -1.0f;
 	Color shadow_cache_tints[8];
 	bool shadow_cache_valid = false;
+	bool lod_debug_enabled = false;
+	Color lod_debug_colors[8];
 	RID scenario;
 	bool active = true;
 	bool shutdown_done = false;

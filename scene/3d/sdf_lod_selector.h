@@ -38,8 +38,24 @@ struct SdfLodCameraContext {
 	float projection_yy = 1.0f;
 
 	float camera_altitude = 0.0f;
+	float camera_down_degrees = 0.0f;
+	float altitude_component_blend = 0.0f;
+	float tilt_component_blend = 0.0f;
 	float altitude_raw_blend = 0.0f;
 	float eccentricity_blend = 0.0f;
+
+	int shadow_level_count = 1;
+	float shadow_hysteresis = 0.15f;
+	LocalVector<float> shadow_camera_boundaries;
+	LocalVector<float> shadow_eccentricity_boundaries;
+	LocalVector<float> shadow_ground_boundaries;
+
+	int animation_level_count = 1;
+	float animation_hysteresis = 0.15f;
+	LocalVector<float> animation_camera_boundaries;
+	LocalVector<float> animation_ground_boundaries;
+	LocalVector<float> animation_eccentricity_boundaries;
+	LocalVector<int> animation_sample_strides;
 
 	bool focus_valid = false;
 	Vector3 focus_point;
@@ -65,18 +81,40 @@ struct SdfLodSelection {
 	float projected_size_score = 0.0f;
 };
 
+struct SdfLodEntityMetrics {
+	float distance = 0.0f;
+	float eccentricity = 0.0f;
+	int eccentricity_tier = 0;
+	float focus_distance = 0.0f;
+};
+
+struct SdfLodSystemLevels {
+	int shadow_level = 0;
+	int animation_level = 0;
+};
+
 /** Pure selection helpers; no scene access, allocation or logging. */
 class SdfLodSelector {
 public:
 	static float smoothstep(float p_value);
-	static float compute_altitude_raw_blend(float p_altitude, float p_start_altitude,
-			float p_full_altitude, bool p_automatic, float p_manual_blend, const Ref<Curve> &p_curve);
+	static float compute_mode_blend(float p_altitude, float p_start_altitude, float p_full_altitude,
+			float p_down_degrees, float p_tilt_start, float p_tilt_full, bool p_automatic,
+			float p_manual_blend, const Ref<Curve> &p_curve, float *r_altitude_component = nullptr,
+			float *r_tilt_component = nullptr);
 	static float compute_weighted_eccentricity_blend(float p_camera_weight,
-			float p_screen_weight, float p_altitude_raw_blend);
+			float p_screen_weight, float p_mode_blend);
+	static int resolve_level(float p_metric, const LocalVector<float> &p_boundaries,
+			int p_level_count, int p_previous_level, float p_hysteresis = 0.0f);
 
+	static SdfLodEntityMetrics compute_metrics(const SdfLodCameraContext &p_context,
+			const Vector3 &p_entity_position);
 	static SdfLodSelection evaluate(const SdfLodCameraContext &p_context,
 			const Vector3 &p_entity_position, float p_distance_threshold,
-			float p_entity_height, float p_vertical_scale);
+			float p_entity_height, float p_vertical_scale,
+			const SdfLodEntityMetrics *p_metrics = nullptr);
+	static SdfLodSystemLevels evaluate_system_levels(const SdfLodCameraContext &p_context,
+			const SdfLodEntityMetrics &p_metrics, float p_entity_height, float p_vertical_scale,
+			int p_previous_shadow, int p_previous_animation);
 	static float evaluate_eccentricity(const SdfLodCameraContext &p_context,
 			const Vector3 &p_entity_position, int *r_discrete_tier = nullptr);
 	static int ground_focus_tier(const SdfLodCameraContext &p_context, float p_focus_distance);

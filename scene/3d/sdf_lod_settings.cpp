@@ -28,6 +28,10 @@ void SdfLodSettings::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_hybrid_start_altitude"), &SdfLodSettings::get_hybrid_start_altitude);
 	ClassDB::bind_method(D_METHOD("set_hybrid_full_altitude", "altitude"), &SdfLodSettings::set_hybrid_full_altitude);
 	ClassDB::bind_method(D_METHOD("get_hybrid_full_altitude"), &SdfLodSettings::get_hybrid_full_altitude);
+	ClassDB::bind_method(D_METHOD("set_hybrid_tilt_start_degrees", "degrees"), &SdfLodSettings::set_hybrid_tilt_start_degrees);
+	ClassDB::bind_method(D_METHOD("get_hybrid_tilt_start_degrees"), &SdfLodSettings::get_hybrid_tilt_start_degrees);
+	ClassDB::bind_method(D_METHOD("set_hybrid_tilt_full_degrees", "degrees"), &SdfLodSettings::set_hybrid_tilt_full_degrees);
+	ClassDB::bind_method(D_METHOD("get_hybrid_tilt_full_degrees"), &SdfLodSettings::get_hybrid_tilt_full_degrees);
 	ClassDB::bind_method(D_METHOD("set_hybrid_manual_blend", "blend"), &SdfLodSettings::set_hybrid_manual_blend);
 	ClassDB::bind_method(D_METHOD("get_hybrid_manual_blend"), &SdfLodSettings::get_hybrid_manual_blend);
 	ClassDB::bind_method(D_METHOD("set_use_automatic_altitude_blend", "enabled"), &SdfLodSettings::set_use_automatic_altitude_blend);
@@ -47,6 +51,16 @@ void SdfLodSettings::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_debug_visualization_enabled", "enabled"), &SdfLodSettings::set_debug_visualization_enabled);
 	ClassDB::bind_method(D_METHOD("is_debug_visualization_enabled"), &SdfLodSettings::is_debug_visualization_enabled);
 	ClassDB::bind_method(D_METHOD("get_ground_focus_boundary"), &SdfLodSettings::get_ground_focus_boundary);
+	ClassDB::bind_method(D_METHOD("set_shadow_eccentricity_boundaries", "boundaries"), &SdfLodSettings::set_shadow_eccentricity_boundaries);
+	ClassDB::bind_method(D_METHOD("get_shadow_eccentricity_boundaries"), &SdfLodSettings::get_shadow_eccentricity_boundaries);
+	ClassDB::bind_method(D_METHOD("set_animation_camera_thresholds", "thresholds"), &SdfLodSettings::set_animation_camera_thresholds);
+	ClassDB::bind_method(D_METHOD("get_animation_camera_thresholds"), &SdfLodSettings::get_animation_camera_thresholds);
+	ClassDB::bind_method(D_METHOD("set_animation_ground_focus_thresholds", "thresholds"), &SdfLodSettings::set_animation_ground_focus_thresholds);
+	ClassDB::bind_method(D_METHOD("get_animation_ground_focus_thresholds"), &SdfLodSettings::get_animation_ground_focus_thresholds);
+	ClassDB::bind_method(D_METHOD("set_animation_eccentricity_boundaries", "boundaries"), &SdfLodSettings::set_animation_eccentricity_boundaries);
+	ClassDB::bind_method(D_METHOD("get_animation_eccentricity_boundaries"), &SdfLodSettings::get_animation_eccentricity_boundaries);
+	ClassDB::bind_method(D_METHOD("set_animation_sample_strides", "strides"), &SdfLodSettings::set_animation_sample_strides);
+	ClassDB::bind_method(D_METHOD("get_animation_sample_strides"), &SdfLodSettings::get_animation_sample_strides);
 
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "selection_mode", PROPERTY_HINT_ENUM,
 						 "Camera Distance,Screen Eccentricity,Ground Focus,Adaptive Hybrid"),
@@ -65,6 +79,10 @@ void SdfLodSettings::_bind_methods() {
 			"set_hybrid_start_altitude", "get_hybrid_start_altitude");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "hybrid_full_altitude", PROPERTY_HINT_RANGE, "0,10000,0.1"),
 			"set_hybrid_full_altitude", "get_hybrid_full_altitude");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "hybrid_tilt_start_degrees", PROPERTY_HINT_RANGE, "0,89,0.1"),
+			"set_hybrid_tilt_start_degrees", "get_hybrid_tilt_start_degrees");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "hybrid_tilt_full_degrees", PROPERTY_HINT_RANGE, "0,89,0.1"),
+			"set_hybrid_tilt_full_degrees", "get_hybrid_tilt_full_degrees");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "hybrid_manual_blend", PROPERTY_HINT_RANGE, "0,1,0.01"),
 			"set_hybrid_manual_blend", "get_hybrid_manual_blend");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "use_automatic_altitude_blend"),
@@ -83,6 +101,16 @@ void SdfLodSettings::_bind_methods() {
 			"set_reference_ground_height", "get_reference_ground_height");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "debug_visualization_enabled"),
 			"set_debug_visualization_enabled", "is_debug_visualization_enabled");
+	ADD_PROPERTY(PropertyInfo(Variant::PACKED_FLOAT32_ARRAY, "shadow_eccentricity_boundaries"),
+			"set_shadow_eccentricity_boundaries", "get_shadow_eccentricity_boundaries");
+	ADD_PROPERTY(PropertyInfo(Variant::PACKED_FLOAT32_ARRAY, "animation_camera_thresholds"),
+			"set_animation_camera_thresholds", "get_animation_camera_thresholds");
+	ADD_PROPERTY(PropertyInfo(Variant::PACKED_FLOAT32_ARRAY, "animation_ground_focus_thresholds"),
+			"set_animation_ground_focus_thresholds", "get_animation_ground_focus_thresholds");
+	ADD_PROPERTY(PropertyInfo(Variant::PACKED_FLOAT32_ARRAY, "animation_eccentricity_boundaries"),
+			"set_animation_eccentricity_boundaries", "get_animation_eccentricity_boundaries");
+	ADD_PROPERTY(PropertyInfo(Variant::PACKED_INT32_ARRAY, "animation_sample_strides"),
+			"set_animation_sample_strides", "get_animation_sample_strides");
 
 	BIND_ENUM_CONSTANT(LOD_SELECTION_CAMERA_DISTANCE);
 	BIND_ENUM_CONSTANT(LOD_SELECTION_SCREEN_ECCENTRICITY);
@@ -93,6 +121,22 @@ void SdfLodSettings::_bind_methods() {
 SdfLodSettings::SdfLodSettings() {
 	ground_focus_thresholds.push_back(48.0f);
 	ground_focus_thresholds.push_back(96.0f);
+	shadow_eccentricity_boundaries.push_back(0.20f);
+	shadow_eccentricity_boundaries.push_back(0.45f);
+	shadow_eccentricity_boundaries.push_back(0.75f);
+	animation_camera_thresholds.push_back(24.0f);
+	animation_camera_thresholds.push_back(64.0f);
+	animation_camera_thresholds.push_back(128.0f);
+	animation_ground_focus_thresholds.push_back(24.0f);
+	animation_ground_focus_thresholds.push_back(64.0f);
+	animation_ground_focus_thresholds.push_back(128.0f);
+	animation_eccentricity_boundaries.push_back(0.20f);
+	animation_eccentricity_boundaries.push_back(0.45f);
+	animation_eccentricity_boundaries.push_back(0.75f);
+	animation_sample_strides.push_back(1);
+	animation_sample_strides.push_back(2);
+	animation_sample_strides.push_back(4);
+	animation_sample_strides.push_back(8);
 }
 
 void SdfLodSettings::set_selection_mode(LodSelectionMode p_mode) {
@@ -188,6 +232,98 @@ void SdfLodSettings::set_hybrid_full_altitude(float p_altitude) {
 		return;
 	}
 	hybrid_full_altitude = p_altitude;
+	emit_changed();
+}
+
+void SdfLodSettings::set_hybrid_tilt_start_degrees(float p_degrees) {
+	if (!std::isfinite(p_degrees) || p_degrees < 0.0f || p_degrees >= 90.0f || p_degrees >= hybrid_tilt_full_degrees) {
+		ERR_PRINT("SdfLodSettings: hybrid tilt start must be in [0, 90) and below full tilt.");
+		return;
+	}
+	hybrid_tilt_start_degrees = p_degrees;
+	emit_changed();
+}
+
+void SdfLodSettings::set_hybrid_tilt_full_degrees(float p_degrees) {
+	if (!std::isfinite(p_degrees) || p_degrees <= hybrid_tilt_start_degrees || p_degrees > 89.0f) {
+		ERR_PRINT("SdfLodSettings: hybrid tilt full must be above start and <= 89 degrees.");
+		return;
+	}
+	hybrid_tilt_full_degrees = p_degrees;
+	emit_changed();
+}
+
+void SdfLodSettings::set_shadow_eccentricity_boundaries(const PackedFloat32Array &p_boundaries) {
+	float previous = 0.0f;
+	for (int i = 0; i < p_boundaries.size(); i++) {
+		const float value = p_boundaries[i];
+		if (!std::isfinite(value) || value <= previous) {
+			ERR_PRINT("SdfLodSettings: shadow eccentricity boundaries must be finite, non-negative and increasing.");
+			return;
+		}
+		previous = value;
+	}
+	shadow_eccentricity_boundaries = p_boundaries;
+	emit_changed();
+}
+
+void SdfLodSettings::set_animation_camera_thresholds(const PackedFloat32Array &p_thresholds) {
+	float previous = 0.0f;
+	for (int i = 0; i < p_thresholds.size(); i++) {
+		const float value = p_thresholds[i];
+		if (!std::isfinite(value) || value <= previous) {
+			ERR_PRINT("SdfLodSettings: animation camera thresholds must be finite, positive and increasing.");
+			return;
+		}
+		previous = value;
+	}
+	animation_camera_thresholds = p_thresholds;
+	emit_changed();
+}
+
+void SdfLodSettings::set_animation_ground_focus_thresholds(const PackedFloat32Array &p_thresholds) {
+	float previous = 0.0f;
+	for (int i = 0; i < p_thresholds.size(); i++) {
+		const float value = p_thresholds[i];
+		if (!std::isfinite(value) || value <= previous) {
+			ERR_PRINT("SdfLodSettings: animation ground focus thresholds must be finite, positive and increasing.");
+			return;
+		}
+		previous = value;
+	}
+	animation_ground_focus_thresholds = p_thresholds;
+	emit_changed();
+}
+
+void SdfLodSettings::set_animation_eccentricity_boundaries(const PackedFloat32Array &p_boundaries) {
+	float previous = 0.0f;
+	for (int i = 0; i < p_boundaries.size(); i++) {
+		const float value = p_boundaries[i];
+		if (!std::isfinite(value) || value <= previous) {
+			ERR_PRINT("SdfLodSettings: animation eccentricity boundaries must be finite, non-negative and increasing.");
+			return;
+		}
+		previous = value;
+	}
+	animation_eccentricity_boundaries = p_boundaries;
+	emit_changed();
+}
+
+void SdfLodSettings::set_animation_sample_strides(const PackedInt32Array &p_strides) {
+	if (p_strides.is_empty() || p_strides.size() > 8) {
+		ERR_PRINT("SdfLodSettings: animation sample strides require 1..8 levels.");
+		return;
+	}
+	int previous = 0;
+	for (int i = 0; i < p_strides.size(); i++) {
+		const int value = p_strides[i];
+		if (value <= previous || value > 64) {
+			ERR_PRINT("SdfLodSettings: animation sample strides must be positive, increasing and <= 64.");
+			return;
+		}
+		previous = value;
+	}
+	animation_sample_strides = p_strides;
 	emit_changed();
 }
 

@@ -1538,3 +1538,28 @@ Validation so far:
   static ~1490 MB unchanged (within noise; logs `.tmp/sdf8_gate_*`). Visual
   captures `artifacts/sdfimpostor/lod_mode_{camera,eccentricity,ground,hybrid}.png`
   were added to `review.html`.
+
+## 12.14 Unified adaptive LOD (mesh/shadow/animation) and F1 tint tracks (2026-12-29)
+
+- AdaptiveHybrid is the engine/harness default. Blend = smoothstep altitude
+  (2–80 m default) × smoothstep downward tilt (5–45° default), optional Curve,
+  manual override; first-person/ground/horizontal stays CameraDistance,
+  bird's-eye downward becomes ScreenEccentricity, intermediate cameras blend
+  continuously. Debug exposes altitude/tilt/mode-blender components.
+- Shared policy resolves three per-system ladders in one classification pass:
+  mesh VAT/SDF tiers, SAT shadow tiers (camera/ground boundaries from SAT
+  config, configurable eccentricity boundaries; batch levels feed
+  `_sat_avatar_tier`), and new MMA animation temporal LOD (thresholds
+  [24,64,128]m, ecc [0.20,0.45,0.75], strides [1,2,4,8]) encoded per instance
+  in VAT/SDF shaders. Level 0 animation path unchanged.
+- Debug tint: F1 cycles exactly one active track (Mesh → Animation → Shadow →
+  Off) with shared red/green/blue/yellow palette; Mesh/Animation tint entity
+  surfaces via VAT/SDF debug shader branch, Shadow enables SAT tint and leaves
+  entities untinted. F2 overlay keeps adaptive rings/context/counts. Captures
+  `lod_tint_{mesh,animation,shadow}.png` confirm all three.
+- Validation/evidence: mode tests failed=0 (default adaptive, tilt gate,
+  shadow/animation level changes, debug tracks); selftest F1 track logs; all
+  existing regressions pass; C# glue/API compile-checked. Adaptive default
+  bench 10K 271.59/3.64ms, 100K 165.86/5.83ms at ~60% blend. Gate 9: new
+  67.38/67.39 vs pin 67.32/67.20 FPS, VRAM 314.4 MB, static 1493.2 vs 1493.1 MB.
+  Evidence `tests/sdfimpostor/results_sdf_lod_unified.json`.

@@ -1,0 +1,83 @@
+﻿{
+  "format": "sdf_lod_unified_v1",
+  "base_commit": "7f67c27c638917",
+  "changes": [
+    "AdaptiveHybrid default with altitude x downward-tilt smoothstep blend",
+    "Shared mode/context across mesh, SAT shadow and animation ladders",
+    "Per-entity shadow LOD from shared policy feeds SAT tiers/rebuild",
+    "Per-entity animation temporal sampling LOD in VAT/SDF shader",
+    "F1 cycles Mesh LOD tint -> Animation LOD tint -> Shadow LOD tint -> Off (exactly one active)"
+  ],
+  "validation": {
+    "mode_tests": "failed=0 including adaptive tilt/horizontal/medium blend, shadow/anim level changes, debug track and adaptive default",
+    "ui_selftest": "F1 mesh entity_track=1 shadow=false; F1 animation entity_track=2 shadow=false; F1 shadow entity_track=0 shadow=true; camera/sun reset ok",
+    "existing": "transition/churn/shadow/population/instantLOD/animation pass"
+  },
+  "gate_10k": {
+    "new1": {
+      "frames": 203,
+      "avg_fps": 67.38,
+      "median_frame_ms": 15.16,
+      "p95_frame_ms": 16.29,
+      "vram_peak_mb": 314.4,
+      "static_peak_mb": 1493.2,
+      "sys_ram_delta_mb": 1747.6
+    },
+    "new2": {
+      "frames": 203,
+      "avg_fps": 67.39,
+      "median_frame_ms": 15.15,
+      "p95_frame_ms": 16.31,
+      "vram_peak_mb": 314.4,
+      "static_peak_mb": 1493.2,
+      "sys_ram_delta_mb": 1717.1
+    },
+    "pin1": {
+      "frames": 202,
+      "avg_fps": 67.32,
+      "median_frame_ms": 15.19,
+      "p95_frame_ms": 16.3,
+      "vram_peak_mb": 314.4,
+      "static_peak_mb": 1493.1,
+      "sys_ram_delta_mb": 1712.4
+    },
+    "pin2": {
+      "frames": 202,
+      "avg_fps": 67.2,
+      "median_frame_ms": 15.15,
+      "p95_frame_ms": 16.34,
+      "vram_peak_mb": 314.4,
+      "static_peak_mb": 1493.1,
+      "sys_ram_delta_mb": 1698.2
+    }
+  },
+  "adaptive_default_bench": {
+    "terrain1_rts_medium": "10000/100000",
+    "10000": {
+      "fps": 271.59,
+      "median_frame_ms": 3.64,
+      "classify_avg_us": 1044.3,
+      "mode_blend": 0.596,
+      "eccentricity_blend": 0.596
+    },
+    "100000": {
+      "fps": 165.86,
+      "median_frame_ms": 5.83,
+      "classify_avg_us": 2498.34,
+      "mode_blend": 0.6,
+      "eccentricity_blend": 0.6
+    }
+  },
+  "visual_artifacts": [
+    "artifacts/sdfimpostor/lod_tint_mesh.png",
+    "lod_tint_animation.png",
+    "lod_tint_shadow.png"
+  ],
+  "logs": [
+    "../sdf_lod_unified_modes.log",
+    "../sdf8_gate_new1.log",
+    "../sdf8_gate_new2.log",
+    "../sdf_lod_adaptive_10000.log",
+    "../sdf_lod_adaptive_100000.log"
+  ]
+}

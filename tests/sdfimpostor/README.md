@@ -389,6 +389,59 @@ Run `res://sdf_impostor_shadow_test.tscn` from `animation-bench-webgpu`
   `lod_mode_eccentricity.png`, `lod_mode_ground.png` and `lod_mode_hybrid.png`,
   added to `review.html`.
 
+## Unified adaptive LOD across mesh, shadows and animation (2026-12-29)
+
+- **AdaptiveHybrid is now the default** in `SdfLodSettings`, `MultiMeshAnimator3D`
+  and the benchmark (`M` starts from AdaptiveHybrid). `CameraDistance` remains
+  the explicit baseline/fallback.
+- Adaptive blend now combines **terrain-relative altitude and downward camera
+  tilt**: altitude defaults 2–80 m, downward tilt 5–45°, each smoothstep, then
+  product and optional `Curve`. First-person ground/horizontal cameras use
+  CameraDistance; bird's-eye downward cameras use ScreenEccentricity; medium
+  RTS cameras blend smoothly (e.g. benchmark RTS medium ~60%). `get_lod_debug_info()`
+  exposes `camera_down_degrees`, `altitude_component_blend`,
+  `tilt_component_blend`, `mode_blend` and effective eccentricity share.
+- **One shared policy/context** drives three ladders with separate thresholds:
+  - Mesh: existing VAT/SDF logical tiers.
+  - Shadows: shadow camera/ground boundaries come from SAT config
+    (`lod_distances`); shadow eccentricity boundaries are configurable.
+    `get_entity_lod_shadow_level()`/`get_lod_shadow_levels_aligned()` feed
+    `_sat_avatar_tier`, so SAT atlas/tint tiers change with the selected mode
+    instead of staying camera-distance-only. Per-entity shadow levels use the
+    same hysteresis/level resolver as the other ladders.
+  - Animation: new animation thresholds/eccentricity boundaries/sample strides
+    (`[24,64,128] m` camera/ground, `[0.20,0.45,0.75]` eccentricity, strides
+    `[1,2,4,8]`). Levels drive temporal sampling stride in VAT/SDF shaders via
+    packed instance LOD data; level 0 is unchanged. This is visual temporal
+    animation LOD for the GPU timeline (no CPU Skeleton/AnimationPlayer loop in
+    MMA).
+  - Shadow and animation levels are computed for all alive MMA entities in the
+    same classification pass as mesh, reusing computed metrics/context.
+- **F1 cycles LOD debug tint tracks** (exactly one active):
+  1. Mesh LOD tint on characters (red/green/blue/yellow shared palette),
+  2. Animation LOD tint on characters,
+  3. Shadow LOD tint on shadows (entities untinted),
+  4. Off.
+  `F2` remains the adaptive ring/context/count overlay. Overlay ring/tier
+  colours use the shared palette; `--lod_tint_mode=0..3` allows deterministic
+  captures/selftest. Captures: `artifacts/sdfimpostor/lod_tint_mesh.png`,
+  `lod_tint_animation.png`, `lod_tint_shadow.png`.
+- Validation: mode tests pass (`failed=0`) including default adaptive mode,
+  altitude×tilt intermediate and high-horizontal gating, shadow and animation
+  levels changing between CameraDistance and ScreenEccentricity, debug tracks;
+  UI selftest logs F1 Mesh (`entity_track=1 shadow=false`), Animation
+  (`entity_track=2 shadow=false`), Shadow (`entity_track=0 shadow=true`).
+  Existing transition/churn/shadow/population/instant-LOD/animation tests pass.
+  C# glue/API rebuilt and compile-checked.
+- Adaptive default benchmark (uneven terrain RTS medium): 10K 271.59 FPS /
+  3.64 ms median, 100K 165.86 FPS / 5.83 ms median, mode blend 0.596–0.600.
+  Evidence `results_sdf_lod_unified.json`.
+- Mandatory ninth full-detail 10K gate: new 67.38 / 67.39 FPS, median
+  15.16 / 15.15 ms, p95 16.29 / 16.31 ms, VRAM 314.4 MB, static 1493.2 MB;
+  pinned 67.32 / 67.20 FPS, median 15.19 / 15.15 ms, p95 16.30 / 16.34 ms,
+  VRAM 314.4 MB, static 1493.1 MB; sys delta within noise. Passed; logs
+  `.tmp/sdf8_gate_*`.
+
 ## Current limitations
 
 Fixed/unlit colours with opt-in SAT shadow coverage/tier darkening/tint
@@ -417,3 +470,12 @@ benchmark harness script consuming `get_lod_debug_info()`; the engine stores
 the setting and exposes the context/count/timing data, while entity markers are
 sampled for large populations. Parallel classification uses one main-thread
 chunk plus up to eight high-priority worker chunks above 16,384 entities.
+
+Unified LOD limitations: shadow/ground/eccentricity thresholds are configured
+per system and numeric tier indices differ where ladders differ; consistency is
+the shared mode/context and resolver, not identical tier numbers. Animation LOD
+quantises GPU timeline sampling and does not reduce VAT/impostor shader work or
+throttle CPU AnimationPlayer/Skeleton updates. Native engine-shadow tiers use
+the existing SAT tint path when mapped to atlas shadows; native-only levels are
+not individually recolourable in production shadow rendering. F1 debug tinting
+is opt-in and disabled in production.
