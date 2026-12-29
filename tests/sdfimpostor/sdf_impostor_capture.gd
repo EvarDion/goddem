@@ -3,6 +3,7 @@
 ## Captures orthographic yaw/elevation reference frames for the standalone
 ## SDF impostor baker. Run with the project and:
 ##   -- --out=<absolute dir> [--frames=16] [--clip=Walk] [--pose=0.25]
+##      [--model=res://assets/avatars/<name>.glb]
 
 const MODEL_PATH := "res://assets/avatars/human-priest.glb"
 const CAPTURE_SIZE := Vector2i(576, 768)
@@ -24,6 +25,7 @@ func _run() -> void:
 	var frames := int(_parse_arg("--frames=", "1"))
 	var clip_name := _parse_arg("--clip=", DEFAULT_CLIP)
 	var pose_time := float(_parse_arg("--pose=", str(DEFAULT_POSE_TIME)))
+	var model_path := _parse_arg("--model=", MODEL_PATH)
 	if frames < 1:
 		push_error("SDF_CAPTURE_FAILED invalid frames")
 		get_tree().quit(1)
@@ -35,14 +37,14 @@ func _run() -> void:
 		get_tree().quit(1)
 		return
 
-	var packed := load(MODEL_PATH) as PackedScene
+	var packed := load(model_path) as PackedScene
 	if packed == null:
-		push_error("SDF_CAPTURE_FAILED cannot load %s" % MODEL_PATH)
+		push_error("SDF_CAPTURE_FAILED cannot load %s" % model_path)
 		get_tree().quit(1)
 		return
 	var instance := packed.instantiate() as Node3D
 	if instance == null:
-		push_error("SDF_CAPTURE_FAILED cannot instantiate %s" % MODEL_PATH)
+		push_error("SDF_CAPTURE_FAILED cannot instantiate %s" % model_path)
 		get_tree().quit(1)
 		return
 
@@ -105,7 +107,7 @@ func _run() -> void:
 					get_tree().quit(1)
 					return
 				captured += 1
-	print("SDF_IMPOSTOR_CAPTURE_DONE frames=%d size=%s clip=%s duration=%.4f out=%s" % [captured, str(CAPTURE_SIZE), clip_name, duration, out_dir])
+	print("SDF_IMPOSTOR_CAPTURE_DONE frames=%d size=%s clip=%s duration=%.4f model=%s out=%s" % [captured, str(CAPTURE_SIZE), clip_name, duration, model_path, out_dir])
 	get_tree().quit(0)
 
 

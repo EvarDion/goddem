@@ -1,0 +1,1266 @@
+﻿{
+  "format": "sdf_impostor_spiral_baseline_v1",
+  "date": "2026-12-29",
+  "status": "baseline reading; opt-in harness only, engine defaults and 2026-12-29 pin unchanged",
+  "engine": {
+    "branch": "BoneVATAnimations",
+    "head_commit": "020d6dcfd605a2",
+    "binary_banner": "Godot Engine v4.8.stable.mono.2dog.b55.3902394d7",
+    "gpu": "NVIDIA GeForce RTX 3060 12GB"
+  },
+  "workload": {
+    "scene": "res://main.tscn",
+    "seeded": "main.gd",
+    "resolution": "1280x720",
+    "renderer": "Vulkan Forward+",
+    "vsync": false,
+    "gdr": "enabled balanced/phase_buckets/4 buckets/lod0=bucket",
+    "models": 4,
+    "model_order": [
+      "elf-hunter",
+      "dwarf-knight",
+      "dwarf-berserker",
+      "human-priest"
+    ],
+    "clip": "Walk",
+    "anim": true,
+    "terrain": true,
+    "shadows": true,
+    "sat": "single96 sdf sat_shadow_map=0,0,0,0",
+    "hud": false,
+    "flyby": "50 s spiral: 8 s top settle, 14 s descent, 8 s closeup, 20 s ascent",
+    "flyby_timeline": false,
+    "full_detail": "--animator=mma --impostor=0 (all entities full-detail VAT)",
+    "impostor_lod": "--animator=mma --impostor=1 --impostor_distance=8 (sensitivity 32) --impostor_hysteresis=0.15 --impostor_transition=0; per-model SDF manifest bound and automatic distance LOD enabled; no per-entity scene nodes",
+    "shard_cell_size": "engine default 38 m",
+    "sample_runs": "1 per full arm; 2 per 8 m impostor arm (metronome stable); 1 per 32 m sensitivity arm",
+    "gpu_lock": "exclusive via gpu-lock"
+  },
+  "assets": {
+    "pipeline": "Godot capture (sdf_impostor_capture.tscn --frames=16 --clip=Walk) -> twodog.sdfimpostor bake with identical framing/options (192x256 cells, 3072x4096 atlases, 12 palette regions, 3 palette rows)",
+    "models": [
+      "elf-hunter",
+      "dwarf-knight",
+      "dwarf-berserker",
+      "human-priest"
+    ],
+    "manifest_pattern": "res://sdfimpostor/<model_with_underscores>_anim/manifest.json",
+    "frames_per_view_band": 16,
+    "views": 8,
+    "elevation_bands": [
+      0,
+      45
+    ],
+    "palette_rows": 3,
+    "bytes_per_archetype": 69206288,
+    "total_atlas_bytes": 276825152,
+    "capture_bbox_check": "all four captures fit 576x768 with >=60 px side, >=88 px top and >=176 px bottom margins"
+  },
+  "results": {
+    "10000": {
+      "full_detail": {
+        "metrics": {
+          "avg_fps": 89.27,
+          "median_frame_ms": 11.1,
+          "p95_frame_ms": 13.26,
+          "p99_frame_ms": 13.76,
+          "p999_frame_ms": 14.12,
+          "min_frame_ms": 8.73,
+          "max_frame_ms": 14.23,
+          "frames": 4464,
+          "sample_wall_s": 50.006,
+          "warmup_s": 2.008,
+          "draws": 1056,
+          "primitives": 3584904,
+          "time_process_avg_ms": 11.877,
+          "time_process_p95_ms": 13.865,
+          "vram_peak_mb": 191.3,
+          "vram_delta_mb": 191.3,
+          "tex_peak_mb": 137.6,
+          "buf_peak_mb": 34.9,
+          "static_peak_mb": 158.7,
+          "static_delta_mb": 60.9,
+          "sys_ram_peak_mb": 8032.9,
+          "sys_ram_delta_mb": 218.2
+        },
+        "phases": {
+          "closeup_hold": {
+            "avg_fps": 76.915,
+            "median_frame_ms": 13.075,
+            "p95_frame_ms": 13.918,
+            "p99_frame_ms": 14.11,
+            "max_frame_ms": 14.231,
+            "frames": 615.0
+          },
+          "motion": {
+            "avg_fps": 87.045,
+            "median_frame_ms": 11.47,
+            "p95_frame_ms": 13.343,
+            "p99_frame_ms": 13.794,
+            "max_frame_ms": 14.231,
+            "frames": 3657.0
+          },
+          "spiral_down": {
+            "avg_fps": 92.189,
+            "median_frame_ms": 10.754,
+            "p95_frame_ms": 12.722,
+            "p99_frame_ms": 13.056,
+            "max_frame_ms": 13.238,
+            "frames": 1291.0
+          },
+          "spiral_up": {
+            "avg_fps": 87.492,
+            "median_frame_ms": 11.471,
+            "p95_frame_ms": 12.783,
+            "p99_frame_ms": 13.131,
+            "max_frame_ms": 13.236,
+            "frames": 1751.0
+          },
+          "top_settle": {
+            "avg_fps": 100.962,
+            "median_frame_ms": 9.74,
+            "p95_frame_ms": 10.744,
+            "p99_frame_ms": 11.27,
+            "max_frame_ms": 11.976,
+            "frames": 807.0
+          }
+        },
+        "mma_stats": {
+          "entity_count": 10000,
+          "impostor": {
+            "active_entity_count": 0,
+            "archetype_count": 0,
+            "atlas_bytes": 0,
+            "atlas_texture_count": 0,
+            "batch_count": 0,
+            "entity_count": 0,
+            "loaded_archetype_count": 0,
+            "populated_shard_count": 0,
+            "shard_count": 0,
+            "spatial_shard_cell_size": 38.0
+          },
+          "interactive_count": 0,
+          "lod": {
+            "active_transition_count": 0,
+            "hysteresis": 0.150000005960464,
+            "transition_duration": 0.0
+          },
+          "physics_count": 0,
+          "playing_count": 10000,
+          "promoted_count": 0,
+          "render": {
+            "active_attachment_batch_entries": 20000,
+            "active_batch_entries": 102500,
+            "attachment_batch_entries": 20000,
+            "attachment_batches": 8,
+            "batch_buffer_bytes": 6560000,
+            "batch_entries": 102500,
+            "batches": 41,
+            "body_batches": 33,
+            "dirty_batches": 0,
+            "palette_textures": 4,
+            "rig_states": 4,
+            "shader_variants": 3,
+            "shadow_casting_enabled": false,
+            "skin_cache_build_ms": 145.358,
+            "skin_cache_bytes": 73684992,
+            "skin_cache_textures": 41,
+            "skin_cache_vertices": 71958,
+            "spatial_shard_cell_size": 38.0,
+            "spatial_shards": 1025
+          },
+          "representation_counts": {
+            "0": 10000
+          },
+          "rig_count": 4,
+          "shadow_mode_counts": {
+            "0": 10000
+          },
+          "slot_capacity": 10000,
+          "visible_count": 10000
+        }
+      },
+      "impostor_lod_8m": {
+        "metrics": {
+          "avg_fps": 1163.07,
+          "median_frame_ms": 0.82,
+          "p95_frame_ms": 1.08,
+          "p99_frame_ms": 1.31,
+          "p999_frame_ms": 4.43,
+          "min_frame_ms": 0.58,
+          "max_frame_ms": 8.04,
+          "frames": 58154,
+          "sample_wall_s": 50.001,
+          "warmup_s": 2.0,
+          "draws": 106,
+          "primitives": 1351202,
+          "time_process_avg_ms": 4.401,
+          "time_process_p95_ms": 6.904,
+          "vram_peak_mb": 496.4,
+          "vram_delta_mb": 496.4,
+          "tex_peak_mb": 401.6,
+          "buf_peak_mb": 26.7,
+          "static_peak_mb": 137.9,
+          "static_delta_mb": 40.0,
+          "sys_ram_peak_mb": 8249.9,
+          "sys_ram_delta_mb": 558.3
+        },
+        "phases": {
+          "closeup_hold": {
+            "avg_fps": 1218.221,
+            "median_frame_ms": 0.795,
+            "p95_frame_ms": 0.88,
+            "p99_frame_ms": 1.179,
+            "max_frame_ms": 4.996,
+            "frames": 9746.0
+          },
+          "motion": {
+            "avg_fps": 1156.273,
+            "median_frame_ms": 0.816,
+            "p95_frame_ms": 1.084,
+            "p99_frame_ms": 1.323,
+            "max_frame_ms": 8.037,
+            "frames": 48565.0
+          },
+          "spiral_down": {
+            "avg_fps": 1125.128,
+            "median_frame_ms": 0.861,
+            "p95_frame_ms": 1.099,
+            "p99_frame_ms": 1.359,
+            "max_frame_ms": 8.007,
+            "frames": 15752.0
+          },
+          "spiral_up": {
+            "avg_fps": 1153.294,
+            "median_frame_ms": 0.846,
+            "p95_frame_ms": 1.077,
+            "p99_frame_ms": 1.325,
+            "max_frame_ms": 8.037,
+            "frames": 23067.0
+          },
+          "top_settle": {
+            "avg_fps": 1198.737,
+            "median_frame_ms": 0.819,
+            "p95_frame_ms": 0.899,
+            "p99_frame_ms": 1.268,
+            "max_frame_ms": 4.544,
+            "frames": 9589.0
+          }
+        },
+        "phase_lod": [
+          {
+            "phase": "spiral_down",
+            "elapsed": "8.000",
+            "representation_counts": "{\"5\":10000}",
+            "active_impostor_entities": "10000",
+            "loaded_archetypes": "4",
+            "shards": "100",
+            "populated_shards": "100",
+            "active_transitions": "0"
+          },
+          {
+            "phase": "closeup_hold",
+            "elapsed": "22.000",
+            "representation_counts": "{\"0\":15,\"5\":9985}",
+            "active_impostor_entities": "9985",
+            "loaded_archetypes": "4",
+            "shards": "100",
+            "populated_shards": "100",
+            "active_transitions": "0"
+          },
+          {
+            "phase": "spiral_up",
+            "elapsed": "30.000",
+            "representation_counts": "{\"0\":15,\"5\":9985}",
+            "active_impostor_entities": "9985",
+            "loaded_archetypes": "4",
+            "shards": "100",
+            "populated_shards": "100",
+            "active_transitions": "0"
+          }
+        ],
+        "impostor_result": "enabled=1 distance=8.000 hysteresis=0.150 transition=0.000 archetypes=4 loaded_archetypes=4 shards=100 populated_shards=100 active_impostor_entities=10000 atlas_bytes=276825152 active_transitions=0 representation_counts={\"5\":10000}",
+        "mma_stats": {
+          "entity_count": 10000,
+          "impostor": {
+            "active_entity_count": 10000,
+            "archetype_count": 4,
+            "atlas_bytes": 276825152,
+            "atlas_texture_count": 16,
+            "batch_count": 100,
+            "entity_count": 10000,
+            "loaded_archetype_count": 4,
+            "populated_shard_count": 100,
+            "shard_count": 100,
+            "spatial_shard_cell_size": 38.0
+          },
+          "interactive_count": 0,
+          "lod": {
+            "active_transition_count": 0,
+            "hysteresis": 0.150000005960464,
+            "transition_duration": 0.0
+          },
+          "physics_count": 0,
+          "playing_count": 10000,
+          "promoted_count": 10000,
+          "render": {
+            "active_attachment_batch_entries": 0,
+            "active_batch_entries": 0,
+            "attachment_batch_entries": 0,
+            "attachment_batches": 8,
+            "batch_buffer_bytes": 0,
+            "batch_entries": 0,
+            "batches": 41,
+            "body_batches": 33,
+            "dirty_batches": 0,
+            "palette_textures": 4,
+            "rig_states": 4,
+            "shader_variants": 3,
+            "shadow_casting_enabled": false,
+            "skin_cache_build_ms": 138.648,
+            "skin_cache_bytes": 73684992,
+            "skin_cache_textures": 41,
+            "skin_cache_vertices": 71958,
+            "spatial_shard_cell_size": 38.0,
+            "spatial_shards": 1025
+          },
+          "representation_counts": {
+            "5": 10000
+          },
+          "rig_count": 4,
+          "shadow_mode_counts": {
+            "0": 10000
+          },
+          "slot_capacity": 10000,
+          "visible_count": 10000
+        },
+        "repeat_avg_fps_r1": 1163.4,
+        "repeat_avg_fps_r2": 1163.07
+      },
+      "impostor_lod_32m": {
+        "metrics": {
+          "avg_fps": 872.39,
+          "median_frame_ms": 0.89,
+          "p95_frame_ms": 3.1,
+          "p99_frame_ms": 3.38,
+          "p999_frame_ms": 4.68,
+          "min_frame_ms": 0.6,
+          "max_frame_ms": 8.14,
+          "frames": 43620,
+          "sample_wall_s": 50.0,
+          "warmup_s": 2.0,
+          "draws": 106,
+          "primitives": 1351202,
+          "time_process_avg_ms": 4.208,
+          "time_process_p95_ms": 6.663,
+          "vram_peak_mb": 497.2,
+          "vram_delta_mb": 497.2,
+          "tex_peak_mb": 401.6,
+          "buf_peak_mb": 27.5,
+          "static_peak_mb": 139.4,
+          "static_delta_mb": 41.5,
+          "sys_ram_peak_mb": 8230.2,
+          "sys_ram_delta_mb": 321.6
+        },
+        "phases": {
+          "closeup_hold": {
+            "avg_fps": 341.781,
+            "median_frame_ms": 3.027,
+            "p95_frame_ms": 3.436,
+            "p99_frame_ms": 4.506,
+            "max_frame_ms": 5.362,
+            "frames": 2734.0
+          },
+          "motion": {
+            "avg_fps": 803.096,
+            "median_frame_ms": 0.955,
+            "p95_frame_ms": 3.136,
+            "p99_frame_ms": 3.47,
+            "max_frame_ms": 8.14,
+            "frames": 33731.0
+          },
+          "spiral_down": {
+            "avg_fps": 1003.791,
+            "median_frame_ms": 0.898,
+            "p95_frame_ms": 1.915,
+            "p99_frame_ms": 2.899,
+            "max_frame_ms": 8.14,
+            "frames": 14052.0
+          },
+          "spiral_up": {
+            "avg_fps": 847.123,
+            "median_frame_ms": 0.969,
+            "p95_frame_ms": 3.169,
+            "p99_frame_ms": 3.453,
+            "max_frame_ms": 7.738,
+            "frames": 16945.0
+          },
+          "top_settle": {
+            "avg_fps": 1236.255,
+            "median_frame_ms": 0.789,
+            "p95_frame_ms": 0.883,
+            "p99_frame_ms": 1.277,
+            "max_frame_ms": 4.471,
+            "frames": 9889.0
+          }
+        },
+        "phase_lod": [
+          {
+            "phase": "spiral_down",
+            "elapsed": "8.000",
+            "representation_counts": "{\"5\":10000}",
+            "active_impostor_entities": "10000",
+            "loaded_archetypes": "4",
+            "shards": "100",
+            "populated_shards": "100",
+            "active_transitions": "0"
+          },
+          {
+            "phase": "closeup_hold",
+            "elapsed": "22.000",
+            "representation_counts": "{\"0\":633,\"5\":9367}",
+            "active_impostor_entities": "9367",
+            "loaded_archetypes": "4",
+            "shards": "100",
+            "populated_shards": "100",
+            "active_transitions": "0"
+          },
+          {
+            "phase": "spiral_up",
+            "elapsed": "30.000",
+            "representation_counts": "{\"0\":726,\"5\":9274}",
+            "active_impostor_entities": "9274",
+            "loaded_archetypes": "4",
+            "shards": "100",
+            "populated_shards": "100",
+            "active_transitions": "0"
+          }
+        ],
+        "impostor_result": "enabled=1 distance=32.000 hysteresis=0.150 transition=0.000 archetypes=4 loaded_archetypes=4 shards=100 populated_shards=100 active_impostor_entities=10000 atlas_bytes=276825152 active_transitions=0 representation_counts={\"5\":10000}"
+      },
+      "ratios_vs_full": {
+        "impostor_8m_avg_fps": 13.03,
+        "impostor_8m_median": 13.54,
+        "impostor_32m_avg_fps": 9.77,
+        "vram_peak_delta_8m_mb": 305.1
+      }
+    },
+    "50000": {
+      "full_detail": {
+        "metrics": {
+          "avg_fps": 41.23,
+          "median_frame_ms": 26.25,
+          "p95_frame_ms": 36.29,
+          "p99_frame_ms": 36.92,
+          "p999_frame_ms": 37.11,
+          "min_frame_ms": 9.53,
+          "max_frame_ms": 37.46,
+          "frames": 2062,
+          "sample_wall_s": 50.016,
+          "warmup_s": 2.017,
+          "draws": 5088,
+          "primitives": 17198485,
+          "time_process_avg_ms": 29.542,
+          "time_process_p95_ms": 37.058,
+          "vram_peak_mb": 317.0,
+          "vram_delta_mb": 317.0,
+          "tex_peak_mb": 142.5,
+          "buf_peak_mb": 99.5,
+          "static_peak_mb": 356.4,
+          "static_delta_mb": 258.6,
+          "sys_ram_peak_mb": 8199.5,
+          "sys_ram_delta_mb": 508.4
+        },
+        "phases": {
+          "closeup_hold": {
+            "avg_fps": 37.046,
+            "median_frame_ms": 27.302,
+            "p95_frame_ms": 27.884,
+            "p99_frame_ms": 28.271,
+            "max_frame_ms": 28.57,
+            "frames": 296.0
+          },
+          "motion": {
+            "avg_fps": 43.475,
+            "median_frame_ms": 23.621,
+            "p95_frame_ms": 36.294,
+            "p99_frame_ms": 36.902,
+            "max_frame_ms": 37.076,
+            "frames": 1827.0
+          },
+          "spiral_down": {
+            "avg_fps": 41.571,
+            "median_frame_ms": 23.684,
+            "p95_frame_ms": 36.027,
+            "p99_frame_ms": 36.381,
+            "max_frame_ms": 37.054,
+            "frames": 582.0
+          },
+          "spiral_up": {
+            "avg_fps": 47.369,
+            "median_frame_ms": 17.721,
+            "p95_frame_ms": 36.563,
+            "p99_frame_ms": 36.968,
+            "max_frame_ms": 37.076,
+            "frames": 949.0
+          },
+          "top_settle": {
+            "avg_fps": 29.405,
+            "median_frame_ms": 33.65,
+            "p95_frame_ms": 36.35,
+            "p99_frame_ms": 37.108,
+            "max_frame_ms": 37.458,
+            "frames": 235.0
+          }
+        },
+        "mma_stats": {
+          "entity_count": 50000,
+          "impostor": {
+            "active_entity_count": 0,
+            "archetype_count": 0,
+            "atlas_bytes": 0,
+            "atlas_texture_count": 0,
+            "batch_count": 0,
+            "entity_count": 0,
+            "loaded_archetype_count": 0,
+            "populated_shard_count": 0,
+            "shard_count": 0,
+            "spatial_shard_cell_size": 38.0
+          },
+          "interactive_count": 0,
+          "lod": {
+            "active_transition_count": 0,
+            "hysteresis": 0.150000005960464,
+            "transition_duration": 0.0
+          },
+          "physics_count": 0,
+          "playing_count": 50000,
+          "promoted_count": 0,
+          "render": {
+            "active_attachment_batch_entries": 100000,
+            "active_batch_entries": 512500,
+            "attachment_batch_entries": 100000,
+            "attachment_batches": 8,
+            "batch_buffer_bytes": 32800000,
+            "batch_entries": 512500,
+            "batches": 41,
+            "body_batches": 33,
+            "dirty_batches": 0,
+            "palette_textures": 4,
+            "rig_states": 4,
+            "shader_variants": 3,
+            "shadow_casting_enabled": false,
+            "skin_cache_build_ms": 149.85,
+            "skin_cache_bytes": 73684992,
+            "skin_cache_textures": 41,
+            "skin_cache_vertices": 71958,
+            "spatial_shard_cell_size": 38.0,
+            "spatial_shards": 4961
+          },
+          "representation_counts": {
+            "0": 50000
+          },
+          "rig_count": 4,
+          "shadow_mode_counts": {
+            "0": 50000
+          },
+          "slot_capacity": 50000,
+          "visible_count": 50000
+        }
+      },
+      "impostor_lod_8m": {
+        "metrics": {
+          "avg_fps": 514.94,
+          "median_frame_ms": 1.79,
+          "p95_frame_ms": 2.3,
+          "p99_frame_ms": 2.74,
+          "p999_frame_ms": 20.68,
+          "min_frame_ms": 1.3,
+          "max_frame_ms": 25.45,
+          "frames": 25748,
+          "sample_wall_s": 50.002,
+          "warmup_s": 2.014,
+          "draws": 490,
+          "primitives": 6551202,
+          "time_process_avg_ms": 18.555,
+          "time_process_p95_ms": 23.396,
+          "vram_peak_mb": 539.0,
+          "vram_delta_mb": 539.0,
+          "tex_peak_mb": 406.5,
+          "buf_peak_mb": 60.4,
+          "static_peak_mb": 227.9,
+          "static_delta_mb": 130.0,
+          "sys_ram_peak_mb": 8271.5,
+          "sys_ram_delta_mb": 412.2
+        },
+        "phases": {
+          "closeup_hold": {
+            "avg_fps": 594.328,
+            "median_frame_ms": 1.541,
+            "p95_frame_ms": 1.734,
+            "p99_frame_ms": 1.939,
+            "max_frame_ms": 21.99,
+            "frames": 4755.0
+          },
+          "motion": {
+            "avg_fps": 524.864,
+            "median_frame_ms": 1.609,
+            "p95_frame_ms": 2.273,
+            "p99_frame_ms": 2.663,
+            "max_frame_ms": 25.446,
+            "frames": 22046.0
+          },
+          "spiral_down": {
+            "avg_fps": 494.499,
+            "median_frame_ms": 1.99,
+            "p95_frame_ms": 2.338,
+            "p99_frame_ms": 2.697,
+            "max_frame_ms": 25.446,
+            "frames": 6923.0
+          },
+          "spiral_up": {
+            "avg_fps": 518.333,
+            "median_frame_ms": 1.739,
+            "p95_frame_ms": 2.296,
+            "p99_frame_ms": 2.677,
+            "max_frame_ms": 24.618,
+            "frames": 10368.0
+          },
+          "top_settle": {
+            "avg_fps": 462.832,
+            "median_frame_ms": 2.115,
+            "p95_frame_ms": 2.475,
+            "p99_frame_ms": 2.98,
+            "max_frame_ms": 21.13,
+            "frames": 3702.0
+          }
+        },
+        "phase_lod": [
+          {
+            "phase": "spiral_down",
+            "elapsed": "8.001",
+            "representation_counts": "{\"5\":50000}",
+            "active_impostor_entities": "50000",
+            "loaded_archetypes": "4",
+            "shards": "484",
+            "populated_shards": "484",
+            "active_transitions": "0"
+          },
+          {
+            "phase": "closeup_hold",
+            "elapsed": "22.000",
+            "representation_counts": "{\"0\":12,\"5\":49988}",
+            "active_impostor_entities": "49988",
+            "loaded_archetypes": "4",
+            "shards": "484",
+            "populated_shards": "484",
+            "active_transitions": "0"
+          },
+          {
+            "phase": "spiral_up",
+            "elapsed": "30.001",
+            "representation_counts": "{\"0\":14,\"5\":49986}",
+            "active_impostor_entities": "49986",
+            "loaded_archetypes": "4",
+            "shards": "484",
+            "populated_shards": "484",
+            "active_transitions": "0"
+          }
+        ],
+        "impostor_result": "enabled=1 distance=8.000 hysteresis=0.150 transition=0.000 archetypes=4 loaded_archetypes=4 shards=484 populated_shards=484 active_impostor_entities=50000 atlas_bytes=276825152 active_transitions=0 representation_counts={\"5\":50000}",
+        "mma_stats": {
+          "entity_count": 50000,
+          "impostor": {
+            "active_entity_count": 50000,
+            "archetype_count": 4,
+            "atlas_bytes": 276825152,
+            "atlas_texture_count": 16,
+            "batch_count": 484,
+            "entity_count": 50000,
+            "loaded_archetype_count": 4,
+            "populated_shard_count": 484,
+            "shard_count": 484,
+            "spatial_shard_cell_size": 38.0
+          },
+          "interactive_count": 0,
+          "lod": {
+            "active_transition_count": 0,
+            "hysteresis": 0.150000005960464,
+            "transition_duration": 0.0
+          },
+          "physics_count": 0,
+          "playing_count": 50000,
+          "promoted_count": 50000,
+          "render": {
+            "active_attachment_batch_entries": 0,
+            "active_batch_entries": 0,
+            "attachment_batch_entries": 0,
+            "attachment_batches": 8,
+            "batch_buffer_bytes": 0,
+            "batch_entries": 0,
+            "batches": 41,
+            "body_batches": 33,
+            "dirty_batches": 0,
+            "palette_textures": 4,
+            "rig_states": 4,
+            "shader_variants": 3,
+            "shadow_casting_enabled": false,
+            "skin_cache_build_ms": 133.211,
+            "skin_cache_bytes": 73684992,
+            "skin_cache_textures": 41,
+            "skin_cache_vertices": 71958,
+            "spatial_shard_cell_size": 38.0,
+            "spatial_shards": 4961
+          },
+          "representation_counts": {
+            "5": 50000
+          },
+          "rig_count": 4,
+          "shadow_mode_counts": {
+            "0": 50000
+          },
+          "slot_capacity": 50000,
+          "visible_count": 50000
+        },
+        "repeat_avg_fps_r1": 514.52,
+        "repeat_avg_fps_r2": 514.94
+      },
+      "impostor_lod_32m": {
+        "metrics": {
+          "avg_fps": 421.56,
+          "median_frame_ms": 2.12,
+          "p95_frame_ms": 3.76,
+          "p99_frame_ms": 4.28,
+          "p999_frame_ms": 20.45,
+          "min_frame_ms": 1.28,
+          "max_frame_ms": 25.48,
+          "frames": 21079,
+          "sample_wall_s": 50.002,
+          "warmup_s": 2.001,
+          "draws": 490,
+          "primitives": 6551202,
+          "time_process_avg_ms": 17.637,
+          "time_process_p95_ms": 22.582,
+          "vram_peak_mb": 539.5,
+          "vram_delta_mb": 539.5,
+          "tex_peak_mb": 406.5,
+          "buf_peak_mb": 60.9,
+          "static_peak_mb": 230.0,
+          "static_delta_mb": 132.2,
+          "sys_ram_peak_mb": 8281.3,
+          "sys_ram_delta_mb": 414.8
+        },
+        "phases": {
+          "closeup_hold": {
+            "avg_fps": 259.444,
+            "median_frame_ms": 3.605,
+            "p95_frame_ms": 4.156,
+            "p99_frame_ms": 19.656,
+            "max_frame_ms": 21.656,
+            "frames": 2076.0
+          },
+          "motion": {
+            "avg_fps": 413.756,
+            "median_frame_ms": 2.134,
+            "p95_frame_ms": 3.805,
+            "p99_frame_ms": 4.54,
+            "max_frame_ms": 25.482,
+            "frames": 17379.0
+          },
+          "spiral_down": {
+            "avg_fps": 462.613,
+            "median_frame_ms": 2.104,
+            "p95_frame_ms": 2.806,
+            "p99_frame_ms": 4.08,
+            "max_frame_ms": 25.482,
+            "frames": 6476.0
+          },
+          "spiral_up": {
+            "avg_fps": 441.294,
+            "median_frame_ms": 2.081,
+            "p95_frame_ms": 3.742,
+            "p99_frame_ms": 4.331,
+            "max_frame_ms": 24.007,
+            "frames": 8827.0
+          },
+          "top_settle": {
+            "avg_fps": 462.557,
+            "median_frame_ms": 2.116,
+            "p95_frame_ms": 2.484,
+            "p99_frame_ms": 2.922,
+            "max_frame_ms": 20.448,
+            "frames": 3700.0
+          }
+        },
+        "phase_lod": [
+          {
+            "phase": "spiral_down",
+            "elapsed": "8.001",
+            "representation_counts": "{\"5\":50000}",
+            "active_impostor_entities": "50000",
+            "loaded_archetypes": "4",
+            "shards": "484",
+            "populated_shards": "484",
+            "active_transitions": "0"
+          },
+          {
+            "phase": "closeup_hold",
+            "elapsed": "22.001",
+            "representation_counts": "{\"0\":634,\"5\":49366}",
+            "active_impostor_entities": "49366",
+            "loaded_archetypes": "4",
+            "shards": "484",
+            "populated_shards": "484",
+            "active_transitions": "0"
+          },
+          {
+            "phase": "spiral_up",
+            "elapsed": "30.003",
+            "representation_counts": "{\"0\":726,\"5\":49274}",
+            "active_impostor_entities": "49274",
+            "loaded_archetypes": "4",
+            "shards": "484",
+            "populated_shards": "484",
+            "active_transitions": "0"
+          }
+        ],
+        "impostor_result": "enabled=1 distance=32.000 hysteresis=0.150 transition=0.000 archetypes=4 loaded_archetypes=4 shards=484 populated_shards=484 active_impostor_entities=50000 atlas_bytes=276825152 active_transitions=0 representation_counts={\"5\":50000}"
+      },
+      "ratios_vs_full": {
+        "impostor_8m_avg_fps": 12.49,
+        "impostor_8m_median": 14.66,
+        "impostor_32m_avg_fps": 10.22,
+        "vram_peak_delta_8m_mb": 222.0
+      }
+    },
+    "100000": {
+      "full_detail": {
+        "metrics": {
+          "avg_fps": 27.47,
+          "median_frame_ms": 36.41,
+          "p95_frame_ms": 67.11,
+          "p99_frame_ms": 69.27,
+          "p999_frame_ms": 74.04,
+          "min_frame_ms": 10.99,
+          "max_frame_ms": 75.54,
+          "frames": 1374,
+          "sample_wall_s": 50.024,
+          "warmup_s": 2.013,
+          "draws": 9456,
+          "primitives": 34268877,
+          "time_process_avg_ms": 54.15,
+          "time_process_p95_ms": 69.279,
+          "vram_peak_mb": 476.8,
+          "vram_delta_mb": 476.8,
+          "tex_peak_mb": 148.6,
+          "buf_peak_mb": 181.5,
+          "static_peak_mb": 599.3,
+          "static_delta_mb": 501.5,
+          "sys_ram_peak_mb": 8607.1,
+          "sys_ram_delta_mb": 931.9
+        },
+        "phases": {
+          "closeup_hold": {
+            "avg_fps": 25.622,
+            "median_frame_ms": 37.48,
+            "p95_frame_ms": 49.064,
+            "p99_frame_ms": 52.618,
+            "max_frame_ms": 55.668,
+            "frames": 205.0
+          },
+          "motion": {
+            "avg_fps": 29.812,
+            "median_frame_ms": 31.449,
+            "p95_frame_ms": 66.817,
+            "p99_frame_ms": 67.875,
+            "max_frame_ms": 70.761,
+            "frames": 1254.0
+          },
+          "spiral_down": {
+            "avg_fps": 27.644,
+            "median_frame_ms": 27.136,
+            "p95_frame_ms": 67.254,
+            "p99_frame_ms": 68.529,
+            "max_frame_ms": 70.761,
+            "frames": 388.0
+          },
+          "spiral_up": {
+            "avg_fps": 33.006,
+            "median_frame_ms": 20.482,
+            "p95_frame_ms": 66.949,
+            "p99_frame_ms": 67.358,
+            "max_frame_ms": 67.92,
+            "frames": 661.0
+          },
+          "top_settle": {
+            "avg_fps": 15.074,
+            "median_frame_ms": 65.588,
+            "p95_frame_ms": 69.561,
+            "p99_frame_ms": 74.039,
+            "max_frame_ms": 75.539,
+            "frames": 120.0
+          }
+        },
+        "mma_stats": {
+          "entity_count": 100000,
+          "impostor": {
+            "active_entity_count": 0,
+            "archetype_count": 0,
+            "atlas_bytes": 0,
+            "atlas_texture_count": 0,
+            "batch_count": 0,
+            "entity_count": 0,
+            "loaded_archetype_count": 0,
+            "populated_shard_count": 0,
+            "shard_count": 0,
+            "spatial_shard_cell_size": 38.0
+          },
+          "interactive_count": 0,
+          "lod": {
+            "active_transition_count": 0,
+            "hysteresis": 0.150000005960464,
+            "transition_duration": 0.0
+          },
+          "physics_count": 0,
+          "playing_count": 100000,
+          "promoted_count": 0,
+          "render": {
+            "active_attachment_batch_entries": 200000,
+            "active_batch_entries": 1025000,
+            "attachment_batch_entries": 200000,
+            "attachment_batches": 8,
+            "batch_buffer_bytes": 65600000,
+            "batch_entries": 1025000,
+            "batches": 41,
+            "body_batches": 33,
+            "dirty_batches": 0,
+            "palette_textures": 4,
+            "rig_states": 4,
+            "shader_variants": 3,
+            "shadow_casting_enabled": false,
+            "skin_cache_build_ms": 145.504,
+            "skin_cache_bytes": 73684992,
+            "skin_cache_textures": 41,
+            "skin_cache_vertices": 71958,
+            "spatial_shard_cell_size": 38.0,
+            "spatial_shards": 9225
+          },
+          "representation_counts": {
+            "0": 100000
+          },
+          "rig_count": 4,
+          "shadow_mode_counts": {
+            "0": 100000
+          },
+          "slot_capacity": 100000,
+          "visible_count": 100000
+        }
+      },
+      "impostor_lod_8m": {
+        "metrics": {
+          "avg_fps": 285.85,
+          "median_frame_ms": 2.78,
+          "p95_frame_ms": 4.16,
+          "p99_frame_ms": 38.89,
+          "p999_frame_ms": 41.4,
+          "min_frame_ms": 2.25,
+          "max_frame_ms": 46.1,
+          "frames": 14293,
+          "sample_wall_s": 50.001,
+          "warmup_s": 2.002,
+          "draws": 906,
+          "primitives": 13051202,
+          "time_process_avg_ms": 35.849,
+          "time_process_p95_ms": 43.311,
+          "vram_peak_mb": 591.1,
+          "vram_delta_mb": 591.1,
+          "tex_peak_mb": 412.6,
+          "buf_peak_mb": 101.1,
+          "static_peak_mb": 340.7,
+          "static_delta_mb": 242.9,
+          "sys_ram_peak_mb": 8428.4,
+          "sys_ram_delta_mb": 577.3
+        },
+        "phases": {
+          "closeup_hold": {
+            "avg_fps": 338.915,
+            "median_frame_ms": 2.471,
+            "p95_frame_ms": 2.797,
+            "p99_frame_ms": 39.266,
+            "max_frame_ms": 42.455,
+            "frames": 2711.0
+          },
+          "motion": {
+            "avg_fps": 291.028,
+            "median_frame_ms": 2.634,
+            "p95_frame_ms": 4.098,
+            "p99_frame_ms": 39.015,
+            "max_frame_ms": 46.097,
+            "frames": 12224.0
+          },
+          "spiral_down": {
+            "avg_fps": 270.554,
+            "median_frame_ms": 3.183,
+            "p95_frame_ms": 4.189,
+            "p99_frame_ms": 39.038,
+            "max_frame_ms": 45.667,
+            "frames": 3788.0
+          },
+          "spiral_up": {
+            "avg_fps": 286.209,
+            "median_frame_ms": 2.721,
+            "p95_frame_ms": 4.095,
+            "p99_frame_ms": 38.936,
+            "max_frame_ms": 46.097,
+            "frames": 5725.0
+          },
+          "top_settle": {
+            "avg_fps": 258.678,
+            "median_frame_ms": 3.825,
+            "p95_frame_ms": 4.253,
+            "p99_frame_ms": 4.592,
+            "max_frame_ms": 39.386,
+            "frames": 2069.0
+          }
+        },
+        "phase_lod": [
+          {
+            "phase": "spiral_down",
+            "elapsed": "8.003",
+            "representation_counts": "{\"5\":100000}",
+            "active_impostor_entities": "100000",
+            "loaded_archetypes": "4",
+            "shards": "900",
+            "populated_shards": "900",
+            "active_transitions": "0"
+          },
+          {
+            "phase": "closeup_hold",
+            "elapsed": "22.002",
+            "representation_counts": "{\"0\":12,\"5\":99988}",
+            "active_impostor_entities": "99988",
+            "loaded_archetypes": "4",
+            "shards": "900",
+            "populated_shards": "900",
+            "active_transitions": "0"
+          },
+          {
+            "phase": "spiral_up",
+            "elapsed": "30.001",
+            "representation_counts": "{\"0\":13,\"5\":99987}",
+            "active_impostor_entities": "99987",
+            "loaded_archetypes": "4",
+            "shards": "900",
+            "populated_shards": "900",
+            "active_transitions": "0"
+          }
+        ],
+        "impostor_result": "enabled=1 distance=8.000 hysteresis=0.150 transition=0.000 archetypes=4 loaded_archetypes=4 shards=900 populated_shards=900 active_impostor_entities=100000 atlas_bytes=276825152 active_transitions=0 representation_counts={\"5\":100000}",
+        "mma_stats": {
+          "entity_count": 100000,
+          "impostor": {
+            "active_entity_count": 100000,
+            "archetype_count": 4,
+            "atlas_bytes": 276825152,
+            "atlas_texture_count": 16,
+            "batch_count": 900,
+            "entity_count": 100000,
+            "loaded_archetype_count": 4,
+            "populated_shard_count": 900,
+            "shard_count": 900,
+            "spatial_shard_cell_size": 38.0
+          },
+          "interactive_count": 0,
+          "lod": {
+            "active_transition_count": 0,
+            "hysteresis": 0.150000005960464,
+            "transition_duration": 0.0
+          },
+          "physics_count": 0,
+          "playing_count": 100000,
+          "promoted_count": 100000,
+          "render": {
+            "active_attachment_batch_entries": 0,
+            "active_batch_entries": 0,
+            "attachment_batch_entries": 0,
+            "attachment_batches": 8,
+            "batch_buffer_bytes": 0,
+            "batch_entries": 0,
+            "batches": 41,
+            "body_batches": 33,
+            "dirty_batches": 0,
+            "palette_textures": 4,
+            "rig_states": 4,
+            "shader_variants": 3,
+            "shadow_casting_enabled": false,
+            "skin_cache_build_ms": 133.869,
+            "skin_cache_bytes": 73684992,
+            "skin_cache_textures": 41,
+            "skin_cache_vertices": 71958,
+            "spatial_shard_cell_size": 38.0,
+            "spatial_shards": 9225
+          },
+          "representation_counts": {
+            "5": 100000
+          },
+          "rig_count": 4,
+          "shadow_mode_counts": {
+            "0": 100000
+          },
+          "slot_capacity": 100000,
+          "visible_count": 100000
+        },
+        "repeat_avg_fps_r1": 287.0,
+        "repeat_avg_fps_r2": 285.85
+      },
+      "impostor_lod_32m": {
+        "metrics": {
+          "avg_fps": 247.68,
+          "median_frame_ms": 3.67,
+          "p95_frame_ms": 4.91,
+          "p99_frame_ms": 39.05,
+          "p999_frame_ms": 41.51,
+          "min_frame_ms": 2.23,
+          "max_frame_ms": 47.14,
+          "frames": 12384,
+          "sample_wall_s": 50.0,
+          "warmup_s": 2.0,
+          "draws": 906,
+          "primitives": 13051202,
+          "time_process_avg_ms": 35.027,
+          "time_process_p95_ms": 43.761,
+          "vram_peak_mb": 594.3,
+          "vram_delta_mb": 594.3,
+          "tex_peak_mb": 412.6,
+          "buf_peak_mb": 104.3,
+          "static_peak_mb": 342.9,
+          "static_delta_mb": 245.1,
+          "sys_ram_peak_mb": 8397.7,
+          "sys_ram_delta_mb": 527.9
+        },
+        "phases": {
+          "closeup_hold": {
+            "avg_fps": 182.537,
+            "median_frame_ms": 4.757,
+            "p95_frame_ms": 5.351,
+            "p99_frame_ms": 40.641,
+            "max_frame_ms": 43.457,
+            "frames": 1455.0
+          },
+          "motion": {
+            "avg_fps": 245.628,
+            "median_frame_ms": 3.516,
+            "p95_frame_ms": 4.976,
+            "p99_frame_ms": 39.214,
+            "max_frame_ms": 47.141,
+            "frames": 10317.0
+          },
+          "spiral_down": {
+            "avg_fps": 258.173,
+            "median_frame_ms": 3.439,
+            "p95_frame_ms": 4.267,
+            "p99_frame_ms": 39.019,
+            "max_frame_ms": 47.141,
+            "frames": 3615.0
+          },
+          "spiral_up": {
+            "avg_fps": 261.966,
+            "median_frame_ms": 3.174,
+            "p95_frame_ms": 4.757,
+            "p99_frame_ms": 39.118,
+            "max_frame_ms": 45.934,
+            "frames": 5247.0
+          },
+          "top_settle": {
+            "avg_fps": 258.453,
+            "median_frame_ms": 3.84,
+            "p95_frame_ms": 4.269,
+            "p99_frame_ms": 4.612,
+            "max_frame_ms": 39.85,
+            "frames": 2067.0
+          }
+        },
+        "phase_lod": [
+          {
+            "phase": "spiral_down",
+            "elapsed": "8.002",
+            "representation_counts": "{\"5\":100000}",
+            "active_impostor_entities": "100000",
+            "loaded_archetypes": "4",
+            "shards": "900",
+            "populated_shards": "900",
+            "active_transitions": "0"
+          },
+          {
+            "phase": "closeup_hold",
+            "elapsed": "22.004",
+            "representation_counts": "{\"0\":636,\"5\":99364}",
+            "active_impostor_entities": "99364",
+            "loaded_archetypes": "4",
+            "shards": "900",
+            "populated_shards": "900",
+            "active_transitions": "0"
+          },
+          {
+            "phase": "spiral_up",
+            "elapsed": "30.012",
+            "representation_counts": "{\"0\":729,\"5\":99271}",
+            "active_impostor_entities": "99271",
+            "loaded_archetypes": "4",
+            "shards": "900",
+            "populated_shards": "900",
+            "active_transitions": "0"
+          }
+        ],
+        "impostor_result": "enabled=1 distance=32.000 hysteresis=0.150 transition=0.000 archetypes=4 loaded_archetypes=4 shards=900 populated_shards=900 active_impostor_entities=100000 atlas_bytes=276825152 active_transitions=0 representation_counts={\"5\":100000}"
+      },
+      "ratios_vs_full": {
+        "impostor_8m_avg_fps": 10.41,
+        "impostor_8m_median": 13.1,
+        "impostor_32m_avg_fps": 9.02,
+        "vram_peak_delta_8m_mb": 114.3
+      },
+      "spike_attribution": {
+        "finding": "100K impostor p99 ~39 ms is the harness SAT shadow scan, not SDF impostor rendering",
+        "evidence": "all 168 >33 ms frames in the SAT-on frame trace occur within +/-2 frames of a sat_scans increment; 167 scan events; scan_ms 35.8-38.8 ms at 0.25 s cadence",
+        "sat_on": {
+          "avg_fps": 287.35,
+          "median_frame_ms": 2.76,
+          "p95_frame_ms": 4.14,
+          "p99_frame_ms": 38.72,
+          "max_frame_ms": 45.77,
+          "frames": 14368,
+          "draws": 906,
+          "primitives": 13051202,
+          "vram_peak_mb": 591.1
+        },
+        "sat_off": {
+          "avg_fps": 408.9,
+          "median_frame_ms": 2.42,
+          "p95_frame_ms": 2.67,
+          "p99_frame_ms": 2.86,
+          "p999_frame_ms": 3.48,
+          "max_frame_ms": 24.36,
+          "frames": 20445,
+          "draws": 902,
+          "primitives": 251202,
+          "vram_peak_mb": 489.3
+        },
+        "conclusion": "Keep SAT on for full-workload A/B (both arms pay the scan); use SAT-off for clean SDF impostor frame-time tails. The SAT scan is a harness prototype cost and should be replaced by an engine SAT renderer separately."
+      }
+    }
+  },
+  "findings": [
+    "SDF impostor as last LOD is 10.4x-13.0x higher average FPS than full-detail MMA on the same 50 s spiral (median frame time 13.1x-14.7x shorter).",
+    "Impostor arm cuts draw calls from 1056/5088/9456 to 106/490/906 at 10K/50K/100K and primitives roughly 2.6x.",
+    "Impostor arm raises peak VRAM by +305/+222/+114 MB at 10K/50K/100K because four 69.2 MB atlases (276.8 MB total) are loaded; peak static engine memory is lower by 21/129/259 MB.",
+    "At 8 m threshold the spiral close-up keeps only 12-15 entities on VAT (99.98%+ impostor), so this reading is close to all-impostor; at 32 m threshold the close-up keeps 633-636 entities on VAT and average FPS is still 9.8x/10.2x/9.0x full detail at 10K/50K/100K.",
+    "100K impostor p99 ~39 ms is fully attributed to the harness SAT shadow scan (~37 ms every 0.25 s): all 168 >33 ms trace frames are within +/-2 frames of a scan. With SAT off the same 100K impostor arm runs 408.9 FPS with p99 2.86 ms (SAT on: 287.35 FPS, p99 38.72 ms). SAT remains on for the full-workload A/B so both arms pay it."
+  ],
+  "logs": {
+    "directory": "W:\\Work\\Godot\\.tmp\\sdf_spiral_baseline",
+    "pattern": "sdf_spiral_{full|impostor|impostor_d32}_{count}_r{run}.log",
+    "known_warning": "Attempted to free invalid ID: 377957122058 on shutdown",
+    "spike_trace_directory": "W:\\Work\\Godot\\.tmp\\sdf_spike_trace"
+  }
+}

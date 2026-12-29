@@ -1,10 +1,11 @@
 ﻿# Goddem - SDF Impostor System Implementation Plan
 
 **Status:** Implemented through committed checkpoints `7a19a8c0249dd2`,
-`68de744e3231d9`, `056aa3d7c95cf4`, `60f9c3fef90863` and `71232df75e842d` on
-branch `BoneVATAnimations` (clean engine tree, 2026-12-29). No new release
-tag/pin has been created for SDF impostors yet; defaults remain legacy and the
-existing `2026-12-29` pin is unchanged.
+`68de744e3231d9`, `056aa3d7c95cf4`, `60f9c3fef90863`, `71232df75e842d` and
+`020d6dcfd605a2` on branch `BoneVATAnimations` (clean engine tree, 2026-12-29).
+All-model spiral baseline and 100K spike attribution are recorded in section
+12.10. No new release tag/pin has been created for SDF impostors yet; defaults
+remain legacy and the existing `2026-12-29` pin is unchanged.
 **Date:** 2026-12-29
 **Baseline:** pin `2026-12-29`, tag `goddem-mma-2026-12-29`, code commit
 `4b4442db5bb76c`, version `4.8.stable.mono.2dog.b55.4b4442db5`.
@@ -1270,3 +1271,71 @@ Validation so far:
   (in-engine preferred), capture framing/ground-contact tuning and
   multi-clip/multi-LOD manifests, 50K/100K impostor population benchmarks, and
   eventual release tag/pin preserving `2026-12-29`.
+
+### 12.10 All-model spiral baseline and 100K spike attribution (2026-12-29)
+
+- Baked all four main benchmark avatars with the same pipeline/settings:
+  `elf_hunter_anim`, `dwarf_knight_anim`, `dwarf_berserker_anim` and
+  `human_priest_anim` under `animation-bench-webgpu/sdfimpostor/`. Each is a
+  16-frame Walk, 8 views, 2 elevation bands (0/45 deg), 12 palette regions and
+  3 palette rows, 192x256 cells, 3072x4096 atlases (BC4 silhouette, R8 region,
+  RGBA8 colour): **69,206,288 B per archetype** / 276,825,152 B for four.
+  Capture `sdf_impostor_capture.gd` now accepts `--model=`; framing was checked
+  across all 256 frames per model (>=60 px side, >=88 px top, >=176 px bottom
+  margins) and all four render together in-engine.
+- Opt-in spiral harness changes in `animation-bench-webgpu/main.gd`:
+  `--impostor=1` binds each entity's model-specific manifest and enables
+  automatic distance LOD (`--impostor_distance=8`,
+  `--impostor_hysteresis=0.15`, `--impostor_transition=0`), optional
+  `--model_slot=0..3` for like-for-like single-model A/B, and
+  `ANIM_BENCH_IMPOSTOR_PHASE` logs at fly-by phase changes. `--impostor=0`
+  leaves the full-detail MMA path unchanged. No engine source changed for this
+  baseline.
+- 50 s spiral A/B (1280x720 Vulkan Forward+, 4 models Walk, terrain, SAT
+  single96 SDF shadows, shadows on, GDR enabled, HUD off, 38 m default
+  impostor shards; full = `--impostor=0`, impostor = `--impostor=1` distance
+  8 m; 1 full run and 2 consistent impostor runs per count; 32 m threshold
+  sensitivity recorded in the JSON):
+  - 10K: full 89.27 FPS / 11.10 ms median / 13.26 ms p95; impostor 1,163.07
+    FPS / 0.82 / 1.08 / 1.31 ms p99; 13.0x avg FPS; VRAM 191.3 -> 496.4 MB;
+    static peak 158.7 -> 137.9 MB.
+  - 50K: full 41.23 FPS / 26.25 / 36.29 ms; impostor 514.94 FPS / 1.79 / 2.30
+    / 2.74 ms p99; 12.5x; VRAM 317.0 -> 539.0 MB; static peak 356.4 -> 227.9 MB.
+  - 100K: full 27.47 FPS / 36.41 / 67.11 ms; impostor 285.85 FPS / 2.78 / 4.16
+    / 38.89 ms p99; 10.4x; VRAM 476.8 -> 591.1 MB; static peak 599.3 -> 340.7 MB.
+  - End-of-sample draws/primitives: 1056/3,584,904 -> 106/1,351,202 (10K),
+    5088/17,198,485 -> 490/6,551,202 (50K), 9456/34,268,877 -> 906/13,051,202
+    (100K). At distance 8 m only 15/12/12 entities switched back to VAT at the
+    close-up start, so that arm is effectively all-impostor; at 32 m the
+    close-up kept 633/634/636 on VAT and still delivered 872.39/421.56/247.68
+    FPS.
+- 100K p99 spike attribution (resolved as harness SAT shadow scan, not SDF
+  impostor): matched 50 s frame traces at 100K with `--sat=1` and `--sat=0`
+  show the harness SAT scan costs **35.8-38.8 ms every 0.25 s** at 100K
+  avatars. In the SAT-on trace, **all 168 frames >33 ms are within +/-2
+  frames of a SAT `sat_scans` increment** (167 scan events). With SAT off the
+  same impostor arm runs **408.90 FPS / 2.42 ms median / 2.67 ms p95 / 2.86
+  ms p99 / 24.36 ms max** (SAT on: 287.35 FPS / 2.76 / 4.14 / 38.72 / 45.77
+  ms). SAT stays enabled in the full-workload A/B so both arms pay the same
+  harness cost; the SAT-off numbers are the clean SDF impostor frame-time
+  tails. Replacing the GDScript SAT scanner belongs to the engine SAT
+  renderer/coverage-sampler work, not the SDF renderer.
+- Evidence:
+  `goddem/tests/sdfimpostor/results_sdf_impostor_spiral_baseline.json`
+  (mirrored at `W:\Work\Godot\artifacts\sdfimpostor\sdf_impostor_spiral_baseline.json`),
+  raw logs `.tmp/sdf_spiral_baseline/sdf_spiral_*_r*.log`, spike traces
+  `.tmp/sdf_spike_trace/sdf_100k_impostor_sat{0,1}.frames.jsonl`, and archived
+  runner/capture scripts in `goddem/tests/sdfimpostor/`.
+- Fifth mandatory full-detail 10K gate (2 new + 2 same-session pinned
+  `2026-12-29` controls) before this docs/evidence commit: new 67.30 / 67.28
+  FPS, median 15.14 / 15.28 ms, p95 16.30 / 16.21 ms, VRAM 314.4 MB, static
+  1488.9 MB, sys delta 1702.8 / 1697.3 MB; pinned 67.05 / 67.14 FPS, median
+  15.27 / 15.29 ms, p95 16.22 / 16.18 ms, VRAM 314.4 MB, static 1488.8 MB, sys
+  delta 1714.1 / 1713.5 MB. Within noise; logs `.tmp/sdf5_gate_new*.log` and
+  `sdf5_gate_pin*.log`.
+- Remaining next work: extend the static baseline to moving 10K/50K crowds,
+  GDR off/on, shard-cell tuning and mixed clip/LOD assets; build the engine SAT
+  renderer/coverage sampler (replacing harness SAT scan cost); decide VRAM
+  budget beyond evict-on-last-release; add multi-clip/multi-LOD manifests;
+  create a new SDF tag/pin only after acceptance while preserving
+  `2026-12-29`.

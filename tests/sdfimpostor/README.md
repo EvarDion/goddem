@@ -185,6 +185,46 @@ Run `res://sdf_impostor_shadow_test.tscn` from `animation-bench-webgpu`
 - Engine loaders accept DDS or PNG and preserve BC4/R8 formats for silhouette and
   region textures.
 
+## All-model spiral baseline and 100K spike attribution
+
+- Baked `elf_hunter_anim`, `dwarf_knight_anim`, `dwarf_berserker_anim` and
+  `human_priest_anim` under `animation-bench-webgpu/sdfimpostor/` with identical
+  settings: 16-frame Walk, 8 views, 2 bands (0/45 deg), 12 palette regions,
+  3 palette rows, 192x256 cells, 3072x4096 atlases (BC4/R8/RGBA8),
+  69,206,288 B per archetype (276,825,152 B total). Capture accepts
+  `--model=res://assets/avatars/<name>.glb` and `--frames=16 --clip=Walk`.
+- Opt-in harness: `main.gd` adds `--impostor=1` (with `--animator=mma`),
+  `--impostor_distance=<m>` (default 8), `--impostor_hysteresis` (default 0.15),
+  `--impostor_transition` (default 0), optional `--model_slot=0..3`, and
+  `ANIM_BENCH_IMPOSTOR_PHASE` phase-boundary counts. `--impostor=0` is the
+  unchanged full-detail MMA arm. Runner:
+  `goddem/tests/sdfimpostor/run_sdf_spiral_baseline.ps1`.
+- 50 s spiral A/B (1280x720 Vulkan Forward+, 4 models Walk, terrain, SAT
+  single96 SDF shadows, shadows on, GDR enabled, HUD off, 38 m impostor shards;
+  full = `--impostor=0`; impostor = `--impostor=1` distance 8 m; full 1 run and
+  impostor 2 consistent runs per count):
+  - 10K: full 89.27 FPS / 11.10 ms median / 13.26 ms p95; impostor 1,163.07
+    FPS / 0.82 / 1.08 / 1.31 ms p99; 13.0x avg FPS; VRAM 191.3 -> 496.4 MB;
+    static peak 158.7 -> 137.9 MB.
+  - 50K: full 41.23 FPS / 26.25 / 36.29 ms; impostor 514.94 FPS / 1.79 / 2.30
+    / 2.74 ms p99; 12.5x; VRAM 317.0 -> 539.0 MB; static 356.4 -> 227.9 MB.
+  - 100K: full 27.47 FPS / 36.41 / 67.11 ms; impostor 285.85 FPS / 2.78 / 4.16
+    / 38.89 ms p99; 10.4x; VRAM 476.8 -> 591.1 MB; static 599.3 -> 340.7 MB.
+  - At 8 m only 15/12/12 entities switched back to VAT at close-up start
+    (effectively all-impostor). At 32 m the close-up kept 633/634/636 on VAT
+    and still measured 872.39/421.56/247.68 FPS (9.8x/10.2x/9.0x full detail).
+- 100K p99 spike attribution: the harness SAT shadow scan costs 35.8-38.8 ms
+  every 0.25 s at 100K avatars. In the SAT-on frame trace all 168 frames
+  >33 ms are within +/-2 frames of a SAT `sat_scans` increment (167 scan
+  events). With `--sat=0` the same 100K impostor arm runs **408.90 FPS /
+  2.42 ms median / 2.67 ms p95 / 2.86 ms p99 / 24.36 ms max** (SAT on:
+  287.35 FPS / 2.76 / 4.14 / 38.72 / 45.77 ms). SAT stays on in the A/B so
+  both arms pay the same harness scan; SAT-off is the clean SDF impostor
+  frame-time tail. Replacing the GDScript SAT scanner is engine SAT work, not
+  an SDF impostor issue.
+- Evidence: `goddem/tests/sdfimpostor/results_sdf_impostor_spiral_baseline.json`,
+  logs `.tmp/sdf_spiral_baseline/`, traces `.tmp/sdf_spike_trace/`.
+
 ## Current limitations
 
 Fixed/unlit colours with opt-in SAT shadow coverage/tier darkening/tint
@@ -193,4 +233,6 @@ engine SAT renderer yet); opt-in dithered crossfade only on the VAT <-> SDF
 impostor switch; no per-archetype VRAM budget beyond evict-on-last-release;
 C# glue is generated but not needed by the harness scripts. The standalone node
 is `MeshInstance3D`-derived; population batching uses the shared asset/shader
-core without creating one scene node per entity.
+core without creating one scene node per entity. Each manifest still has one
+clip and one LOD; all four benchmark avatars currently share Walk/8 views/2
+bands/16 frames. Moving-crowd, GDR-off and shard-cell sweeps remain open.
