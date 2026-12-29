@@ -31,13 +31,12 @@
  * RenderingServer MultiMesh/instance RIDs; flushes dirty buffers on population
  * ticks. No scene nodes are created per entity.
  * Thread safety: Main thread only; RenderingServer calls use engine ownership.
- * Performance: One shared quad mesh; one MultiMesh per archetype with packed
- * active entries; view/band/frame/palette selection is GPU-side; steady-state
- * animation only updates the timeline uniform.
- * Limitations: One LOD/batch per archetype for this first integration slice
- * (no per-archetype spatial sharding yet); manifests are cached for the
- * renderer's lifetime after first acquisition; discrete frames, fixed colours
- * and no conventional shadows.
+ * Performance: One shared quad mesh; per-archetype centered XZ spatial shards
+ * with packed active entries; view/band/frame/palette selection is GPU-side;
+ * steady-state animation only updates the timeline uniform.
+ * Limitations: One clip/LOD per manifest; discrete frames, fixed colours and no
+ * conventional shadows; archetypes are evicted on last release and reloaded
+ * lazily on reuse; transition alpha is opt-in through the owning population.
  */
 class SdfImpostorRenderer {
 public:
@@ -66,10 +65,10 @@ public:
 	 * Purpose: Tracks active users while keeping renderer-local indices stable.
 	 * Parameters: p_index - archetype index from acquire_archetype.
 	 * Returns: Nothing.
-	 * Side effects: Decrements reference count; cached resources remain until shutdown.
+	 * Side effects: Decrements reference count and evicts GPU resources when the last reference is released.
 	 * Thread safety: Main thread only.
-	 * Performance: O(1).
-	 * Limitations: Does not evict VRAM in this slice.
+	 * Performance: O(1) normally; O(shards/textures) on eviction.
+	 * Limitations: Archetype index/path stays cached; reuse reloads lazily.
 	 */
 	void release_archetype(uint32_t p_index);
 
@@ -88,6 +87,7 @@ public:
 	void set_entity_visibility(uint32_t p_archetype_index, uint32_t p_local_index, bool p_visible);
 	void set_entity_animation(uint32_t p_archetype_index, uint32_t p_local_index, float p_phase_offset, float p_clip_row, float p_phase_rate);
 	void set_entity_palette(uint32_t p_archetype_index, uint32_t p_local_index, int p_palette_id);
+	void set_entity_transition_alpha(uint32_t p_archetype_index, uint32_t p_local_index, float p_alpha);
 
 	void set_scenario(RID p_scenario);
 	void set_active(bool p_active);
@@ -103,6 +103,7 @@ private:
 		Transform3D transform;
 		float phase_offset = 0.0f;
 		float phase_rate = 0.0f;
+		float transition_alpha = 1.0f;
 		int clip_id = 0;
 		int palette_id = 0;
 		bool active = false;

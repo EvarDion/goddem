@@ -70,6 +70,7 @@ uniform int attachment_bone = 0;
 uniform vec4 attachment_row0 = vec4(1.0, 0.0, 0.0, 0.0);
 uniform vec4 attachment_row1 = vec4(0.0, 1.0, 0.0, 0.0);
 uniform vec4 attachment_row2 = vec4(0.0, 0.0, 1.0, 0.0);
+varying float v_transition_alpha;
 
 vec3 apply_rows3(vec4 r0, vec4 r1, vec4 r2, vec3 v) {
 	return vec3(dot(r0.xyz, v), dot(r1.xyz, v), dot(r2.xyz, v));
@@ -84,6 +85,7 @@ void vertex() {
 	float clip_row = floor(INSTANCE_CUSTOM.y + 0.5);
 	int bucket = int(floor(phase * float(phase_buckets) + 0.5)) % phase_buckets;
 	int palette_row = int(clip_row) * phase_buckets + bucket;
+	v_transition_alpha = clamp(fract(INSTANCE_CUSTOM.w) / 0.499, 0.0, 1.0);
 __VERTEX_TRANSFORM__
 	UV = UV * uv1_scale.xy + uv1_offset.xy;
 	if (srgb_vertex_color && !OUTPUT_IS_SRGB) {
@@ -97,6 +99,14 @@ __VERTEX_TRANSFORM__
 void fragment() {
 __FRAGMENT_BODY__
 __FRAGMENT_ALPHA__
+	if (v_transition_alpha < 0.999) {
+		const vec3 magic = vec3(0.06711056, 0.00583715, 52.9829189);
+		float dither = fract(magic.z * fract(dot(FRAGCOORD.xy, magic.xy)));
+		// VAT keeps dither < alpha; the SDF impostor keeps the complementary half.
+		if (v_transition_alpha < 0.001 || dither >= v_transition_alpha) {
+			discard;
+		}
+	}
 }
 )";
 
@@ -1558,6 +1568,7 @@ uint32_t MultiMeshAnimatorRenderer::add_entity(ObjectID p_rig_id, const Transfor
 		entry.phase_offset = p_phase_offset;
 		entry.clip_row = p_clip_row;
 		entry.phase_rate = p_phase_rate;
+		entry.transition_alpha = 1.0f;
 		entry.skin_cache_slot = skin_cache_slot;
 		entry.active = false;
 		const int dense = int(shard.entries.size());
@@ -1854,6 +1865,31 @@ void MultiMeshAnimatorRenderer::set_entity_animation(ObjectID p_rig_id, uint32_t
 	}
 }
 
+void MultiMeshAnimatorRenderer::set_entity_transition_alpha(ObjectID p_rig_id, uint32_t p_local_index, float p_alpha) {
+	RigState *state = _get_state(p_rig_id);
+	if (state == nullptr || p_local_index >= uint32_t(state->entity_shard_indices.size())) {
+		return;
+	}
+	const int shard_index = state->entity_shard_indices[p_local_index];
+	if (shard_index < 0) {
+		return;
+	}
+	const int32_t dense = _find_dense(state->entity_dense_slots, p_local_index);
+	if (dense < 0) {
+		return;
+	}
+	const float alpha = CLAMP(p_alpha, 0.0f, 1.0f);
+	for (uint32_t i = 0; i < state->batches.size(); i++) {
+		Batch &batch = state->batches[i];
+		if (shard_index >= int(batch.shards.size())) {
+			continue;
+		}
+		SpatialShard &shard = batch.shards[shard_index];
+		shard.entries[dense].transition_alpha = alpha;
+		shard.buffer_dirty = true;
+	}
+}
+
 void MultiMeshAnimatorRenderer::set_scenario(RID p_scenario) {
 	if (scenario == p_scenario) {
 		return;
@@ -2014,7 +2050,7 @@ void MultiMeshAnimatorRenderer::_flush_shard(const Batch &p_batch, SpatialShard 
 				dst[12] = entry.phase_offset;
 				dst[13] = entry.clip_row;
 				dst[14] = entry.phase_rate;
-				dst[15] = float(entry.skin_cache_slot);
+				dst[15] = float(entry.skin_cache_slot) + CLAMP(entry.transition_alpha, 0.0f, 1.0f) * 0.499f;
 				if (bounds_in_pack) {
 					const float radius = p_batch.cull_radius * _transform_max_scale(t);
 					const Vector3 extent(radius, radius, radius);

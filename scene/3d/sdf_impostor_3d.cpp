@@ -368,6 +368,7 @@ bool SdfImpostor3D::_load_manifest(String &r_error) {
 	loaded_material->set_shader_parameter("palette_rows", manifest_palette_rows);
 	loaded_material->set_shader_parameter("palette_id", 0);
 	loaded_material->set_shader_parameter("use_instance_data", 0);
+	loaded_material->set_shader_parameter("transition_alpha", 1.0f);
 	loaded_material->set_shader_parameter("atlas_size", Vector2(atlas_width, atlas_height));
 	loaded_material->set_shader_parameter("cell_size", cell_size);
 	loaded_material->set_shader_parameter("view_count", manifest_views);

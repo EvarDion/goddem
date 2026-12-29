@@ -70,6 +70,19 @@ public:
 	void set_entity_visibility(ObjectID p_rig_id, uint32_t p_local_index, bool p_visible);
 	void set_entity_animation(ObjectID p_rig_id, uint32_t p_local_index,
 			float p_phase_offset, float p_clip_row, float p_phase_rate);
+	/**
+	 * Sets one entity's dithered crossfade coverage for LOD transitions.
+	 * Purpose: Ramps a VAT entity in or out during a representation switch while
+	 * keeping the opaque cutout/depth path unchanged (screen-door discard only).
+	 * Parameters: p_rig_id - rig owner; p_local_index - renderer entry index;
+	 * p_alpha - visible coverage in [0, 1], clamped.
+	 * Returns: Nothing.
+	 * Side effects: Marks affected shard buffers dirty; 1.0 restores the normal undithered path.
+	 * Thread safety: Main thread only.
+	 * Performance: O(batches) flag writes; only during an active transition.
+	 * Limitations: Complementary dither pattern expects the matching SDF impostor alpha = 1 - p_alpha.
+	 */
+	void set_entity_transition_alpha(ObjectID p_rig_id, uint32_t p_local_index, float p_alpha);
 	void set_scenario(RID p_scenario);
 	void set_active(bool p_active);
 	void set_shadow_casting_enabled(bool p_enabled);
@@ -87,7 +100,8 @@ private:
 		float phase_offset = 0.0f;
 		float clip_row = 0.0f;
 		float phase_rate = 0.0f;
-		int skin_cache_slot = 0; ///< Cache texture clip slot passed to the shader as INSTANCE_CUSTOM.w.
+		float transition_alpha = 1.0f; ///< LOD crossfade coverage packed with the cache slot in INSTANCE_CUSTOM.w.
+		int skin_cache_slot = 0; ///< Cache texture clip slot packed in the integer part of INSTANCE_CUSTOM.w.
 		bool active = false;
 	};
 

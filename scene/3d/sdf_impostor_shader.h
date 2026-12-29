@@ -9,9 +9,11 @@
 
 /**
  * Shared shader source for standalone SdfImpostor3D and batched population
- * rendering. When use_instance_data is 1, phase offset, palette id and phase
- * rate come from INSTANCE_CUSTOM (x, y, z); otherwise they come from the
- * standalone node's uniforms.
+ * rendering. When use_instance_data is 1, phase offset, palette id, phase rate
+ * and LOD transition coverage come from INSTANCE_CUSTOM (x, y, z, w); otherwise
+ * they come from the standalone node's uniforms. The transition dither is
+ * complementary to the VAT batch shader so a crossfade partitions screen pixels
+ * between the two representations without changing depth or cutout semantics.
  */
 static const char *SDF_IMPOSTOR_SHADER = R"(
 shader_type spatial;
@@ -43,8 +45,10 @@ uniform int palette_id = 0;
 uniform int use_instance_data = 0;
 uniform int view_override = -1;
 uniform int band_override = -1;
+uniform float transition_alpha = 1.0;
 varying vec2 v_atlas_uv;
 varying float v_palette_id;
+varying float v_transition_alpha;
 
 void vertex() {
 	vec3 center = (MODEL_MATRIX * vec4(center_offset, 1.0)).xyz;
@@ -84,12 +88,15 @@ void vertex() {
 	float local_phase_offset = phase_offset;
 	float local_phase_scale = phase_rate / max(duration, 0.0001);
 	float local_palette_id = float(palette_id);
+	float local_transition_alpha = transition_alpha;
 	if (use_instance_data > 0) {
 		local_phase_offset = INSTANCE_CUSTOM.x;
 		local_palette_id = INSTANCE_CUSTOM.y;
 		local_phase_scale = INSTANCE_CUSTOM.z;
+		local_transition_alpha = INSTANCE_CUSTOM.w;
 	}
 	v_palette_id = local_palette_id;
+	v_transition_alpha = clamp(local_transition_alpha, 0.0, 1.0);
 	int frame = 0;
 	if (frame_count > 1) {
 		float raw_phase = local_phase_offset + timeline_time * local_phase_scale;
@@ -121,6 +128,14 @@ void fragment() {
 	float coverage = clamp((field - 0.5) / max(fwidth(field), 1e-5) + 0.5, 0.0, 1.0);
 	if (coverage < cutoff) {
 		discard;
+	}
+	if (v_transition_alpha < 0.999) {
+		const vec3 magic = vec3(0.06711056, 0.00583715, 52.9829189);
+		float dither = fract(magic.z * fract(dot(FRAGCOORD.xy, magic.xy)));
+		// VAT keeps dither < alpha; the impostor keeps the complementary half.
+		if (v_transition_alpha < 0.001 || dither < 1.0 - v_transition_alpha) {
+			discard;
+		}
 	}
 	vec3 color = texture(color_atlas, v_atlas_uv).rgb;
 	if (v_palette_id > 0.5 && palette_regions > 0) {

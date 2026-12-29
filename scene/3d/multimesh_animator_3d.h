@@ -89,6 +89,9 @@ private:
 	LocalVector<int32_t> entity_impostor_clips;
 	LocalVector<int32_t> entity_palette_ids;
 	LocalVector<float> entity_lod_distances;
+	LocalVector<uint32_t> entity_transition_render_indices;
+	LocalVector<uint8_t> entity_transition_representations;
+	LocalVector<double> entity_transition_elapsed;
 	LocalVector<uint32_t> entity_generations;
 	LocalVector<uint8_t> entity_representations;
 	LocalVector<uint8_t> entity_shadow_modes;
@@ -111,6 +114,8 @@ private:
 	SdfImpostorRenderer *impostor_renderer = nullptr;
 	double batch_timeline_time = 0.0;
 	float lod_hysteresis = 0.15f;
+	float lod_transition_duration = 0.0f;
+	int active_lod_transition_count = 0;
 
 	bool _decode_entity(EntityID p_entity, uint32_t &r_slot) const;
 	void _initialize_entity_slot(uint32_t p_slot);
@@ -122,6 +127,14 @@ private:
 	void _release_impostor(uint32_t p_index);
 	bool _is_impostor_entity(uint32_t p_slot) const;
 	uint32_t _add_impostor_render_entry(uint32_t p_slot, String &r_error);
+	void _remove_render_entry(uint32_t p_slot, uint8_t p_representation, uint32_t p_render_index);
+	void _set_entity_transition_alpha(uint32_t p_slot, uint8_t p_representation, uint32_t p_render_index, float p_alpha);
+	void _finish_entity_lod_transition(uint32_t p_slot);
+	bool _prepare_representation_switch(uint32_t p_slot, uint32_t &r_old_render_index, uint8_t &r_old_representation);
+	void _commit_representation_switch(uint32_t p_slot, bool p_smooth, uint32_t p_old_render_index, uint8_t p_old_representation);
+	void _sync_entity_transition_transform(uint32_t p_slot, const Transform3D &p_transform);
+	void _sync_entity_transition_visibility(uint32_t p_slot, bool p_visible);
+	void _update_lod_transitions(double p_delta);
 
 	bool _evaluate_entity_pose(uint32_t p_slot, Vector<float> &r_local_pose,
 			Vector<float> &r_global_pose, Vector<float> &r_skin_matrices) const;
@@ -197,7 +210,7 @@ public:
 	 * Thread safety: Main thread only.
 	 * Performance: O(1) per entity distance check per population tick when enabled.
 	 * Limitations: Manual set_entity_representation remains authoritative when no
-	 * threshold is set; switching can still pop without a fade.
+	 * threshold is set; switching is instant unless lod_transition_duration > 0.
 	 */
 	void set_entity_lod_distance(EntityID p_entity, float p_distance);
 	float get_entity_lod_distance(EntityID p_entity) const;
@@ -215,6 +228,23 @@ public:
 	 */
 	void set_lod_hysteresis(float p_hysteresis);
 	float get_lod_hysteresis() const { return lod_hysteresis; }
+
+	/**
+	 * Sets the opt-in dithered crossfade duration for representation switches.
+	 * Purpose: Hides the VAT/impostor shape pop with a bounded screen-door dither
+	 * where outgoing and incoming entries partition screen pixels complementarily.
+	 * Parameters: p_duration - crossfade duration in seconds in [0, 2]; 0 keeps the
+	 * instant remove/add switch used by the first LOD slice.
+	 * Returns: Nothing; invalid values are rejected with ERR_PRINT.
+	 * Side effects: Applies to subsequent automatic and manual representation
+	 * switches; active transitions advance in the population internal tick.
+	 * Thread safety: Main thread only.
+	 * Performance: O(1) setup; each active transition updates two entry buffers per tick.
+	 * Limitations: Both entries are drawn for the transition window (opt-in only);
+	 * changing animation controls during a transition completes it immediately.
+	 */
+	void set_lod_transition_duration(float p_duration);
+	float get_lod_transition_duration() const { return lod_transition_duration; }
 
 	void remove_entity(EntityID p_entity);
 	bool has_entity(EntityID p_entity) const;

@@ -172,6 +172,7 @@ bool SdfImpostorRenderer::_create_material(ArchetypeState *p_state, String &r_er
 	p_state->material->set_shader_parameter("palette_rows", p_state->palette_rows);
 	p_state->material->set_shader_parameter("palette_id", 0);
 	p_state->material->set_shader_parameter("use_instance_data", 1);
+	p_state->material->set_shader_parameter("transition_alpha", 1.0f);
 	p_state->material->set_shader_parameter("frame_count", p_state->frame_count);
 	p_state->material->set_shader_parameter("duration", float(p_state->duration));
 	p_state->material->set_shader_parameter("looping", p_state->looping ? 1.0f : 0.0f);
@@ -636,6 +637,7 @@ uint32_t SdfImpostorRenderer::add_entity(uint32_t p_archetype_index, const Trans
 	entry.transform = p_transform;
 	entry.phase_offset = p_phase_offset;
 	entry.phase_rate = p_phase_rate;
+	entry.transition_alpha = 1.0f;
 	entry.clip_id = p_clip_id;
 	entry.palette_id = p_palette_id;
 	entry.active = false;
@@ -745,6 +747,18 @@ void SdfImpostorRenderer::set_entity_palette(uint32_t p_archetype_index, uint32_
 	shard.buffer_dirty = true;
 }
 
+void SdfImpostorRenderer::set_entity_transition_alpha(uint32_t p_archetype_index, uint32_t p_local_index, float p_alpha) {
+	ArchetypeState *state = _get_state(p_archetype_index);
+	const int shard_index = state != nullptr ? _shard_for_local(state, p_local_index) : -1;
+	const int32_t dense = state != nullptr ? _dense_for_local(state, p_local_index) : -1;
+	if (state == nullptr || shard_index < 0 || dense < 0) {
+		return;
+	}
+	SpatialShard &shard = state->shards[shard_index];
+	shard.entries[dense].transition_alpha = CLAMP(p_alpha, 0.0f, 1.0f);
+	shard.buffer_dirty = true;
+}
+
 void SdfImpostorRenderer::_apply_shard_bounds(SpatialShard &r_shard, bool p_has_bounds, const AABB &p_bounds) {
 	RenderingServer *rs = RenderingServer::get_singleton();
 	if (rs == nullptr || !r_shard.multimesh.is_valid() || !r_shard.instance.is_valid()) {
@@ -809,7 +823,7 @@ void SdfImpostorRenderer::_flush_shard(const ArchetypeState &p_state, SpatialSha
 				dst[12] = entry.phase_offset;
 				dst[13] = float(entry.palette_id);
 				dst[14] = entry.phase_rate;
-				dst[15] = 0.0f;
+				dst[15] = entry.transition_alpha;
 			} else {
 				for (int j = 0; j < 16; j++) {
 					dst[j] = 0.0f;
