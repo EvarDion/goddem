@@ -1626,3 +1626,35 @@ Validation so far:
   this pass. Keep open as a priority follow-up: reproduce and profile the
   transition, checking full-frame cache invalidation, SAT rebuild, renderer
   buffer/rebuild and GDR/SAT synchronization.
+
+## 12.16 Linked shadow light and terrain receiver (2026-12-30)
+
+- `MultiMeshAnimator3D` exposes `shadow_light` (`Light3D`) and `terrain_receiver`
+  (`MeshInstance3D`) as Inspector node properties (`PROPERTY_HINT_NODE_TYPE`,
+  drag-and-drop from the Scene dock) plus API methods.
+- `ShadowLightContext` reads light direction/elevation/azimuth/colour/energy;
+  elevation maps to SAT SDF softness (4.0 texels <=10 deg, 1.0 >=65 deg,
+  smoothstep, configurable). `TerrainHeightfield` converts receiver mesh
+  triangles into a world-space heightfield + coverage mask and RGBAF texture
+  used by SAT terrain shaders and LOD ground queries.
+- Impostor shader gets linked-light wrapped-Lambert shading + vertical gradient;
+  no-light path remains bit-identical in behavior. Harness `main.gd` links sun
+  and terrain (`--shadow_env_link=1` default) and drives SAT row/softness and
+  terrain material from the engine context; pinned binaries fall back.
+- Validation: `shadow_env_test.tscn` 27/27; harness 64-avatar run
+  `ANIM_BENCH_SHADOW_ENV linked=1 light=1 elev=50.00 softness=1.548 terrain=1
+  cells=32x32`; SAT rebuilt using engine heightfield; impostor relight diff 9769
+  pixels; `SDF_SHADOW_TEST_DONE failed=0`.
+- Mandatory 10K gate vs pin `2026-12-29.1`: new `62.14 / 61.82 FPS`, median
+  `15.53 / 15.48 ms`, p95 `20.12 / 19.83 ms`, VRAM `314.4 MB`, static
+  `1495.3 MB`; pinned `62.26 / 62.12 FPS`, median `15.58 / 15.52 ms`, p95
+  `20.24 / 19.84 ms`, VRAM `314.4 MB`, static `1495.3 MB`; passed.
+- Feature 10K MMA full-detail (impostor=1, terrain, SAT single96 SDF, RTS
+  medium): new linked `59.93 / 59.00 FPS` vs pinned `58.49 / 59.32 FPS`; VRAM
+  `508.5` vs `507.1 MB`; static peak `173.9` vs `165.7 MB` (engine heightfield
+  cost ~1.4 MB VRAM, ~8 MB static in this run; FPS within noise).
+- Evidence: `tests/sdfimpostor/results_shadow_environment.json`, logs
+  `.tmp/shadow_env_*`, captures `artifacts/sdfimpostor/shadow_env_*.png`.
+- Open: SAT quad rendering still harness prototype (no engine SAT renderer);
+  one primary shadow light only; heightfield topology limitations; SAT softness
+  needs SDF atlases and pixel_range clamp.

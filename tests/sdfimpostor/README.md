@@ -511,3 +511,70 @@ is opt-in and disabled in production.
   code commit `94f3925fa41385`, version `4.8.stable.mono.2dog.b57.94f3925fa`,
   pin dir `W:/Work/Godot/pinned/goddem-gdr/2026-12-29.1`; old `2026-12-29`
   preserved.
+
+## Linked shadow light and terrain receiver (2026-12-30)
+
+- `MultiMeshAnimator3D` now exposes two Inspector drag-and-drop node properties
+  (`PROPERTY_HINT_NODE_TYPE`): `shadow_light` (`Light3D`) and `terrain_receiver`
+  (`MeshInstance3D`), plus serialized getters/setters and API methods.
+- **Light context:** `ShadowLightContext` (`scene/3d/shadow_light_context.*`)
+  reads the linked light each population tick: travel direction (`-basis.z` for
+  DirectionalLight3D), elevation, azimuth, colour and energy. `get_shadow_light_info()`
+  returns this state; `get_shadow_softness_for_elevation(deg)` maps elevation
+  to SAT SDF softness (defaults: 10 deg -> 4.0 texels, 65 deg -> 1.0 texel,
+  smoothstep; configurable via `sat_low_sun_elevation_degrees`,
+  `sat_high_sun_elevation_degrees`, `sat_low_sun_softness`,
+  `sat_high_sun_softness`). Higher sun = sharper shadow, lower sun = more diffuse.
+- **Impostor shading:** the linked light feeds shader uniforms (`light_direction`,
+  `light_color`, `light_energy`, `light_ambient`, `light_wrap`,
+  `light_vertical_strength`) through `SdfImpostorRenderer::set_lighting_state`.
+  Impostors get a configurable wrapped-Lambert billboard term plus vertical
+  gradient. Defaults: lighting enabled when a valid light is linked, ambient
+  0.45, wrap 0.35, vertical strength 0.25. No linked light (or
+  `impostor_lighting_enabled=false`) keeps the exact old unlit path.
+- **Terrain heightfield:** `TerrainHeightfield` (`scene/3d/terrain_heightfield.*`)
+  triangulates the receiver mesh (`Mesh::get_faces()`), transforms to world
+  space and rasterizes a regular XZ grid storing height + coverage mask (auto
+  resolution from `terrain_target_cell_size`, default 0.75 m, max 256; or fixed
+  8..512 via `terrain_heightfield_resolution`). It uploads an RGBAF texture
+  (R = height, G = coverage) and supports `sample_shadow_terrain_height(x,z)`,
+  `is_shadow_terrain_height_valid(x,z)`, `raycast_shadow_terrain(origin,dir)`,
+  `get_shadow_terrain_info()` and `get_shadow_terrain_height_texture()`.
+  LOD ground height/focus queries use this sampler when no explicit terrain
+  callables are set.
+- **Harness integration:** `main.gd` links `_sun_light` and `_terrain_mesh_node`
+  (`--shadow_env_link=1` default; `=0` disables). SAT row selection uses the
+  linked light direction, SAT SDF softness follows the linked sun elevation
+  (`--sat_auto_softness=1` default; HUD slider falls back to manual), and the
+  SAT terrain shader samples the engine heightfield texture/info instead of the
+  harness procedural heightfield. Pinned binaries without these methods skip
+  linking automatically.
+- **Validation:** `shadow_env_test.tscn` (27/27 checks: link/unlink,
+  heightfield/texture/sampling/raycast, 10/30/70 deg direction and softness
+  endpoints/curve, configurable settings). Harness 64-avatar run:
+  `ANIM_BENCH_SHADOW_ENV linked=1 light=1 elev=50.00 softness=1.548 terrain=1
+  cells=32x32`; SAT atlas rebuild used terrain-conforming shadows via engine
+  heightmap. Impostor relight pixel diff vs unlinked: 9,769 pixels changed
+  (mean abs 0.16, max 229). Existing `SDF_SHADOW_TEST_DONE failed=0` unchanged.
+- **Mandatory 10K gate vs pin `2026-12-29.1`** (legacy full-detail,
+  `run_engine_bench.ps1`, 2 new + 2 pinned): new `62.14 / 61.82 FPS`, median
+  `15.53 / 15.48 ms`, p95 `20.12 / 19.83 ms`, VRAM `314.4 MB`, static
+  `1495.3 MB`; pinned `62.26 / 62.12 FPS`, median `15.58 / 15.52 ms`, p95
+  `20.24 / 19.84 ms`, VRAM `314.4 MB`, static `1495.3 MB`. Passed; logs
+  `.tmp/shadow_env_gate_*`.
+- **Feature 10K MMA full-detail vs pinned** (4 models, Walk, terrain, SAT
+  single96 SDF, impostor=1 distance 96, RTS medium): new linked `59.93 / 59.00
+  FPS` vs pinned `58.49 / 59.32 FPS`; VRAM `508.5` vs `507.1 MB`; static peak
+  `173.9` vs `165.7 MB` (linked terrain heightfield overhead ~1.4 MB VRAM,
+  ~8 MB static in this run; FPS within noise). Logs
+  `.tmp/shadow_env_mma_gate_*`.
+- **Evidence:** `tests/sdfimpostor/results_shadow_environment.json`; raw test
+  copied at `tests/sdfimpostor/shadow_env_test.gd/.tscn`; captures
+  `artifacts/sdfimpostor/shadow_env_harness.png`, `shadow_env_link_on.png`,
+  `shadow_env_link_off.png`.
+- **Limitations:** engine SAT shadow rendering is still the harness prototype
+  (engine provides light/terrain context, impostor light shading and terrain
+  heightfield); one primary shadow light (multi-shadow-light layers not built);
+  terrain receiver is heightfield-only (highest surface; caves/overhangs not
+  representable); SAT softness requires SDF atlases and is clamped by
+  `pixel_range*0.5`.

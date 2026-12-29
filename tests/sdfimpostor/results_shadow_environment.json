@@ -1,0 +1,162 @@
+﻿{
+  "format": "shadow_environment_v1",
+  "date": "2026-12-30",
+  "baseline_pin": "2026-12-29.1",
+  "summary": [
+    "MultiMeshAnimator3D exposes drag-and-drop shadow_light (Light3D) and terrain_receiver (MeshInstance3D) node properties",
+    "Linked light drives impostor shading uniforms, SAT direction classification and elevation-driven SAT SDF softness (4.0 texels at <=10 deg, 1.0 at >=65 deg)",
+    "Linked terrain MeshInstance3D is converted to a world-space heightfield + coverage RGBAF texture and feeds SAT terrain shaders and LOD ground queries",
+    "No-light/no-terrain path is unchanged; ghost/wrapper properties preserved"
+  ],
+  "engine_test": {
+    "command": "shadow_env_test.tscn --rendering-method forward_plus --rendering-driver vulkan --resolution 640x360",
+    "result": "passed=27 failed=0",
+    "checks": [
+      "unlinked light/terrain invalid and softness zero",
+      "Inspector-style property link/getter round-trip for Light3D and MeshInstance3D",
+      "heightfield 27x27 cells, 128 triangles, height/coverage texture, sampled heights max error 0.0000, raycast hit",
+      "sun elevations 10/30/70 deg match Light3D -basis.z direction",
+      "softness decreases with elevation: 4.0 at 10 deg, 1.0 at 70 deg (configurable)",
+      "unlink restores invalid state"
+    ]
+  },
+  "harness_integration": {
+    "log": ".tmp/shadow_env_harness3.log",
+    "shadow_env": "ANIM_BENCH_SHADOW_ENV linked=1 light=1 dir=(0.321,-0.766,-0.557) elev=50.00 softness=1.548 terrain=1 cells=32x32",
+    "sat": "ANIM_BENCH_SAT_REBUILD used=[lod0:16 x4], atlas_mb=7.3; terrain material uses engine heightmap texture/info",
+    "impostor_relight_pixel_diff": {
+      "pixels_changed": 9769,
+      "mean_abs_diff": 0.1648,
+      "max_diff": 229,
+      "logs": [
+        ".tmp/shadow_env_link_on.log",
+        ".tmp/shadow_env_link_off.log"
+      ]
+    },
+    "unlinked_shadow_test": "SDF_SHADOW_TEST_DONE failed=0 (no-light path preserved)"
+  },
+  "mandatory_10k_gate_vs_pin_2026_12_29_1": {
+    "command": "run_engine_bench.ps1 -Count 10000 -SampleSeconds 3 (10K, 4 models, Walk, terrain, SAT single96 SDF, shadows, GDR, Forward+, 1280x720, --hud=0 --quit=1)",
+    "new1": {
+      "avg_fps": 62.14,
+      "median_frame_ms": 15.53,
+      "p95_frame_ms": 20.12,
+      "frames": 20,
+      "vram_peak_mb": 314.4,
+      "vram_delta_mb": 314.4,
+      "static_peak_mb": 1495.3,
+      "static_delta_mb": 1391.8,
+      "sys_ram_delta_mb": 1721.6
+    },
+    "new2": {
+      "avg_fps": 61.82,
+      "median_frame_ms": 15.48,
+      "p95_frame_ms": 19.83,
+      "frames": 25,
+      "vram_peak_mb": 314.4,
+      "vram_delta_mb": 314.4,
+      "static_peak_mb": 1495.3,
+      "static_delta_mb": 1391.8,
+      "sys_ram_delta_mb": 1491.4
+    },
+    "pin1": {
+      "avg_fps": 62.26,
+      "median_frame_ms": 15.58,
+      "p95_frame_ms": 20.24,
+      "frames": 20,
+      "vram_peak_mb": 314.4,
+      "vram_delta_mb": 314.4,
+      "static_peak_mb": 1495.3,
+      "static_delta_mb": 1391.8,
+      "sys_ram_delta_mb": 1700.5
+    },
+    "pin2": {
+      "avg_fps": 62.12,
+      "median_frame_ms": 15.52,
+      "p95_frame_ms": 19.84,
+      "frames": 20,
+      "vram_peak_mb": 314.4,
+      "vram_delta_mb": 314.4,
+      "static_peak_mb": 1495.3,
+      "static_delta_mb": 1391.8,
+      "sys_ram_delta_mb": 1722.9
+    },
+    "decision": "passed: FPS/median/p95 within run noise; VRAM and static identical; sys RAM within noise"
+  },
+  "feature_10k_mma_full_detail_vs_pin": {
+    "note": "main.tscn 10K 4 models Walk, terrain, SAT single96 SDF, shadows, GDR, impostor=1 distance 96, RTS medium camera, link on for new vs pinned fallback (no link API)",
+    "new_linked1": {
+      "avg_fps": 59.93,
+      "median_frame_ms": 15.81,
+      "p95_frame_ms": 20.12,
+      "frames": 108,
+      "vram_peak_mb": 508.5,
+      "static_peak_mb": 173.9,
+      "sys_ram_delta_mb": 376.7,
+      "terrain_cells": "256x256"
+    },
+    "new_linked2": {
+      "avg_fps": 59.0,
+      "median_frame_ms": 16.1,
+      "p95_frame_ms": 20.44,
+      "frames": 108,
+      "vram_peak_mb": 508.5,
+      "static_peak_mb": 173.9,
+      "sys_ram_delta_mb": 362.0,
+      "terrain_cells": "256x256"
+    },
+    "pin1": {
+      "avg_fps": 58.49,
+      "median_frame_ms": 16.36,
+      "p95_frame_ms": 20.5,
+      "frames": 108,
+      "vram_peak_mb": 507.1,
+      "static_peak_mb": 165.7,
+      "sys_ram_delta_mb": 401.3
+    },
+    "pin2": {
+      "avg_fps": 59.32,
+      "median_frame_ms": 15.88,
+      "p95_frame_ms": 20.43,
+      "frames": 111,
+      "vram_peak_mb": 507.0,
+      "static_peak_mb": 165.0,
+      "sys_ram_delta_mb": 364.7
+    },
+    "overhead_note": "Linked terrain heightfield adds ~1.4 MB VRAM and ~8 MB static peak in this feature run; FPS within noise. Mandatory legacy gate shows no change."
+  },
+  "feature_test_build": {
+    "build": "BUILD_EXIT=0",
+    "csharp_api": "dotnet build CSharpMmaTest.csproj exit 0",
+    "glue": "regenerated; build_assemblies exit 1 only Android.targets packaging"
+  },
+  "limitations": [
+    "SAT shadow rendering remains harness prototype; engine exposes light/terrain context + impostor shading + heightfield, not an engine SAT renderer yet",
+    "Single primary shadow light; multiple shadow-casting lights / shading light lists not implemented",
+    "Terrain receiver is heightfield topology (highest surface per XZ sample); overhangs/caves/tunnels are not represented",
+    "SAT softness requires SDF atlases and is clamped by pixel_range*0.5 in shader"
+  ],
+  "logs": [
+    ".tmp/shadow_env_test2.log",
+    ".tmp/shadow_env_harness3.log",
+    ".tmp/shadow_env_link_on.log",
+    ".tmp/shadow_env_link_off.log",
+    ".tmp/shadow_env_gate_new1.log",
+    ".tmp/shadow_env_gate_new2.log",
+    ".tmp/shadow_env_gate_pin1.log",
+    ".tmp/shadow_env_gate_pin2.log",
+    ".tmp/shadow_env_mma_gate_new1.log",
+    ".tmp/shadow_env_mma_gate_new2.log",
+    ".tmp/shadow_env_mma_gate_pin1.log",
+    ".tmp/shadow_env_mma_gate_pin2.log",
+    ".tmp/shadow_env_build2.log",
+    ".tmp/shadow_env_csharp_test.log",
+    ".tmp/shadow_env_glue.log",
+    ".tmp/shadow_env_assemblies.log"
+  ],
+  "artifacts": [
+    "artifacts/sdfimpostor/shadow_env_harness.png",
+    "artifacts/sdfimpostor/shadow_env_link_on.png",
+    "artifacts/sdfimpostor/shadow_env_link_off.png"
+  ]
+}

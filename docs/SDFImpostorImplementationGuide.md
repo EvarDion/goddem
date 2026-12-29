@@ -645,6 +645,69 @@ the batch arrays are reset.
   any mesh/impostor LOD fall below it, and make SAT follow the displayed mesh/VAT phase rather than a raw
   faster clock. Note the old `stride = 2^min(animation_lod, 5)` froze the 16-frame SDF atlas from LOD4+.
 
+### 8.3 Linked shadow light and terrain receiver (2026-12-30)
+
+`MultiMeshAnimator3D` now accepts two Inspector drag-and-drop node properties (`PROPERTY_HINT_NODE_TYPE`):
+
+| Property | Type | Purpose |
+|---|---|---|
+| `shadow_light` | `Light3D` | Primary sun/light for impostor shading, SAT direction and elevation softness |
+| `terrain_receiver` | `MeshInstance3D` | Terrain mesh used to build the SAT/LOD heightfield |
+
+API: `set_shadow_light`/`get_shadow_light`, `set_terrain_receiver`/`get_terrain_receiver`,
+`refresh_shadow_terrain()`, `is_shadow_light_valid()`, `get_shadow_light_direction()`,
+`get_shadow_light_info()`, `get_shadow_softness_for_elevation(deg)`, `get_shadow_softness_texels()`,
+`is_shadow_terrain_valid()`, `sample_shadow_terrain_height(x,z)`, `is_shadow_terrain_height_valid(x,z)`,
+`raycast_shadow_terrain(origin,dir)`, `get_shadow_terrain_height_texture()`, `get_shadow_terrain_info()`.
+Configurable properties: `impostor_lighting_enabled` (default true when a light is linked),
+`impostor_light_ambient` (0.45), `impostor_light_wrap` (0.35), `impostor_light_vertical_strength` (0.25),
+`sat_low_sun_elevation_degrees` (10), `sat_high_sun_elevation_degrees` (65), `sat_low_sun_softness` (4.0),
+`sat_high_sun_softness` (1.0), `terrain_target_cell_size` (0.75 m), `terrain_heightfield_resolution` (0 = auto).
+
+**Light context** (`scene/3d/shadow_light_context.*`): each population tick reads the linked light's
+global transform, colour and energy. For `DirectionalLight3D` the travel direction is `-basis.z`; elevation
+is `asin(-direction.y)`, azimuth `atan2(x, z)`; non-directional lights report position and direction but SAT
+row classification is directional-only. Invalid/freed/hidden lights clear the context.
+
+**Impostor shading** (`scene/3d/sdf_impostor_shader.h`, `sdf_impostor_renderer.*`): when lighting is enabled,
+the vertex shader computes a wrapped-Lambert term against the camera-facing billboard normal
+(`cam_back * -light_direction`), clamps light energy to 0..2, adds ambient, and applies a vertical gradient
+based on sun elevation (`top = 1 - UV.y`, strength `light_vertical_strength * sin(elevation)`). The resulting
+`v_light_tint` multiplies the baked colour alongside `impostor_shade`. With no linked light (or lighting
+disabled) `v_light_tint` is exactly `(1,1,1)` so the accepted baseline look is preserved.
+
+**SAT softness** (`ShadowLightContext::get_softness_for_elevation`): smoothstep between low/high elevation
+thresholds, lerping low-sun softness (diffuse) to high-sun softness (sharp). Defaults: 10 deg -> 4.0,
+70 deg -> 1.0 reference-128 texels. The harness scales by atlas tile (`tile/128`) and pushes
+`softness_texels` only to SDF distance shaders; BC4 has no softness. Values are clamped in-shader by
+`pixel_range * 0.5` (4 texels at pixel_range 8).
+
+**Terrain heightfield** (`scene/3d/terrain_heightfield.*`): collects all mesh triangles via
+`Mesh::get_faces()`, transforms to world space, chooses an auto resolution (`ceil(max_extent / cell_size)`,
+min 8, max 256; or requested 8..512), rasterizes each triangle into a regular XZ grid storing the highest
+surface height and a coverage mask, and uploads an `RGBAF` texture (`R = height`, `G = coverage`). Queries:
+bilinear height sampling over valid corners, grid-marching ground-focus raycast (the same approach as the
+harness callback), info dictionary, world AABB. Rebuilds only when mesh object, transform, cell size or
+resolution changes; `refresh_shadow_terrain()` forces a rebuild. LOD terrain height/focus callables still
+take priority; without them, the linked heightfield feeds LOD queries; otherwise the flat reference ground
+height is used.
+
+**Harness integration (`main.gd`)**: `--shadow_env_link=1` (default) links `_sun_light` and
+`_terrain_mesh_node` after creating the MMA node. `_sat_sun_light_dir()` prefers the linked light context;
+`_sat_effective_softness_px()`/`_sat_update_auto_softness()` follow the linked sun elevation unless the HUD
+slider overrides it or `--sat_auto_softness=0`; `_sat_apply_terrain_material()` uses the engine heightmap
+texture and terrain info when valid. Pinned binaries without the new methods skip linking and keep the old
+hardcoded path.
+
+**Known limits of this pass:** SAT shadow rendering (slot grids, atlas pass, per-avatar row updates) is still
+the harness prototype; there is no engine SAT renderer yet. One primary light drives SAT; multiple
+shadow-casting lights and a multi-light shading list are not implemented. The terrain receiver is
+heightfield-topology only (overhangs, caves, tunnels and multi-layer surfaces collapse to the highest
+surface at each XZ sample). Heightfield sampling approximates the original mesh triangles within a cell, so
+a small `terrain_bias` (harness uses 0.06 m) avoids z-fighting. A linked 10K MMA run costs ~1.4 MB VRAM and
+~8 MB static peak for the 256x256 RGBAF heightfield plus staging in the feature benchmark; the mandatory
+legacy 10K gate is unchanged (62.14/61.82 vs pinned 62.26/62.12 FPS, VRAM/static identical).
+
 ---
 
 ## 9. Build, run and validation
@@ -736,7 +799,9 @@ Within run-to-run noise; no VRAM/static regression. Logs `.tmp/pin20261229_1_gat
 4. Discrete animation frames (16-frame Walk) with no temporal interpolation; full-rate floor is currently
    global (no per-LOD animation throttling).
 5. No native engine SAT coverage sampler or native SAT renderer yet; harness GDScript SAT prototype remains
-   expensive at 100K when the camera moves (~tens of ms scan; demo uses 750 ms cadence).
+   expensive at 100K when the camera moves (~tens of ms scan; demo uses 750 ms cadence). Linked light and
+   terrain now provide engine context/shading/heightfield (section 8.3), but actual SAT quad rendering is
+   still harness-side and one primary shadow light is supported.
 6. No per-archetype VRAM budget beyond evict-on-last-release; one atlas set per archetype (~69 MB compressed
    per avatar archetype in the benchmark).
 7. Screen-space eccentricity / ground focus / legacy hybrid settings remain available, but AdaptiveHybrid
