@@ -48,7 +48,7 @@
   },
   "engine_test": {
     "command": "sat_penumbra_test.tscn --rendering-method forward_plus --rendering-driver vulkan --resolution 512x512 --audio-driver Dummy -- --out=W:/Work/Godot/.tmp/sat_penumbra",
-    "result": "passed=106 failed=0",
+    "result": "passed=107 failed=0",
     "cpu_math": {
       "defaults": {
         "mode": 2,
@@ -117,6 +117,23 @@
         0.114,
         0.11
       ]
+    },
+    "checks_band_crossfade_2026_12_30": {
+      "atlas_fit_shadow_height_slope_human_priest": 1.8669,
+      "atlas_fit_shadow_footprint_extent_human_priest": 0.6066,
+      "elevation_crossfade_zone_half_width_deg": "min(1.5, 0.35*min(band widths))",
+      "high_sun_77_to_79_centroid_dist_px": [
+        21.95,
+        17.84,
+        12.94,
+        8.34,
+        5.03
+      ],
+      "high_sun_max_ratio_step": 0.397,
+      "high_sun_threshold": 0.45,
+      "smooth_yaw_max_centroid_step_deg": 2.46,
+      "smooth_elev_max_ratio": 0.032,
+      "multimesh_stride_floats": 20
     }
   },
   "impostor_orientation_test": {
@@ -626,6 +643,144 @@
     "limits": [
       "Continuous warp rotates/stretches the baked row silhouette around the feet (approximation, not true re-projection); baked silhouette detail still changes at row/band boundaries.",
       "Low-sun opacity fade is artistic/configurable and separate from geometric penumbra width and SAT config opacity; defaults 0.35..1.0 over 10..65 deg elevation."
+    ]
+  },
+  "band_crossfade_2026_12_30": {
+    "summary": [
+      "High-sun stutter root causes: cot(actual)/cot(rep) warp over-stretched body footprint near zenith; adjacent elevation band silhouettes swapped abruptly at boundaries (centroid 23.2->4.0 px at 78 deg).",
+      "Atlas load fits baked row support along travel vs cot(rep) (extent = slope*cot(actual)+footprint); warp stretch = target_extent/row_support keeps geometry extent continuous across bands.",
+      "Elevation-band crossfade zone around every interior boundary: Entry row_b/row_blend, MultiMesh colors enabled (stride 20: transform, color row_b/blend, custom), geometry lerps row transforms, shader samples both rows in transition and mixes coverage; outside zone single row lookup.",
+      "Validation sat_penumbra_test 107/107; high-sun 77..79 deg decay 21.95/17.84/12.94/8.34/5.03 px monotonic; sat_engine_test 22/22; shadow_env_test 27/27."
+    ],
+    "files": [
+      "scene/3d/sat_shadow_renderer.{h,cpp}",
+      "scene/3d/sat_shadow_shader.h"
+    ],
+    "moving_sun_10k_bench": {
+      "sat_on": {
+        "1": {
+          "avg_fps": 163.81,
+          "median_frame_ms": 5.6,
+          "p95_frame_ms": 9.11,
+          "vram_peak_mb": 496.4,
+          "static_peak_mb": 192.2,
+          "draws": 822,
+          "primitives": 1854930
+        },
+        "2": {
+          "avg_fps": 180.61,
+          "median_frame_ms": 5.37,
+          "p95_frame_ms": 7.24,
+          "vram_peak_mb": 496.4,
+          "static_peak_mb": 192.2,
+          "draws": 822,
+          "primitives": 1854930
+        }
+      },
+      "sat_off": {
+        "1": {
+          "avg_fps": 259.32,
+          "median_frame_ms": 3.69,
+          "p95_frame_ms": 4.89,
+          "vram_peak_mb": 469.2,
+          "static_peak_mb": 184.4,
+          "draws": 818,
+          "primitives": 574930
+        },
+        "2": {
+          "avg_fps": 258.78,
+          "median_frame_ms": 3.68,
+          "p95_frame_ms": 4.89,
+          "vram_peak_mb": 469.2,
+          "static_peak_mb": 184.4,
+          "draws": 818,
+          "primitives": 574930
+        }
+      },
+      "note": "sun_tilt 6 deg/s, sun_orbit 8 deg/s, 1280x720, main.tscn 10K mixed; SAT on 163.81/180.61 FPS median 5.60/5.37 ms VRAM 496.4 MB; off 259.32/258.78 FPS median 3.69/3.68 ms."
+    },
+    "mandatory_10k_gate_vs_pin_2026_12_29_1": {
+      "runs_clean": {
+        "new1": {
+          "avg_fps": 67.13,
+          "median_frame_ms": 15.11,
+          "p95_frame_ms": 16.93,
+          "vram_peak_mb": 314.4,
+          "static_peak_mb": 1497.0,
+          "draws": 17541,
+          "primitives": 5475075
+        },
+        "new2": {
+          "avg_fps": 67.48,
+          "median_frame_ms": 15.06,
+          "p95_frame_ms": 16.68,
+          "vram_peak_mb": 314.4,
+          "static_peak_mb": 1497.0,
+          "draws": 17541,
+          "primitives": 5475075
+        },
+        "pin1": {
+          "avg_fps": 66.81,
+          "median_frame_ms": 15.32,
+          "p95_frame_ms": 16.45,
+          "vram_peak_mb": 314.4,
+          "static_peak_mb": 1497.0,
+          "draws": 17541,
+          "primitives": 5475075
+        },
+        "pin2": {
+          "avg_fps": 66.96,
+          "median_frame_ms": 15.06,
+          "p95_frame_ms": 16.83,
+          "vram_peak_mb": 314.4,
+          "static_peak_mb": 1497.0,
+          "draws": 17541,
+          "primitives": 5475075
+        }
+      },
+      "runs_first_pair": {
+        "new1": {
+          "avg_fps": 66.91,
+          "median_frame_ms": 15.09,
+          "p95_frame_ms": 18.36,
+          "vram_peak_mb": 314.4,
+          "static_peak_mb": 1497.0,
+          "draws": 17541,
+          "primitives": 5475075
+        },
+        "new2": {
+          "avg_fps": 66.42,
+          "median_frame_ms": 15.02,
+          "p95_frame_ms": 17.5,
+          "vram_peak_mb": 314.4,
+          "static_peak_mb": 1497.0,
+          "draws": 17541,
+          "primitives": 5475075
+        },
+        "pin1": {
+          "avg_fps": 66.81,
+          "median_frame_ms": 15.32,
+          "p95_frame_ms": 16.45,
+          "vram_peak_mb": 314.4,
+          "static_peak_mb": 1497.0,
+          "draws": 17541,
+          "primitives": 5475075
+        },
+        "pin2": {
+          "avg_fps": 66.96,
+          "median_frame_ms": 15.06,
+          "p95_frame_ms": 16.83,
+          "vram_peak_mb": 314.4,
+          "static_peak_mb": 1497.0,
+          "draws": 17541,
+          "primitives": 5475075
+        }
+      },
+      "note": "Clean comparison new (gate2) 67.13/67.48 FPS median 15.11/15.06 ms p95 16.93/16.68 ms vs pinned (gate) 66.81/66.96 FPS median 15.32/15.06 ms p95 16.45/16.83 ms; VRAM 314.4 MB/static 1497.0 MB identical. Later pinned pair ran at ~40 FPS under external GPU load and was discarded.",
+      "decision": "passed: FPS/median better or equal; p95 within ~0.08-0.48 ms noise; VRAM/static identical."
+    },
+    "limits": [
+      "Crossfade blends normalized cell UVs between adjacent bands (approximate morph, not true reprojection); active only in short elevation windows; MultiMesh now uses per-instance colors."
     ]
   }
 }

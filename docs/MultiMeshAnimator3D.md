@@ -370,7 +370,9 @@ unchanged vs predecessor pin. See `benchmarks.md` and
   contact/feet), `sat_low_sun_opacity_scale` (0.35), `sat_high_sun_opacity_scale`
   (1.0; smoothstep fade over 10..65 deg elevation). Baked SAT row quads are
   continuously rotated/stretched toward the actual sun azimuth/elevation around
-  the entity origin so shadows move smoothly across baked row boundaries. SAT
+  the entity origin, and adjacent elevation bands crossfade over ~3 deg around
+  boundaries (per-instance color payload carries row_b/blend) so crisp high-sun
+  shadows move smoothly without grow/reset pops. SAT
   shadow sheets use the engine `blend_min` spatial render mode plus a
   `screen_texture` ground sample so overlapping shadows keep the darkest single
   layer instead of alpha-stacking to black (Forward+/Forward Mobile RD;

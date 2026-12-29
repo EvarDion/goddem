@@ -237,7 +237,6 @@ func _run_visual_checks() -> void:
 	var single_stats := _shadow_stats(single_shadow, no_sat)
 	var overlap_id := _mma.add_entity(Transform3D(Basis.IDENTITY, Vector3.ZERO), _rig, -1)
 	_mma.stop(overlap_id)
-	_mma.set_animation_phase(overlap_id, 0.0)
 	_mma.set_entity_sat_shadow(overlap_id, SAT_ATLAS_PATH)
 	await _wait_frames(4)
 	var overlap_shadow := await _capture("sat_penumbra_overlap_double.png")
@@ -296,6 +295,29 @@ func _run_visual_checks() -> void:
 		prev_distance = distance
 	print("SAT_PENUMBRA_SMOOTH_ELEV max_ratio=%.3f" % max_distance_ratio)
 	_expect(max_distance_ratio < 0.08, "sun_elevation_shadow_smooth_across_band", "max_ratio=%.3f" % max_distance_ratio)
+
+	# High-sun band boundary (78 deg, band7 -> band8) crisp shadow continuity.
+	_camera.size = 4.0
+	_set_sun_angles(77.0, 0.0)
+	await _wait_frames(4)
+	var prev_high_distance := 0.0
+	var max_high_ratio := 0.0
+	for step in 5:
+		var elev := 77.0 + float(step) * 0.5
+		_set_sun_angles(elev, 0.0)
+		await _wait_frames(3)
+		var img := await _capture("")
+		var centroid_data := _shadow_centroid(img, no_sat)
+		var centroid: Vector2 = centroid_data["centroid"]
+		var relative := centroid - Vector2(float(img.get_width()) * 0.5, float(img.get_height()) * 0.5)
+		var distance := relative.length()
+		if step > 0 and prev_high_distance > 1e-4:
+			var ratio_step := absf(distance - prev_high_distance) / prev_high_distance
+			print("SAT_PENUMBRA_HIGH_STEP elev=%.1f dist=%.2f prev=%.2f ratio=%.3f" % [elev, distance, prev_high_distance, ratio_step])
+			max_high_ratio = maxf(max_high_ratio, ratio_step)
+		prev_high_distance = distance
+	print("SAT_PENUMBRA_SMOOTH_HIGH_SUN max_ratio=%.3f" % max_high_ratio)
+	_expect(max_high_ratio < 0.45, "sun_high_elevation_shadow_smooth_across_band", "max_ratio=%.3f" % max_high_ratio)
 	_camera.size = 6.0
 
 	var elevations := [90.0, 60.0, 45.0, 30.0, 20.0, 15.0, 10.0]

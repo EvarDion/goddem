@@ -620,7 +620,7 @@ is opt-in and disabled in production.
 
 ## Physical solar SAT penumbra and impostor orientation shading (2026-12-30)
 
-- Scripts: `sat_penumbra_test.gd/.tscn` (106 checks) and
+- Scripts: `sat_penumbra_test.gd/.tscn` (107 checks) and
   `impostor_orientation_test.gd/.tscn` (9 checks); source copies live in
   `animation-bench-webgpu/`.
 - Run from `animation-bench-webgpu` with the built console engine under

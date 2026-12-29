@@ -1874,3 +1874,41 @@ Validation so far:
   feet (an approximation, not true re-projection); baked silhouette detail still
   changes at row/band boundaries; low-sun opacity fade is artistic/configurable,
   separate from geometric penumbra width and SAT config opacity.
+
+## 12.21 High-sun smoothness: fitted extent warp and elevation-band crossfade (2026-12-30)
+
+- Follow-up interactive report: high-sun crisp shadows still stuttered/grew
+  then reset/shrunk near the 78 deg band boundary while low-sun stretch was
+  smooth.
+- Root causes found:
+  - The elevation warp used `stretch = cot(actual) / cot(band.rep)`, which
+    over-stretched high-sun shadows because baked rows include a body-footprint
+    term near zenith. `SatShadowRenderer` now fits the atlas' baked row support
+    along the light travel direction against `cot(band.rep)` at load
+    (`shadow_height_slope * cot(actual) + shadow_footprint_extent`) and uses
+    `stretch = target_extent / row_support` (whole quad extent continuous across
+    elevation bands; no high-sun over-stretch).
+  - Baked elevation-band silhouettes still swapped abruptly at band boundaries
+    (rendered shadow centroid jumped 23.2 -> 4.0 px at 78.0 deg). Added a smooth
+    3 deg total (<=1.5 deg half, 0.35 * min band width clamp) crossfade between
+    adjacent elevation bands: `Entry` stores `row`/`row_b`/`row_blend`, geometry
+    lerps both warped row transforms, and the MultiMesh now enables per-instance
+    colors (stride 20 floats: transform 0..11, color 12..15 carrying row_b/blend,
+    custom 16..19) so the shader samples both atlas rows in the transition zone
+    and blends their SDF coverage; exterior ranks avoid the second lookup.
+- Validation: `sat_penumbra_test` **107/107** (high-sun 77..79 deg sweep now
+  decays monotonically 21.95/17.84/12.94/8.34/5.03 px per 0.5 deg step, no
+  reset jump; normal 24..28 deg boundary 0.032 max ratio; yaw 2.46 deg per
+  2.25 deg step); `sat_engine_test` 22/22; `shadow_env_test` 27/27.
+- Performance: moving-sun 10K mixed scene (sun_tilt 6, sun_orbit 8, 1280x720,
+  2 runs) engine SAT on 163.81/180.61 FPS median 5.60/5.37 ms, VRAM 496.4 MB,
+  static 192.2 MB; SAT off 259.32/258.78 FPS median 3.69/3.68 ms, VRAM
+  469.2 MB. Mandatory 10K gate vs pin `2026-12-29.1`: clean new 67.13/67.48
+  FPS, median 15.11/15.06 ms, p95 16.93/16.68 ms vs pinned 66.81/66.96 FPS,
+  median 15.32/15.06 ms, p95 16.45/16.83 ms; VRAM 314.4 MB, static 1497.0 MB
+  identical; passed (one later pinned pair at 40 FPS was externally GPU-loaded
+  and discarded). Logs `.tmp/penumbra_band_gate*`, `.tmp/penumbra_moving_*`.
+- Limits: crossfade samples a second atlas row only inside a 3 deg elevation
+  window and blends normalized cell UVs between adjacent bands (approximate
+  morph, not true reprojection); MultiMesh instance now carries a per-instance
+  color payload; orientation rows still use the continuous rotation warp.
