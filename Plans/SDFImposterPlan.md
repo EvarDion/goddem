@@ -1912,3 +1912,19 @@ Validation so far:
   window and blends normalized cell UVs between adjacent bands (approximate
   morph, not true reprojection); MultiMesh instance now carries a per-instance
   color payload; orientation rows still use the continuous rotation warp.
+
+## 12.22 Minor known defect: tiny walk-loop SAT shadow skip (2026-12-30)
+
+- User report from the interactive moving-sun 10K demo (accepted as "almost
+  correct"): there is a tiny, barely noticeable skip in the SAT ground shadow
+  animation at the walk clip loop seam. Most visible on the dwarven axeman
+  (`dwarf_berserker`) after the final right step of the `Walk` loop, when the
+  clip wraps from its ending frame back to its starting frame. The mesh/VAT
+  animation itself is smooth; only the shadow animation has a small jump.
+- Suspected cause: discontinuity between the baked SAT ending frame and
+  starting frame (or the phase mapping at clip wrap), so the shadow playback is
+  not seamless across the loop boundary. Not investigated in this pass per user
+  instruction.
+- Severity: **minor defect** (subtle shadow-only seam, low visual impact).
+  Recorded for a future pass; not blocking current SAT penumbra/orientation
+  work.

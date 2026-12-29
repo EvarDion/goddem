@@ -782,5 +782,16 @@
     "limits": [
       "Crossfade blends normalized cell UVs between adjacent bands (approximate morph, not true reprojection); active only in short elevation windows; MultiMesh now uses per-instance colors."
     ]
-  }
+  },
+  "minor_known_defects": [
+    {
+      "id": "walk_loop_shadow_skip_2026_12_30",
+      "severity": "minor",
+      "reported_by": "user interactive visual inspection",
+      "scene": "moving-sun 10K mixed VAT/impostor demo",
+      "description": "Tiny shadow-only skip at the Walk clip loop seam (ending frame -> starting frame), most visible on dwarf_berserker (dwarven axeman) just after the final right step. Mesh/VAT animation is smooth; shadow animation has a small jump.",
+      "suspected_cause": "Discontinuity between baked SAT ending frame and starting frame or clip-wrap phase mapping.",
+      "status": "recorded, not investigated"
+    }
+  ]
 }
