@@ -1058,8 +1058,9 @@ void MultiMeshAnimator3D::_update_sat_shadow_context() {
 	const float tan_elevation = shadow_light_context != nullptr ? shadow_light_context->get_elevation_tangent() : 0.0f;
 	const Vector2 travel_horizontal = shadow_light_context != nullptr ? shadow_light_context->get_travel_horizontal() : Vector2();
 	const bool sun_above_horizon = shadow_light_context != nullptr ? shadow_light_context->is_sun_above_horizon() : true;
+	const float opacity_scale = shadow_light_context != nullptr ? shadow_light_context->get_opacity_scale() : 1.0f;
 	sat_shadow_renderer->set_solar_penumbra_state(sat_penumbra_mode, solar_scale, caster_height, max_world_width,
-			tan_elevation, travel_horizontal, sat_penumbra_height_gradient_enabled, sun_above_horizon);
+			tan_elevation, travel_horizontal, opacity_scale, sat_penumbra_height_gradient_enabled, sun_above_horizon);
 	if (terrain_heightfield != nullptr && terrain_heightfield->is_valid() && terrain_heightfield->get_height_texture().is_valid()) {
 		sat_shadow_renderer->set_terrain_state(terrain_heightfield->get_height_texture(), terrain_heightfield->get_min_xz(),
 				terrain_heightfield->get_size_xz(), terrain_heightfield->get_cell_size(), terrain_heightfield->get_cells_x(),
@@ -1202,12 +1203,40 @@ float MultiMeshAnimator3D::get_sat_penumbra_caster_height() const {
 	return shadow_light_context != nullptr ? shadow_light_context->get_penumbra_caster_height() : ShadowLightContext::DEFAULT_PENUMBRA_CASTER_HEIGHT;
 }
 
+void MultiMeshAnimator3D::set_sat_low_sun_opacity_scale(float p_scale) {
+	if (shadow_light_context == nullptr) {
+		return;
+	}
+	shadow_light_context->set_low_sun_opacity_scale(p_scale);
+	_update_sat_shadow_context();
+}
+
+float MultiMeshAnimator3D::get_sat_low_sun_opacity_scale() const {
+	return shadow_light_context != nullptr ? shadow_light_context->get_low_sun_opacity_scale() : ShadowLightContext::DEFAULT_LOW_SUN_OPACITY_SCALE;
+}
+
+void MultiMeshAnimator3D::set_sat_high_sun_opacity_scale(float p_scale) {
+	if (shadow_light_context == nullptr) {
+		return;
+	}
+	shadow_light_context->set_high_sun_opacity_scale(p_scale);
+	_update_sat_shadow_context();
+}
+
+float MultiMeshAnimator3D::get_sat_high_sun_opacity_scale() const {
+	return shadow_light_context != nullptr ? shadow_light_context->get_high_sun_opacity_scale() : ShadowLightContext::DEFAULT_HIGH_SUN_OPACITY_SCALE;
+}
+
 float MultiMeshAnimator3D::get_shadow_penumbra_world_width() const {
 	return shadow_light_context != nullptr ? shadow_light_context->get_penumbra_world_width() : 0.0f;
 }
 
 float MultiMeshAnimator3D::get_shadow_solar_softness_scale() const {
 	return shadow_light_context != nullptr ? shadow_light_context->get_solar_softness_scale() : ShadowLightContext::DEFAULT_SUN_ANGULAR_DIAMETER;
+}
+
+float MultiMeshAnimator3D::get_shadow_opacity_scale() const {
+	return shadow_light_context != nullptr ? shadow_light_context->get_opacity_scale() : 1.0f;
 }
 
 void MultiMeshAnimator3D::set_sat_low_sun_elevation_degrees(float p_degrees) {
@@ -3313,8 +3342,13 @@ void MultiMeshAnimator3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_sat_max_penumbra_world_width"), &MultiMeshAnimator3D::get_sat_max_penumbra_world_width);
 	ClassDB::bind_method(D_METHOD("set_sat_penumbra_caster_height", "height"), &MultiMeshAnimator3D::set_sat_penumbra_caster_height);
 	ClassDB::bind_method(D_METHOD("get_sat_penumbra_caster_height"), &MultiMeshAnimator3D::get_sat_penumbra_caster_height);
+	ClassDB::bind_method(D_METHOD("set_sat_low_sun_opacity_scale", "scale"), &MultiMeshAnimator3D::set_sat_low_sun_opacity_scale);
+	ClassDB::bind_method(D_METHOD("get_sat_low_sun_opacity_scale"), &MultiMeshAnimator3D::get_sat_low_sun_opacity_scale);
+	ClassDB::bind_method(D_METHOD("set_sat_high_sun_opacity_scale", "scale"), &MultiMeshAnimator3D::set_sat_high_sun_opacity_scale);
+	ClassDB::bind_method(D_METHOD("get_sat_high_sun_opacity_scale"), &MultiMeshAnimator3D::get_sat_high_sun_opacity_scale);
 	ClassDB::bind_method(D_METHOD("get_shadow_penumbra_world_width"), &MultiMeshAnimator3D::get_shadow_penumbra_world_width);
 	ClassDB::bind_method(D_METHOD("get_shadow_solar_softness_scale"), &MultiMeshAnimator3D::get_shadow_solar_softness_scale);
+	ClassDB::bind_method(D_METHOD("get_shadow_opacity_scale"), &MultiMeshAnimator3D::get_shadow_opacity_scale);
 	ClassDB::bind_method(D_METHOD("set_sat_low_sun_elevation_degrees", "degrees"), &MultiMeshAnimator3D::set_sat_low_sun_elevation_degrees);
 	ClassDB::bind_method(D_METHOD("get_sat_low_sun_elevation_degrees"), &MultiMeshAnimator3D::get_sat_low_sun_elevation_degrees);
 	ClassDB::bind_method(D_METHOD("set_sat_high_sun_elevation_degrees", "degrees"), &MultiMeshAnimator3D::set_sat_high_sun_elevation_degrees);
@@ -3398,6 +3432,8 @@ void MultiMeshAnimator3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "sat_min_elevation_squared", PROPERTY_HINT_RANGE, "0.0001,1,0.0001"), "set_sat_min_elevation_squared", "get_sat_min_elevation_squared");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "sat_max_penumbra_world_width", PROPERTY_HINT_RANGE, "0,20,0.01"), "set_sat_max_penumbra_world_width", "get_sat_max_penumbra_world_width");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "sat_penumbra_caster_height", PROPERTY_HINT_RANGE, "0,10,0.01"), "set_sat_penumbra_caster_height", "get_sat_penumbra_caster_height");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "sat_low_sun_opacity_scale", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_sat_low_sun_opacity_scale", "get_sat_low_sun_opacity_scale");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "sat_high_sun_opacity_scale", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_sat_high_sun_opacity_scale", "get_sat_high_sun_opacity_scale");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "sat_low_sun_elevation_degrees", PROPERTY_HINT_RANGE, "0,89,0.5"), "set_sat_low_sun_elevation_degrees", "get_sat_low_sun_elevation_degrees");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "sat_high_sun_elevation_degrees", PROPERTY_HINT_RANGE, "1,90,0.5"), "set_sat_high_sun_elevation_degrees", "get_sat_high_sun_elevation_degrees");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "sat_low_sun_softness", PROPERTY_HINT_RANGE, "0,16,0.05"), "set_sat_low_sun_softness", "get_sat_low_sun_softness");

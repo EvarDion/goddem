@@ -456,8 +456,13 @@ public:
 	float get_sat_max_penumbra_world_width() const;
 	void set_sat_penumbra_caster_height(float p_height);
 	float get_sat_penumbra_caster_height() const;
+	void set_sat_low_sun_opacity_scale(float p_scale);
+	float get_sat_low_sun_opacity_scale() const;
+	void set_sat_high_sun_opacity_scale(float p_scale);
+	float get_sat_high_sun_opacity_scale() const;
 	float get_shadow_penumbra_world_width() const;
 	float get_shadow_solar_softness_scale() const;
+	float get_shadow_opacity_scale() const;
 
 	void set_impostor_lighting_enabled(bool p_enabled);
 	bool is_impostor_lighting_enabled() const { return impostor_lighting_enabled; }

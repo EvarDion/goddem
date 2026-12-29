@@ -162,6 +162,35 @@ void ShadowLightContext::set_penumbra_caster_height(float p_height) {
 	penumbra_caster_height = CLAMP(p_height, 0.0f, 1000.0f);
 }
 
+void ShadowLightContext::set_low_sun_opacity_scale(float p_scale) {
+	if (!std::isfinite(p_scale)) {
+		return;
+	}
+	low_sun_opacity_scale = CLAMP(p_scale, 0.0f, 1.0f);
+}
+
+void ShadowLightContext::set_high_sun_opacity_scale(float p_scale) {
+	if (!std::isfinite(p_scale)) {
+		return;
+	}
+	high_sun_opacity_scale = CLAMP(p_scale, 0.0f, 1.0f);
+}
+
+float ShadowLightContext::get_opacity_scale_for_elevation(float p_elevation_degrees) const {
+	if (high_sun_elevation_degrees <= low_sun_elevation_degrees) {
+		return p_elevation_degrees >= high_sun_elevation_degrees ? high_sun_opacity_scale : low_sun_opacity_scale;
+	}
+	const float t = CLAMP((p_elevation_degrees - low_sun_elevation_degrees) /
+					(high_sun_elevation_degrees - low_sun_elevation_degrees),
+			0.0f, 1.0f);
+	const float smooth = t * t * (3.0f - 2.0f * t);
+	return Math::lerp(low_sun_opacity_scale, high_sun_opacity_scale, smooth);
+}
+
+float ShadowLightContext::get_opacity_scale() const {
+	return get_opacity_scale_for_elevation(elevation_degrees);
+}
+
 float ShadowLightContext::get_softness_for_elevation(float p_elevation_degrees) const {
 	if (high_sun_elevation_degrees <= low_sun_elevation_degrees) {
 		return p_elevation_degrees >= high_sun_elevation_degrees ? high_sun_softness : low_sun_softness;
@@ -196,6 +225,9 @@ Dictionary ShadowLightContext::get_info() const {
 	info["sun_above_horizon"] = is_sun_above_horizon();
 	info["penumbra_world_width"] = get_penumbra_world_width();
 	info["penumbra_caster_height"] = penumbra_caster_height;
+	info["opacity_scale"] = get_opacity_scale();
+	info["low_sun_opacity_scale"] = low_sun_opacity_scale;
+	info["high_sun_opacity_scale"] = high_sun_opacity_scale;
 	info["sun_angular_diameter"] = sun_angular_diameter;
 	info["min_elevation_squared"] = min_elevation_squared;
 	info["max_penumbra_world_width"] = max_penumbra_world_width;

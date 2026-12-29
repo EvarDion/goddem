@@ -88,7 +88,7 @@ public:
 	 */
 	void set_solar_penumbra_state(int p_mode, float p_solar_scale, float p_caster_height,
 			float p_max_world_width, float p_tan_elevation, const Vector2 &p_travel_horizontal,
-			bool p_height_gradient, bool p_sun_above_horizon);
+			float p_opacity_scale, bool p_height_gradient, bool p_sun_above_horizon);
 	void set_terrain_state(const Ref<Texture2D> &p_height_texture, const Vector2 &p_min_xz,
 			const Vector2 &p_size_xz, float p_cell_size, int p_res_x, int p_res_z, float p_bias);
 	void clear_terrain_state();
@@ -176,6 +176,7 @@ private:
 	float max_penumbra_world_width = DEFAULT_MAX_PENUMBRA_WORLD_WIDTH;
 	float penumbra_tan_elevation = 0.0f;
 	Vector2 penumbra_travel_xz;
+	float shadow_opacity_scale = 1.0f;
 	bool penumbra_height_gradient = false;
 	bool penumbra_sun_above_horizon = true;
 
@@ -193,6 +194,7 @@ private:
 	bool terrain_state_dirty = true;
 
 	float _get_penumbra_world_width() const;
+	float _get_effective_opacity() const;
 	AtlasState *_get_state(uint32_t p_index) const;
 	Ref<Mesh> _create_grid_mesh() const;
 	Ref<Shader> _create_shader() const;

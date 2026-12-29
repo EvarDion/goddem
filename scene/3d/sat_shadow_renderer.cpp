@@ -311,7 +311,7 @@ bool SatShadowRenderer::_create_material(AtlasState *p_state, String &r_error) {
 	p_state->material->set_shader_parameter("sat_frames", float(p_state->frames));
 	p_state->material->set_shader_parameter("timeline_time", 0.0f);
 	p_state->material->set_shader_parameter("pixel_range", p_state->pixel_range);
-	p_state->material->set_shader_parameter("opacity", config_cache_opacity);
+	p_state->material->set_shader_parameter("opacity", _get_effective_opacity());
 	p_state->material->set_shader_parameter("tier_tints", tier_tint_texture);
 	p_state->material->set_shader_parameter("softness_texels", softness_texels * float(p_state->tile) / 128.0f);
 	p_state->material->set_shader_parameter("penumbra_mode", penumbra_mode);
@@ -447,7 +447,7 @@ void SatShadowRenderer::_refresh_config() {
 		AtlasState *state = archetypes[i];
 		if (state != nullptr && state->material.is_valid()) {
 			state->material->set_shader_parameter("tier_tints", tier_tint_texture);
-			state->material->set_shader_parameter("opacity", config_cache_opacity);
+			state->material->set_shader_parameter("opacity", _get_effective_opacity());
 		}
 	}
 }
@@ -458,6 +458,7 @@ void SatShadowRenderer::_apply_light_to_material(AtlasState *p_state) {
 	}
 	const float base_softness = light_valid ? softness_texels : DEFAULT_SOFTNESS_TEXELS;
 	p_state->material->set_shader_parameter("softness_texels", base_softness * float(p_state->tile) / 128.0f);
+	p_state->material->set_shader_parameter("opacity", _get_effective_opacity());
 	p_state->material->set_shader_parameter("penumbra_mode", penumbra_mode);
 	p_state->material->set_shader_parameter("penumbra_solar_scale", solar_softness_scale);
 	p_state->material->set_shader_parameter("penumbra_max_world_width", max_penumbra_world_width);
@@ -525,8 +526,69 @@ Transform3D SatShadowRenderer::_make_shadow_transform(const AtlasState *p_state,
 	Vector3 az = p_entity_transform.basis.get_column(2);
 	ax = ax.length_squared() > 1e-12f ? ax.normalized() : Vector3(1.0f, 0.0f, 0.0f);
 	az = az.length_squared() > 1e-12f ? az.normalized() : Vector3(0.0f, 0.0f, 1.0f);
-	const Vector3 center = p_entity_transform.origin + ax * ((x0 + x1) * 0.5f) + az * ((z0 + z1) * 0.5f);
-	const Basis shadow_basis(ax * (x1 - x0), Vector3(0.0f, 1.0f, 0.0f), az * (z1 - z0));
+	const float center_x = (x0 + x1) * 0.5f;
+	const float center_z = (z0 + z1) * 0.5f;
+	const float width = x1 - x0;
+	const float depth = z1 - z0;
+	// Warp the baked row image continuously with the actual sun azimuth and
+	// elevation so shadows rotate and stretch smoothly instead of snapping at
+	// baked orientation/elevation-band boundaries. M maps baked row ground
+	// coordinates (entity XZ) to actual ground coordinates around the origin.
+	float m00 = 1.0f;
+	float m01 = 0.0f;
+	float m10 = 0.0f;
+	float m11 = 1.0f;
+	const Vector3 local_dir = p_entity_transform.basis.inverse().xform(light_direction);
+	const float local_len_sq = local_dir.length_squared();
+	if (local_len_sq > 1e-12f) {
+		const Vector3 local_light = local_dir / std::sqrt(local_len_sq);
+		const float horizontal_sq = local_light.x * local_light.x + local_light.z * local_light.z;
+		if (horizontal_sq > 1e-8f) {
+			const float phi = std::atan2(local_light.x, local_light.z);
+			const int orientations = MAX(p_state->orientations, 1);
+			const float row_step = Math::TAU / float(orientations);
+			const int orientation = Math::posmod(int(std::round(phi / row_step)), orientations);
+			const float row_phi = float(orientation) * row_step;
+			float delta = phi - row_phi;
+			if (delta > Math::PI) {
+				delta -= Math::TAU;
+			} else if (delta < -Math::PI) {
+				delta += Math::TAU;
+			}
+			const float sin_elevation = CLAMP(-local_light.y, 0.0f, 1.0f);
+			const float cos_elevation = std::sqrt(MAX(1.0f - sin_elevation * sin_elevation, 0.0f));
+			const float rep_radians = Math::deg_to_rad(p_state->bands[band_index].rep);
+			const float sin_rep = MAX(std::sin(rep_radians), 0.001f);
+			const float cot_rep = std::cos(rep_radians) / sin_rep;
+			float stretch = 1.0f;
+			if (cot_rep > 1e-4f && sin_elevation > 1e-4f) {
+				stretch = CLAMP((cos_elevation / sin_elevation) / cot_rep, 0.25f, 3.0f);
+			}
+			const float ux = std::sin(row_phi);
+			const float uz = std::cos(row_phi);
+			const float sm1 = stretch - 1.0f;
+			const float s00 = 1.0f + sm1 * ux * ux;
+			const float s01 = sm1 * ux * uz;
+			const float s10 = s01;
+			const float s11 = 1.0f + sm1 * uz * uz;
+			const float cos_delta = std::cos(delta);
+			const float sin_delta = std::sin(delta);
+			m00 = cos_delta * s00 + sin_delta * s10;
+			m01 = cos_delta * s01 + sin_delta * s11;
+			m10 = -sin_delta * s00 + cos_delta * s10;
+			m11 = -sin_delta * s01 + cos_delta * s11;
+		}
+	}
+	const float actual_center_x = m00 * center_x + m01 * center_z;
+	const float actual_center_z = m10 * center_x + m11 * center_z;
+	const float col_x_x = m00 * width;
+	const float col_x_z = m10 * width;
+	const float col_z_x = m01 * depth;
+	const float col_z_z = m11 * depth;
+	const Vector3 center = p_entity_transform.origin + ax * actual_center_x + az * actual_center_z;
+	const Vector3 world_col_x = ax * col_x_x + az * col_x_z;
+	const Vector3 world_col_z = ax * col_z_x + az * col_z_z;
+	const Basis shadow_basis(world_col_x, Vector3(0.0f, 1.0f, 0.0f), world_col_z);
 	return Transform3D(shadow_basis, center);
 }
 
@@ -692,7 +754,7 @@ void SatShadowRenderer::set_light_state(bool p_valid, const Vector3 &p_world_dir
 	}
 	const float effective_softness = p_valid ? MAX(p_softness_texels, 0.0f) : DEFAULT_SOFTNESS_TEXELS;
 	const bool valid_changed = light_valid != p_valid;
-	const bool direction_changed = light_direction.dot(direction) < 1.0f - 1e-7f;
+	const bool direction_changed = direction.distance_squared_to(light_direction) > 1e-12f;
 	const bool softness_changed = !Math::is_equal_approx(softness_texels, effective_softness);
 	if (valid_changed || direction_changed) {
 		light_valid = p_valid;
@@ -719,14 +781,19 @@ float SatShadowRenderer::_get_penumbra_world_width() const {
 	return MIN(penumbra_caster_height * solar_softness_scale, max_penumbra_world_width);
 }
 
+float SatShadowRenderer::_get_effective_opacity() const {
+	return CLAMP(config_cache_opacity, 0.0f, 1.0f) * CLAMP(shadow_opacity_scale, 0.0f, 1.0f);
+}
+
 void SatShadowRenderer::set_solar_penumbra_state(int p_mode, float p_solar_scale, float p_caster_height,
 		float p_max_world_width, float p_tan_elevation, const Vector2 &p_travel_horizontal,
-		bool p_height_gradient, bool p_sun_above_horizon) {
+		float p_opacity_scale, bool p_height_gradient, bool p_sun_above_horizon) {
 	const int mode = CLAMP(p_mode, int(PENUMBRA_HARD), int(PENUMBRA_PHYSICAL));
 	const float scale = std::isfinite(p_solar_scale) ? MAX(p_solar_scale, 0.0f) : DEFAULT_SOLAR_SOFTNESS_SCALE;
 	const float caster_height = std::isfinite(p_caster_height) ? CLAMP(p_caster_height, 0.0f, 1000.0f) : DEFAULT_PENUMBRA_CASTER_HEIGHT;
 	const float max_width = std::isfinite(p_max_world_width) ? CLAMP(p_max_world_width, 0.0f, 1000.0f) : DEFAULT_MAX_PENUMBRA_WORLD_WIDTH;
 	const float tangent = std::isfinite(p_tan_elevation) ? MAX(p_tan_elevation, 0.0f) : 0.0f;
+	const float opacity_scale = std::isfinite(p_opacity_scale) ? CLAMP(p_opacity_scale, 0.0f, 1.0f) : 1.0f;
 	Vector2 travel = p_travel_horizontal;
 	if (!std::isfinite(travel.x) || !std::isfinite(travel.y) || travel.length_squared() <= 1e-12f) {
 		travel = Vector2();
@@ -738,6 +805,7 @@ void SatShadowRenderer::set_solar_penumbra_state(int p_mode, float p_solar_scale
 			!Math::is_equal_approx(penumbra_caster_height, caster_height) ||
 			!Math::is_equal_approx(max_penumbra_world_width, max_width) ||
 			!Math::is_equal_approx(penumbra_tan_elevation, tangent) ||
+			!Math::is_equal_approx(shadow_opacity_scale, opacity_scale) ||
 			penumbra_height_gradient != p_height_gradient ||
 			penumbra_sun_above_horizon != p_sun_above_horizon ||
 			!penumbra_travel_xz.is_equal_approx(travel);
@@ -751,6 +819,7 @@ void SatShadowRenderer::set_solar_penumbra_state(int p_mode, float p_solar_scale
 	max_penumbra_world_width = max_width;
 	penumbra_tan_elevation = tangent;
 	penumbra_travel_xz = travel;
+	shadow_opacity_scale = opacity_scale;
 	penumbra_height_gradient = p_height_gradient;
 	penumbra_sun_above_horizon = p_sun_above_horizon;
 	penumbra_state_dirty = true;
@@ -1010,6 +1079,8 @@ Dictionary SatShadowRenderer::get_statistics() const {
 	stats["penumbra_sun_above_horizon"] = penumbra_sun_above_horizon;
 	stats["penumbra_tan_elevation"] = penumbra_tan_elevation;
 	stats["penumbra_travel_xz"] = penumbra_travel_xz;
+	stats["opacity_scale"] = shadow_opacity_scale;
+	stats["effective_opacity"] = _get_effective_opacity();
 	stats["terrain_valid"] = terrain_valid;
 	return stats;
 }

@@ -44,6 +44,8 @@ public:
 	static constexpr float DEFAULT_MIN_ELEVATION_SQUARED = 0.0019f;
 	static constexpr float DEFAULT_MAX_PENUMBRA_WORLD_WIDTH = 2.0f;
 	static constexpr float DEFAULT_PENUMBRA_CASTER_HEIGHT = 1.8f;
+	static constexpr float DEFAULT_LOW_SUN_OPACITY_SCALE = 0.35f;
+	static constexpr float DEFAULT_HIGH_SUN_OPACITY_SCALE = 1.0f;
 
 	/** SAT penumbra reconstruction mode: preserved hard edge, legacy curve, or physical solar penumbra. */
 	enum PenumbraMode {
@@ -77,6 +79,8 @@ private:
 	float min_elevation_squared = DEFAULT_MIN_ELEVATION_SQUARED;
 	float max_penumbra_world_width = DEFAULT_MAX_PENUMBRA_WORLD_WIDTH;
 	float penumbra_caster_height = DEFAULT_PENUMBRA_CASTER_HEIGHT;
+	float low_sun_opacity_scale = DEFAULT_LOW_SUN_OPACITY_SCALE;
+	float high_sun_opacity_scale = DEFAULT_HIGH_SUN_OPACITY_SCALE;
 
 	void _recompute_solar();
 
@@ -124,6 +128,12 @@ public:
 	float get_max_penumbra_world_width() const { return max_penumbra_world_width; }
 	void set_penumbra_caster_height(float p_height);
 	float get_penumbra_caster_height() const { return penumbra_caster_height; }
+	void set_low_sun_opacity_scale(float p_scale);
+	float get_low_sun_opacity_scale() const { return low_sun_opacity_scale; }
+	void set_high_sun_opacity_scale(float p_scale);
+	float get_high_sun_opacity_scale() const { return high_sun_opacity_scale; }
+	float get_opacity_scale_for_elevation(float p_elevation_degrees) const;
+	float get_opacity_scale() const;
 
 	/**
 	 * Maps a sun elevation to SAT SDF softness in reference-128 texels.
