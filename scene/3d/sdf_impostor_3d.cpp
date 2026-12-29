@@ -8,6 +8,7 @@
 #include "scene/3d/sdf_impostor_3d.h"
 #include "scene/3d/sdf_impostor_shader.h"
 
+#include "core/goddem/sat/sat_shadow_config.h"
 #include "core/io/file_access.h"
 #include "core/io/image.h"
 #include "core/io/json.h"
@@ -161,12 +162,15 @@ void SdfImpostor3D::_clear_impostor() {
 	palette_regions = 0;
 	palette_rows = 0;
 	palette_id = 0;
+	shadow_coverage = 0.0f;
+	shadow_tier = 0;
 	palette_names.clear();
 	material = Ref<ShaderMaterial>();
 	color_texture = Ref<Texture2D>();
 	silhouette_texture = Ref<Texture2D>();
 	region_texture = Ref<Texture2D>();
 	palette_texture = Ref<Texture2D>();
+	shadow_tint_texture = Ref<Texture2D>();
 	quad_mesh = Ref<Mesh>();
 	set_mesh(Ref<Mesh>());
 }
@@ -408,6 +412,7 @@ bool SdfImpostor3D::_load_manifest(String &r_error) {
 	playback_speed = 1.0f;
 	playing = frame_count > 1;
 	_update_animation_uniforms();
+	_refresh_shadow_lighting();
 	set_mesh(quad_mesh);
 	set_surface_override_material(0, material);
 	set_custom_aabb(AABB(Vector3(-8.0f, -8.0f, -8.0f), Vector3(16.0f, 16.0f, 16.0f)));
@@ -419,6 +424,24 @@ void SdfImpostor3D::_apply_overrides() {
 	if (material.is_valid()) {
 		material->set_shader_parameter("view_override", view_override);
 		material->set_shader_parameter("band_override", band_override);
+	}
+}
+
+void SdfImpostor3D::_refresh_shadow_lighting() {
+	const SAT::ShadowLodConfig config = SAT::get_config();
+	Ref<Image> image = Image::create_empty(8, 1, false, Image::FORMAT_RGBA8);
+	if (image.is_valid()) {
+		for (int i = 0; i < 8; i++) {
+			const Color tint = config.tint_enabled && i < config.lod_tints.size() ? config.lod_tints[i] : Color(0.0f, 0.0f, 0.0f, 1.0f);
+			image->set_pixel(i, 0, Color(tint.r, tint.g, tint.b, 1.0f));
+		}
+		shadow_tint_texture = ImageTexture::create_from_image(image);
+	}
+	if (material.is_valid()) {
+		material->set_shader_parameter("shadow_tints", shadow_tint_texture);
+		material->set_shader_parameter("shadow_opacity", config.opacity);
+		material->set_shader_parameter("shadow_coverage", shadow_coverage);
+		material->set_shader_parameter("shadow_tier", shadow_tier);
 	}
 }
 
@@ -576,6 +599,24 @@ void SdfImpostor3D::set_band_override(int p_band) {
 	_apply_overrides();
 }
 
+void SdfImpostor3D::set_shadow_coverage(float p_coverage) {
+	if (!std::isfinite(p_coverage) || p_coverage < 0.0f || p_coverage > 1.0f) {
+		ERR_PRINT("SdfImpostor3D: shadow_coverage must be in [0, 1].");
+		return;
+	}
+	shadow_coverage = p_coverage;
+	_refresh_shadow_lighting();
+}
+
+void SdfImpostor3D::set_shadow_tier(int p_tier) {
+	if (p_tier < 0 || p_tier > 7) {
+		ERR_PRINT("SdfImpostor3D: shadow_tier must be in [0, 7].");
+		return;
+	}
+	shadow_tier = p_tier;
+	_refresh_shadow_lighting();
+}
+
 Dictionary SdfImpostor3D::get_impostor_info() const {
 	Dictionary info;
 	info["valid"] = impostor_valid;
@@ -595,6 +636,8 @@ Dictionary SdfImpostor3D::get_impostor_info() const {
 	info["palette_names"] = palette_names;
 	info["view_override"] = view_override;
 	info["band_override"] = band_override;
+	info["shadow_coverage"] = shadow_coverage;
+	info["shadow_tier"] = shadow_tier;
 	info["pixel_range"] = pixel_range;
 	if (color_texture.is_valid()) {
 		info["atlas_size"] = Vector2(color_texture->get_width(), color_texture->get_height());
@@ -630,6 +673,10 @@ void SdfImpostor3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_palette_id"), &SdfImpostor3D::get_palette_id);
 	ClassDB::bind_method(D_METHOD("get_palette_count"), &SdfImpostor3D::get_palette_count);
 	ClassDB::bind_method(D_METHOD("get_palette_names"), &SdfImpostor3D::get_palette_names);
+	ClassDB::bind_method(D_METHOD("set_shadow_coverage", "coverage"), &SdfImpostor3D::set_shadow_coverage);
+	ClassDB::bind_method(D_METHOD("get_shadow_coverage"), &SdfImpostor3D::get_shadow_coverage);
+	ClassDB::bind_method(D_METHOD("set_shadow_tier", "tier"), &SdfImpostor3D::set_shadow_tier);
+	ClassDB::bind_method(D_METHOD("get_shadow_tier"), &SdfImpostor3D::get_shadow_tier);
 	ClassDB::bind_method(D_METHOD("get_impostor_info"), &SdfImpostor3D::get_impostor_info);
 
 	ADD_PROPERTY(PropertyInfo(Variant::STRING, "manifest_path", PROPERTY_HINT_FILE, "*.json"), "set_manifest_path", "get_manifest_path");
@@ -639,4 +686,6 @@ void SdfImpostor3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "animation_phase", PROPERTY_HINT_RANGE, "0,1,0.001"), "set_animation_phase", "get_animation_phase");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "animation_speed"), "set_animation_speed", "get_animation_speed");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "palette_id", PROPERTY_HINT_RANGE, "0,8,1"), "set_palette_id", "get_palette_id");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "shadow_coverage", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_shadow_coverage", "get_shadow_coverage");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "shadow_tier", PROPERTY_HINT_RANGE, "0,7,1"), "set_shadow_tier", "get_shadow_tier");
 }

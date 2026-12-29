@@ -88,6 +88,19 @@ public:
 	void set_entity_animation(uint32_t p_archetype_index, uint32_t p_local_index, float p_phase_offset, float p_clip_row, float p_phase_rate);
 	void set_entity_palette(uint32_t p_archetype_index, uint32_t p_local_index, int p_palette_id);
 	void set_entity_transition_alpha(uint32_t p_archetype_index, uint32_t p_local_index, float p_alpha);
+	/**
+	 * Sets per-entity SAT shadow coverage/tier for impostor darkening/tinting.
+	 * Purpose: Reuses the engine SAT shadow opacity and per-tier display tint
+	 * palette; the SAT runtime supplies the sampled coverage and tier.
+	 * Parameters: p_archetype_index - archetype; p_local_index - entry;
+	 * p_coverage - coverage in [0, 1] (clamped); p_tier - tier index clamped to 0..7.
+	 * Returns: Nothing.
+	 * Side effects: Marks the shard buffer dirty; tint/opacity uniforms refresh on flush.
+	 * Thread safety: Main thread only.
+	 * Performance: O(1) write plus one dirty flag per change.
+	 * Limitations: Does not sample SAT atlases; no baked shadow data is stored.
+	 */
+	void set_entity_shadow(uint32_t p_archetype_index, uint32_t p_local_index, float p_coverage, int p_tier);
 
 	void set_scenario(RID p_scenario);
 	void set_active(bool p_active);
@@ -104,6 +117,8 @@ private:
 		float phase_offset = 0.0f;
 		float phase_rate = 0.0f;
 		float transition_alpha = 1.0f;
+		float shadow_coverage = 0.0f;
+		int shadow_tier = 0;
 		int clip_id = 0;
 		int palette_id = 0;
 		bool active = false;
@@ -160,6 +175,10 @@ private:
 	LocalVector<ArchetypeState *> archetypes;
 	HashMap<String, uint32_t> archetype_lookup;
 	Ref<Mesh> quad_mesh;
+	Ref<Texture2D> shadow_tint_texture;
+	float shadow_cache_opacity = -1.0f;
+	Color shadow_cache_tints[8];
+	bool shadow_cache_valid = false;
 	RID scenario;
 	bool active = true;
 	bool shutdown_done = false;
@@ -169,6 +188,7 @@ private:
 	Ref<Mesh> _create_quad_mesh() const;
 	Ref<Shader> _create_shader() const;
 	bool _create_material(ArchetypeState *p_state, String &r_error);
+	void _refresh_shadow_lighting();
 	void _ensure_entity_slots(ArchetypeState *p_state, uint32_t p_local_index);
 	int _resolve_shard(ArchetypeState *p_state, uint64_t p_cell_key);
 	bool _create_shard(ArchetypeState *p_state, uint64_t p_cell_key, int &r_shard_index, String &r_error);

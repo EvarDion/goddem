@@ -41,6 +41,7 @@ class SdfImpostor3D : public MeshInstance3D {
 	Ref<Texture2D> silhouette_texture;
 	Ref<Texture2D> region_texture;
 	Ref<Texture2D> palette_texture;
+	Ref<Texture2D> shadow_tint_texture;
 	Ref<Mesh> quad_mesh;
 	bool impostor_valid = false;
 	int view_override = -1;
@@ -58,9 +59,12 @@ class SdfImpostor3D : public MeshInstance3D {
 	int palette_regions = 0;
 	int palette_rows = 0;
 	int palette_id = 0;
+	float shadow_coverage = 0.0f;
+	int shadow_tier = 0;
 	PackedStringArray palette_names;
 
 	bool _load_manifest(String &r_error);
+	void _refresh_shadow_lighting();
 	bool _load_atlas_texture(const String &p_relative_path, const String &p_manifest_path, const String &p_role, Ref<Texture2D> &r_texture, String &r_error);
 	Ref<Mesh> _create_quad_mesh() const;
 	void _apply_overrides();
@@ -229,6 +233,33 @@ public:
 	int get_palette_id() const { return palette_id; }
 	int get_palette_count() const { return palette_rows; }
 	PackedStringArray get_palette_names() const { return palette_names; }
+
+	/**
+	 * Sets SAT shadow coverage used to darken/tint this fixed-colour impostor.
+	 * Purpose: Lets the SAT shadow runtime drive visible darkening from existing
+	 * coverage data without baking shadows into the SDF atlas.
+	 * Parameters: p_coverage - shadow coverage in [0, 1]; 0 leaves the impostor unshaded.
+	 * Returns: Nothing; invalid values are rejected with ERR_PRINT.
+	 * Side effects: Refreshes the shader shadow uniforms immediately when loaded.
+	 * Thread safety: Main thread only.
+	 * Performance: O(1) plus one tiny 8x1 tint texture rebuild.
+	 * Limitations: Uses the engine SAT opacity and per-tier tint palette; does not sample SAT atlases itself.
+	 */
+	void set_shadow_coverage(float p_coverage);
+	float get_shadow_coverage() const { return shadow_coverage; }
+
+	/**
+	 * Selects the SAT shadow LOD tier whose engine display tint is used.
+	 * Purpose: Matches the existing SAT debug tint palette when tinting is enabled.
+	 * Parameters: p_tier - shadow tier index in [0, 7] (max SAT LOD levels).
+	 * Returns: Nothing; invalid values are rejected with ERR_PRINT.
+	 * Side effects: Refreshes the shader shadow uniforms immediately when loaded.
+	 * Thread safety: Main thread only.
+	 * Performance: O(1) plus one tiny 8x1 tint texture rebuild.
+	 * Limitations: Black when engine SAT tinting is disabled.
+	 */
+	void set_shadow_tier(int p_tier);
+	int get_shadow_tier() const { return shadow_tier; }
 
 	/**
 	 * Returns metadata useful for diagnostics and tests.

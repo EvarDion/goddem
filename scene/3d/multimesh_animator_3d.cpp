@@ -254,6 +254,8 @@ void MultiMeshAnimator3D::_initialize_entity_slot(uint32_t p_slot) {
 	entity_impostor_indices[p_slot] = UINT32_MAX;
 	entity_impostor_clips[p_slot] = 0;
 	entity_palette_ids[p_slot] = 0;
+	entity_shadow_coverages[p_slot] = 0.0f;
+	entity_shadow_tiers[p_slot] = 0;
 	entity_lod_distances[p_slot] = 0.0f;
 	entity_transition_render_indices[p_slot] = UINT32_MAX;
 	entity_transition_representations[p_slot] = uint8_t(REPRESENTATION_BONEVAT_BATCH);
@@ -281,6 +283,8 @@ void MultiMeshAnimator3D::_resize_entity_arrays(uint32_t p_new_size) {
 	entity_impostor_indices.resize(p_new_size);
 	entity_impostor_clips.resize(p_new_size);
 	entity_palette_ids.resize(p_new_size);
+	entity_shadow_coverages.resize(p_new_size);
+	entity_shadow_tiers.resize(p_new_size);
 	entity_lod_distances.resize(p_new_size);
 	entity_transition_render_indices.resize(p_new_size);
 	entity_transition_representations.resize(p_new_size);
@@ -424,8 +428,12 @@ uint32_t MultiMeshAnimator3D::_add_impostor_render_entry(uint32_t p_slot, String
 	}
 	const float rate = _entity_phase_rate(p_slot);
 	const float offset = _entity_phase_offset(p_slot, rate);
-	return impostor_renderer->add_entity(archetype_index, entity_transforms[p_slot], offset,
+	const uint32_t local_index = impostor_renderer->add_entity(archetype_index, entity_transforms[p_slot], offset,
 			entity_impostor_clips[p_slot], rate, entity_palette_ids[p_slot], entity_visible[p_slot] != 0, r_error);
+	if (local_index != UINT32_MAX) {
+		impostor_renderer->set_entity_shadow(archetype_index, local_index, entity_shadow_coverages[p_slot], entity_shadow_tiers[p_slot]);
+	}
+	return local_index;
 }
 
 void MultiMeshAnimator3D::_notification(int p_what) {
@@ -632,6 +640,25 @@ void MultiMeshAnimator3D::_sync_entity_transition_transform(uint32_t p_slot, con
 	const uint32_t rig_index = entity_rig_indices[p_slot];
 	if (rig_index < rigs.size()) {
 		renderer->set_entity_transform(rigs[rig_index]->get_instance_id(), outgoing_index, p_transform);
+	}
+}
+
+void MultiMeshAnimator3D::_sync_entity_shadow_to_renderer(uint32_t p_slot) {
+	if (impostor_renderer == nullptr) {
+		return;
+	}
+	const uint32_t archetype_index = entity_impostor_indices[p_slot];
+	if (archetype_index == UINT32_MAX) {
+		return;
+	}
+	if (_is_impostor_entity(p_slot) && entity_render_indices[p_slot] != UINT32_MAX) {
+		impostor_renderer->set_entity_shadow(archetype_index, entity_render_indices[p_slot],
+				entity_shadow_coverages[p_slot], entity_shadow_tiers[p_slot]);
+	}
+	if (entity_transition_render_indices[p_slot] != UINT32_MAX &&
+			entity_transition_representations[p_slot] == uint8_t(REPRESENTATION_SDF_IMPOSTOR)) {
+		impostor_renderer->set_entity_shadow(archetype_index, entity_transition_render_indices[p_slot],
+				entity_shadow_coverages[p_slot], entity_shadow_tiers[p_slot]);
 	}
 }
 
@@ -982,6 +1009,50 @@ int MultiMeshAnimator3D::get_entity_palette(EntityID p_entity) const {
 		ERR_FAIL_V_MSG(-1, "MultiMeshAnimator3D: get_entity_palette received an invalid or stale EntityID.");
 	}
 	return entity_palette_ids[slot];
+}
+
+void MultiMeshAnimator3D::set_entity_shadow_coverage(EntityID p_entity, float p_coverage) {
+	uint32_t slot;
+	if (!_decode_entity(p_entity, slot)) {
+		ERR_PRINT("MultiMeshAnimator3D: set_entity_shadow_coverage received an invalid or stale EntityID.");
+		return;
+	}
+	if (!std::isfinite(p_coverage) || p_coverage < 0.0f || p_coverage > 1.0f) {
+		ERR_PRINT("MultiMeshAnimator3D: shadow coverage must be finite and in [0, 1].");
+		return;
+	}
+	entity_shadow_coverages[slot] = p_coverage;
+	_sync_entity_shadow_to_renderer(slot);
+}
+
+float MultiMeshAnimator3D::get_entity_shadow_coverage(EntityID p_entity) const {
+	uint32_t slot;
+	if (!_decode_entity(p_entity, slot)) {
+		ERR_FAIL_V_MSG(0.0f, "MultiMeshAnimator3D: get_entity_shadow_coverage received an invalid or stale EntityID.");
+	}
+	return entity_shadow_coverages[slot];
+}
+
+void MultiMeshAnimator3D::set_entity_shadow_tier(EntityID p_entity, int p_tier) {
+	uint32_t slot;
+	if (!_decode_entity(p_entity, slot)) {
+		ERR_PRINT("MultiMeshAnimator3D: set_entity_shadow_tier received an invalid or stale EntityID.");
+		return;
+	}
+	if (p_tier < 0 || p_tier > 7) {
+		ERR_PRINT("MultiMeshAnimator3D: shadow tier must be in [0, 7].");
+		return;
+	}
+	entity_shadow_tiers[slot] = p_tier;
+	_sync_entity_shadow_to_renderer(slot);
+}
+
+int MultiMeshAnimator3D::get_entity_shadow_tier(EntityID p_entity) const {
+	uint32_t slot;
+	if (!_decode_entity(p_entity, slot)) {
+		ERR_FAIL_V_MSG(0, "MultiMeshAnimator3D: get_entity_shadow_tier received an invalid or stale EntityID.");
+	}
+	return entity_shadow_tiers[slot];
 }
 
 void MultiMeshAnimator3D::set_entity_lod_distance(EntityID p_entity, float p_distance) {
@@ -1823,6 +1894,10 @@ void MultiMeshAnimator3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_entity_impostor_archetype", "entity", "manifest_path", "clip_id"), &MultiMeshAnimator3D::set_entity_impostor_archetype, DEFVAL(0));
 	ClassDB::bind_method(D_METHOD("set_entity_palette", "entity", "palette_id"), &MultiMeshAnimator3D::set_entity_palette);
 	ClassDB::bind_method(D_METHOD("get_entity_palette", "entity"), &MultiMeshAnimator3D::get_entity_palette);
+	ClassDB::bind_method(D_METHOD("set_entity_shadow_coverage", "entity", "coverage"), &MultiMeshAnimator3D::set_entity_shadow_coverage);
+	ClassDB::bind_method(D_METHOD("get_entity_shadow_coverage", "entity"), &MultiMeshAnimator3D::get_entity_shadow_coverage);
+	ClassDB::bind_method(D_METHOD("set_entity_shadow_tier", "entity", "tier"), &MultiMeshAnimator3D::set_entity_shadow_tier);
+	ClassDB::bind_method(D_METHOD("get_entity_shadow_tier", "entity"), &MultiMeshAnimator3D::get_entity_shadow_tier);
 	ClassDB::bind_method(D_METHOD("set_entity_lod_distance", "entity", "distance"), &MultiMeshAnimator3D::set_entity_lod_distance);
 	ClassDB::bind_method(D_METHOD("get_entity_lod_distance", "entity"), &MultiMeshAnimator3D::get_entity_lod_distance);
 	ClassDB::bind_method(D_METHOD("set_lod_hysteresis", "hysteresis"), &MultiMeshAnimator3D::set_lod_hysteresis);

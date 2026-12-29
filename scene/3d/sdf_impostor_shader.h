@@ -9,11 +9,13 @@
 
 /**
  * Shared shader source for standalone SdfImpostor3D and batched population
- * rendering. When use_instance_data is 1, phase offset, palette id, phase rate
- * and LOD transition coverage come from INSTANCE_CUSTOM (x, y, z, w); otherwise
- * they come from the standalone node's uniforms. The transition dither is
- * complementary to the VAT batch shader so a crossfade partitions screen pixels
- * between the two representations without changing depth or cutout semantics.
+ * rendering. When use_instance_data is 1, INSTANCE_CUSTOM carries phase offset
+ * (x), packed palette id + shadow tier (y), phase rate (z), and packed
+ * transition alpha + shadow coverage (w); otherwise they come from standalone
+ * uniforms. The transition dither is complementary to the VAT batch shader so
+ * a crossfade partitions screen pixels between the two representations without
+ * changing depth or cutout semantics. SAT shadow darkening/tinting reuses the
+ * engine SAT opacity and per-tier display tint palette via per-entity coverage.
  */
 static const char *SDF_IMPOSTOR_SHADER = R"(
 shader_type spatial;
@@ -46,9 +48,15 @@ uniform int use_instance_data = 0;
 uniform int view_override = -1;
 uniform int band_override = -1;
 uniform float transition_alpha = 1.0;
+uniform sampler2D shadow_tints : filter_nearest, repeat_disable;
+uniform float shadow_opacity = 0.8;
+uniform float shadow_coverage = 0.0;
+uniform int shadow_tier = 0;
 varying vec2 v_atlas_uv;
 varying float v_palette_id;
 varying float v_transition_alpha;
+varying float v_shadow_coverage;
+varying float v_shadow_tier;
 
 void vertex() {
 	vec3 center = (MODEL_MATRIX * vec4(center_offset, 1.0)).xyz;
@@ -89,14 +97,22 @@ void vertex() {
 	float local_phase_scale = phase_rate / max(duration, 0.0001);
 	float local_palette_id = float(palette_id);
 	float local_transition_alpha = transition_alpha;
+	float local_shadow_coverage = shadow_coverage;
+	float local_shadow_tier = float(shadow_tier);
 	if (use_instance_data > 0) {
 		local_phase_offset = INSTANCE_CUSTOM.x;
-		local_palette_id = INSTANCE_CUSTOM.y;
+		float packed_palette = floor(INSTANCE_CUSTOM.y + 0.5);
+		local_palette_id = mod(packed_palette, 65536.0);
+		local_shadow_tier = floor(packed_palette / 65536.0);
 		local_phase_scale = INSTANCE_CUSTOM.z;
-		local_transition_alpha = INSTANCE_CUSTOM.w;
+		float packed_alpha = floor(INSTANCE_CUSTOM.w + 0.5);
+		local_transition_alpha = mod(packed_alpha, 256.0) / 255.0;
+		local_shadow_coverage = floor(packed_alpha / 256.0) / 255.0;
 	}
 	v_palette_id = local_palette_id;
 	v_transition_alpha = clamp(local_transition_alpha, 0.0, 1.0);
+	v_shadow_coverage = clamp(local_shadow_coverage, 0.0, 1.0);
+	v_shadow_tier = local_shadow_tier;
 	int frame = 0;
 	if (frame_count > 1) {
 		float raw_phase = local_phase_offset + timeline_time * local_phase_scale;
@@ -147,6 +163,12 @@ void fragment() {
 					(v_palette_id + 0.5) / float(max(palette_rows, 1)));
 			color = texture(palette_tex, palette_uv).rgb;
 		}
+	}
+	if (v_shadow_coverage > 0.001 && shadow_opacity > 0.001) {
+		int tier = clamp(int(floor(v_shadow_tier + 0.5)), 0, 7);
+		vec3 shadow_tint = texelFetch(shadow_tints, ivec2(tier, 0), 0).rgb;
+		float shadow_strength = clamp(v_shadow_coverage * shadow_opacity, 0.0, 1.0);
+		color = mix(color, shadow_tint, shadow_strength);
 	}
 	ALBEDO = color;
 }

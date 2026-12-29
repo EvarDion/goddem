@@ -8,6 +8,7 @@
 #include "scene/3d/sdf_impostor_renderer.h"
 #include "scene/3d/sdf_impostor_shader.h"
 
+#include "core/goddem/sat/sat_shadow_config.h"
 #include "core/io/file_access.h"
 #include "core/io/image.h"
 #include "core/io/json.h"
@@ -115,6 +116,20 @@ uint64_t _impostor_shard_cell_key(const Transform3D &p_transform, float p_cell_s
 	return (uint64_t(uint32_t(cell_x)) << 32) | uint64_t(uint32_t(cell_z));
 }
 
+float _pack_palette_and_tier(int p_palette_id, int p_shadow_tier) {
+	return float(p_palette_id) + float(CLAMP(p_shadow_tier, 0, 7)) * 65536.0f;
+}
+
+float _pack_transition_and_coverage(float p_alpha, float p_coverage) {
+	const int alpha_byte = int(CLAMP(p_alpha, 0.0f, 1.0f) * 255.0f + 0.5f);
+	const int coverage_byte = int(CLAMP(p_coverage, 0.0f, 1.0f) * 255.0f + 0.5f);
+	return float(alpha_byte) + float(coverage_byte) * 256.0f;
+}
+
+bool _color_parts_equal(const Color &p_a, const Color &p_b) {
+	return Math::is_equal_approx(p_a.r, p_b.r) && Math::is_equal_approx(p_a.g, p_b.g) && Math::is_equal_approx(p_a.b, p_b.b);
+}
+
 } // namespace
 
 SdfImpostorRenderer::SdfImpostorRenderer() {
@@ -173,6 +188,10 @@ bool SdfImpostorRenderer::_create_material(ArchetypeState *p_state, String &r_er
 	p_state->material->set_shader_parameter("palette_id", 0);
 	p_state->material->set_shader_parameter("use_instance_data", 1);
 	p_state->material->set_shader_parameter("transition_alpha", 1.0f);
+	p_state->material->set_shader_parameter("shadow_coverage", 0.0f);
+	p_state->material->set_shader_parameter("shadow_tier", 0);
+	p_state->material->set_shader_parameter("shadow_tints", shadow_tint_texture);
+	p_state->material->set_shader_parameter("shadow_opacity", MAX(shadow_cache_opacity, 0.0f));
 	p_state->material->set_shader_parameter("frame_count", p_state->frame_count);
 	p_state->material->set_shader_parameter("duration", float(p_state->duration));
 	p_state->material->set_shader_parameter("looping", p_state->looping ? 1.0f : 0.0f);
@@ -183,6 +202,45 @@ bool SdfImpostorRenderer::_create_material(ArchetypeState *p_state, String &r_er
 	p_state->material->set_shader_parameter("view_count", p_state->view_count);
 	p_state->material->set_shader_parameter("band_count", p_state->band_count);
 	return p_state->material.is_valid();
+}
+
+void SdfImpostorRenderer::_refresh_shadow_lighting() {
+	const SAT::ShadowLodConfig config = SAT::get_config();
+	Color tints[8];
+	for (int i = 0; i < 8; i++) {
+		tints[i] = config.tint_enabled && i < config.lod_tints.size() ? config.lod_tints[i] : Color(0.0f, 0.0f, 0.0f, 1.0f);
+	}
+	bool changed = !shadow_cache_valid || !Math::is_equal_approx(shadow_cache_opacity, config.opacity);
+	if (!changed) {
+		for (int i = 0; i < 8; i++) {
+			if (!_color_parts_equal(tints[i], shadow_cache_tints[i])) {
+				changed = true;
+				break;
+			}
+		}
+	}
+	if (!changed) {
+		return;
+	}
+	Ref<Image> image = Image::create_empty(8, 1, false, Image::FORMAT_RGBA8);
+	if (image.is_valid()) {
+		for (int i = 0; i < 8; i++) {
+			image->set_pixel(i, 0, Color(tints[i].r, tints[i].g, tints[i].b, 1.0f));
+		}
+		shadow_tint_texture = ImageTexture::create_from_image(image);
+	}
+	for (int i = 0; i < 8; i++) {
+		shadow_cache_tints[i] = tints[i];
+	}
+	shadow_cache_opacity = config.opacity;
+	shadow_cache_valid = true;
+	for (uint32_t i = 0; i < archetypes.size(); i++) {
+		ArchetypeState *state = archetypes[i];
+		if (state->material.is_valid()) {
+			state->material->set_shader_parameter("shadow_tints", shadow_tint_texture);
+			state->material->set_shader_parameter("shadow_opacity", shadow_cache_opacity);
+		}
+	}
 }
 
 bool SdfImpostorRenderer::_load_manifest(ArchetypeState *p_state, String &r_error) {
@@ -320,6 +378,7 @@ bool SdfImpostorRenderer::_load_manifest(ArchetypeState *p_state, String &r_erro
 	p_state->palette_rows = palette_rows;
 	p_state->world_size = world_size;
 	p_state->center_offset = center_offset;
+	_refresh_shadow_lighting();
 	if (!_create_material(p_state, r_error)) {
 		r_error = "failed to create impostor material";
 		return false;
@@ -638,6 +697,8 @@ uint32_t SdfImpostorRenderer::add_entity(uint32_t p_archetype_index, const Trans
 	entry.phase_offset = p_phase_offset;
 	entry.phase_rate = p_phase_rate;
 	entry.transition_alpha = 1.0f;
+	entry.shadow_coverage = 0.0f;
+	entry.shadow_tier = 0;
 	entry.clip_id = p_clip_id;
 	entry.palette_id = p_palette_id;
 	entry.active = false;
@@ -759,6 +820,19 @@ void SdfImpostorRenderer::set_entity_transition_alpha(uint32_t p_archetype_index
 	shard.buffer_dirty = true;
 }
 
+void SdfImpostorRenderer::set_entity_shadow(uint32_t p_archetype_index, uint32_t p_local_index, float p_coverage, int p_tier) {
+	ArchetypeState *state = _get_state(p_archetype_index);
+	const int shard_index = state != nullptr ? _shard_for_local(state, p_local_index) : -1;
+	const int32_t dense = state != nullptr ? _dense_for_local(state, p_local_index) : -1;
+	if (state == nullptr || shard_index < 0 || dense < 0) {
+		return;
+	}
+	SpatialShard &shard = state->shards[shard_index];
+	shard.entries[dense].shadow_coverage = CLAMP(p_coverage, 0.0f, 1.0f);
+	shard.entries[dense].shadow_tier = CLAMP(p_tier, 0, 7);
+	shard.buffer_dirty = true;
+}
+
 void SdfImpostorRenderer::_apply_shard_bounds(SpatialShard &r_shard, bool p_has_bounds, const AABB &p_bounds) {
 	RenderingServer *rs = RenderingServer::get_singleton();
 	if (rs == nullptr || !r_shard.multimesh.is_valid() || !r_shard.instance.is_valid()) {
@@ -821,9 +895,9 @@ void SdfImpostorRenderer::_flush_shard(const ArchetypeState &p_state, SpatialSha
 				dst[10] = t.basis.rows[2][2];
 				dst[11] = t.origin.z;
 				dst[12] = entry.phase_offset;
-				dst[13] = float(entry.palette_id);
+				dst[13] = _pack_palette_and_tier(entry.palette_id, entry.shadow_tier);
 				dst[14] = entry.phase_rate;
-				dst[15] = entry.transition_alpha;
+				dst[15] = _pack_transition_and_coverage(entry.transition_alpha, entry.shadow_coverage);
 			} else {
 				for (int j = 0; j < 16; j++) {
 					dst[j] = 0.0f;
@@ -907,6 +981,10 @@ void SdfImpostorRenderer::set_spatial_shard_cell_size(float p_cell_size) {
 }
 
 void SdfImpostorRenderer::flush(double p_timeline_time) {
+	if (archetypes.is_empty()) {
+		return;
+	}
+	_refresh_shadow_lighting();
 	for (uint32_t i = 0; i < archetypes.size(); i++) {
 		_flush_state(archetypes[i], p_timeline_time);
 	}

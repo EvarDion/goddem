@@ -88,6 +88,8 @@ private:
 	LocalVector<uint32_t> entity_impostor_indices;
 	LocalVector<int32_t> entity_impostor_clips;
 	LocalVector<int32_t> entity_palette_ids;
+	LocalVector<float> entity_shadow_coverages;
+	LocalVector<int32_t> entity_shadow_tiers;
 	LocalVector<float> entity_lod_distances;
 	LocalVector<uint32_t> entity_transition_render_indices;
 	LocalVector<uint8_t> entity_transition_representations;
@@ -134,6 +136,7 @@ private:
 	void _commit_representation_switch(uint32_t p_slot, bool p_smooth, uint32_t p_old_render_index, uint8_t p_old_representation);
 	void _sync_entity_transition_transform(uint32_t p_slot, const Transform3D &p_transform);
 	void _sync_entity_transition_visibility(uint32_t p_slot, bool p_visible);
+	void _sync_entity_shadow_to_renderer(uint32_t p_slot);
 	void _update_lod_transitions(double p_delta);
 
 	bool _evaluate_entity_pose(uint32_t p_slot, Vector<float> &r_local_pose,
@@ -196,6 +199,35 @@ public:
 	 */
 	void set_entity_palette(EntityID p_entity, int p_palette_id);
 	int get_entity_palette(EntityID p_entity) const;
+
+	/**
+	 * Sets SAT shadow coverage used to darken/tint this entity's impostor appearance.
+	 * Purpose: Reuses existing SAT shadow coverage/tier data without baking a new
+	 * shadow system; the SAT runtime or game supplies sampled coverage.
+	 * Parameters: p_entity - existing entity; p_coverage - coverage in [0, 1].
+	 * Returns: Nothing; invalid/stale entities and values are rejected with errors.
+	 * Side effects: Stores coverage and updates the active/transitioning impostor
+	 * render entry (if any); VAT representation is unaffected.
+	 * Thread safety: Main thread only.
+	 * Performance: O(1) plus one shard buffer dirty flag when an impostor entry exists.
+	 * Limitations: Does not sample SAT atlases; opacity and per-tier tint come
+	 * from the engine SAT shadow config.
+	 */
+	void set_entity_shadow_coverage(EntityID p_entity, float p_coverage);
+	float get_entity_shadow_coverage(EntityID p_entity) const;
+
+	/**
+	 * Selects the SAT shadow LOD tier whose engine display tint applies.
+	 * Purpose: Ties impostor shadow tinting to existing SAT tier debug tints.
+	 * Parameters: p_entity - existing entity; p_tier - tier index in [0, 7].
+	 * Returns: Nothing; invalid/stale entities and tiers are rejected with errors.
+	 * Side effects: Stores tier and updates the active/transitioning impostor entry.
+	 * Thread safety: Main thread only.
+	 * Performance: O(1) plus one shard buffer dirty flag when an impostor entry exists.
+	 * Limitations: Black (natural darkening) when SAT tinting is disabled.
+	 */
+	void set_entity_shadow_tier(EntityID p_entity, int p_tier);
+	int get_entity_shadow_tier(EntityID p_entity) const;
 
 	/**
 	 * Enables automatic VAT/impostor LOD switching for one entity.
