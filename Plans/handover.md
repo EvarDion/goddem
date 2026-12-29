@@ -2,11 +2,11 @@
 
 > **Current workstream note (2026-12-29):** The active SDF impostor handover is
 > `W:\Work\Godot\handover.md`, with the implementation plan in
-> `Plans/SDFImposterPlan.md` sections 12.1-12.11 (latest code checkpoint
-> `71232df75e842d`; all-model spiral baseline and 100K SAT-scan spike
-> attribution in 12.10; moving-crowd A/B and 100K shard-cell follow-up in
-> 12.11). Engine branch `BoneVATAnimations` is clean; SDF is not yet
-> release-pinned. The
+> `Plans/SDFImposterPlan.md` sections 12.1-12.12 (latest engine changes in
+> 12.12: impostor shade, bulk LOD threshold, transition hardening and UI
+> controls; earlier baseline/spike in 12.10, moving/cell follow-up in 12.11).
+> Engine branch `BoneVATAnimations` is clean after the 12.12 commit; SDF is not
+> yet release-pinned. The
 > MultiMeshAnimator3D release notes below remain the historical record for pin
 > `2026-12-29` (`goddem-mma-2026-12-29`).
 

@@ -104,6 +104,8 @@ public:
 
 	void set_scenario(RID p_scenario);
 	void set_active(bool p_active);
+	void set_impostor_shade(float p_shade);
+	float get_impostor_shade() const { return impostor_shade; }
 	void set_spatial_shard_cell_size(float p_cell_size);
 	float get_spatial_shard_cell_size() const { return spatial_shard_cell_size; }
 	void flush(double p_timeline_time);
@@ -130,6 +132,7 @@ private:
 		uint64_t cell_key = 0;
 		LocalVector<ImpostorEntry> entries;
 		int active_count = 0;
+		int multimesh_capacity = 0;
 		bool topology_dirty = true;
 		bool buffer_dirty = true;
 		bool bounds_dirty = true;
@@ -183,6 +186,7 @@ private:
 	bool active = true;
 	bool shutdown_done = false;
 	float spatial_shard_cell_size = DEFAULT_SPATIAL_SHARD_CELL_SIZE;
+	float impostor_shade = 1.0f;
 
 	bool _load_manifest(ArchetypeState *p_state, String &r_error);
 	Ref<Mesh> _create_quad_mesh() const;

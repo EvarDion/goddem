@@ -373,6 +373,7 @@ bool SdfImpostor3D::_load_manifest(String &r_error) {
 	loaded_material->set_shader_parameter("palette_id", 0);
 	loaded_material->set_shader_parameter("use_instance_data", 0);
 	loaded_material->set_shader_parameter("transition_alpha", 1.0f);
+	loaded_material->set_shader_parameter("impostor_shade", impostor_shade);
 	loaded_material->set_shader_parameter("atlas_size", Vector2(atlas_width, atlas_height));
 	loaded_material->set_shader_parameter("cell_size", cell_size);
 	loaded_material->set_shader_parameter("view_count", manifest_views);
@@ -617,6 +618,17 @@ void SdfImpostor3D::set_shadow_tier(int p_tier) {
 	_refresh_shadow_lighting();
 }
 
+void SdfImpostor3D::set_impostor_shade(float p_shade) {
+	if (!std::isfinite(p_shade) || p_shade < 0.0f || p_shade > 2.0f) {
+		ERR_PRINT("SdfImpostor3D: impostor_shade must be in [0, 2].");
+		return;
+	}
+	impostor_shade = p_shade;
+	if (material.is_valid()) {
+		material->set_shader_parameter("impostor_shade", impostor_shade);
+	}
+}
+
 Dictionary SdfImpostor3D::get_impostor_info() const {
 	Dictionary info;
 	info["valid"] = impostor_valid;
@@ -638,6 +650,7 @@ Dictionary SdfImpostor3D::get_impostor_info() const {
 	info["band_override"] = band_override;
 	info["shadow_coverage"] = shadow_coverage;
 	info["shadow_tier"] = shadow_tier;
+	info["impostor_shade"] = impostor_shade;
 	info["pixel_range"] = pixel_range;
 	if (color_texture.is_valid()) {
 		info["atlas_size"] = Vector2(color_texture->get_width(), color_texture->get_height());
@@ -677,6 +690,8 @@ void SdfImpostor3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_shadow_coverage"), &SdfImpostor3D::get_shadow_coverage);
 	ClassDB::bind_method(D_METHOD("set_shadow_tier", "tier"), &SdfImpostor3D::set_shadow_tier);
 	ClassDB::bind_method(D_METHOD("get_shadow_tier"), &SdfImpostor3D::get_shadow_tier);
+	ClassDB::bind_method(D_METHOD("set_impostor_shade", "shade"), &SdfImpostor3D::set_impostor_shade);
+	ClassDB::bind_method(D_METHOD("get_impostor_shade"), &SdfImpostor3D::get_impostor_shade);
 	ClassDB::bind_method(D_METHOD("get_impostor_info"), &SdfImpostor3D::get_impostor_info);
 
 	ADD_PROPERTY(PropertyInfo(Variant::STRING, "manifest_path", PROPERTY_HINT_FILE, "*.json"), "set_manifest_path", "get_manifest_path");
@@ -688,4 +703,5 @@ void SdfImpostor3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "palette_id", PROPERTY_HINT_RANGE, "0,8,1"), "set_palette_id", "get_palette_id");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "shadow_coverage", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_shadow_coverage", "get_shadow_coverage");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "shadow_tier", PROPERTY_HINT_RANGE, "0,7,1"), "set_shadow_tier", "get_shadow_tier");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "impostor_shade", PROPERTY_HINT_RANGE, "0,2,0.01"), "set_impostor_shade", "get_impostor_shade");
 }

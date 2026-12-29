@@ -61,6 +61,7 @@ class SdfImpostor3D : public MeshInstance3D {
 	int palette_id = 0;
 	float shadow_coverage = 0.0f;
 	int shadow_tier = 0;
+	float impostor_shade = 1.0f;
 	PackedStringArray palette_names;
 
 	bool _load_manifest(String &r_error);
@@ -260,6 +261,20 @@ public:
 	 */
 	void set_shadow_tier(int p_tier);
 	int get_shadow_tier() const { return shadow_tier; }
+
+	/**
+	 * Sets a global brightness multiplier for the fixed-colour impostor.
+	 * Purpose: Lets fixed/unlit impostors match the darker lit scene without
+	 * rebaking their colour atlas.
+	 * Parameters: p_shade - multiplier in [0, 2]; 1 keeps the exact baked colour.
+	 * Returns: Nothing; invalid values are rejected with ERR_PRINT.
+	 * Side effects: Updates the shader uniform immediately when loaded.
+	 * Thread safety: Main thread only.
+	 * Performance: O(1) uniform update.
+	 * Limitations: Uniform scaling only; does not add dynamic lighting.
+	 */
+	void set_impostor_shade(float p_shade);
+	float get_impostor_shade() const { return impostor_shade; }
 
 	/**
 	 * Returns metadata useful for diagnostics and tests.

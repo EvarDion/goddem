@@ -121,6 +121,7 @@ private:
 		RID instance;
 		LocalVector<BatchEntry> entries;
 		int active_count = 0;
+		int multimesh_capacity = 0;
 		bool topology_dirty = true;
 		bool buffer_dirty = true;
 		bool bounds_dirty = true;

@@ -4,9 +4,10 @@
 `68de744e3231d9`, `056aa3d7c95cf4`, `60f9c3fef90863`, `71232df75e842d` and
 `020d6dcfd605a2` on branch `BoneVATAnimations` (clean engine tree, 2026-12-29).
 All-model spiral baseline and 100K spike attribution are recorded in section
-12.10; the moving-crowd A/B and 100K shard-cell follow-up are in section 12.11.
-No new release tag/pin has been created for SDF impostors yet; defaults remain
-legacy and the existing `2026-12-29` pin is unchanged.
+12.10; the moving-crowd A/B and 100K shard-cell follow-up are in section 12.11;
+impostor shading/LOD controls, transition hardening and the 48 m baseline are in
+section 12.12. No new release tag/pin has been created for SDF impostors yet;
+defaults remain legacy and the existing `2026-12-29` pin is unchanged.
 **Date:** 2026-12-29
 **Baseline:** pin `2026-12-29`, tag `goddem-mma-2026-12-29`, code commit
 `4b4442db5bb76c`, version `4.8.stable.mono.2dog.b55.4b4442db5`.
@@ -1388,4 +1389,79 @@ Validation so far:
   automatic-LOD path; GDR off/on and 32/64 m cell checks with moving/mixed
   populations; build the engine SAT renderer/coverage sampler (also removes
   the harness SAT-scan p99 and moving SAT warmup failure); add multi-clip/
+  multi-LOD manifests; VRAM budget; release pin preserving `2026-12-29`.
+
+### 12.12 Impostor shade, live LOD level ladder, transition hardening and UI controls (2026-12-29)
+
+- Impostor shade:
+  - `sdf_impostor_shader.h` adds `impostor_shade` (default 1.0), multiplied into
+    the sampled/palette colour after palette selection and before SAT shadow
+    mixing; exact baked colours remain unchanged at 1.0.
+  - `SdfImpostor3D` exposes `impostor_shade` property / `set_impostor_shade` /
+    `get_impostor_shade` (range [0, 2], in `get_impostor_info()`);
+    `MultiMeshAnimator3D` exposes `impostor_shade` property / matching methods;
+    `SdfImpostorRenderer` propagates it to every loaded archetype material.
+  - Demo/visual value 0.82; shadow test measured sRGB luminance ratio 0.9046
+    for 0.8 linear shade (all shadow checks still pass).
+- Live impostor LOD level:
+  - The automatic impostor switch is a single distance threshold (not a numbered
+    GDR mesh LOD). Added a harness ladder `8, 16, 24, 32, 48, 64, 96, 128,
+    192 m` displayed as LOD level 0..8.
+  - `MultiMeshAnimator3D.set_all_entity_lod_distances(float)` applies one
+    threshold to every eligible entity without a 100K script loop.
+  - Interactive `Page Up` / `Page Down` step the level and log
+    `ANIM_BENCH_IMPOSTOR_LOD_LEVEL`; HUD shows current level, metres, shade,
+    VAT/impostor counts, transitions, shards and atlas MB.
+  - Interactive demo starts at **level 4 / 48 m** (one step beyond the old
+    32 m demo threshold).
+- Transition flicker fixes:
+  - Both representation shaders now quantise crossfade alpha to the same 8-bit
+    value; `MultiMeshAnimator3D` splits progress into complementary 8-bit
+    incoming/outgoing weights so dither thresholds sum exactly to one.
+  - Reversing an active transition swaps target/outgoing entries in place and
+    preserves current fade weights instead of snapping/completing and
+    re-adding; existing transition test adds bulk-LOD and reversal checks.
+  - Both MultiMesh renderers now keep a capacity-stable MultiMesh buffer
+    (`multimesh_capacity`, doubling growth); entry add/remove no longer marks
+    shard topology dirty or calls `multimesh_allocate_data` on every LOD
+    switch. New boundary-churn test (128 entities, camera sweep across 8 m with
+    0.6 s transitions) saw both LOD directions and reversals, **0 blank frames**
+    and 0 accounting failures over 180 frames.
+- Shadow/SAT demo restoration and controls:
+  - `main.gd` supports `--impostor_shade`, `--sat_scan_interval_ms` /
+    `--sat_rebuild_interval_ms`, `Page Up`/`Page Down` live LOD stepping, and
+    `Esc` leaves fullscreen to windowed mode (`ANIM_BENCH_WINDOW_MODE`).
+  - Interactive demo runs with SAT on + shadows on so SAT ground shadows show
+    for both representations and F1 toggles shadow-LOD debug tint again (F1
+    only works when SAT is active). Demo uses shade 0.82 and SAT scan cadence
+    750 ms to reduce the known 37 ms harness scan hitch while moving.
+- Updated benchmark at LOD level 4 (48 m) with SAT on, shade 0.82 (50 s spiral,
+  1280x720, 4 models, terrain, GDR, HUD off, 38 m shards, transition 0):
+  - 10K: full 89.73 FPS; impostor **736.99 FPS** / 0.94 ms median / 5.10 ms p95
+    / 5.97 ms p99; 1522 VAT at close-up, 8478 impostors.
+  - 50K: full 41.44 FPS; impostor **372.49 FPS** / 2.12 / 5.98 / 12.93 ms;
+    1522 VAT at close-up, 48,478 impostors.
+  - 100K: full 27.33 FPS; impostor **215.90 FPS** / 3.68 / 7.54 / 39.59 ms;
+    1521 VAT at close-up, 98,479 impostors. p99 remains the SAT harness scan.
+- Visual checks:
+  `artifacts/sdfimpostor/rendered_sdf_shade_lod4_normal.png` (shade 0.82, SAT
+  shadows, 1955 VAT / 98045 impostor at home) and
+  `..._f1tint.png` (F1 shadow-LOD debug green/blue tiers).
+- Evidence:
+  `goddem/tests/sdfimpostor/results_sdf_impostor_lod4_ui_followup.json`,
+  archived tests/runners in `goddem/tests/sdfimpostor/`, logs
+  `.tmp/sdf_spiral_lod4`, `.tmp/sdf_churn.log`, `.tmp/sdf_transition2.log`,
+  `.tmp/sdf_shadow2.log`, gate `.tmp/sdf7_gate_*`.
+- C# glue regenerated and `GodotSharp.dll` rebuilt; C# compile check covering
+  `SetAllEntityLodDistances`, `ImpostorShade` on MMA and `SdfImpostor3D` passed
+  (`build_assemblies.py` exits 1 only at unrelated Android.targets).
+- Seventh mandatory 10K full-detail gate (2 new + 2 same-session pinned
+  `2026-12-29` controls): new 66.90 / 66.90 FPS, median 15.27 / 15.28 ms, p95
+  16.38 / 16.42 ms, VRAM 314.4 MB, static 1489.6 MB, sys delta 1727.2 / 1692.6
+  MB; pinned 66.96 / 67.13 FPS, median 15.26 / 15.18 ms, p95 16.34 / 16.51 ms,
+  VRAM 314.4 MB, static 1489.6 MB, sys delta 1647.7 / 1717.7 MB. FPS spread
+  0.1-0.3% and quantiles within run-to-run noise; VRAM/static identical.
+- Remaining next work: moving-crowd bulk-transform + LOD CPU profiling (active
+  demo/camera path is static); GDR off/on and cell checks on moving/mixed;
+  engine SAT renderer/coverage sampler (replaces harness SAT scan); multi-clip/
   multi-LOD manifests; VRAM budget; release pin preserving `2026-12-29`.

@@ -117,6 +117,7 @@ private:
 	double batch_timeline_time = 0.0;
 	float lod_hysteresis = 0.15f;
 	float lod_transition_duration = 0.0f;
+	float impostor_shade = 1.0f;
 	int active_lod_transition_count = 0;
 
 	bool _decode_entity(EntityID p_entity, uint32_t &r_slot) const;
@@ -132,6 +133,7 @@ private:
 	void _remove_render_entry(uint32_t p_slot, uint8_t p_representation, uint32_t p_render_index);
 	void _set_entity_transition_alpha(uint32_t p_slot, uint8_t p_representation, uint32_t p_render_index, float p_alpha);
 	void _finish_entity_lod_transition(uint32_t p_slot);
+	void _reverse_entity_lod_transition(uint32_t p_slot, uint8_t p_new_representation);
 	bool _prepare_representation_switch(uint32_t p_slot, uint32_t &r_old_render_index, uint8_t &r_old_representation);
 	void _commit_representation_switch(uint32_t p_slot, bool p_smooth, uint32_t p_old_render_index, uint8_t p_old_representation);
 	void _sync_entity_transition_transform(uint32_t p_slot, const Transform3D &p_transform);
@@ -246,6 +248,38 @@ public:
 	 */
 	void set_entity_lod_distance(EntityID p_entity, float p_distance);
 	float get_entity_lod_distance(EntityID p_entity) const;
+
+	/**
+	 * Sets the automatic LOD threshold for every eligible population entity.
+	 * Purpose: Lets runtime tuning (for example interactive Page Up/Page Down
+	 * demo controls) move the impostor boundary without a script loop over all
+	 * entities.
+	 * Parameters: p_distance - non-negative threshold in metres; 0 disables
+	 * automatic LOD. Entities without both a VAT rig and bound impostor
+	 * archetype are skipped when enabling automatic LOD.
+	 * Returns: Nothing; invalid distances are rejected with ERR_PRINT.
+	 * Side effects: Updates per-entity thresholds; threshold crossings are
+	 * resolved by the next automatic LOD tick.
+	 * Thread safety: Main thread only.
+	 * Performance: O(number of entity slots) without script call overhead.
+	 * Limitations: Applies the same threshold to all eligible entities;
+	 * per-entity set_entity_lod_distance remains available afterward.
+	 */
+	void set_all_entity_lod_distances(float p_distance);
+
+	/**
+	 * Sets the global shade multiplier for SDF impostor archetype materials.
+	 * Purpose: Lets unlit fixed-colour impostors match the brightness of the
+	 * surrounding lit scene without rebaking atlases.
+	 * Parameters: p_shade - multiplier in [0, 2]; 1 keeps the exact baked colour.
+	 * Returns: Nothing; invalid values are rejected with ERR_PRINT.
+	 * Side effects: Updates shader uniforms for loaded impostor archetypes.
+	 * Thread safety: Main thread only.
+	 * Performance: O(loaded archetype count) uniform updates.
+	 * Limitations: Uniform scaling only; SAT shadow coverage/tint mixing is unaffected.
+	 */
+	void set_impostor_shade(float p_shade);
+	float get_impostor_shade() const { return impostor_shade; }
 
 	/**
 	 * Sets the automatic LOD hysteresis ratio.

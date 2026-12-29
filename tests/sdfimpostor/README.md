@@ -252,6 +252,46 @@ Run `res://sdf_impostor_shadow_test.tscn` from `animation-bench-webgpu`
   runner `goddem/tests/sdfimpostor/run_sdf_spiral_experiment.ps1`, logs
   `.tmp/sdf_experiments/sdf_moving_nosat_*` and `sdf_cell_*`.
 
+## Impostor shade, live LOD levels, transition hardening and interactive UI
+
+- Engine API/shader: `impostor_shade` (default 1.0, range [0, 2]) on
+  `SdfImpostor3D` and `MultiMeshAnimator3D`, applied after palette selection
+  and before SAT shadow mixing; `MultiMeshAnimator3D.set_all_entity_lod_distances`
+  for bulk threshold updates. Demo shade 0.82; shadow test shade ratio 0.9046
+  (sRGB) at 0.8 linear, all other shadow checks pass.
+- Transition fixes: both VAT and SDF shaders use the same 8-bit quantised
+  alpha; progress splits into complementary 8-bit weights; reversing an active
+  transition preserves current weights by swapping entries instead of
+  snapping; both renderers use capacity-stable MultiMesh allocation so LOD
+  add/remove does not rebuild shard topology each switch.
+- Validation: `sdf_impostor_transition_test.tscn` passes (failed=0) including
+  bulk LOD distance and mid-transition reversal checks; new
+  `sdf_impostor_boundary_churn_test.tscn` (128 entities, camera sweep across
+  8 m with 0.6 s transitions, 180 frames) passes with both LOD directions and
+  reversals seen, 0 blank frames and 0 accounting failures
+  (min non-background 0.594). Shadow, population, instant LOD and animation
+  tests still pass.
+- Interactive controls in `animation-bench-webgpu/main.gd`:
+  `Page Up` / `Page Down` step the impostor LOD ladder
+  `8,16,24,32,48,64,96,128,192 m` (levels 0..8) using the bulk LOD setter;
+  `Esc` exits fullscreen to windowed mode; HUD shows LOD level/distance/shade,
+  VAT/impostor counts, transitions, shards, atlas MB and mouse/key help.
+  `--impostor_shade`, `--sat_scan_interval_ms`, `--sat_rebuild_interval_ms`
+  added. F1 works again when SAT is on (SAT ground shadows + shadow-LOD tint).
+- Interactive demo recipe: fullscreen, 100K, 4 models Walk, terrain, shadows,
+  SAT on `single96`, `--impostor=1 --impostor_distance=48`
+  (level 4) `--impostor_transition=0.25 --impostor_shade=0.82`
+  `--sat_scan_interval_ms=750 --cam_scale=0.08 --hud=1 --flyby=0`.
+- LOD level 4 benchmark (50 s spiral, SAT on, shade 0.82, transition 0,
+  38 m shards): 10K full 89.73 vs impostor 736.99 FPS (0.94 ms median);
+  50K 41.44 vs 372.49 FPS (2.12 ms); 100K 27.33 vs 215.90 FPS (3.68 ms);
+  close-up VAT mix 1522 / 1522 / 1521 entities. p99 at 100K remains the SAT
+  harness scan (~39 ms).
+- Visual review: `artifacts/sdfimpostor/rendered_sdf_shade_lod4_normal.png`
+  and `rendered_sdf_shade_lod4_f1tint.png`.
+- Evidence: `results_sdf_impostor_lod4_ui_followup.json`, archived boundary
+  churn test, runners, and raw logs `.tmp/sdf_spiral_lod4`, `.tmp/sdf_churn.log`.
+
 ## Current limitations
 
 Fixed/unlit colours with opt-in SAT shadow coverage/tier darkening/tint
@@ -262,6 +302,8 @@ C# glue is generated but not needed by the harness scripts. The standalone node
 is `MeshInstance3D`-derived; population batching uses the shared asset/shader
 core without creating one scene node per entity. Each manifest still has one
 clip and one LOD; all four benchmark avatars currently share Walk/8 views/2
-bands/16 frames. Moving-crowd SAT pairing, GDR-off, mixed clip/LOD and
-mixed-archetype shard checks remain open; moving crowdedness is currently
-dominated by CPU transform/LOD updates.
+bands/16 frames. The interactive demo's SAT shadows remain harness GDScript
+prototype cost (~37 ms scan at 100K while the camera moves; demo uses 750 ms
+cadence). Moving-crowd SAT pairing, GDR-off, mixed clip/LOD and mixed-archetype
+shard checks remain open; moving crowdedness is currently dominated by CPU
+transform/LOD updates.

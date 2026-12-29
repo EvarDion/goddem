@@ -48,6 +48,7 @@ uniform int use_instance_data = 0;
 uniform int view_override = -1;
 uniform int band_override = -1;
 uniform float transition_alpha = 1.0;
+uniform float impostor_shade = 1.0;
 uniform sampler2D shadow_tints : filter_nearest, repeat_disable;
 uniform float shadow_opacity = 0.8;
 uniform float shadow_coverage = 0.0;
@@ -110,7 +111,9 @@ void vertex() {
 		local_shadow_coverage = floor(packed_alpha / 256.0) / 255.0;
 	}
 	v_palette_id = local_palette_id;
-	v_transition_alpha = clamp(local_transition_alpha, 0.0, 1.0);
+	// Both representations use the same 8-bit crossfade weight so their
+	// complementary screen-door thresholds sum exactly to one.
+	v_transition_alpha = floor(clamp(local_transition_alpha, 0.0, 1.0) * 255.0 + 0.5) / 255.0;
 	v_shadow_coverage = clamp(local_shadow_coverage, 0.0, 1.0);
 	v_shadow_tier = local_shadow_tier;
 	int frame = 0;
@@ -164,6 +167,7 @@ void fragment() {
 			color = texture(palette_tex, palette_uv).rgb;
 		}
 	}
+	color *= clamp(impostor_shade, 0.0, 2.0);
 	if (v_shadow_coverage > 0.001 && shadow_opacity > 0.001) {
 		int tier = clamp(int(floor(v_shadow_tier + 0.5)), 0, 7);
 		vec3 shadow_tint = texelFetch(shadow_tints, ivec2(tier, 0), 0).rgb;

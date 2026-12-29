@@ -36,6 +36,9 @@ func _run() -> void:
 	_mma.set_lod_transition_duration(TRANSITION_SECONDS)
 	_mma.set_entity_lod_distance(_id, LOD_DISTANCE)
 	var phase_before: float = _mma.get_entity_animation_phase(_id)
+	_mma.set_all_entity_lod_distances(48.0)
+	_expect_value("bulk_lod_distance_set", absf(_mma.get_entity_lod_distance(_id) - 48.0) < 0.001, "distance=%.3f" % _mma.get_entity_lod_distance(_id))
+	_mma.set_all_entity_lod_distances(LOD_DISTANCE)
 
 	_expect_value("default_transition_duration", _mma.get_lod_transition_duration() > 0.0, "duration=%.3f" % _mma.get_lod_transition_duration())
 
@@ -74,6 +77,24 @@ func _run() -> void:
 	_expect_value("near_complete_vat", _mma.get_entity_representation(_id) == 0, _stats_summary())
 	_expect_value("near_complete_single_entry", _render_body_active() == 10 and _render_attachment_active() == 4 and _impostor_active_entities() == 0, _stats_summary())
 	await _capture("transition_down_10_vat.png")
+
+	# Reverse an active crossfade mid-way without snapping or dropping entries.
+	_mma.set_entity_lod_distance(_id, 0.0)
+	_place_camera(5.0)
+	await _wait_frames(1)
+	_mma.set_entity_representation(_id, 5)
+	await _wait_frames(10)
+	_expect_value("reverse_precondition_active", _transition_count() == 1 and _mma.get_entity_representation(_id) == 5, _stats_summary())
+	_mma.set_entity_representation(_id, 0)
+	await _wait_frames(1)
+	_expect_value("reverse_target_vat", _mma.get_entity_representation(_id) == 0, _stats_summary())
+	_expect_value("reverse_keeps_transition", _transition_count() == 1, _stats_summary())
+	_expect_value("reverse_keeps_both_entries", _render_body_active() == 10 and _impostor_active_entities() == 1, _stats_summary())
+	await _wait_frames(2)
+	_expect_value("reverse_continues_crossfade", _transition_count() == 1, _stats_summary())
+	_failed += await _wait_for_no_transitions("reverse_complete")
+	_expect_value("reverse_completes_vat", _mma.get_entity_representation(_id) == 0 and _transition_count() == 0 and _render_body_active() == 10 and _impostor_active_entities() == 0, _stats_summary())
+	_mma.set_entity_lod_distance(_id, LOD_DISTANCE)
 
 	_place_camera(11.0)
 	await _wait_frames(2)

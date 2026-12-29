@@ -1,0 +1,343 @@
+﻿{
+  "format": "sdf_impostor_lod4_ui_followup_v1",
+  "date": "2026-12-29",
+  "status": "implemented: impostor shade API, bulk LOD threshold, quantised/complementary transition alpha, snap-free reversal, capacity-stable MultiMesh shards, interactive LOD ladder, F1/SAT shadows, Esc fullscreen exit; baseline updated at LOD level 4 (48 m)",
+  "engine_changes": [
+    "sdf_impostor_shader.h: impostor_shade uniform multiplied after palette selection and before SAT shadow mixing; SDF transition alpha quantised to 8-bit",
+    "sdf_impostor_3d: impostor_shade property/setter/getter + get_impostor_info field",
+    "sdf_impostor_renderer: per-archetype impostor_shade propagation; capacity-based MultiMesh allocation (no per-add/remove multimesh_allocate_data churn)",
+    "multimesh_animator_renderer: capacity-based MultiMesh allocation and 8-bit transition alpha quantisation in VAT shader",
+    "multimesh_animator_3d: impostor_shade property; set_all_entity_lod_distances bulk setter; shared split transition alphas; reversal of active crossfade preserves current weights without removing/re-adding entries"
+  ],
+  "harness_controls": {
+    "impostor_levels_m": [
+      8.0,
+      16.0,
+      24.0,
+      32.0,
+      48.0,
+      64.0,
+      96.0,
+      128.0,
+      192.0
+    ],
+    "page_up_down": "step impostor LOD level live through the ladder via MultiMeshAnimator3D.set_all_entity_lod_distances",
+    "impostor_shade_cli": "--impostor_shade (demo 0.82; engine default 1.0)",
+    "sat_f1": "F1 toggles SAT shadow-LOD debug tint when --sat=1; interactive demo now runs SAT on",
+    "escape": "Esc leaves fullscreen to windowed mode; logs ANIM_BENCH_WINDOW_MODE mode=windowed",
+    "sat_cadence": "--sat_scan_interval_ms / --sat_rebuild_interval_ms overrides; demo uses 750 ms scan cadence"
+  },
+  "benchmark_lod4": {
+    "workload": "50 s spiral, 1280x720 Vulkan Forward+, 4 models Walk, terrain, shadows, SAT single96 SDF sat_shadow_map=0,0,0,0, GDR enabled, HUD off, impostor distance 48 m (level 4), hysteresis 0.15, transition 0, shade 0.82, 38 m shards, SAT scan default 250 ms",
+    "results": {
+      "10000": {
+        "full_detail": {
+          "avg_fps": 89.73,
+          "median_frame_ms": 11.09,
+          "p95_frame_ms": 13.17,
+          "p99_frame_ms": 13.7,
+          "max_frame_ms": 14.54,
+          "frames": 4487,
+          "draws": 1056,
+          "primitives": 3584904,
+          "vram_peak_mb": 195.4,
+          "static_peak_mb": 167.9,
+          "static_delta_mb": 69.2,
+          "sys_ram_delta_mb": 240.0,
+          "warmup_s": 2.006
+        },
+        "impostor_lod_level4": {
+          "avg_fps": 736.99,
+          "median_frame_ms": 0.94,
+          "p95_frame_ms": 5.1,
+          "p99_frame_ms": 5.97,
+          "max_frame_ms": 8.75,
+          "frames": 36850,
+          "draws": 461,
+          "primitives": 1473213,
+          "vram_peak_mb": 498.7,
+          "static_peak_mb": 146.5,
+          "static_delta_mb": 47.8,
+          "sys_ram_delta_mb": 307.3,
+          "warmup_s": 2.009
+        },
+        "phase_lod": [
+          {
+            "phase": "spiral_down",
+            "elapsed": "8.000",
+            "representation_counts": "{\"5\":10000}",
+            "active_impostor_entities": "10000",
+            "loaded_archetypes": "4",
+            "shards": "100",
+            "populated_shards": "100",
+            "active_transitions": "0"
+          },
+          {
+            "phase": "closeup_hold",
+            "elapsed": "22.004",
+            "representation_counts": "{\"0\":1522,\"5\":8478}",
+            "active_impostor_entities": "8478",
+            "loaded_archetypes": "4",
+            "shards": "100",
+            "populated_shards": "96",
+            "active_transitions": "0"
+          },
+          {
+            "phase": "spiral_up",
+            "elapsed": "30.003",
+            "representation_counts": "{\"0\":1684,\"5\":8316}",
+            "active_impostor_entities": "8316",
+            "loaded_archetypes": "4",
+            "shards": "100",
+            "populated_shards": "96",
+            "active_transitions": "0"
+          }
+        ],
+        "avg_fps_speedup": 8.21,
+        "median_ratio": 11.8
+      },
+      "50000": {
+        "full_detail": {
+          "avg_fps": 41.44,
+          "median_frame_ms": 25.95,
+          "p95_frame_ms": 36.44,
+          "p99_frame_ms": 36.99,
+          "max_frame_ms": 41.01,
+          "frames": 2073,
+          "draws": 5088,
+          "primitives": 17198485,
+          "vram_peak_mb": 333.2,
+          "static_peak_mb": 389.9,
+          "static_delta_mb": 291.2,
+          "sys_ram_delta_mb": 549.4,
+          "warmup_s": 2.01
+        },
+        "impostor_lod_level4": {
+          "avg_fps": 372.49,
+          "median_frame_ms": 2.12,
+          "p95_frame_ms": 5.98,
+          "p99_frame_ms": 12.93,
+          "max_frame_ms": 26.05,
+          "frames": 18625,
+          "draws": 849,
+          "primitives": 6669935,
+          "vram_peak_mb": 542.2,
+          "static_peak_mb": 240.0,
+          "static_delta_mb": 141.4,
+          "sys_ram_delta_mb": 431.5,
+          "warmup_s": 2.031
+        },
+        "phase_lod": [
+          {
+            "phase": "spiral_down",
+            "elapsed": "8.000",
+            "representation_counts": "{\"5\":50000}",
+            "active_impostor_entities": "50000",
+            "loaded_archetypes": "4",
+            "shards": "484",
+            "populated_shards": "484",
+            "active_transitions": "0"
+          },
+          {
+            "phase": "closeup_hold",
+            "elapsed": "22.004",
+            "representation_counts": "{\"0\":1522,\"5\":48478}",
+            "active_impostor_entities": "48478",
+            "loaded_archetypes": "4",
+            "shards": "484",
+            "populated_shards": "480",
+            "active_transitions": "0"
+          },
+          {
+            "phase": "spiral_up",
+            "elapsed": "30.002",
+            "representation_counts": "{\"0\":1685,\"5\":48315}",
+            "active_impostor_entities": "48315",
+            "loaded_archetypes": "4",
+            "shards": "484",
+            "populated_shards": "480",
+            "active_transitions": "0"
+          }
+        ],
+        "avg_fps_speedup": 8.99,
+        "median_ratio": 12.24
+      },
+      "100000": {
+        "full_detail": {
+          "avg_fps": 27.33,
+          "median_frame_ms": 36.52,
+          "p95_frame_ms": 66.87,
+          "p99_frame_ms": 69.68,
+          "max_frame_ms": 75.28,
+          "frames": 1367,
+          "draws": 9456,
+          "primitives": 34268877,
+          "vram_peak_mb": 495.8,
+          "static_peak_mb": 638.2,
+          "static_delta_mb": 539.5,
+          "sys_ram_delta_mb": 947.4,
+          "warmup_s": 2.012
+        },
+        "impostor_lod_level4": {
+          "avg_fps": 215.9,
+          "median_frame_ms": 3.68,
+          "p95_frame_ms": 7.54,
+          "p99_frame_ms": 39.59,
+          "max_frame_ms": 47.67,
+          "frames": 10795,
+          "draws": 1284,
+          "primitives": 13175750,
+          "vram_peak_mb": 595.8,
+          "static_peak_mb": 352.3,
+          "static_delta_mb": 253.7,
+          "sys_ram_delta_mb": 688.0,
+          "warmup_s": 2.003
+        },
+        "phase_lod": [
+          {
+            "phase": "spiral_down",
+            "elapsed": "8.000",
+            "representation_counts": "{\"5\":100000}",
+            "active_impostor_entities": "100000",
+            "loaded_archetypes": "4",
+            "shards": "900",
+            "populated_shards": "900",
+            "active_transitions": "0"
+          },
+          {
+            "phase": "closeup_hold",
+            "elapsed": "22.002",
+            "representation_counts": "{\"0\":1521,\"5\":98479}",
+            "active_impostor_entities": "98479",
+            "loaded_archetypes": "4",
+            "shards": "900",
+            "populated_shards": "896",
+            "active_transitions": "0"
+          },
+          {
+            "phase": "spiral_up",
+            "elapsed": "30.002",
+            "representation_counts": "{\"0\":1682,\"5\":98318}",
+            "active_impostor_entities": "98318",
+            "loaded_archetypes": "4",
+            "shards": "900",
+            "populated_shards": "896",
+            "active_transitions": "0"
+          }
+        ],
+        "avg_fps_speedup": 7.9,
+        "median_ratio": 9.92
+      }
+    },
+    "findings": [
+      "At level 4 with SAT/shade, 10K impostor 736.99 vs full 89.73 FPS; 50K 372.49 vs 41.44; 100K 215.90 vs 27.33. Close-up VAT mix 1522/1522/1521 entities at 10K/50K/100K; remainder impostors. VRAM peak is higher for impostor due four 69.2 MB atlases; static peak is lower."
+    ]
+  },
+  "validation": {
+    "transition_test": {
+      "failed": 0,
+      "checks": "bulk LOD distance set, reversal target/transition/entries, continues crossfade, completes VAT; existing checks reused"
+    },
+    "shadow_test": {
+      "failed": 0,
+      "shade_080_ratio": 0.9046,
+      "note": "sRGB output ratio for 0.8 linear shade; all shadow coverage/tint/standalone checks pass"
+    },
+    "boundary_churn_test": {
+      "frames": 180,
+      "entities": 128,
+      "vat_seen": true,
+      "impostor_seen": true,
+      "transition_seen": true,
+      "blank_frames": 0,
+      "min_non_bg": 0.594,
+      "max_non_bg": 0.864,
+      "failed": 0
+    },
+    "regressions": {
+      "population": "evicted_ok=true reload_ok=true",
+      "instant_lod": "failed=0",
+      "animation": "exit=0"
+    }
+  },
+  "visual_artifacts": [
+    "W:\\Work\\Godot\\artifacts\\sdfimpostor\\rendered_sdf_shade_lod4_normal.png",
+    "W:\\Work\\Godot\\artifacts\\sdfimpostor\\rendered_sdf_shade_lod4_f1tint.png"
+  ],
+  "gate_10k": {
+    "runs": {
+      "sdf7_gate_new1": {
+        "avg_fps": 66.9,
+        "median_frame_ms": 15.27,
+        "p95_frame_ms": 16.38,
+        "p99_frame_ms": 16.93,
+        "max_frame_ms": 21.53,
+        "frames": 201,
+        "draws": 17541,
+        "primitives": 5475075,
+        "vram_peak_mb": 314.4,
+        "static_peak_mb": 1489.6,
+        "static_delta_mb": 1390.7,
+        "sys_ram_delta_mb": 1727.2,
+        "warmup_s": 2.326
+      },
+      "sdf7_gate_new2": {
+        "avg_fps": 66.9,
+        "median_frame_ms": 15.28,
+        "p95_frame_ms": 16.42,
+        "p99_frame_ms": 16.73,
+        "max_frame_ms": 21.69,
+        "frames": 201,
+        "draws": 17541,
+        "primitives": 5475075,
+        "vram_peak_mb": 314.4,
+        "static_peak_mb": 1489.6,
+        "static_delta_mb": 1390.7,
+        "sys_ram_delta_mb": 1692.6,
+        "warmup_s": 2.336
+      },
+      "sdf7_gate_pin1": {
+        "avg_fps": 66.96,
+        "median_frame_ms": 15.26,
+        "p95_frame_ms": 16.34,
+        "p99_frame_ms": 17.09,
+        "max_frame_ms": 21.04,
+        "frames": 201,
+        "draws": 17541,
+        "primitives": 5475075,
+        "vram_peak_mb": 314.4,
+        "static_peak_mb": 1489.6,
+        "static_delta_mb": 1390.7,
+        "sys_ram_delta_mb": 1647.7,
+        "warmup_s": 2.3
+      },
+      "sdf7_gate_pin2": {
+        "avg_fps": 67.13,
+        "median_frame_ms": 15.18,
+        "p95_frame_ms": 16.51,
+        "p99_frame_ms": 17.07,
+        "max_frame_ms": 19.49,
+        "frames": 202,
+        "draws": 17541,
+        "primitives": 5475075,
+        "vram_peak_mb": 314.4,
+        "static_peak_mb": 1489.6,
+        "static_delta_mb": 1390.7,
+        "sys_ram_delta_mb": 1717.7,
+        "warmup_s": 2.285
+      }
+    },
+    "assessment": "new 66.90/66.90 FPS vs pinned 66.96/67.13 FPS (-0.1 to -0.3%), median 15.27/15.28 vs 15.26/15.18 ms, p95 16.38/16.42 vs 16.34/16.51 ms, VRAM 314.4 MB and static 1489.6 MB identical; within observed run noise"
+  },
+  "csharp": {
+    "glue_generated": true,
+    "api_rebuilt": true,
+    "compile_check": true,
+    "note": "build_assemblies.py exits 1 only at unrelated Godot.NET.Sdk Android.targets"
+  },
+  "logs": {
+    "benchmark": "W:\\Work\\Godot\\.tmp\\sdf_spiral_lod4",
+    "gate": "W:\\Work\\Godot\\.tmp\\sdf7_gate_*",
+    "tests": "W:\\Work\\Godot\\.tmp\\sdf_*2.log / sdf_churn.log"
+  }
+}

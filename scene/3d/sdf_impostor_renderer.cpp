@@ -188,6 +188,7 @@ bool SdfImpostorRenderer::_create_material(ArchetypeState *p_state, String &r_er
 	p_state->material->set_shader_parameter("palette_id", 0);
 	p_state->material->set_shader_parameter("use_instance_data", 1);
 	p_state->material->set_shader_parameter("transition_alpha", 1.0f);
+	p_state->material->set_shader_parameter("impostor_shade", impostor_shade);
 	p_state->material->set_shader_parameter("shadow_coverage", 0.0f);
 	p_state->material->set_shader_parameter("shadow_tier", 0);
 	p_state->material->set_shader_parameter("shadow_tints", shadow_tint_texture);
@@ -636,7 +637,6 @@ void SdfImpostorRenderer::_remove_shard_entry(ArchetypeState *p_state, int p_sha
 	shard.entries.resize(last);
 	p_state->entity_dense_slots[p_local_index] = -1;
 	p_state->entity_shard_indices[p_local_index] = -1;
-	shard.topology_dirty = true;
 	shard.buffer_dirty = true;
 	shard.visible_count_dirty = true;
 	shard.bounds_dirty = true;
@@ -664,7 +664,6 @@ void SdfImpostorRenderer::_move_entity_to_shard(ArchetypeState *p_state, uint32_
 	p_state->entity_shard_indices[p_local_index] = new_shard;
 	p_state->entity_dense_slots[p_local_index] = new_dense;
 	p_state->entity_cell_keys[p_local_index] = p_new_cell_key;
-	target.topology_dirty = true;
 	target.buffer_dirty = true;
 	target.visible_count_dirty = true;
 	target.bounds_dirty = true;
@@ -708,7 +707,6 @@ uint32_t SdfImpostorRenderer::add_entity(uint32_t p_archetype_index, const Trans
 	state->entity_shard_indices[local_index] = shard_index;
 	state->entity_dense_slots[local_index] = dense;
 	state->entity_cell_keys[local_index] = cell_key;
-	shard.topology_dirty = true;
 	shard.buffer_dirty = true;
 	shard.visible_count_dirty = true;
 	shard.bounds_dirty = true;
@@ -856,8 +854,6 @@ void SdfImpostorRenderer::_flush_shard(const ArchetypeState &p_state, SpatialSha
 		return;
 	}
 	if (r_shard.topology_dirty) {
-		const int count = int(r_shard.entries.size());
-		rs->multimesh_allocate_data(r_shard.multimesh, count, RSE::MULTIMESH_TRANSFORM_3D, false, true);
 		rs->multimesh_set_mesh(r_shard.multimesh, quad_mesh->get_rid());
 		if (p_state.material.is_valid()) {
 			rs->instance_geometry_set_material_override(r_shard.instance, p_state.material->get_rid());
@@ -866,45 +862,56 @@ void SdfImpostorRenderer::_flush_shard(const ArchetypeState &p_state, SpatialSha
 		rs->instance_set_visible(r_shard.instance, active);
 		r_shard.topology_dirty = false;
 		r_shard.visible_count_dirty = true;
-		r_shard.buffer_dirty = true;
 		r_shard.bounds_dirty = true;
+	}
+	const int count = int(r_shard.entries.size());
+	if (count > r_shard.multimesh_capacity) {
+		int new_capacity = MAX(r_shard.multimesh_capacity, 4);
+		while (new_capacity < count) {
+			new_capacity *= 2;
+		}
+		rs->multimesh_allocate_data(r_shard.multimesh, new_capacity, RSE::MULTIMESH_TRANSFORM_3D, false, true);
+		rs->multimesh_set_mesh(r_shard.multimesh, quad_mesh->get_rid());
+		r_shard.multimesh_capacity = new_capacity;
+		r_shard.buffer_dirty = true;
+		r_shard.visible_count_dirty = true;
 	}
 	if (r_shard.visible_count_dirty) {
 		rs->multimesh_set_visible_instances(r_shard.multimesh, r_shard.active_count);
 		r_shard.visible_count_dirty = false;
 	}
 	if (r_shard.buffer_dirty) {
-		const int count = int(r_shard.entries.size());
-		r_shard.buffer.resize(count * 16);
+		const int capacity = r_shard.multimesh_capacity;
+		r_shard.buffer.resize(capacity * 16);
 		float *out = r_shard.buffer.ptrw();
-		for (int i = 0; i < count; i++) {
+		for (int i = 0; i < r_shard.active_count; i++) {
+			const ImpostorEntry &entry = r_shard.entries[i];
+			const Transform3D &t = entry.transform;
 			float *dst = out + i * 16;
-			if (i < r_shard.active_count) {
-				const ImpostorEntry &entry = r_shard.entries[i];
-				const Transform3D &t = entry.transform;
-				dst[0] = t.basis.rows[0][0];
-				dst[1] = t.basis.rows[0][1];
-				dst[2] = t.basis.rows[0][2];
-				dst[3] = t.origin.x;
-				dst[4] = t.basis.rows[1][0];
-				dst[5] = t.basis.rows[1][1];
-				dst[6] = t.basis.rows[1][2];
-				dst[7] = t.origin.y;
-				dst[8] = t.basis.rows[2][0];
-				dst[9] = t.basis.rows[2][1];
-				dst[10] = t.basis.rows[2][2];
-				dst[11] = t.origin.z;
-				dst[12] = entry.phase_offset;
-				dst[13] = _pack_palette_and_tier(entry.palette_id, entry.shadow_tier);
-				dst[14] = entry.phase_rate;
-				dst[15] = _pack_transition_and_coverage(entry.transition_alpha, entry.shadow_coverage);
-			} else {
-				for (int j = 0; j < 16; j++) {
-					dst[j] = 0.0f;
-				}
+			dst[0] = t.basis.rows[0][0];
+			dst[1] = t.basis.rows[0][1];
+			dst[2] = t.basis.rows[0][2];
+			dst[3] = t.origin.x;
+			dst[4] = t.basis.rows[1][0];
+			dst[5] = t.basis.rows[1][1];
+			dst[6] = t.basis.rows[1][2];
+			dst[7] = t.origin.y;
+			dst[8] = t.basis.rows[2][0];
+			dst[9] = t.basis.rows[2][1];
+			dst[10] = t.basis.rows[2][2];
+			dst[11] = t.origin.z;
+			dst[12] = entry.phase_offset;
+			dst[13] = _pack_palette_and_tier(entry.palette_id, entry.shadow_tier);
+			dst[14] = entry.phase_rate;
+			dst[15] = _pack_transition_and_coverage(entry.transition_alpha, entry.shadow_coverage);
+		}
+		for (int i = r_shard.active_count; i < capacity; i++) {
+			float *dst = out + i * 16;
+			for (int j = 0; j < 16; j++) {
+				dst[j] = 0.0f;
 			}
 		}
-		if (count > 0) {
+		if (capacity > 0) {
 			rs->multimesh_set_buffer(r_shard.multimesh, r_shard.buffer);
 		}
 		r_shard.buffer_dirty = false;
@@ -968,6 +975,20 @@ void SdfImpostorRenderer::set_active(bool p_active) {
 			if (state->shards[s].instance.is_valid()) {
 				rs->instance_set_visible(state->shards[s].instance, active);
 			}
+		}
+	}
+}
+
+void SdfImpostorRenderer::set_impostor_shade(float p_shade) {
+	if (!std::isfinite(p_shade) || p_shade < 0.0f || p_shade > 2.0f) {
+		ERR_PRINT("SdfImpostorRenderer: impostor shade must be in [0, 2].");
+		return;
+	}
+	impostor_shade = p_shade;
+	for (uint32_t i = 0; i < archetypes.size(); i++) {
+		ArchetypeState *state = archetypes[i];
+		if (state != nullptr && state->material.is_valid()) {
+			state->material->set_shader_parameter("impostor_shade", impostor_shade);
 		}
 	}
 }
