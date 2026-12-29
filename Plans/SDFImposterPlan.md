@@ -1819,3 +1819,58 @@ Validation so far:
   receiving ground to be in the opaque pass (transparent destinations are not
   included in the min-blend ground sample) and costs one backbuffer copy when
   SAT shadows are visible.
+
+## 12.20 Low-sun shadow fade and smooth sun row motion (2026-12-30)
+
+- Low-sun opacity fade: `ShadowLightContext` maps elevation to an opacity scale
+  with the same smoothstep thresholds as the legacy softness curve
+  (`low_sun_elevation_degrees=10`, `high_sun_elevation_degrees=65`):
+  `scale = lerp(low_sun_opacity_scale=0.35, high_sun_opacity_scale=1.0,
+  smoothstep(low, high, elevation_degrees))`. `SatShadowRenderer` applies
+  `effective_opacity = config_opacity * opacity_scale` to material `opacity`
+  (stats `opacity_scale`, `effective_opacity`); `get_shadow_light_info()` adds
+  `opacity_scale`. New MMA API/properties:
+  `set_sat_low_sun_opacity_scale/get_sat_low_sun_opacity_scale`,
+  `set_sat_high_sun_opacity_scale/get_sat_high_sun_opacity_scale`,
+  `get_shadow_opacity_scale()`. Harness prototype shaders mirror the scale via
+  `shadow_opacity_scale` uniform. Defaults make shadows full strength at high
+  sun and fade gradually toward ~35% opacity near the horizon, on top of the
+  wider, softer penumbra.
+- Smooth sun shadow motion: engine SAT shadow rows are baked at discrete
+  orientation/elevation steps (16 orientations x 9 bands), which made shadows
+  snap between row positions as the sun moved. `SatShadowRenderer::_make_shadow_transform`
+  now warps the baked row rectangle continuously around the entity origin:
+  rotation by `actual_azimuth - row_azimuth` and anisotropic stretch along the
+  baked shadow direction by `cot(actual_elevation) / cot(band.rep)` (clamped
+  0.25..3.0), via a 2x2 matrix applied to the quad center and basis columns.
+  Light-direction change detection now uses component distance squared
+  (`>1e-12`) instead of a dot-product threshold so tiny per-frame sun rotations
+  are not skipped. Direction and shadow length are continuous across row and
+  band boundaries; only the baked silhouette shape swaps at row changes.
+- Validation: `sat_penumbra_test.tscn` **106/106** (adds fade CPU curve checks
+  and smoothness checks: yaw sweep 0..22.5 deg in 2.25 deg steps across an
+  orientation row boundary gave max shadow-centroid angular step 2.30 deg;
+  elevation sweep 24..28 deg in 0.5 deg steps across the 26 deg band boundary
+  gave max shadow-distance ratio step 0.036; visual max darkness falls with
+  elevation: 0.420/0.408/0.298/0.180/0.129/0.114/0.110 at
+  90/60/45/30/20/15/10 deg). `sat_engine_test` 22/22; `shadow_env_test` 27/27.
+  Harness prototype terrain/flat smokes unchanged.
+- Performance: 10K mixed VAT/impostor 1280x720 with moving sun
+  (`sun_tilt_deg_s=6`, `sun_orbit_deg_s=8`, 2 runs each): engine SAT on
+  `199.99/196.07 FPS`, median `4.92/5.05 ms`, draws 822, primitives 1,854,930,
+  VRAM 495.7 MB, static 190.7 MB; engine SAT off `256.85/258.14 FPS`, median
+  `3.66/3.73 ms`, draws 818, primitives 574,930, VRAM 469.2 MB, static
+  184.1 MB. Continuous per-frame warp adds ~0.6-0.7 ms at 10K moving sun
+  versus static SAT (still ~200 FPS). Mandatory 10K legacy gate vs pin
+  `2026-12-29.1`: new `67.08/67.24 FPS`, median `15.15/15.17 ms`, p95
+  `17.29/16.41 ms`; pinned `67.26/65.95 FPS`, median `15.09/15.30 ms`, p95
+  `16.82/18.54 ms`; VRAM 314.4 MB, static 1496.7-1496.9 MB identical within
+  session; passed. Logs `.tmp/penumbra_fade_gate_*`,
+  `.tmp/penumbra_moving_*`.
+- Evidence: updated `tests/sdfimpostor/results_sat_penumbra.json`
+  (`fade_smooth_2026_12_30`), archived `sat_penumbra_test.gd/.tscn`, captures
+  `artifacts/sdfimpostor/penumbra/low_sun_tuned_sheet.png` (50/25/12/5 deg).
+- Limits: continuous warp rotates/stretches the baked row image around the
+  feet (an approximation, not true re-projection); baked silhouette detail still
+  changes at row/band boundaries; low-sun opacity fade is artistic/configurable,
+  separate from geometric penumbra width and SAT config opacity.

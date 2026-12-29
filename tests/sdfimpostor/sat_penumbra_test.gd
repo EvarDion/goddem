@@ -97,6 +97,31 @@ func _set_sun_elevation_degrees(p_elevation: float) -> void:
 	_sun.rotation_degrees = Vector3(-p_elevation, 0.0, 0.0)
 
 
+func _set_sun_angles(p_elevation: float, p_azimuth: float) -> void:
+	_sun.rotation_degrees = Vector3(-p_elevation, p_azimuth, 0.0)
+
+
+func _shadow_centroid(p_with: Image, p_without: Image) -> Dictionary:
+	var sum_weight := 0.0
+	var sum_x := 0.0
+	var sum_y := 0.0
+	var count := 0
+	var width: int = p_with.get_width()
+	var height: int = p_with.get_height()
+	for y in range(0, height, 2):
+		for x in range(0, width, 2):
+			var diff := _luma(p_without.get_pixel(x, y)) - _luma(p_with.get_pixel(x, y))
+			if diff < 0.015:
+				continue
+			count += 1
+			sum_weight += diff
+			sum_x += float(x) * diff
+			sum_y += float(y) * diff
+	if sum_weight <= 1e-6:
+		return {"centroid": Vector2.ZERO, "weight": 0.0, "count": 0}
+	return {"centroid": Vector2(sum_x / sum_weight, sum_y / sum_weight), "weight": sum_weight, "count": count}
+
+
 func _build_population() -> void:
 	_mma = MultiMeshAnimator3D.new()
 	_mma.name = "SatPenumbraPopulation"
@@ -124,6 +149,13 @@ func _run_math_checks() -> void:
 	_expect(is_equal_approx(_mma.get_sat_penumbra_caster_height(), 1.8), "default_caster_height")
 	_expect(is_equal_approx(_mma.get_sat_max_penumbra_world_width(), 2.0), "default_max_penumbra_width")
 	_expect(is_equal_approx(_mma.get_sat_min_elevation_squared(), 0.0019), "default_min_elevation_squared")
+	_expect(is_equal_approx(_mma.get_sat_low_sun_opacity_scale(), 0.35), "default_low_sun_opacity_scale")
+	_expect(is_equal_approx(_mma.get_sat_high_sun_opacity_scale(), 1.0), "default_high_sun_opacity_scale")
+	_mma.set_sat_low_sun_opacity_scale(0.2)
+	_mma.set_sat_high_sun_opacity_scale(0.9)
+	_expect(is_equal_approx(_mma.get_sat_low_sun_opacity_scale(), 0.2) and is_equal_approx(_mma.get_sat_high_sun_opacity_scale(), 0.9), "opacity_scale_roundtrip")
+	_mma.set_sat_low_sun_opacity_scale(0.35)
+	_mma.set_sat_high_sun_opacity_scale(1.0)
 
 	var elevations := [90.0, 60.0, 45.0, 30.0, 20.0, 15.0, 10.0]
 	var scales: Array[float] = []
@@ -135,6 +167,9 @@ func _run_math_checks() -> void:
 		var expected_sq := maxf(sin_elev * sin_elev, float(info.get("min_elevation_squared", 0.0019)))
 		var expected_scale := SUN_ANGULAR_DIAMETER / expected_sq
 		var expected_width := minf(1.8 * expected_scale, 2.0)
+		var expected_opacity_scale := 0.35 if elev <= 10.0 else (1.0 if elev >= 65.0 else lerpf(0.35, 1.0, smoothstep(10.0, 65.0, elev)))
+		_expect(absf(float(info.get("opacity_scale", 0.0)) - expected_opacity_scale) < 0.002, "opacity_scale_%d" % int(elev), "got=%.4f want=%.4f" % [float(info.get("opacity_scale", 0.0)), expected_opacity_scale])
+		_expect(absf(_mma.get_shadow_opacity_scale() - expected_opacity_scale) < 0.002, "getter_opacity_scale_%d" % int(elev))
 		_expect(absf(float(info.get("elevation_sine", -1.0)) - sin_elev) < 0.002, "sin_%d" % int(elev), "got=%.6f want=%.6f" % [float(info.get("elevation_sine", -1.0)), sin_elev])
 		_expect(absf(float(info.get("solar_softness_scale", 0.0)) - expected_scale) < expected_scale * 0.002, "scale_%d" % int(elev), "got=%.5f want=%.5f" % [float(info.get("solar_softness_scale", 0.0)), expected_scale])
 		_expect(absf(float(info.get("penumbra_world_width", 0.0)) - expected_width) < expected_width * 0.002 + 0.0001, "width_%d" % int(elev), "got=%.5f want=%.5f" % [float(info.get("penumbra_world_width", 0.0)), expected_width])
@@ -214,6 +249,54 @@ func _run_visual_checks() -> void:
 	_mma.clear_entity_sat_shadow(overlap_id)
 	_mma.remove_entity(overlap_id)
 	await _wait_frames(3)
+
+	# Smooth sun motion: rotating across an orientation-row boundary and tilting
+	# across an elevation-band boundary must not snap the shadow direction/length.
+	_camera.size = 10.0
+	_mma.set_sat_penumbra_caster_height(3.0)
+	_set_sun_angles(45.0, 0.0)
+	await _wait_frames(4)
+	var prev_centroid := Vector2.ZERO
+	var prev_angle := 0.0
+	var max_angle_step := 0.0
+	for step in 11:
+		var yaw := float(step) * 2.25
+		_set_sun_angles(45.0, yaw)
+		await _wait_frames(3)
+		var img := await _capture("")
+		var centroid_data := _shadow_centroid(img, no_sat)
+		var centroid: Vector2 = centroid_data["centroid"]
+		_expect(int(centroid_data["count"]) > 50, "sun_yaw_shadow_visible_%d" % step)
+		var relative := centroid - Vector2(float(img.get_width()) * 0.5, float(img.get_height()) * 0.5)
+		var angle := rad_to_deg(atan2(relative.x, -relative.y))
+		if step > 0:
+			var delta_angle := absf(angle_difference(deg_to_rad(prev_angle), deg_to_rad(angle)))
+			max_angle_step = maxf(max_angle_step, rad_to_deg(delta_angle))
+		prev_centroid = centroid
+		prev_angle = angle
+	print("SAT_PENUMBRA_SMOOTH_YAW max_step_deg=%.2f" % max_angle_step)
+	_expect(max_angle_step < 6.0, "sun_yaw_shadow_smooth_across_row", "max_step=%.2f" % max_angle_step)
+
+	_camera.size = 16.0
+	_set_sun_angles(24.0, 0.0)
+	await _wait_frames(4)
+	var prev_distance := 0.0
+	var max_distance_ratio := 0.0
+	for step in 9:
+		var elev := 24.0 + float(step) * 0.5
+		_set_sun_angles(elev, 0.0)
+		await _wait_frames(3)
+		var img := await _capture("")
+		var centroid_data := _shadow_centroid(img, no_sat)
+		var centroid: Vector2 = centroid_data["centroid"]
+		var relative := centroid - Vector2(float(img.get_width()) * 0.5, float(img.get_height()) * 0.5)
+		var distance := relative.length()
+		if step > 0 and prev_distance > 1e-4:
+			max_distance_ratio = maxf(max_distance_ratio, absf(distance - prev_distance) / prev_distance)
+		prev_distance = distance
+	print("SAT_PENUMBRA_SMOOTH_ELEV max_ratio=%.3f" % max_distance_ratio)
+	_expect(max_distance_ratio < 0.08, "sun_elevation_shadow_smooth_across_band", "max_ratio=%.3f" % max_distance_ratio)
+	_camera.size = 6.0
 
 	var elevations := [90.0, 60.0, 45.0, 30.0, 20.0, 15.0, 10.0]
 	var soft_by_elev := {}

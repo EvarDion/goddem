@@ -763,8 +763,12 @@ max_world_width)` once per frame. Defaults: `sat_penumbra_mode = Physical` (0 Ha
 the horizon, Physical mode discards the SAT shadow (no direct sunlight). New MMA API/properties:
 `set_sat_penumbra_mode/get_sat_penumbra_mode`, `sat_penumbra_height_gradient_enabled`,
 `sat_penumbra_caster_height`, `sat_max_penumbra_world_width`, `sat_sun_angular_diameter`,
-`sat_min_elevation_squared`, `get_shadow_penumbra_world_width()`, `get_shadow_solar_softness_scale()`; all
-values also appear in `get_shadow_light_info()` and `get_sat_shadow_info()`.
+`sat_min_elevation_squared`, `sat_low_sun_opacity_scale` (0.35), `sat_high_sun_opacity_scale` (1.0),
+`get_shadow_penumbra_world_width()`, `get_shadow_solar_softness_scale()`, `get_shadow_opacity_scale()`; all
+values also appear in `get_shadow_light_info()` and `get_sat_shadow_info()`. Low-sun opacity fade blends the
+SAT material opacity from `low_sun_opacity_scale` at 10 deg to `high_sun_opacity_scale` at 65 deg using the
+same smoothstep thresholds as the legacy softness curve (`effective_opacity = config_opacity * opacity_scale`),
+weakening shadows as the sun approaches the horizon while keeping penumbra width separate.
 
 **Shader reconstruction (`sat_shadow_shader.h`):** in Physical mode the fragment computes `width_world`
 world-space penumbra width, converts to texel half-width `max(0.5 * width_world / texel_world, 0.5 /
@@ -800,17 +804,29 @@ pushes mode, solar scale, caster height, max width and sun-above-horizon uniform
 `get_shadow_light_info()`; logs `ANIM_BENCH_SAT_PENUMBRA`. The prototype implements uniform-height Physical
 only (no height gradient); the engine `SatShadowRenderer` implements height gradient.
 
+**Smooth shadow motion across baked rows:** SAT atlases have 16 orientation rows and 9 elevation bands, so
+selecting a discrete row made shadow direction/length snap as the sun moved. `_make_shadow_transform` now
+warps the baked row quad continuously around the entity origin: rotate by `actual_azimuth - row_azimuth` and
+stretch along the baked shadow direction by `cot(actual_elevation) / cot(band.rep)` (clamped 0.25..3.0), then
+apply that 2x2 matrix to the row rect center and basis columns. Light-direction updates use component distance
+squared (`>1e-12`) so tiny per-frame sun rotations are never skipped. Shadow direction/length are continuous
+across row/band boundaries; the baked silhouette shape itself still swaps at row changes. Test: yaw sweep across
+an orientation boundary max centroid step 2.30 deg per 2.25 deg; elevation sweep across the 26 deg band boundary
+max distance ratio step 0.036 per 0.5 deg.
+
 **Impostor orientation-aware shading:** `impostor_light_orientation_strength` (default 0.75, 0..1) blends the
 2.5D view-space sprite-normal wrapped diffuse plus character-local facing bias into the existing linked-light
 term. At 0 the previous flat-billboard behavior is restored; no-light path is unchanged. Baked sprites are
 already lit, so this is a calibrated modulation rather than true relighting.
 
-**Validation:** `sat_penumbra_test.tscn` **76/76** (CPU formula at 90/60/45/30/20/15/10 deg, min/max clamps,
-below-horizon disable, GPU soft-edge growth 37 -> 2376 sampled pixels from 90 to 10 deg, hard 120 vs physical
-329 at 30 deg, legacy 995, height-gradient toggle diff 903 pixels and soft 118 vs 640, sweep shadow present
+**Validation:** `sat_penumbra_test.tscn` **106/106** (CPU formula at 90/60/45/30/20/15/10 deg, min/max and
+opacity-scale curves, below-horizon disable, GPU soft-edge growth 37 -> 2260 sampled pixels from 90 to 10 deg,
+hard 120 vs physical 329 at 30 deg, legacy 995, height-gradient toggle diff 784 pixels, sweep shadow present
 at all steps, default height gradient disabled, identical-overlap check single vs double `diff=0` and
-`max_diff` 0.4196 vs 0.4196); `impostor_orientation_test.tscn` **9/9** (front-to-sun lit/unlit ratio 0.9963
-vs back 0.9204 at strength 0.75; 0.9724 vs 0.9722 at strength 0; deterministic recapture and no-light diff 0).
+`max_diff` equal, smooth yaw/elevation sweep checks 2.30 deg per 2.25 deg / 0.036 ratio per 0.5 deg, visual
+max darkness 0.420 -> 0.110 from 90 to 10 deg); `impostor_orientation_test.tscn` **9/9** (front-to-sun
+lit/unlit ratio 0.9963 vs back 0.9204 at strength 0.75; 0.9724 vs 0.9722 at strength 0; deterministic recapture
+and no-light diff 0).
 Regressions: `sat_engine_test` 22/22, `shadow_env_test` 27/27, harness prototype terrain/flat smokes exit 0
 with `ANIM_BENCH_SHADOW_ENV ... penumbra=0.0285 mode=physical`, C# glue regenerated and `CSharpMmaTest`
 build exit 0. Low-sun demo captures (`--shadows=0 --sat=0 --engine_sat=1 --vat=1 --impostor=1
@@ -824,12 +840,14 @@ Engine SAT renderer cost in a 10K mixed VAT/impostor scene (main.tscn, 4 models,
 SAT on 227.58/217.19 FPS, median 4.29/4.34 ms, draws 822, primitives 1,854,930, VRAM 495.2 MB, static
 190.7 MB; SAT off 258.42/261.16 FPS, median 3.66/3.70 ms, draws 818, primitives 574,930, VRAM 469.2 MB,
 static 184.1 MB (SAT geometry ~4 draws + 2 grids per atlas; one backbuffer copy for `screen_texture`).
-Mandatory 10K full-detail gate vs pin `2026-12-29.1` (clean pair): new 67.07/67.13 FPS, median 15.16/15.23
-ms, p95 16.28/16.60 ms; pinned 67.09/67.12 FPS, median 15.22/15.19 ms, p95 16.57/16.37 ms; VRAM 314.4 MB
-and static 1496.7 MB identical -> passed. Logs `.tmp/penumbra_gate_*`, `.tmp/penumbra_shader_*`,
-`.tmp/penumbra_tune_gate_*`, `.tmp/penumbra_engine_sat_*`; evidence
-`tests/sdfimpostor/results_sat_penumbra.json`; review sheets and captures in
-`artifacts/sdfimpostor/penumbra/`.
+With moving sun (`sun_tilt_deg_s=6`, `sun_orbit_deg_s=8`, continuous row warp every frame): SAT on
+199.99/196.07 FPS median 4.92/5.05 ms, SAT off 256.85/258.14 FPS median 3.66/3.73 ms (10K, 495.7 MB VRAM).
+Mandatory 10K full-detail gate vs pin `2026-12-29.1`: new 67.08/67.24 FPS, median 15.15/15.17 ms, p95
+17.29/16.41 ms; pinned 67.26/65.95 FPS, median 15.09/15.30 ms, p95 16.82/18.54 ms; VRAM 314.4 MB and static
+1496.7-1496.9 MB identical within session -> passed. Logs `.tmp/penumbra_gate_*`, `.tmp/penumbra_shader_*`,
+`.tmp/penumbra_tune_gate_*`, `.tmp/penumbra_engine_sat_*`, `.tmp/penumbra_fade_gate_*`,
+`.tmp/penumbra_moving_*`; evidence `tests/sdfimpostor/results_sat_penumbra.json`; review sheets and captures
+in `artifacts/sdfimpostor/penumbra/`.
 
 ---
 

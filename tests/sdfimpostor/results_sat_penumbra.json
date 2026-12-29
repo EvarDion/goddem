@@ -48,7 +48,7 @@
   },
   "engine_test": {
     "command": "sat_penumbra_test.tscn --rendering-method forward_plus --rendering-driver vulkan --resolution 512x512 --audio-driver Dummy -- --out=W:/Work/Godot/.tmp/sat_penumbra",
-    "result": "passed=76 failed=0",
+    "result": "passed=106 failed=0",
     "cpu_math": {
       "defaults": {
         "mode": 2,
@@ -99,6 +99,24 @@
       "height_gradient_on_soft_pixels": 118,
       "height_gradient_off_soft_pixels": 640,
       "height_gradient_on_off_diff_pixels": 903
+    },
+    "checks_fade_smooth_2026_12_30": {
+      "default_low_sun_opacity_scale": 0.35,
+      "default_high_sun_opacity_scale": 1.0,
+      "opacity_scale_monotonic_with_elevation": true,
+      "smooth_yaw_max_centroid_step_deg_per_2_25deg": 2.3,
+      "smooth_yaw_threshold_deg": 6.0,
+      "smooth_elevation_max_distance_ratio_step_per_0_5deg": 0.036,
+      "smooth_elevation_threshold_ratio": 0.08,
+      "max_darkness_by_elevation_90_60_45_30_20_15_10": [
+        0.42,
+        0.408,
+        0.298,
+        0.18,
+        0.129,
+        0.114,
+        0.11
+      ]
     }
   },
   "impostor_orientation_test": {
@@ -474,6 +492,140 @@
       "blend_min is implemented for Forward+ and Forward Mobile RD; Compatibility renderer does not recognize blend_min.",
       "screen_texture ground sample requires receiving ground in the opaque pass; transparent receivers are not included.",
       "One backbuffer copy is incurred when SAT shadow materials are visible."
+    ]
+  },
+  "fade_smooth_2026_12_30": {
+    "summary": [
+      "Low-sun shadow fade: ShadowLightContext computes opacity_scale via smoothstep over 10..65 deg elevation, lerp(0.35,1.0); SatShadowRenderer applies effective_opacity = config_opacity * opacity_scale. New MMA properties sat_low_sun_opacity_scale/sat_high_sun_opacity_scale and get_shadow_opacity_scale(); harness prototype shaders mirror shadow_opacity_scale.",
+      "Smooth sun shadow motion: SatShadowRenderer warps the baked SAT row quad continuously with actual azimuth/elevation (rotate by azimuth - row_azimuth, stretch along baked shadow direction by cot(actual_elev)/cot(band.rep), clamp 0.25..3.0) around the entity origin; light direction change test changed to component distance squared >1e-12 so tiny per-frame rotations are not skipped.",
+      "Validation sat_penumbra_test 106/106; smooth yaw max centroid step 2.30 deg per 2.25 deg step across orientation boundary; smooth elevation max shadow length ratio step 0.036 per 0.5 deg across 26 deg band boundary; hardness/darkness decays with elevation via opacity fade."
+    ],
+    "files": [
+      "scene/3d/shadow_light_context.{h,cpp}",
+      "scene/3d/sat_shadow_renderer.{h,cpp}",
+      "scene/3d/multimesh_animator_3d.{h,cpp}",
+      "animation-bench-webgpu/main.gd, sat/sat_shadow_distance.gdshader, sat/sat_shadow_terrain_distance.gdshader (prototype shadow_opacity_scale mirror)"
+    ],
+    "validation": {
+      "sat_penumbra_test": "passed=106 failed=0; log .tmp/sat_penumbra_test.log",
+      "sat_engine_test": "passed=22 failed=0; log .tmp/sat_engine_regress.log",
+      "shadow_env_test": "passed=27 failed=0; log .tmp/shadow_env_regress.log",
+      "csharp_api": "glue regenerated; GodotSharp.dll rebuilt 09:20; dotnet build CSharpMmaTest.csproj exit 0 (new low/high sun opacity scale + get_shadow_opacity_scale covered)",
+      "low_sun_captures": "main.tscn 1000 avatars engine_sat=1 vat=1 impostor=1 distance=48 shadows=0 at 50/25/12/8/5 deg; tuned_* and low_sun_tuned_sheet.png updated"
+    },
+    "moving_sun_10k_mixed_feature_cost": {
+      "sun_tilt_deg_s": 6,
+      "sun_orbit_deg_s": 8,
+      "sat_on": {
+        "1": {
+          "avg_fps": 199.99,
+          "median_frame_ms": 4.92,
+          "p95_frame_ms": 6.07,
+          "p99_frame_ms": 6.67,
+          "vram_peak_mb": 495.7,
+          "static_peak_mb": 190.7,
+          "sys_ram_delta_mb": 423.0,
+          "draws": 822,
+          "primitives": 1854930,
+          "frames": 600
+        },
+        "2": {
+          "avg_fps": 196.07,
+          "median_frame_ms": 5.05,
+          "p95_frame_ms": 6.47,
+          "p99_frame_ms": 7.34,
+          "vram_peak_mb": 495.7,
+          "static_peak_mb": 190.7,
+          "sys_ram_delta_mb": 726.2,
+          "draws": 822,
+          "primitives": 1854930,
+          "frames": 589
+        }
+      },
+      "sat_off": {
+        "1": {
+          "avg_fps": 256.85,
+          "median_frame_ms": 3.66,
+          "p95_frame_ms": 5.19,
+          "p99_frame_ms": 6.32,
+          "vram_peak_mb": 469.2,
+          "static_peak_mb": 184.1,
+          "sys_ram_delta_mb": 398.1,
+          "draws": 818,
+          "primitives": 574930,
+          "frames": 771
+        },
+        "2": {
+          "avg_fps": 258.14,
+          "median_frame_ms": 3.73,
+          "p95_frame_ms": 4.8,
+          "p99_frame_ms": 5.55,
+          "vram_peak_mb": 469.2,
+          "static_peak_mb": 184.1,
+          "sys_ram_delta_mb": 577.0,
+          "draws": 818,
+          "primitives": 574930,
+          "frames": 775
+        }
+      },
+      "note": "Continuous per-frame row warp adds ~0.6-0.7 ms at 10K moving sun vs static SAT; still ~200 FPS at 1280x720."
+    },
+    "mandatory_10k_gate_vs_pin_2026_12_29_1": {
+      "runs": {
+        "new1": {
+          "avg_fps": 67.08,
+          "median_frame_ms": 15.15,
+          "p95_frame_ms": 17.29,
+          "p99_frame_ms": 19.91,
+          "vram_peak_mb": 314.4,
+          "static_peak_mb": 1496.7,
+          "sys_ram_delta_mb": 1585.8,
+          "draws": 17541,
+          "primitives": 5475075,
+          "frames": 202
+        },
+        "new2": {
+          "avg_fps": 67.24,
+          "median_frame_ms": 15.17,
+          "p95_frame_ms": 16.41,
+          "p99_frame_ms": 17.11,
+          "vram_peak_mb": 314.4,
+          "static_peak_mb": 1496.9,
+          "sys_ram_delta_mb": 2132.3,
+          "draws": 17541,
+          "primitives": 5475075,
+          "frames": 202
+        },
+        "pin1": {
+          "avg_fps": 67.26,
+          "median_frame_ms": 15.09,
+          "p95_frame_ms": 16.82,
+          "p99_frame_ms": 19.77,
+          "vram_peak_mb": 314.4,
+          "static_peak_mb": 1496.9,
+          "sys_ram_delta_mb": 1911.4,
+          "draws": 17541,
+          "primitives": 5475075,
+          "frames": 202
+        },
+        "pin2": {
+          "avg_fps": 65.95,
+          "median_frame_ms": 15.3,
+          "p95_frame_ms": 18.54,
+          "p99_frame_ms": 20.88,
+          "vram_peak_mb": 314.4,
+          "static_peak_mb": 1496.9,
+          "sys_ram_delta_mb": 1720.1,
+          "draws": 17541,
+          "primitives": 5475075,
+          "frames": 198
+        }
+      },
+      "decision": "passed: new 67.08/67.24 FPS median 15.15/15.17 ms p95 17.29/16.41 ms; pinned 67.26/65.95 FPS median 15.09/15.30 ms p95 16.82/18.54 ms; VRAM 314.4 MB, static 1496.7-1496.9 MB identical within session."
+    },
+    "limits": [
+      "Continuous warp rotates/stretches the baked row silhouette around the feet (approximation, not true re-projection); baked silhouette detail still changes at row/band boundaries.",
+      "Low-sun opacity fade is artistic/configurable and separate from geometric penumbra width and SAT config opacity; defaults 0.35..1.0 over 10..65 deg elevation."
     ]
   }
 }

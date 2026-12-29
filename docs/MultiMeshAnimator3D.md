@@ -367,12 +367,16 @@ unchanged vs predecessor pin. See `benchmarks.md` and
   `sat_penumbra_height_gradient_enabled` (default **false** = uniform caster
   height, broad diffuse low-sun shadows; opt-in per-fragment caster height
   proxy from shadow ground offset in `INSTANCE_CUSTOM.w` for sharper
-  contact/feet). SAT shadow sheets use the engine `blend_min` spatial render
-  mode plus a `screen_texture` ground sample so overlapping shadows keep the
-  darkest single layer instead of alpha-stacking to black (Forward+/Forward
-  Mobile RD; requires opaque receiving ground). Getters: `get_shadow_penumbra_world_width()`,
-  `get_shadow_solar_softness_scale()`, `get_shadow_light_info()` fields,
-  `get_sat_shadow_info()` fields.
+  contact/feet), `sat_low_sun_opacity_scale` (0.35), `sat_high_sun_opacity_scale`
+  (1.0; smoothstep fade over 10..65 deg elevation). Baked SAT row quads are
+  continuously rotated/stretched toward the actual sun azimuth/elevation around
+  the entity origin so shadows move smoothly across baked row boundaries. SAT
+  shadow sheets use the engine `blend_min` spatial render mode plus a
+  `screen_texture` ground sample so overlapping shadows keep the darkest single
+  layer instead of alpha-stacking to black (Forward+/Forward Mobile RD;
+  requires opaque receiving ground). Getters: `get_shadow_penumbra_world_width()`,
+  `get_shadow_solar_softness_scale()`, `get_shadow_opacity_scale()`,
+  `get_shadow_light_info()` fields, `get_sat_shadow_info()` fields.
 - **SDF impostor shading:** `impostor_light_orientation_strength` (default
   0.75, range 0..1) blends a 2.5D view-space sprite-normal wrapped-Lambert
   term plus character-local facing bias into the linked-light tint; 0 preserves

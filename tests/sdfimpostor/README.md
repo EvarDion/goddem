@@ -620,7 +620,7 @@ is opt-in and disabled in production.
 
 ## Physical solar SAT penumbra and impostor orientation shading (2026-12-30)
 
-- Scripts: `sat_penumbra_test.gd/.tscn` (76 checks) and
+- Scripts: `sat_penumbra_test.gd/.tscn` (106 checks) and
   `impostor_orientation_test.gd/.tscn` (9 checks); source copies live in
   `animation-bench-webgpu/`.
 - Run from `animation-bench-webgpu` with the built console engine under
@@ -630,8 +630,10 @@ is opt-in and disabled in production.
 - Validated: elevation formula and limits at 90/60/45/30/20/15/10 deg,
   physical vs hard/legacy modes, height-gradient toggle softness (default now
   disabled for diffuse low-sun shadows), below-horizon disable, 80->10 deg sun
-  sweep, identical overlapping shadow sheet no-stacking (`diff=0`, same
-  max_diff) via `blend_min`, impostor facing shading strength 0.75 vs 0,
+  sweep, low-sun opacity fade curve, smooth shadow motion across orientation
+  and elevation row boundaries (2.30 deg per 2.25 deg yaw step; 0.036 length
+  ratio per 0.5 deg), identical overlapping shadow sheet no-stacking (`diff=0`,
+  same max_diff) via `blend_min`, impostor facing shading strength 0.75 vs 0,
   deterministic/no-light paths; existing `sat_engine_test` 22/22 and
   `shadow_env_test` 27/27 pass. Evidence: `results_sat_penumbra.json`; captures
   and review sheets under `artifacts/sdfimpostor/penumbra/` (including
