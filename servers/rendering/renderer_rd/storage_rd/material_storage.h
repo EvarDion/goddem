@@ -64,7 +64,9 @@ public:
 			BLEND_MODE_MUL,
 			BLEND_MODE_ALPHA_TO_COVERAGE,
 			BLEND_MODE_PREMULTIPLIED_ALPHA,
-			BLEND_MODE_DISABLED
+			BLEND_MODE_DISABLED,
+			/** Per-channel minimum blend (keeps the darkest overlapping transparent layers). */
+			BLEND_MODE_MIN
 		};
 
 		String path;

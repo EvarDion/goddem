@@ -176,7 +176,7 @@ private:
 	float max_penumbra_world_width = DEFAULT_MAX_PENUMBRA_WORLD_WIDTH;
 	float penumbra_tan_elevation = 0.0f;
 	Vector2 penumbra_travel_xz;
-	bool penumbra_height_gradient = true;
+	bool penumbra_height_gradient = false;
 	bool penumbra_sun_above_horizon = true;
 
 	bool terrain_valid = false;

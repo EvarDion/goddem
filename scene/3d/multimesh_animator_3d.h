@@ -147,7 +147,7 @@ private:
 	bool sat_shadows_enabled = true;
 	float sat_shadow_terrain_bias = 0.06f;
 	int sat_penumbra_mode = SAT_PENUMBRA_PHYSICAL;
-	bool sat_penumbra_height_gradient_enabled = true;
+	bool sat_penumbra_height_gradient_enabled = false;
 	double batch_timeline_time = 0.0;
 	float lod_hysteresis = 0.15f;
 	float lod_transition_duration = 0.0f;

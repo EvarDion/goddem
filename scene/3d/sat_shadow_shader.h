@@ -17,11 +17,15 @@
  */
 static const char *SAT_SHADOW_SHADER = R"(
 shader_type spatial;
-render_mode unshaded, depth_draw_never, cull_disabled, blend_mix;
+render_mode unshaded, depth_draw_never, cull_disabled, blend_min;
 
 uniform sampler2D atlas : filter_linear, repeat_disable;
 uniform sampler2D rect_map : filter_nearest, repeat_disable;
 uniform sampler2D heightmap : filter_nearest, repeat_disable;
+// Opaque scene colour behind the shadow sheet: shadows output their own
+// darkened ground colour and blend with per-channel MIN so overlapping shadow
+// sheets keep the darkest single layer instead of stacking to black.
+uniform sampler2D screen_texture : hint_screen_texture, repeat_disable, filter_nearest;
 uniform sampler2D tier_tints : filter_nearest, repeat_disable;
 uniform vec2 atlas_size = vec2(1.0, 1.0);
 uniform float sat_frames = 16.0;
@@ -43,7 +47,7 @@ uniform float penumbra_max_world_width = 2.0;
 uniform float penumbra_caster_height = 1.8;
 uniform float penumbra_tan_elevation = 0.0;
 uniform vec2 penumbra_travel_xz = vec2(0.0, 0.0);
-uniform int penumbra_height_gradient = 1;
+uniform int penumbra_height_gradient = 0;
 uniform int penumbra_sun_above_horizon = 1;
 
 varying vec2 v_world_xz;
@@ -160,7 +164,9 @@ void fragment() {
 		float x = clamp(sd_texels / half_width, -1.0, 1.0);
 		coverage = clamp(0.5 + x * (1.5 - 0.5 * x * x), 0.0, 1.0);
 	}
-	ALBEDO = tint;
-	ALPHA = clamp(coverage * opacity, 0.0, 1.0);
+	vec3 ground = texture(screen_texture, SCREEN_UV).rgb;
+	float shadow_alpha = clamp(coverage * opacity, 0.0, 1.0);
+	ALBEDO = mix(ground, tint, shadow_alpha);
+	ALPHA = 1.0;
 }
 )";

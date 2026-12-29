@@ -821,11 +821,13 @@ void SatShadowRenderer::_write_entry_buffer(const AtlasState *p_state, const Ent
 	r_dst[12] = p_entry.phase_offset;
 	r_dst[13] = float(p_entry.row) + float(CLAMP(p_entry.tier, 0, 8)) * 256.0f;
 	r_dst[14] = p_entry.phase_rate;
-	// Per-instance origin offset along the horizontal light travel direction so
-	// the fragment shader can estimate caster height from shadow ground offset.
+	// Per-instance quad-center offset from the entity origin along the horizontal
+	// light travel direction: fragment adds dot(world - quad_center, travel) and
+	// this value to recover dot(world - entity_origin, travel), which maps a
+	// ground shadow offset to an approximate caster height.
 	const Vector3 entity_origin = p_entry.entity_transform.origin;
-	const float origin_rel = (entity_origin.x - t.origin.x) * penumbra_travel_xz.x +
-			(entity_origin.z - t.origin.z) * penumbra_travel_xz.y;
+	const float origin_rel = (t.origin.x - entity_origin.x) * penumbra_travel_xz.x +
+			(t.origin.z - entity_origin.z) * penumbra_travel_xz.y;
 	r_dst[15] = origin_rel;
 }
 
