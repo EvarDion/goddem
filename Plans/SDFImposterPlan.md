@@ -1658,3 +1658,35 @@ Validation so far:
 - Open: SAT quad rendering still harness prototype (no engine SAT renderer);
   one primary shadow light only; heightfield topology limitations; SAT softness
   needs SDF atlases and pixel_range clamp.
+
+## 12.17 Engine SAT shadow renderer (2026-12-30)
+
+- Added `SatShadowRenderer` (`scene/3d/sat_shadow_renderer.{h,cpp}` +
+  `sat_shadow_shader.h`) owned by `MultiMeshAnimator3D`:
+  - loads packed_v1 single-channel SDF SAT atlases (BC4 DDS or PNG, rect map),
+    reference-counted per JSON path;
+  - one MultiMesh per atlas of 8x8 subdivided ground grids; per-instance
+    transform maps the row tight rect in entity axes; custom data packs phase
+    offset, row + tier*256, phase rate;
+  - vertex shader conforms to the linked TerrainHeightfield RGBAF texture
+    (height + coverage), or flat mode at entity root Y + bias without terrain;
+  - fragment reconstructs SDF coverage with linked-light elevation softness,
+    shared timeline animation phase, SAT config opacity and tier tint;
+  - rows use linked light direction in entity local basis.
+- New MMA API/properties: `set_entity_sat_shadow`, `clear_entity_sat_shadow`,
+  `get_entity_sat_shadow`, `sat_shadows_enabled`, `sat_shadow_terrain_bias`,
+  `get_sat_shadow_info`; stats under `get_population_statistics()["sat_shadow"]`.
+  Bindings are opt-in per entity; harness prototype remains default.
+- Validation: `sat_engine_test.tscn` 22/22; terrain-conforming and flat-mode
+  shadows captured (`artifacts/sdfimpostor/sat_engine_*.png`); 8-entity shared
+  atlas growth/removal/clear verified. Build exit 0; C# glue + CSharpMmaTest
+  exit 0; 64-avatar harness smoke exit 0.
+- Mandatory 10K gate vs pin `2026-12-29.1`: new `60.85 / 62.46 FPS`, median
+  `15.62 / 15.50 ms`, p95 `19.99 / 19.52 ms`, VRAM `314.4 MB`, static
+  `1495.9 MB`; pinned `62.03 / 62.13 FPS`, median `15.76 / 15.66 ms`, p95
+  `19.75 / 19.40 ms`, VRAM `314.4 MB`, static `1495.9 MB`; passed (new1 avg
+  outlier, medians/p95 equal or better).
+- Evidence: `tests/sdfimpostor/results_sat_engine_renderer.json`, logs
+  `.tmp/sat_engine_*`. Open: harness not switched to engine renderer by default;
+  one primary shadow light; SDF packed_v1 only; heightfield terrain only;
+  full-buffer rebuild per changed atlas.

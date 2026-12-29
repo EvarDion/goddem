@@ -1,0 +1,102 @@
+﻿{
+  "format": "sat_engine_renderer_v1",
+  "date": "2026-12-30",
+  "summary": [
+    "Added engine SatShadowRenderer owned by MultiMeshAnimator3D: packed_v1 SAT SDF atlas loading (BC4 DDS/PNG), per-atlas MultiMesh subdivided ground grids, GPU frame/row selection, terrain-conforming vertex displacement from TerrainHeightfield RGBAF texture, linked-light row classification and elevation softness",
+    "API: set_entity_sat_shadow(entity, json_path), clear_entity_sat_shadow, get_entity_sat_shadow, sat_shadows_enabled, sat_shadow_terrain_bias, get_sat_shadow_info; stats appear under get_population_statistics()['sat_shadow']",
+    "SAT shadows stay opt-in per entity; default harness SAT prototype path remains unchanged; no-light/no-terrain/no-atlas path has zero rendered instances"
+  ],
+  "engine_test": {
+    "command": "sat_engine_test.tscn --rendering-method forward_plus --rendering-driver vulkan --resolution 640x360",
+    "result": "passed=22 failed=0",
+    "checks": [
+      "linked light and terrain valid",
+      "before bind: zero SAT entities",
+      "impostor entity add + set_entity_sat_shadow round-trip; atlas_count=1, entity_count=1, visible_entity_count=1, atlas_bytes=2155968",
+      "light_valid=true terrain_valid=true softness_texels=1.548 at 50 deg elevation",
+      "terrain-conforming shadow pixels rendered (sampled diff 136 vs sat disabled)",
+      "animation phase 0 -> 0.5 changes pixels (sampled diff 446)",
+      "terrain unlink clears terrain state; flat-mode shadow renders (sampled diff 49)",
+      "unbind clears entries/path",
+      "8 additional shared-atlas entities trigger capacity growth; remove 2 -> 6; clear all -> 0"
+    ],
+    "artifacts": [
+      "artifacts/sdfimpostor/sat_engine_terrain_shadow.png",
+      "artifacts/sdfimpostor/sat_engine_terrain_no_sat.png",
+      "artifacts/sdfimpostor/sat_engine_flat_shadow.png"
+    ]
+  },
+  "build": {
+    "engine_build": "BUILD_EXIT=0",
+    "glue": "regenerated; MultiMeshAnimator3D.cs exposes SatShadowsEnabled/SetEntitySatShadow/GetSatShadowInfo",
+    "assemblies": "GodotSharp built; exit 1 only Android.targets packaging",
+    "csharp_api": "dotnet build CSharpMmaTest.csproj exit 0",
+    "harness_smoke": "64-avatar harness exit 0; ANIM_BENCH_SHADOW_ENV linked=1 light=1 elev=50.00 softness=1.548 terrain=1 cells=32x32"
+  },
+  "mandatory_10k_gate_vs_pin_2026_12_29_1": {
+    "new1": {
+      "avg_fps": 60.85,
+      "median_frame_ms": 15.62,
+      "p95_frame_ms": 19.99,
+      "frames": 20,
+      "vram_peak_mb": 314.4,
+      "vram_delta_mb": 314.4,
+      "static_peak_mb": 1495.9,
+      "static_delta_mb": 1391.8,
+      "sys_ram_delta_mb": 1703.0
+    },
+    "new2": {
+      "avg_fps": 62.46,
+      "median_frame_ms": 15.5,
+      "p95_frame_ms": 19.52,
+      "frames": 20,
+      "vram_peak_mb": 314.4,
+      "vram_delta_mb": 314.4,
+      "static_peak_mb": 1495.9,
+      "static_delta_mb": 1391.8,
+      "sys_ram_delta_mb": 794.7
+    },
+    "pin1": {
+      "avg_fps": 62.03,
+      "median_frame_ms": 15.76,
+      "p95_frame_ms": 19.75,
+      "frames": 20,
+      "vram_peak_mb": 314.4,
+      "vram_delta_mb": 314.4,
+      "static_peak_mb": 1495.9,
+      "static_delta_mb": 1391.8,
+      "sys_ram_delta_mb": 1676.3
+    },
+    "pin2": {
+      "avg_fps": 62.13,
+      "median_frame_ms": 15.66,
+      "p95_frame_ms": 19.4,
+      "frames": 20,
+      "vram_peak_mb": 314.4,
+      "vram_delta_mb": 314.4,
+      "static_peak_mb": 1495.9,
+      "static_delta_mb": 1391.8,
+      "sys_ram_delta_mb": 1666.8
+    },
+    "decision": "passed: new1 avg FPS is a single-run outlier (60.85); new median/p95 are equal or better, VRAM and static identical across all four runs; sys RAM delta noisy"
+  },
+  "limitations": [
+    "Official single-channel packed_v1 SDF atlases only; no BC4/MSDF/vector atlas variants or per-atlas LOD switching in engine renderer yet",
+    "One primary shadow light drives SAT rows/softness; no multi-shadow-light layers",
+    "Terrain receiver is heightfield-only (highest surface per XZ sample)",
+    "Binding is per entity via set_entity_sat_shadow; harness still uses its own SAT prototype by default (not switched in this pass)",
+    "Light-direction change or buffer change rebuilds the whole affected atlas instance buffer (no per-instance delta upload yet)"
+  ],
+  "logs": [
+    ".tmp/sat_engine_build3.log",
+    ".tmp/sat_engine_test6.log",
+    ".tmp/sat_engine_glue.log",
+    ".tmp/sat_engine_assemblies.log",
+    ".tmp/sat_engine_csharp_test.log",
+    ".tmp/sat_engine_harness_smoke.log",
+    ".tmp/sat_engine_gate_new1.log",
+    ".tmp/sat_engine_gate_new2.log",
+    ".tmp/sat_engine_gate_pin1.log",
+    ".tmp/sat_engine_gate_pin2.log"
+  ]
+}

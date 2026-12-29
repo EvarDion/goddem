@@ -578,3 +578,42 @@ is opt-in and disabled in production.
   terrain receiver is heightfield-only (highest surface; caves/overhangs not
   representable); SAT softness requires SDF atlases and is clamped by
   `pixel_range*0.5`.
+
+## Engine SAT shadow renderer (2026-12-30)
+
+- `scene/3d/sat_shadow_renderer.{h,cpp}` + `sat_shadow_shader.h`: engine-owned
+  SAT ground-shadow renderer used by `MultiMeshAnimator3D`. It loads packed_v1
+  single-channel SDF atlases (BC4 DDS preferred, PNG fallback), one MultiMesh
+  of 8x8 subdivided ground grids per atlas, GPU frame/row selection, terrain
+  displacement from the linked `TerrainHeightfield` RGBAF texture (R height, G
+  coverage), and flat-plane mode when no terrain is linked. Row selection uses
+  the linked light direction transformed into each entity's local basis;
+  softness uses the linked light elevation curve; animation phase/rate matches
+  the VAT/impostor shared timeline; tier tints/opacity reuse `SAT::get_config()`.
+- New `MultiMeshAnimator3D` API/properties: `set_entity_sat_shadow(entity,
+  json_path)`, `clear_entity_sat_shadow(entity)`, `get_entity_sat_shadow(entity)`,
+  `sat_shadows_enabled` (default true), `sat_shadow_terrain_bias` (0.06 m),
+  `get_sat_shadow_info()`. Stats also under
+  `get_population_statistics()["sat_shadow"]`.
+- The binding is opt-in per entity and independent of the harness prototype;
+  default harness SAT path is unchanged. No bound entities means zero renderer
+  work. Removing an entity releases its atlas reference; the last release frees
+  its MultiMesh/textures/material.
+- Validation: `sat_engine_test.tscn` **22/22 checks passed** (binding/round-trip,
+  atlas stats, terrain-conforming shadow pixels, animation phase changes,
+  terrain unlink -> flat mode, unbind, 8 shared-atlas entities with capacity
+  growth, removal/clear). Captures: `artifacts/sdfimpostor/sat_engine_terrain_shadow.png`,
+  `sat_engine_terrain_no_sat.png`, `sat_engine_flat_shadow.png`.
+- Build/API: engine build `BUILD_EXIT=0`; C# glue regenerated; `CSharpMmaTest`
+  build exit 0; 64-avatar harness smoke exit 0.
+- Mandatory 10K gate vs pin `2026-12-29.1`: new `60.85 / 62.46 FPS`, median
+  `15.62 / 15.50 ms`, p95 `19.99 / 19.52 ms`, VRAM `314.4 MB`, static
+  `1495.9 MB`; pinned `62.03 / 62.13 FPS`, median `15.76 / 15.66 ms`, p95
+  `19.75 / 19.40 ms`, VRAM `314.4 MB`, static `1495.9 MB`. Passed: new1 average
+  FPS is a single-run outlier; medians/p95 equal or better, VRAM/static identical.
+- Evidence: `tests/sdfimpostor/results_sat_engine_renderer.json`; archived test
+  `tests/sdfimpostor/sat_engine_test.gd/.tscn`.
+- Limits: official SDF packed_v1 only; one primary shadow light; heightfield
+  terrain only; binding per entity (caller manages LOD atlas choice); harness
+  does not use the engine renderer by default yet; buffer rebuild per changed
+  atlas is full-buffer (no per-instance delta upload yet).

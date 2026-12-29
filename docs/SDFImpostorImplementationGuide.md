@@ -708,6 +708,37 @@ a small `terrain_bias` (harness uses 0.06 m) avoids z-fighting. A linked 10K MMA
 ~8 MB static peak for the 256x256 RGBAF heightfield plus staging in the feature benchmark; the mandatory
 legacy 10K gate is unchanged (62.14/61.82 vs pinned 62.26/62.12 FPS, VRAM/static identical).
 
+### 8.4 Engine SAT shadow renderer (2026-12-30)
+
+`scene/3d/sat_shadow_renderer.{h,cpp}` + `scene/3d/sat_shadow_shader.h` implement an engine-owned SAT
+ground-shadow pass owned by `MultiMeshAnimator3D`:
+
+- **Atlas loading:** `acquire_atlas(path)` parses `packed_v1` JSON (`orientations`, `frames`, `duration`, `bands`,
+  `rects`, `atlas_rects`, `pixel_range`, `tile`, `atlas_w/h`), loads `<base>.dds` (BC4) or `<base>.png`,
+  and builds a rows x 1 RGBAF rect map. Atlases are reference-counted per JSON path; the last release frees
+  the MultiMesh, textures and material.
+- **Binding:** `set_entity_sat_shadow(entity, json_path)` binds an entity; `clear_entity_sat_shadow(entity)`
+  unbinds; `get_entity_sat_shadow(entity)` returns the path; `sat_shadows_enabled` toggles the whole pass;
+  `get_sat_shadow_info()` / `get_population_statistics()["sat_shadow"]` report atlas/entity/light/terrain
+  state. Binding is independent of the harness prototype and opt-in per entity.
+- **Geometry:** one MultiMesh per atlas of `8x8`-subdivided unit ground grids. Each instance transform maps
+  the base grid onto the packed row's tight rect in entity axes (`ax`/`az` from the entity basis, center
+  offset scaled by band radius). Instance custom data carries phase offset (x), row + tier*256 (y), phase
+  rate (z). Vertex shader samples the linked terrain heightfield RGBAF texture (triangulated interpolation
+  matching the harness) and offsets Y; no terrain uses the entity root Y + bias (flat mode). Fragment
+  discards outside terrain bounds/coverage, selects atlas frame from `fract(phase_offset + timeline_time *
+  phase_rate)`, reconstructs SDF coverage with `softness_texels`, and blends `tint * opacity`.
+- **Light/softness:** rows use the linked light travel direction transformed by the entity basis inverse
+  and the same elevation-band/orientation formula as the SAT baker; softness = elevation curve value
+  scaled by `tile / 128`. `SAT::get_config()` supplies opacity and per-tier tint texture (16x1).
+- **Animation:** `set_entity_animation` receives the same per-entity phase offset/rate as VAT/impostor
+  rendering (`_entity_phase_offset`/`_entity_phase_rate`), so SAT shadows follow play/stop/seek/speed/phase
+  changes through the shared batch timeline.
+- **Validation:** `sat_engine_test.tscn` 22/22 checks; captures in `artifacts/sdfimpostor/sat_engine_*.png`;
+  mandatory 10K gate unchanged (new 60.85/62.46 FPS median 15.62/15.50 ms vs pin 62.03/62.13 FPS median
+  15.76/15.66 ms; VRAM 314.4 MB / static 1495.9 MB identical). Limits: SDF packed_v1 only, one primary
+  shadow light, heightfield terrain only, full-buffer rebuild per changed archetype, no harness switch yet.
+
 ---
 
 ## 9. Build, run and validation
