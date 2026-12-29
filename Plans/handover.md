@@ -2,10 +2,12 @@
 
 > **Current workstream note (2026-12-29):** The active SDF impostor handover is
 > `W:\Work\Godot\handover.md`, with the implementation plan in
-> `Plans/SDFImposterPlan.md` sections 12.1-12.12 (latest engine changes in
-> 12.12: impostor shade, bulk LOD threshold, transition hardening and UI
-> controls; earlier baseline/spike in 12.10, moving/cell follow-up in 12.11).
-> Engine branch `BoneVATAnimations` is clean after the 12.12 commit; SDF is not
+> `Plans/SDFImposterPlan.md` sections 12.1-12.13 (latest engine changes in
+> 12.13: adaptive CameraDistance / ScreenEccentricity / GroundFocus /
+> AdaptiveHybrid LOD modes, terrain callbacks, parallel selection, debug API and
+> impostor level 6 / 96 m demo default; earlier shade/live levels/transition
+> hardening in 12.12, baseline/spike in 12.10, moving/cell follow-up in 12.11).
+> Engine branch `BoneVATAnimations` is clean after the 12.13 commit; SDF is not
 > yet release-pinned. The
 > MultiMeshAnimator3D release notes below remain the historical record for pin
 > `2026-12-29` (`goddem-mma-2026-12-29`).

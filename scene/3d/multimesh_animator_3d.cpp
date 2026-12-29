@@ -9,7 +9,9 @@
 
 #include "core/goddem/gdr/gdr.h"
 #include "core/object/class_db.h"
+#include "core/object/worker_thread_pool.h"
 #include "core/math/math_funcs.h"
+#include "core/os/os.h"
 #include "scene/3d/camera_3d.h"
 #include "scene/3d/multimesh_animator_renderer.h"
 #include "scene/3d/sdf_impostor_renderer.h"
@@ -211,12 +213,123 @@ void _write_local_affine_from_pose(const float p_pose[10], float r_rows[12]) {
 	_build_local_affine(position, rotation, scale, r_rows);
 }
 
+constexpr uint32_t LOD_PARALLEL_ENTITY_THRESHOLD = 16384;
+constexpr int LOD_MAX_TASKS = 8;
+constexpr int LOD_MAX_CHUNKS = LOD_MAX_TASKS + 1;
+
+struct LodClassificationTaskStats {
+	uint32_t evaluated = 0;
+	uint32_t tiers[3] = { 0, 0, 0 };
+};
+
+struct LodClassificationJob {
+	const SdfLodCameraContext *context = nullptr;
+	const Transform3D *transforms = nullptr;
+	const float *thresholds = nullptr;
+	const float *entity_heights = nullptr;
+	const int32_t *animation_ids = nullptr;
+	const uint32_t *rig_indices = nullptr;
+	const uint32_t *impostor_indices = nullptr;
+	const uint8_t *alive = nullptr;
+	const uint8_t *representations = nullptr;
+	const uint32_t *capabilities = nullptr;
+	const uint8_t *interactive = nullptr;
+	const uint8_t *physics = nullptr;
+	uint8_t *actions = nullptr;
+	uint8_t *tiers = nullptr;
+	LodClassificationTaskStats *task_stats = nullptr;
+	uint32_t capacity = 0;
+	uint32_t rig_count = 0;
+	uint32_t chunk_count = 1;
+	float hysteresis = 0.15f;
+};
+
+void _classify_lod_range(const LodClassificationJob &p_job, uint32_t p_begin, uint32_t p_end,
+		LodClassificationTaskStats &r_stats) {
+	const SdfLodCameraContext &ctx = *p_job.context;
+	const float upper = 1.0f + p_job.hysteresis;
+	const float lower = 1.0f - p_job.hysteresis;
+	const bool pure_camera = ctx.mode == SdfLodSettings::LOD_SELECTION_CAMERA_DISTANCE ||
+			(ctx.mode == SdfLodSettings::LOD_SELECTION_ADAPTIVE_HYBRID &&
+					ctx.eccentricity_blend <= 1e-6f);
+	const bool direct_camera = pure_camera && !ctx.use_projected_size;
+	for (uint32_t i = p_begin; i < p_end; i++) {
+		p_job.actions[i] = 0;
+		p_job.tiers[i] = 255;
+		if (!p_job.alive[i]) {
+			continue;
+		}
+		const uint8_t representation = p_job.representations[i];
+		if (representation != uint8_t(MultiMeshAnimator3D::REPRESENTATION_BONEVAT_BATCH) &&
+				representation != uint8_t(MultiMeshAnimator3D::REPRESENTATION_SDF_IMPOSTOR)) {
+			continue;
+		}
+		const float threshold = p_job.thresholds[i];
+		if (!(threshold > 0.0f)) {
+			continue;
+		}
+		if (p_job.capabilities[i] != 0 || p_job.interactive[i] != 0 || p_job.physics[i] != 0) {
+			continue;
+		}
+		if (p_job.rig_indices[i] >= p_job.rig_count || p_job.impostor_indices[i] == UINT32_MAX) {
+			continue;
+		}
+		const bool is_vat = representation == uint8_t(MultiMeshAnimator3D::REPRESENTATION_BONEVAT_BATCH);
+		if (is_vat && p_job.animation_ids[i] < 0) {
+			continue;
+		}
+		r_stats.evaluated++;
+		const Transform3D &transform = p_job.transforms[i];
+		if (direct_camera) {
+			const float distance = ctx.camera_position.distance_to(transform.origin);
+			const float score = distance / threshold;
+			const int tier = score < 0.5f ? 0 : (score < 1.0f ? 1 : 2);
+			p_job.tiers[i] = uint8_t(tier);
+			r_stats.tiers[tier]++;
+			if (is_vat) {
+				if (distance > threshold * upper) {
+					p_job.actions[i] = 1;
+				}
+			} else if (distance < threshold * lower) {
+				p_job.actions[i] = 2;
+			}
+			continue;
+		}
+		const float vertical_scale = ctx.use_projected_size ? transform.basis.get_column(1).length() : 1.0f;
+		const SdfLodSelection selection = SdfLodSelector::evaluate(ctx, transform.origin,
+				threshold, p_job.entity_heights[i], vertical_scale);
+		const int tier = CLAMP(selection.logical_tier, 0, 2);
+		p_job.tiers[i] = uint8_t(tier);
+		r_stats.tiers[tier]++;
+		if (is_vat) {
+			if (selection.score > upper) {
+				p_job.actions[i] = 1;
+			}
+		} else if (selection.score < lower) {
+			p_job.actions[i] = 2;
+		}
+	}
+}
+
+void _classify_lod_group_task(void *p_userdata, uint32_t p_work_index) {
+	// The main thread handles chunk 0; worker work items map to chunks 1..N.
+	LodClassificationJob &job = *static_cast<LodClassificationJob *>(p_userdata);
+	const uint32_t chunk = p_work_index + 1;
+	const uint32_t chunk_count = MAX(job.chunk_count, 1u);
+	const uint32_t begin = uint32_t((uint64_t(job.capacity) * chunk) / chunk_count);
+	const uint32_t end = uint32_t((uint64_t(job.capacity) * (chunk + 1)) / chunk_count);
+	LodClassificationTaskStats &stats = job.task_stats[chunk];
+	stats = LodClassificationTaskStats();
+	_classify_lod_range(job, begin, end, stats);
+}
+
 } // namespace
 
 MultiMeshAnimator3D::MultiMeshAnimator3D() {
 	renderer = memnew(MultiMeshAnimatorRenderer);
 	impostor_renderer = memnew(SdfImpostorRenderer);
 	impostor_renderer->set_impostor_shade(impostor_shade);
+	lod_settings = Ref<SdfLodSettings>(memnew(SdfLodSettings));
 	set_process_internal(false);
 }
 
@@ -266,6 +379,9 @@ void MultiMeshAnimator3D::_initialize_entity_slot(uint32_t p_slot) {
 	entity_shadow_coverages[p_slot] = 0.0f;
 	entity_shadow_tiers[p_slot] = 0;
 	entity_lod_distances[p_slot] = 0.0f;
+	entity_lod_heights[p_slot] = 0.0f;
+	entity_lod_tiers[p_slot] = 255;
+	lod_batch_actions[p_slot] = 0;
 	entity_transition_render_indices[p_slot] = UINT32_MAX;
 	entity_transition_representations[p_slot] = uint8_t(REPRESENTATION_BONEVAT_BATCH);
 	entity_transition_elapsed[p_slot] = 0.0;
@@ -295,6 +411,9 @@ void MultiMeshAnimator3D::_resize_entity_arrays(uint32_t p_new_size) {
 	entity_shadow_coverages.resize(p_new_size);
 	entity_shadow_tiers.resize(p_new_size);
 	entity_lod_distances.resize(p_new_size);
+	entity_lod_heights.resize(p_new_size);
+	entity_lod_tiers.resize(p_new_size);
+	lod_batch_actions.resize(p_new_size);
 	entity_transition_render_indices.resize(p_new_size);
 	entity_transition_representations.resize(p_new_size);
 	entity_transition_elapsed.resize(p_new_size);
@@ -775,46 +894,240 @@ void MultiMeshAnimator3D::_update_lod_transitions(double p_delta) {
 	}
 }
 
+float MultiMeshAnimator3D::_query_lod_terrain_height(float p_x, float p_z) {
+	const float fallback = lod_settings.is_valid() ? lod_settings->get_reference_ground_height() : 0.0f;
+	if (!lod_terrain_height_callable.is_valid()) {
+		return fallback;
+	}
+	lod_total_terrain_height_queries++;
+	const Variant result = lod_terrain_height_callable.call(Vector2(p_x, p_z));
+	if (result.get_type() == Variant::FLOAT || result.get_type() == Variant::INT) {
+		const float value = float(result);
+		if (std::isfinite(value)) {
+			return value;
+		}
+	}
+	return fallback;
+}
+
+bool MultiMeshAnimator3D::_resolve_lod_ground_focus(const Vector3 &p_ray_origin,
+		const Vector3 &p_ray_direction) {
+	if (lod_terrain_focus_callable.is_valid()) {
+		lod_total_terrain_focus_queries++;
+		const Variant result = lod_terrain_focus_callable.call(p_ray_origin, p_ray_direction);
+		if (result.get_type() != Variant::VECTOR3) {
+			return false;
+		}
+		lod_cached_focus_point = result;
+		lod_has_cached_focus = true;
+		return true;
+	}
+	const float ground_height = lod_settings.is_valid() ? lod_settings->get_reference_ground_height() : 0.0f;
+	if (std::fabs(p_ray_direction.y) <= 1e-6f) {
+		return false;
+	}
+	const float distance = (ground_height - p_ray_origin.y) / p_ray_direction.y;
+	if (!std::isfinite(distance) || distance <= 1e-5f) {
+		return false;
+	}
+	lod_cached_focus_point = p_ray_origin + p_ray_direction * distance;
+	lod_has_cached_focus = true;
+	return true;
+}
+
+bool MultiMeshAnimator3D::_build_lod_camera_context(Camera3D *p_camera, Viewport *p_viewport) {
+	lod_context.context_valid = false;
+	if (p_camera == nullptr || p_viewport == nullptr || !lod_settings.is_valid()) {
+		return false;
+	}
+	const SdfLodSettings *settings = lod_settings.ptr();
+	const SdfLodSettings::LodSelectionMode mode = settings->get_selection_mode();
+	const bool use_projected_size = settings->is_using_projected_size();
+	const bool needs_projection = mode != SdfLodSettings::LOD_SELECTION_CAMERA_DISTANCE || use_projected_size;
+	const Transform3D camera_transform = p_camera->get_camera_transform();
+
+	lod_context.mode = mode;
+	lod_context.needs_projection = needs_projection;
+	lod_context.use_projected_size = use_projected_size;
+	lod_context.orthographic = p_camera->get_projection() == Camera3D::PROJECTION_ORTHOGONAL;
+	lod_context.camera_position = camera_transform.origin;
+	lod_context.camera_altitude = 0.0f;
+	lod_context.altitude_raw_blend = 0.0f;
+	lod_context.eccentricity_blend = 0.0f;
+	lod_context.focus_valid = false;
+	lod_context.focus_point = Vector3();
+	lod_context.eccentricity_inner = settings->get_eccentricity_inner_radius();
+	lod_context.eccentricity_middle = settings->get_eccentricity_middle_radius();
+	lod_context.eccentricity_outer = settings->get_eccentricity_outer_radius();
+	lod_context.continuous_eccentricity = settings->is_continuous_eccentricity();
+	lod_context.ground_focus_boundary = settings->get_ground_focus_boundary();
+	lod_context.ground_focus_thresholds.clear();
+	const PackedFloat32Array thresholds = settings->get_ground_focus_thresholds();
+	for (int i = 0; i < thresholds.size(); i++) {
+		lod_context.ground_focus_thresholds.push_back(thresholds[i]);
+	}
+	lod_context.projected_size_threshold_pixels = settings->get_projected_size_threshold_pixels();
+
+	if (needs_projection) {
+		lod_context.camera_projection = p_camera->get_camera_projection();
+		lod_context.world_to_view = camera_transform.affine_inverse();
+		lod_context.view_projection = lod_context.camera_projection * Projection(lod_context.world_to_view);
+		const Vector2 viewport_size = p_viewport->get_visible_rect().size;
+		lod_context.viewport_size = Vector2(viewport_size.x > 0.0f ? viewport_size.x : 1280.0f,
+				viewport_size.y > 0.0f ? viewport_size.y : 720.0f);
+		lod_context.viewport_center = lod_context.viewport_size * 0.5f;
+		lod_context.viewport_height = lod_context.viewport_size.y;
+		lod_context.viewport_aspect = lod_context.viewport_size.x / lod_context.viewport_height;
+		lod_context.projection_yy = lod_context.camera_projection[1][1];
+	}
+
+	if (mode == SdfLodSettings::LOD_SELECTION_ADAPTIVE_HYBRID) {
+		const float ground_height = _query_lod_terrain_height(camera_transform.origin.x, camera_transform.origin.z);
+		lod_context.camera_altitude = camera_transform.origin.y - ground_height;
+		lod_context.altitude_raw_blend = SdfLodSelector::compute_altitude_raw_blend(
+				lod_context.camera_altitude, settings->get_hybrid_start_altitude(),
+				settings->get_hybrid_full_altitude(), settings->is_using_automatic_altitude_blend(),
+				settings->get_hybrid_manual_blend(), settings->get_hybrid_transition_curve());
+		lod_context.eccentricity_blend = SdfLodSelector::compute_weighted_eccentricity_blend(
+				settings->get_camera_distance_weight(), settings->get_screen_eccentricity_weight(),
+				lod_context.altitude_raw_blend);
+	}
+
+	if (mode == SdfLodSettings::LOD_SELECTION_GROUND_FOCUS && needs_projection) {
+		const Point2 center = lod_context.viewport_center;
+		const Vector3 ray_origin = p_camera->project_ray_origin(center);
+		const Vector3 ray_direction = p_camera->project_ray_normal(center);
+		const bool resolved = _resolve_lod_ground_focus(ray_origin, ray_direction);
+		if (resolved || lod_has_cached_focus) {
+			lod_context.focus_valid = true;
+			lod_context.focus_point = lod_cached_focus_point;
+		}
+	}
+
+	lod_context.context_valid = true;
+	return true;
+}
+
+void MultiMeshAnimator3D::_classify_lod_entities(const SdfLodCameraContext &p_context) {
+	const uint32_t capacity = uint32_t(entity_alive.size());
+	if (capacity == 0 || entity_transforms.size() != capacity || entity_lod_distances.size() != capacity ||
+			entity_lod_heights.size() != capacity || entity_lod_tiers.size() != capacity ||
+			lod_batch_actions.size() != capacity) {
+		return;
+	}
+	LodClassificationJob job;
+	job.context = &p_context;
+	job.transforms = entity_transforms.ptr();
+	job.thresholds = entity_lod_distances.ptr();
+	job.entity_heights = entity_lod_heights.ptr();
+	job.animation_ids = entity_animation_ids.ptr();
+	job.rig_indices = entity_rig_indices.ptr();
+	job.impostor_indices = entity_impostor_indices.ptr();
+	job.alive = entity_alive.ptr();
+	job.representations = entity_representations.ptr();
+	job.capabilities = entity_capabilities.ptr();
+	job.interactive = entity_interactive.ptr();
+	job.physics = entity_physics.ptr();
+	job.actions = lod_batch_actions.ptr();
+	job.tiers = entity_lod_tiers.ptr();
+	job.capacity = capacity;
+	job.rig_count = uint32_t(rigs.size());
+	job.hysteresis = lod_hysteresis;
+
+	LodClassificationTaskStats task_stats[LOD_MAX_CHUNKS];
+	for (int i = 0; i < LOD_MAX_CHUNKS; i++) {
+		task_stats[i] = LodClassificationTaskStats();
+	}
+	job.task_stats = task_stats;
+	const uint64_t start_usec = OS::get_singleton()->get_ticks_usec();
+	WorkerThreadPool *pool = WorkerThreadPool::get_singleton();
+	const int thread_count = pool != nullptr ? pool->get_thread_count() : 1;
+	const bool use_parallel = capacity >= LOD_PARALLEL_ENTITY_THRESHOLD && thread_count > 1;
+	int task_count = 1;
+	int chunk_count = 1;
+	if (use_parallel) {
+		task_count = MIN(LOD_MAX_TASKS, thread_count);
+		chunk_count = task_count + 1;
+		job.chunk_count = uint32_t(chunk_count);
+		const WorkerThreadPool::GroupID group = pool->add_native_group_task(
+				&_classify_lod_group_task, &job, task_count, task_count, true, "SdfLodClassify");
+		// The main thread contributes one chunk while workers take chunks 1..N.
+		const uint32_t chunk_zero_end = capacity / uint32_t(chunk_count);
+		_classify_lod_range(job, 0, chunk_zero_end, task_stats[0]);
+		pool->wait_for_group_task_completion(group);
+	} else {
+		job.chunk_count = 1;
+		_classify_lod_range(job, 0, capacity, task_stats[0]);
+	}
+
+	uint32_t evaluated = 0;
+	uint32_t tier_counts[3] = { 0, 0, 0 };
+	for (int i = 0; i < chunk_count; i++) {
+		evaluated += task_stats[i].evaluated;
+		for (int tier = 0; tier < 3; tier++) {
+			tier_counts[tier] += task_stats[i].tiers[tier];
+		}
+	}
+	lod_last_evaluated = evaluated;
+	for (int tier = 0; tier < 3; tier++) {
+		lod_last_tier_counts[tier] = tier_counts[tier];
+	}
+	lod_last_parallel = use_parallel;
+	lod_last_tasks = task_count;
+	lod_last_classify_usec = OS::get_singleton()->get_ticks_usec() - start_usec;
+}
+
+void MultiMeshAnimator3D::_apply_lod_batch() {
+	const uint64_t start_usec = OS::get_singleton()->get_ticks_usec();
+	uint64_t switches = 0;
+	const uint32_t capacity = uint32_t(lod_batch_actions.size());
+	for (uint32_t i = 0; i < capacity; i++) {
+		const uint8_t action = lod_batch_actions[i];
+		if (action == 0) {
+			continue;
+		}
+		if (!entity_alive[i]) {
+			continue;
+		}
+		const uint64_t raw = (uint64_t(entity_generations[i]) << 32u) | uint64_t(i);
+		if (action == 1) {
+			set_entity_representation(EntityID(raw), REPRESENTATION_SDF_IMPOSTOR);
+			switches++;
+		} else if (action == 2) {
+			set_entity_representation(EntityID(raw), REPRESENTATION_BONEVAT_BATCH);
+			switches++;
+		}
+	}
+	lod_last_switches = switches;
+	lod_total_switches += switches;
+	lod_last_apply_usec = OS::get_singleton()->get_ticks_usec() - start_usec;
+}
+
 void MultiMeshAnimator3D::_update_automatic_lod() {
 	Viewport *viewport = get_viewport();
 	Camera3D *camera = viewport != nullptr ? viewport->get_camera_3d() : nullptr;
 	if (camera == nullptr) {
 		return;
 	}
-	const Vector3 camera_position = camera->get_camera_transform().origin;
-	for (uint32_t i = 0; i < entity_alive.size(); i++) {
-		if (!entity_alive[i]) {
-			continue;
-		}
-		const float threshold = entity_lod_distances[i];
-		if (!(threshold > 0.0f)) {
-			continue;
-		}
-		if (entity_capabilities[i] != 0 || entity_interactive[i] != 0 || entity_physics[i] != 0) {
-			continue;
-		}
-		const uint32_t rig_index = entity_rig_indices[i];
-		const uint32_t archetype_index = entity_impostor_indices[i];
-		if (rig_index >= rigs.size() || archetype_index == UINT32_MAX) {
-			continue;
-		}
-		const uint8_t representation = entity_representations[i];
-		if (representation != uint8_t(REPRESENTATION_BONEVAT_BATCH) && representation != uint8_t(REPRESENTATION_SDF_IMPOSTOR)) {
-			continue;
-		}
-		if (representation == uint8_t(REPRESENTATION_BONEVAT_BATCH) && entity_animation_ids[i] < 0) {
-			continue;
-		}
-		const float distance = camera_position.distance_to(entity_transforms[i].origin);
-		const uint64_t raw = (uint64_t(entity_generations[i]) << 32u) | uint64_t(i);
-		if (representation == uint8_t(REPRESENTATION_BONEVAT_BATCH) && distance > threshold * (1.0f + lod_hysteresis)) {
-			set_entity_representation(EntityID(raw), REPRESENTATION_SDF_IMPOSTOR);
-			continue;
-		}
-		if (representation == uint8_t(REPRESENTATION_SDF_IMPOSTOR) && distance < threshold * (1.0f - lod_hysteresis)) {
-			set_entity_representation(EntityID(raw), REPRESENTATION_BONEVAT_BATCH);
-		}
+	const uint64_t frame_start = OS::get_singleton()->get_ticks_usec();
+	if (!_build_lod_camera_context(camera, viewport)) {
+		return;
 	}
+	lod_last_context_usec = OS::get_singleton()->get_ticks_usec() - frame_start;
+	if (lod_context.mode == SdfLodSettings::LOD_SELECTION_GROUND_FOCUS && !lod_context.focus_valid) {
+		lod_last_evaluated = 0;
+		lod_last_switches = 0;
+		lod_last_classify_usec = 0;
+		lod_last_apply_usec = 0;
+		for (int tier = 0; tier < 3; tier++) {
+			lod_last_tier_counts[tier] = 0;
+		}
+		lod_total_frames++;
+		return;
+	}
+	_classify_lod_entities(lod_context);
+	_apply_lod_batch();
+	lod_total_frames++;
 }
 
 void MultiMeshAnimator3D::_advance_population(double p_delta) {
@@ -968,6 +1281,7 @@ MultiMeshAnimator3D::EntityID MultiMeshAnimator3D::add_impostor_entity(const Tra
 	entity_transforms[slot] = p_transform;
 	entity_rig_indices[slot] = UINT32_MAX;
 	entity_impostor_indices[slot] = archetype_index;
+	entity_lod_heights[slot] = MAX(impostor_renderer->get_archetype_world_size(archetype_index).y, 0.0f);
 	entity_impostor_clips[slot] = p_clip_id;
 	entity_palette_ids[slot] = 0;
 	entity_durations[slot] = impostor_renderer->get_duration(archetype_index);
@@ -1019,6 +1333,7 @@ void MultiMeshAnimator3D::set_entity_impostor_archetype(EntityID p_entity, const
 		_remove_entity_from_renderer(slot);
 	}
 	entity_impostor_indices[slot] = new_index;
+	entity_lod_heights[slot] = MAX(impostor_renderer->get_archetype_world_size(new_index).y, 0.0f);
 	entity_impostor_clips[slot] = p_clip_id;
 	if (active_impostor) {
 		entity_durations[slot] = impostor_renderer->get_duration(new_index);
@@ -1167,6 +1482,111 @@ void MultiMeshAnimator3D::set_all_entity_lod_distances(float p_distance) {
 		}
 		entity_lod_distances[i] = p_distance;
 	}
+}
+
+void MultiMeshAnimator3D::set_lod_settings(const Ref<SdfLodSettings> &p_settings) {
+	if (p_settings.is_valid()) {
+		lod_settings = p_settings;
+	} else {
+		lod_settings = Ref<SdfLodSettings>(memnew(SdfLodSettings));
+	}
+	lod_has_cached_focus = false;
+	lod_cached_focus_point = Vector3();
+	for (int tier = 0; tier < 3; tier++) {
+		lod_last_tier_counts[tier] = 0;
+	}
+}
+
+void MultiMeshAnimator3D::set_lod_selection_mode(SdfLodSettings::LodSelectionMode p_mode) {
+	if (!lod_settings.is_valid()) {
+		lod_settings = Ref<SdfLodSettings>(memnew(SdfLodSettings));
+	}
+	const SdfLodSettings::LodSelectionMode old_mode = lod_settings->get_selection_mode();
+	lod_settings->set_selection_mode(p_mode);
+	if (old_mode != p_mode) {
+		lod_has_cached_focus = false;
+		lod_cached_focus_point = Vector3();
+	}
+}
+
+SdfLodSettings::LodSelectionMode MultiMeshAnimator3D::get_lod_selection_mode() const {
+	return lod_settings.is_valid() ? lod_settings->get_selection_mode() : SdfLodSettings::LOD_SELECTION_CAMERA_DISTANCE;
+}
+
+void MultiMeshAnimator3D::set_lod_terrain_height_callable(const Callable &p_callable) {
+	lod_terrain_height_callable = p_callable;
+}
+
+void MultiMeshAnimator3D::set_lod_terrain_focus_callable(const Callable &p_callable) {
+	lod_terrain_focus_callable = p_callable;
+	lod_has_cached_focus = false;
+	lod_cached_focus_point = Vector3();
+}
+
+int MultiMeshAnimator3D::get_entity_lod_tier(EntityID p_entity) const {
+	uint32_t slot;
+	if (!_decode_entity(p_entity, slot)) {
+		return -1;
+	}
+	return entity_lod_tiers[slot] == 255 ? -1 : int(entity_lod_tiers[slot]);
+}
+
+Dictionary MultiMeshAnimator3D::get_lod_debug_info() const {
+	Dictionary info;
+	const SdfLodSettings::LodSelectionMode mode = get_lod_selection_mode();
+	static const char *MODE_NAMES[] = {
+		"CameraDistance", "ScreenEccentricity", "GroundFocus", "AdaptiveHybrid"
+	};
+	info["selection_mode"] = int(mode);
+	info["selection_mode_name"] = MODE_NAMES[CLAMP(int(mode), 0, 3)];
+	info["context_valid"] = lod_context.context_valid;
+	info["camera_position"] = lod_context.camera_position;
+	info["camera_altitude"] = lod_context.camera_altitude;
+	info["altitude_blend"] = lod_context.altitude_raw_blend;
+	info["eccentricity_blend"] = lod_context.eccentricity_blend;
+	info["focus_valid"] = lod_context.focus_valid;
+	info["focus_point"] = lod_context.focus_point;
+	info["viewport_size"] = lod_context.viewport_size;
+	info["viewport_center"] = lod_context.viewport_center;
+	info["eccentricity_inner"] = lod_context.eccentricity_inner;
+	info["eccentricity_middle"] = lod_context.eccentricity_middle;
+	info["eccentricity_outer"] = lod_context.eccentricity_outer;
+	info["continuous_eccentricity"] = lod_context.continuous_eccentricity;
+	info["orthographic"] = lod_context.orthographic;
+	info["ground_focus_boundary"] = lod_context.ground_focus_boundary;
+	PackedFloat32Array focus_thresholds;
+	for (uint32_t i = 0; i < lod_context.ground_focus_thresholds.size(); i++) {
+		focus_thresholds.push_back(lod_context.ground_focus_thresholds[i]);
+	}
+	info["ground_focus_thresholds"] = focus_thresholds;
+	info["projected_size_threshold_pixels"] = lod_context.projected_size_threshold_pixels;
+	info["evaluated_entities"] = lod_last_evaluated;
+	Array tier_counts;
+	tier_counts.push_back(lod_last_tier_counts[0]);
+	tier_counts.push_back(lod_last_tier_counts[1]);
+	tier_counts.push_back(lod_last_tier_counts[2]);
+	info["tier_counts"] = tier_counts;
+	info["last_switch_count"] = int(lod_last_switches);
+	info["total_switch_count"] = int(lod_total_switches);
+	info["last_context_usec"] = int(lod_last_context_usec);
+	info["last_classify_usec"] = int(lod_last_classify_usec);
+	info["last_apply_usec"] = int(lod_last_apply_usec);
+	info["last_parallel"] = lod_last_parallel;
+	info["last_tasks"] = lod_last_tasks;
+	info["total_frames"] = int(lod_total_frames);
+	info["terrain_height_queries"] = int(lod_total_terrain_height_queries);
+	info["terrain_focus_queries"] = int(lod_total_terrain_focus_queries);
+	if (lod_settings.is_valid()) {
+		info["hybrid_start_altitude"] = lod_settings->get_hybrid_start_altitude();
+		info["hybrid_full_altitude"] = lod_settings->get_hybrid_full_altitude();
+		info["use_automatic_altitude_blend"] = lod_settings->is_using_automatic_altitude_blend();
+		info["hybrid_manual_blend"] = lod_settings->get_hybrid_manual_blend();
+		info["camera_distance_weight"] = lod_settings->get_camera_distance_weight();
+		info["screen_eccentricity_weight"] = lod_settings->get_screen_eccentricity_weight();
+		info["use_projected_size"] = lod_settings->is_using_projected_size();
+		info["debug_visualization_enabled"] = lod_settings->is_debug_visualization_enabled();
+	}
+	return info;
 }
 
 void MultiMeshAnimator3D::set_impostor_shade(float p_shade) {
@@ -1980,6 +2400,28 @@ Dictionary MultiMeshAnimator3D::get_population_statistics() const {
 	lod_stats["active_transition_count"] = active_transition_count;
 	lod_stats["transition_duration"] = lod_transition_duration;
 	lod_stats["hysteresis"] = lod_hysteresis;
+	lod_stats["selection_mode"] = int(get_lod_selection_mode());
+	lod_stats["selection_mode_name"] = get_lod_debug_info().get("selection_mode_name", "");
+	lod_stats["camera_altitude"] = lod_context.camera_altitude;
+	lod_stats["altitude_blend"] = lod_context.altitude_raw_blend;
+	lod_stats["eccentricity_blend"] = lod_context.eccentricity_blend;
+	lod_stats["focus_valid"] = lod_context.focus_valid;
+	lod_stats["focus_point"] = lod_context.focus_point;
+	lod_stats["evaluated_count"] = lod_last_evaluated;
+	Array tier_counts;
+	tier_counts.push_back(lod_last_tier_counts[0]);
+	tier_counts.push_back(lod_last_tier_counts[1]);
+	tier_counts.push_back(lod_last_tier_counts[2]);
+	lod_stats["tier_counts"] = tier_counts;
+	lod_stats["last_switch_count"] = int(lod_last_switches);
+	lod_stats["total_switch_count"] = int(lod_total_switches);
+	lod_stats["last_context_usec"] = int(lod_last_context_usec);
+	lod_stats["last_classify_usec"] = int(lod_last_classify_usec);
+	lod_stats["last_apply_usec"] = int(lod_last_apply_usec);
+	lod_stats["parallel"] = lod_last_parallel;
+	lod_stats["worker_tasks"] = lod_last_tasks;
+	lod_stats["terrain_height_queries"] = int(lod_total_terrain_height_queries);
+	lod_stats["terrain_focus_queries"] = int(lod_total_terrain_focus_queries);
 	stats["lod"] = lod_stats;
 	if (renderer != nullptr) {
 		stats["render"] = renderer->get_statistics();
@@ -2003,6 +2445,16 @@ void MultiMeshAnimator3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_entity_lod_distance", "entity", "distance"), &MultiMeshAnimator3D::set_entity_lod_distance);
 	ClassDB::bind_method(D_METHOD("get_entity_lod_distance", "entity"), &MultiMeshAnimator3D::get_entity_lod_distance);
 	ClassDB::bind_method(D_METHOD("set_all_entity_lod_distances", "distance"), &MultiMeshAnimator3D::set_all_entity_lod_distances);
+	ClassDB::bind_method(D_METHOD("set_lod_settings", "settings"), &MultiMeshAnimator3D::set_lod_settings);
+	ClassDB::bind_method(D_METHOD("get_lod_settings"), &MultiMeshAnimator3D::get_lod_settings);
+	ClassDB::bind_method(D_METHOD("set_lod_selection_mode", "mode"), &MultiMeshAnimator3D::set_lod_selection_mode);
+	ClassDB::bind_method(D_METHOD("get_lod_selection_mode"), &MultiMeshAnimator3D::get_lod_selection_mode);
+	ClassDB::bind_method(D_METHOD("set_lod_terrain_height_callable", "callable"), &MultiMeshAnimator3D::set_lod_terrain_height_callable);
+	ClassDB::bind_method(D_METHOD("get_lod_terrain_height_callable"), &MultiMeshAnimator3D::get_lod_terrain_height_callable);
+	ClassDB::bind_method(D_METHOD("set_lod_terrain_focus_callable", "callable"), &MultiMeshAnimator3D::set_lod_terrain_focus_callable);
+	ClassDB::bind_method(D_METHOD("get_lod_terrain_focus_callable"), &MultiMeshAnimator3D::get_lod_terrain_focus_callable);
+	ClassDB::bind_method(D_METHOD("get_entity_lod_tier", "entity"), &MultiMeshAnimator3D::get_entity_lod_tier);
+	ClassDB::bind_method(D_METHOD("get_lod_debug_info"), &MultiMeshAnimator3D::get_lod_debug_info);
 	ClassDB::bind_method(D_METHOD("set_impostor_shade", "shade"), &MultiMeshAnimator3D::set_impostor_shade);
 	ClassDB::bind_method(D_METHOD("get_impostor_shade"), &MultiMeshAnimator3D::get_impostor_shade);
 	ClassDB::bind_method(D_METHOD("set_lod_hysteresis", "hysteresis"), &MultiMeshAnimator3D::set_lod_hysteresis);
@@ -2035,6 +2487,10 @@ void MultiMeshAnimator3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "lod_hysteresis", PROPERTY_HINT_RANGE, "0,0.5,0.01"), "set_lod_hysteresis", "get_lod_hysteresis");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "lod_transition_duration", PROPERTY_HINT_RANGE, "0,2,0.01"), "set_lod_transition_duration", "get_lod_transition_duration");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "impostor_shade", PROPERTY_HINT_RANGE, "0,2,0.01"), "set_impostor_shade", "get_impostor_shade");
+	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "lod_settings", PROPERTY_HINT_RESOURCE_TYPE, "SdfLodSettings"), "set_lod_settings", "get_lod_settings");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "lod_selection_mode", PROPERTY_HINT_ENUM,
+					 "Camera Distance,Screen Eccentricity,Ground Focus,Adaptive Hybrid"),
+			"set_lod_selection_mode", "get_lod_selection_mode");
 	ClassDB::bind_method(D_METHOD("set_entity_visible", "entity", "visible"), &MultiMeshAnimator3D::set_entity_visible);
 	ClassDB::bind_method(D_METHOD("is_entity_visible", "entity"), &MultiMeshAnimator3D::is_entity_visible);
 	ClassDB::bind_method(D_METHOD("set_entity_representation", "entity", "representation"), &MultiMeshAnimator3D::set_entity_representation);

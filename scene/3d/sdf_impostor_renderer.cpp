@@ -475,6 +475,11 @@ int SdfImpostorRenderer::get_palette_rows(uint32_t p_index) const {
 	return state != nullptr ? state->palette_rows : 0;
 }
 
+Vector2 SdfImpostorRenderer::get_archetype_world_size(uint32_t p_index) const {
+	const ArchetypeState *state = _get_state(p_index);
+	return state != nullptr ? state->world_size : Vector2();
+}
+
 void SdfImpostorRenderer::_ensure_entity_slots(ArchetypeState *p_state, uint32_t p_local_index) {
 	if (p_local_index < uint32_t(p_state->entity_shard_indices.size())) {
 		return;

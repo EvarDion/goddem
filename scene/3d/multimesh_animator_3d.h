@@ -10,8 +10,11 @@
 #include "core/object/object_id.h"
 #include "core/templates/hash_map.h"
 #include "core/templates/local_vector.h"
+#include "core/variant/callable.h"
 #include "core/variant/variant.h"
 #include "scene/3d/node_3d.h"
+#include "scene/3d/sdf_lod_selector.h"
+#include "scene/3d/sdf_lod_settings.h"
 #include "scene/resources/3d/multimesh_animator_rig.h"
 
 /**
@@ -34,8 +37,10 @@
  * renderer; promoted visual/IK/physics/ragdoll proxies and SAT rendering remain
  * later plan stages.
  */
+class Camera3D;
 class MultiMeshAnimatorRenderer;
 class SdfImpostorRenderer;
+class Viewport;
 
 class MultiMeshAnimator3D : public Node3D {
 	GDCLASS(MultiMeshAnimator3D, Node3D);
@@ -91,6 +96,9 @@ private:
 	LocalVector<float> entity_shadow_coverages;
 	LocalVector<int32_t> entity_shadow_tiers;
 	LocalVector<float> entity_lod_distances;
+	LocalVector<float> entity_lod_heights;
+	LocalVector<uint8_t> entity_lod_tiers;
+	LocalVector<uint8_t> lod_batch_actions;
 	LocalVector<uint32_t> entity_transition_render_indices;
 	LocalVector<uint8_t> entity_transition_representations;
 	LocalVector<double> entity_transition_elapsed;
@@ -120,6 +128,25 @@ private:
 	float impostor_shade = 1.0f;
 	int active_lod_transition_count = 0;
 
+	Ref<SdfLodSettings> lod_settings;
+	Callable lod_terrain_height_callable;
+	Callable lod_terrain_focus_callable;
+	SdfLodCameraContext lod_context;
+	Vector3 lod_cached_focus_point;
+	bool lod_has_cached_focus = false;
+	uint32_t lod_last_tier_counts[3] = { 0, 0, 0 };
+	uint32_t lod_last_evaluated = 0;
+	uint64_t lod_last_context_usec = 0;
+	uint64_t lod_last_classify_usec = 0;
+	uint64_t lod_last_apply_usec = 0;
+	uint64_t lod_last_switches = 0;
+	uint64_t lod_total_switches = 0;
+	uint64_t lod_total_terrain_height_queries = 0;
+	uint64_t lod_total_terrain_focus_queries = 0;
+	uint64_t lod_total_frames = 0;
+	bool lod_last_parallel = false;
+	int lod_last_tasks = 0;
+
 	bool _decode_entity(EntityID p_entity, uint32_t &r_slot) const;
 	void _initialize_entity_slot(uint32_t p_slot);
 	void _resize_entity_arrays(uint32_t p_new_size);
@@ -143,7 +170,12 @@ private:
 
 	bool _evaluate_entity_pose(uint32_t p_slot, Vector<float> &r_local_pose,
 			Vector<float> &r_global_pose, Vector<float> &r_skin_matrices) const;
+	bool _build_lod_camera_context(Camera3D *p_camera, Viewport *p_viewport);
+	float _query_lod_terrain_height(float p_x, float p_z);
+	bool _resolve_lod_ground_focus(const Vector3 &p_ray_origin, const Vector3 &p_ray_direction);
 	void _update_automatic_lod();
+	void _classify_lod_entities(const SdfLodCameraContext &p_context);
+	void _apply_lod_batch();
 	void _advance_population(double p_delta);
 	void _sync_entity_animation_to_renderer(uint32_t p_slot);
 	void _remove_entity_from_renderer(uint32_t p_slot);
@@ -266,6 +298,46 @@ public:
 	 * per-entity set_entity_lod_distance remains available afterward.
 	 */
 	void set_all_entity_lod_distances(float p_distance);
+
+	/**
+	 * Assigns the LOD selection configuration resource.
+	 * Purpose: Selects CameraDistance, ScreenEccentricity, GroundFocus or
+	 * AdaptiveHybrid and supplies their mode-specific parameters.
+	 * Parameters: p_settings - settings resource; null restores an internal
+	 * default CameraDistance configuration.
+	 * Side effects: The next population tick rebuilds the camera context and
+	 * reclassifies eligible entities without a scene reload.
+	 * Thread safety: Main thread only.
+	 */
+	void set_lod_settings(const Ref<SdfLodSettings> &p_settings);
+	Ref<SdfLodSettings> get_lod_settings() const { return lod_settings; }
+	void set_lod_selection_mode(SdfLodSettings::LodSelectionMode p_mode);
+	SdfLodSettings::LodSelectionMode get_lod_selection_mode() const;
+
+	/**
+	 * Sets optional terrain callbacks used by ground-focus and altitude LOD.
+	 * Purpose: Lets a terrain system (or the benchmark heightfield) provide the
+	 * height under the camera and the centre-screen ground intersection without
+	 * per-entity physics queries.
+	 * Parameters: height callable receives Vector2(x,z) and returns float;
+	 * focus callable receives (origin, direction) and returns Vector3 or null.
+	 * Thread safety: Callables are invoked once per camera update on the main
+	 * thread before classification worker tasks start.
+	 */
+	void set_lod_terrain_height_callable(const Callable &p_callable);
+	Callable get_lod_terrain_height_callable() const { return lod_terrain_height_callable; }
+	void set_lod_terrain_focus_callable(const Callable &p_callable);
+	Callable get_lod_terrain_focus_callable() const { return lod_terrain_focus_callable; }
+
+	/** Returns the most recent logical LOD tier (0/1/2) for an entity, or -1. */
+	int get_entity_lod_tier(EntityID p_entity) const;
+
+	/**
+	 * Returns camera-context, per-tier counts, switching and timing diagnostics
+	 * for debug overlays and LOD benchmarks.
+	 * Thread safety: Main thread only.
+	 */
+	Dictionary get_lod_debug_info() const;
 
 	/**
 	 * Sets the global shade multiplier for SDF impostor archetype materials.

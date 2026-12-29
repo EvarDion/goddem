@@ -292,6 +292,103 @@ Run `res://sdf_impostor_shadow_test.tscn` from `animation-bench-webgpu`
 - Evidence: `results_sdf_impostor_lod4_ui_followup.json`, archived boundary
   churn test, runners, and raw logs `.tmp/sdf_spiral_lod4`, `.tmp/sdf_churn.log`.
 
+## Adaptive LOD selection modes (2026-12-29)
+
+- `SdfLodSettings` is a new inspectable Resource registered with the scene
+  classes. `MultiMeshAnimator3D.lod_settings` (or the `lod_selection_mode`
+  property and `set_lod_selection_mode`) selects:
+  `CameraDistance` (default, preserves the legacy per-entity threshold path),
+  `ScreenEccentricity`, `GroundFocus` or `AdaptiveHybrid`.
+  Existing per-entity thresholds, `set_all_entity_lod_distances`, hysteresis and
+  transition duration remain the single transition configuration.
+- The selector produces a continuous normalised score whose `1.0` is the
+  full-detail/impostor boundary; logical tiers `0/1/2` are reported for debug
+  and future medium-detail assets. Only both concrete representations exist
+  today (Bone VAT and one SDF impostor LOD), so logical tiers 0 and 1 render VAT
+  and tier 2 renders the SDF impostor. The tier/representation mapping is kept
+  outside the algorithms so adding a medium representation later does not
+  modify selection or the rendering pipeline.
+- Mode behaviour:
+  - `CameraDistance`: original world distance against each entity threshold;
+    exact direct comparison when projected-size is off; no projection work.
+  - `ScreenEccentricity`: one view-projection matrix and viewport size/centre
+    per camera update; radial NDC eccentricity normalised by half viewport
+    height; supports perspective and orthographic; points behind a perspective
+    camera or far outside the view go to the outermost tier. Defaults:
+    inner 0.20, middle 0.55 (impostor boundary), outer 0.90. Continuous mapping
+    spans inner→middle; discrete mode keeps the middle boundary and hysteresis.
+  - `GroundFocus`: one centre-screen ray and terrain query per camera update;
+    flat reference plane by default, optional height/focus callables for
+    uneven terrain; horizontal XZ distance to the cached focus point; default
+    thresholds `[48, 96] m` with 96 m as the impostor boundary. Failed or
+    parallel rays retain the last valid focus; before the first valid hit the
+    frame classifies nothing. No per-entity physics or terrain queries.
+  - `AdaptiveHybrid`: camera altitude is `camera.y - height under camera` (via
+    the height callable, or the reference ground height). Altitude blend is
+    normalised over `[hybrid_start_altitude, hybrid_full_altitude]` (default
+    5–150 m), smoothstep or optional `Curve`, with camera/eccentricity weights
+    and optional manual blend. It blends the normalised distance and
+    eccentricity scores, so existing hysteresis/crossfade still drive the one
+    VAT/impostor boundary.
+  - Optional projected-size constraint uses the bound archetype world height
+    times entity vertical scale and projected pixel height; off by default.
+- Camera context is immutable per update. For large populations
+  (`>=16384` entities), high-priority `WorkerThreadPool` tasks classify chunks
+  while the main thread classifies chunk 0; workers only read the context and
+  entity SoA and write disjoint preallocated result slices, then the main thread
+  applies switches. No locks, per-entity heap allocation or scene calls occur in
+  workers. Harness/UI: `--lod_mode`, radii/thresholds/hybrid/weight/size/debug
+  options, `M` cycles the mode live, `F2` toggles the overlay. The overlay
+  draws the viewport centre, eccentricity rings, ground-focus marker and
+  distance rings, altitude/blend/mode/parameters, per-tier counts/timings and
+  sampled entity classification markers in distinct green/amber/red colours.
+  `get_lod_debug_info()` and `get_population_statistics()["lod"]` expose the
+  same data for tooling. F1 remains the separate SAT shadow-LOD tint.
+- Tests (`sdf_impostor_lod_modes_test.tscn`, archived with runner): all modes
+  pass (`failed=0`) covering legacy distance thresholds, perspective/ortho
+  eccentricity, behind-camera/off-screen, discrete/continuous, flat/uneven
+  ground focus, terrain query counts, miss/no-cache, altitude-relative hybrid,
+  manual blend, projected-size constraint, hysteresis band and live mode
+  switching during an active transition. Existing transition, boundary churn,
+  shadow, population, instant-LOD and animation tests still pass. UI input
+  self-test with the new defaults logs Page Up level 7 / 128 m, Page Down level
+  6 / 96 m, `M` switching to ScreenEccentricity, `F2` enabling debug, and
+  camera/sun reset true.
+- Benchmarks (`results_sdf_lod_modes.json`; 4 models, Walk, 10K/50K/100K,
+  uneven-terrain RTS-medium perspective core matrix, 1.5 s sample, SAT off,
+  GDR on, HUD off, transition 0, 96 m, shade 0.82, 1280x720):
+  - Core classification timings (avg µs): 10K camera 150 / eccentricity 375 /
+    ground 215 / hybrid 460; 50K 744 / 826 / 906 / 766; 100K 691 / 1256 /
+    1788 / 1662. 100K apply 104 / 72 / 93 / 100 µs; context 2.3 / 1.5 /
+    126 / 12.1 µs. Parallel frames run one main chunk plus 4 worker tasks.
+  - Core FPS at 100K: camera 53.78, eccentricity 244.77, ground 37.80, hybrid
+    154.10; at 50K 59.95 / 298.54 / 40.65 / 165.46; at 10K 60.55 / 303.37 /
+    38.77 / 171.30. FPS differs because each algorithm intentionally selects a
+    different VAT/impostor mix; classification/apply timings are the direct
+    selection-cost comparison.
+  - Ten 10K camera scenarios (FP ground, third-person, RTS low/medium/high,
+    ortho RTS, perspective RTS, uneven terrain, rapid zoom, rotate+pan; all
+    four modes) are in the JSON with evaluated counts, tier counts, switches,
+    terrain query totals, frame quantiles, VRAM/RAM and logs. Rapid zoom saw
+    766 eccentricity switches; rotate+pan saw 3465 camera, 503 eccentricity,
+    18 ground and 30 hybrid switches. Uneven terrain ground used 113 centre-ray
+    terrain focus queries total and hybrid used 380 height queries, never
+    per-entity.
+  - Optimisation comparison (100K, before→after): hybrid classification
+    4057→1662 µs and 130.8→154.1 FPS; eccentricity 3481→1256 µs and
+    157.2→244.8 FPS; camera 1481→691 µs and 38.2→53.8 FPS; ground
+    2270→1788 µs and 36.9→37.8 FPS.
+- Mandatory eighth full-detail 10K gate (2 new + 2 same-session pinned
+  `2026-12-29`): new 66.82 / 67.00 FPS, median 15.30 / 15.21 ms, p95
+  16.33 / 16.40 ms, VRAM 314.4 MB, static 1490.0 / 1489.9 MB, sys delta
+  1739.0 / 1709.2 MB; pinned 67.12 / 67.14 FPS, median 15.26 / 15.23 ms, p95
+  16.33 / 16.34 ms, VRAM 314.4 MB, static 1489.9 MB, sys delta 1717.3 / 1703.6
+  MB. FPS difference -0.3% and quantiles/static/VRAM within run noise; gate
+  passed. Logs `.tmp/sdf8_gate_*`.
+- Visual debug captures: `artifacts/sdfimpostor/lod_mode_camera.png`,
+  `lod_mode_eccentricity.png`, `lod_mode_ground.png` and `lod_mode_hybrid.png`,
+  added to `review.html`.
+
 ## Current limitations
 
 Fixed/unlit colours with opt-in SAT shadow coverage/tier darkening/tint
@@ -307,3 +404,16 @@ prototype cost (~37 ms scan at 100K while the camera moves; demo uses 750 ms
 cadence). Moving-crowd SAT pairing, GDR-off, mixed clip/LOD and mixed-archetype
 shard checks remain open; moving crowdedness is currently dominated by CPU
 transform/LOD updates.
+
+Adaptive LOD limitations: only two concrete representations exist today, so
+logical tier 1 maps to VAT until a medium mesh/SDF LOD asset is added; the
+algorithms emit a normalised score at the VAT/impostor boundary rather than
+separate render LODs. Terrain altitude/focus data is supplied through optional
+callables queried once per camera update (no native scene-wide terrain query
+interface was present); the harness supplies bilinear height and heightfield
+ray-march callbacks. Projected size uses the bound archetype's world height
+times vertical scale, approximating animated poses. The debug overlay is a
+benchmark harness script consuming `get_lod_debug_info()`; the engine stores
+the setting and exposes the context/count/timing data, while entity markers are
+sampled for large populations. Parallel classification uses one main-thread
+chunk plus up to eight high-priority worker chunks above 16,384 entities.

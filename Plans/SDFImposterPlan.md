@@ -1465,3 +1465,76 @@ Validation so far:
   demo/camera path is static); GDR off/on and cell checks on moving/mixed;
   engine SAT renderer/coverage sampler (replaces harness SAT scan); multi-clip/
   multi-LOD manifests; VRAM budget; release pin preserving `2026-12-29`.
+
+## 12.13 Adaptive LOD selection modes (2026-12-29)
+
+- Added inspectable `SdfLodSettings` resource and `LodSelectionMode`
+  (`CameraDistance` default, `ScreenEccentricity`, `GroundFocus`,
+  `AdaptiveHybrid`) on `MultiMeshAnimator3D` (`lod_settings`,
+  `lod_selection_mode`, proxy setters). Existing per-entity thresholds, bulk
+  setter, hysteresis and crossfade duration stay authoritative; runtime mode
+  changes reclassify on the next population tick without scene reload.
+- Selector architecture: `SdfLodSelector` pure math + immutable
+  `SdfLodCameraContext` built once per camera update (projection matrix,
+  viewport size/centre, camera position, terrain-relative altitude, focus,
+  hybrid blend, settings snapshot). Algorithms emit a normalised score with
+  `1.0` at the VAT/impostor boundary plus logical tier 0/1/2 for debug; only VAT
+  and one SDF impostor representation exist, so tiers 0/1 map to VAT and tier 2
+  maps to SDF until a medium representation exists.
+- Mode semantics:
+  - CameraDistance preserves the legacy direct per-entity distance comparison
+    and avoids all projection work unless projected-size is explicitly enabled.
+  - ScreenEccentricity uses radial projected screen distance divided by half
+    viewport height, supports perspective and orthographic, treats failed
+    perspective projection (behind camera) as the outermost tier, defaults
+    inner/middle/outer 0.20/0.55/0.90, continuous inner→middle mapping with
+    middle as the impostor boundary; discrete mode keeps the middle boundary
+    with normalised hysteresis.
+  - GroundFocus casts one centre ray per camera update, intersects a flat
+    reference plane or optional terrain focus callable, caches the last valid
+    hit, uses horizontal XZ distance with defaults `[48, 96] m`; misses without
+    a cache classify nothing; no per-entity terrain/physics calls.
+  - AdaptiveHybrid computes altitude as `camera.y - terrainHeightAtCameraXZ`
+    (height callable or reference ground), smoothstep (or optional `Curve`)
+    over 5–150 m defaults, camera/eccentricity weights, automatic or manual
+    blend, and blends normalised distance/eccentricity scores.
+  - Optional projected-size constraint (off by default) derives projected
+    pixel height from cached archetype world height × entity vertical scale and
+    thresholds, taking the cheaper max score.
+- Public terrain hooks: `set_lod_terrain_height_callable` (Vector2→float) and
+  `set_lod_terrain_focus_callable` (origin, direction→Vector3/null), invoked at
+  most once per camera update on the main thread before worker tasks start.
+- Parallel classification: preallocated action/tier slices, immutable context,
+  no worker allocation/mutation/locks. Above 16,384 entities high-priority
+  `WorkerThreadPool` tasks classify worker chunks while the main thread handles
+  chunk 0; results are applied on the main thread through
+  `set_entity_representation`. Optimisation removed unused distance/bounds work
+  and moved dispatch to high priority: 100K hybrid classification
+  4.06→1.66 ms (130.8→154.1 FPS), eccentricity 3.48→1.26 ms
+  (157.2→244.8 FPS), camera 1.48→0.69 ms (38.2→53.8 FPS), ground
+  2.27→1.79 ms (36.9→37.8 FPS); 10K camera baseline is 150 us.
+- Diagnostics/debug: `get_lod_debug_info()` and `get_population_statistics()
+  ["lod"]` expose mode, context, focus, altitude/blend, tier counts, switch
+  counts and phase timings. Benchmark harness adds `--lod_mode` and tuning
+  flags, terrain callbacks, `M` runtime mode cycle, `F2` overlay toggle and
+  default impostor level 6 / 96 m, shade 0.82. Overlay shows centre/rings,
+  ground focus/rings, altitude/blend/parameters, tier counts/timings and
+  sampled tier-coloured entity markers. F1 remains SAT shadow tint.
+- Validation: new `sdf_impostor_lod_modes_test.tscn` covers all modes,
+  perspective/orthographic, behind-camera/off-screen, flat/uneven terrain,
+  focus query counts/cache miss, altitude-relative hybrid, manual blend/zero
+  weight, projected-size constraint, hysteresis and live mode switching during
+  transitions (`failed=0`). Existing transition, churn, shadow, population,
+  instant-LOD and animation tests pass.
+- Benchmarks: four modes at 10K/50K/100K on RTS medium uneven terrain, plus ten
+  camera scenarios at 10K (FP ground, TP, RTS low/medium/high, ortho RTS,
+  perspective RTS, uneven terrain, rapid zoom, rotate+pan) with per-mode FPS,
+  frame quantiles, classification/apply/context timings, tier counts, switches
+  and terrain query counts. Full results in
+  `tests/sdfimpostor/results_sdf_lod_modes.json`. CameraDistance remains the
+  default and the mandatory full-detail 10K gate passed on the final build:
+  new 66.82 / 67.00 FPS vs pinned 67.12 / 67.14 FPS, median 15.30 / 15.21 vs
+  15.26 / 15.23 ms, p95 16.33 / 16.40 vs 16.33 / 16.34 ms, VRAM 314.4 MB and
+  static ~1490 MB unchanged (within noise; logs `.tmp/sdf8_gate_*`). Visual
+  captures `artifacts/sdfimpostor/lod_mode_{camera,eccentricity,ground,hybrid}.png`
+  were added to `review.html`.

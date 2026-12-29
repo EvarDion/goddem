@@ -78,6 +78,7 @@ public:
 	bool is_static(uint32_t p_index) const;
 	bool is_looping(uint32_t p_index) const;
 	int get_palette_rows(uint32_t p_index) const;
+	Vector2 get_archetype_world_size(uint32_t p_index) const;
 
 	uint32_t add_entity(uint32_t p_archetype_index, const Transform3D &p_transform, float p_phase_offset,
 			int p_clip_id, float p_phase_rate, int p_palette_id, bool p_visible, String &r_error);
