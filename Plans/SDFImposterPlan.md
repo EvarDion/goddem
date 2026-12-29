@@ -1767,3 +1767,55 @@ Validation so far:
   applied to sun elevation; harness prototype lacks height gradient and still
   defaults to prototype renderer; one primary shadow light; transition flicker
   remains open.
+
+## 12.19 Low-sun penumbra visibility and shadow-overlap tuning (2026-12-30)
+
+- Issue report from interactive 10K demo: low-sun shadows stayed crisp and
+  overlapping shadows darkened toward black.
+- Root causes found:
+  - Height-gradient proxy sign bug: `_write_entry_buffer` packed
+    `entity_origin - quad_center` instead of `quad_center - entity_origin`, so
+    the fragment's ground offset along light travel was shifted negative and
+    almost the entire low-sun shadow clamped to caster height 0. Fixed, and
+    `sat_penumbra_height_gradient_enabled` default changed to **false** so
+    low-sun penumbra uses the uniform caster-height width by default; the
+    height-gradient contact proxy remains opt-in (and is now correct).
+  - Overlap darkening: transparent shadow quads used `blend_mix` alpha
+    compositing, so `n` overlapping shadows multiplied to `1-(1-0.8)^n`
+    (near black). Added spatial render mode `blend_min` (Forward+
+    `scene_shader_forward_clustered.cpp` + Forward Mobile
+    `scene_shader_forward_mobile.cpp`; `BLEND_MODE_MIN` in
+    `material_storage.{h,cpp}`, `shader_types.cpp` "blend_min" mode; Vulkan RD
+    `BLEND_OP_MINIMUM` color / `BLEND_OP_MAXIMUM` alpha). `sat_shadow_shader.h`
+    now samples `screen_texture` (opaque scene colour behind the sheet), outputs
+    `mix(ground, tint, coverage*opacity)` with `ALPHA = 1`, and min-blends with
+    the framebuffer: overlapping shadow sheets keep the darkest single layer,
+    preserving smooth penumbra edges instead of stacking alpha.
+- Validation: `sat_penumbra_test.tscn` **76/76** (new identical-overlap check:
+  single vs double shadow `diff=0`, `max_diff` 0.4196 vs 0.4196; default
+  height-gradient disabled; gradient toggle still works: soft 118 vs 640);
+  `sat_engine_test` 22/22; `shadow_env_test` 27/27; no shader errors. Low-sun
+  demo captures (`--shadows=0 --sat=0 --engine_sat=1 --vat=1 --impostor=1
+  --impostor_distance=48` at 1000 avatars) now show wide diffuse low-sun
+  shadows and non-stacking overlaps; sheets
+  `artifacts/sdfimpostor/penumbra/low_sun_tuned_sheet.png` and
+  `sat_penumbra_overlap_sheet.png`.
+- Performance: 10K mixed VAT/impostor scene (main.tscn, 4 models, terrain,
+  1280x720, 2 runs each): engine SAT on `227.58/217.19 FPS`, median
+  `4.29/4.34 ms`, draws 822, primitives 1,854,930, VRAM 495.2 MB, static
+  190.7 MB; engine SAT off `258.42/261.16 FPS`, median `3.66/3.70 ms`, draws
+  818, primitives 574,930, VRAM 469.2 MB, static 184.1 MB. Engine SAT cost
+  includes 4 atlas MultiMeshes + ground grids + one opaque-screen copy for
+  `screen_texture`; blended shadow fragment cost is negligible. Mandatory 10K
+  legacy gate vs pin `2026-12-29.1`: new `67.07/67.13 FPS`, median
+  `15.16/15.23 ms`, p95 `16.28/16.60 ms`; pinned `67.09/67.12 FPS`, median
+  `15.22/15.19 ms`, p95 `16.57/16.37 ms`; VRAM 314.4 MB, static 1496.7 MB
+  identical; passed. Logs `.tmp/penumbra_tune_gate_*`,
+  `.tmp/penumbra_engine_sat_*`.
+- Evidence: updated `tests/sdfimpostor/results_sat_penumbra.json` (tuning
+  section), archived `sat_penumbra_test.gd/.tscn`, plan/guide/API docs.
+- Limits: `blend_min` is implemented for Forward+ and Forward Mobile RD;
+  Compatibility renderer does not recognize it; `screen_texture` requires the
+  receiving ground to be in the opaque pass (transparent destinations are not
+  included in the min-blend ground sample) and costs one backbuffer copy when
+  SAT shadows are visible.

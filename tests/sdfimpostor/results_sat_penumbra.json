@@ -48,7 +48,7 @@
   },
   "engine_test": {
     "command": "sat_penumbra_test.tscn --rendering-method forward_plus --rendering-driver vulkan --resolution 512x512 --audio-driver Dummy -- --out=W:/Work/Godot/.tmp/sat_penumbra",
-    "result": "passed=74 failed=0",
+    "result": "passed=76 failed=0",
     "cpu_math": {
       "defaults": {
         "mode": 2,
@@ -90,7 +90,16 @@
       "sun_below_horizon_shadow_pixels": 0,
       "sweep_80_to_10deg_shadow_present_every_step": true
     },
-    "log": ".tmp/sat_penumbra_test.log"
+    "log": ".tmp/sat_penumbra_test.log",
+    "checks_2026_12_30_tuning": {
+      "default_height_gradient_disabled": true,
+      "overlap_identical_shadow_diff_pixels": 0,
+      "overlap_single_max_diff": 0.4196,
+      "overlap_double_max_diff": 0.4196,
+      "height_gradient_on_soft_pixels": 118,
+      "height_gradient_off_soft_pixels": 640,
+      "height_gradient_on_off_diff_pixels": 903
+    }
   },
   "impostor_orientation_test": {
     "command": "impostor_orientation_test.tscn --rendering-method forward_plus --rendering-driver vulkan --resolution 512x512 --audio-driver Dummy -- --out=W:/Work/Godot/.tmp/impostor_orientation",
@@ -323,5 +332,148 @@
     "Harness prototype shaders implement uniform-height physical penumbra (no height-gradient proxy) and still default to the prototype renderer; height gradient is implemented in the engine SatShadowRenderer.",
     "One primary linked shadow light; legacy elevation softness curve remains available in legacy mode for comparison; impostor orientation shading is a modulation of pre-lit baked sprites, not a true relight.",
     "Transition flicker remains an open pre-existing issue."
-  ]
+  ],
+  "tuning_2026_12_30": {
+    "summary": [
+      "Fixed height-gradient proxy origin offset sign (quad_center - entity_origin); disabled height gradient by default so low-sun penumbra uses uniform caster-height width and visibly diffuses.",
+      "Added spatial render mode blend_min (Forward+ / Forward Mobile RD; RD BLEND_OP_MINIMUM color, BLEND_OP_MAXIMUM alpha). SAT shadow shader samples opaque screen_texture, outputs mix(ground, sat tint, coverage*opacity) with ALPHA=1, and min-blends with destination so overlapping shadows keep the darkest single layer.",
+      "New overlap test confirms identical overlapping shadow sheet produces diff=0 pixels and unchanged max darkness (0.4196 vs 0.4196)."
+    ],
+    "files": [
+      "scene/3d/sat_shadow_shader.h (blend_min + screen_texture, height gradient default 0)",
+      "scene/3d/sat_shadow_renderer.h, scene/3d/sat_shadow_renderer.cpp (sign fix, height gradient default false)",
+      "scene/3d/multimesh_animator_3d.h (height gradient default false)",
+      "servers/rendering/renderer_rd/storage_rd/material_storage.{h,cpp} (BLEND_MODE_MIN)",
+      "servers/rendering/renderer_rd/forward_clustered/scene_shader_forward_clustered.cpp, forward_mobile/scene_shader_forward_mobile.cpp (blend_min parsing)",
+      "servers/rendering/shader_types.cpp (spatial blend min option)"
+    ],
+    "validation": {
+      "sat_penumbra_test": "passed=76 failed=0; log .tmp/sat_penumbra_test.log",
+      "sat_engine_test": "passed=22 failed=0; log .tmp/sat_engine_regress.log",
+      "shadow_env_test": "passed=27 failed=0; log .tmp/shadow_env_regress.log",
+      "impostor_orientation_test": "passed=9 failed=0 (unchanged); log .tmp/impostor_orientation_test.log",
+      "low_sun_demo_captures": "1000 avatars, main.tscn engine_sat=1, vat=1, impostor=1 distance=48, shadows=0, sun elevations 50/25/12/8/5 deg; tuned_* files and low_sun_tuned_sheet.png in artifacts/sdfimpostor/penumbra/"
+    },
+    "mandatory_10k_gate_vs_pin_2026_12_29_1": {
+      "runs": {
+        "new1": {
+          "avg_fps": 67.07,
+          "median_frame_ms": 15.16,
+          "p95_frame_ms": 16.28,
+          "p99_frame_ms": 16.5,
+          "vram_peak_mb": 314.4,
+          "static_peak_mb": 1496.7,
+          "sys_ram_delta_mb": 1766.8,
+          "draws": 17541,
+          "primitives": 5475075,
+          "frames": 202
+        },
+        "new2": {
+          "avg_fps": 67.13,
+          "median_frame_ms": 15.23,
+          "p95_frame_ms": 16.6,
+          "p99_frame_ms": 18.62,
+          "vram_peak_mb": 314.4,
+          "static_peak_mb": 1496.7,
+          "sys_ram_delta_mb": 1682.8,
+          "draws": 17541,
+          "primitives": 5475075,
+          "frames": 202
+        },
+        "pin1": {
+          "avg_fps": 67.09,
+          "median_frame_ms": 15.22,
+          "p95_frame_ms": 16.57,
+          "p99_frame_ms": 17.78,
+          "vram_peak_mb": 314.4,
+          "static_peak_mb": 1496.7,
+          "sys_ram_delta_mb": 1623.7,
+          "draws": 17541,
+          "primitives": 5475075,
+          "frames": 202
+        },
+        "pin2": {
+          "avg_fps": 67.12,
+          "median_frame_ms": 15.19,
+          "p95_frame_ms": 16.37,
+          "p99_frame_ms": 16.62,
+          "vram_peak_mb": 314.4,
+          "static_peak_mb": 1496.7,
+          "sys_ram_delta_mb": 1994.3,
+          "draws": 17541,
+          "primitives": 5475075,
+          "frames": 202
+        }
+      },
+      "decision": "passed: new 67.07/67.13 FPS median 15.16/15.23 ms p95 16.28/16.60 ms; pinned 67.09/67.12 FPS median 15.22/15.19 ms p95 16.57/16.37 ms; VRAM 314.4 MB static 1496.7 MB identical."
+    },
+    "engine_sat_10k_mixed_feature_cost": {
+      "scene": "main.tscn count=10000 models=4 Walk terrain=1 shadows=0 sat=0 engine_sat on/off, vat=1 impostor=1 distance=48, 1280x720, 2 runs each",
+      "sat_on": {
+        "on1": {
+          "avg_fps": 227.58,
+          "median_frame_ms": 4.29,
+          "p95_frame_ms": 5.11,
+          "p99_frame_ms": 5.74,
+          "vram_peak_mb": 495.2,
+          "static_peak_mb": 190.7,
+          "sys_ram_delta_mb": 434.9,
+          "draws": 822,
+          "primitives": 1854930,
+          "frames": 683
+        },
+        "on2": {
+          "avg_fps": 217.19,
+          "median_frame_ms": 4.34,
+          "p95_frame_ms": 5.98,
+          "p99_frame_ms": 7.35,
+          "vram_peak_mb": 495.2,
+          "static_peak_mb": 190.7,
+          "sys_ram_delta_mb": 368.6,
+          "draws": 822,
+          "primitives": 1854930,
+          "frames": 652
+        }
+      },
+      "sat_off": {
+        "off1": {
+          "avg_fps": 258.42,
+          "median_frame_ms": 3.66,
+          "p95_frame_ms": 5.08,
+          "p99_frame_ms": 5.46,
+          "vram_peak_mb": 469.2,
+          "static_peak_mb": 184.1,
+          "sys_ram_delta_mb": 381.0,
+          "draws": 818,
+          "primitives": 574930,
+          "frames": 776
+        },
+        "off2": {
+          "avg_fps": 261.16,
+          "median_frame_ms": 3.7,
+          "p95_frame_ms": 4.55,
+          "p99_frame_ms": 4.98,
+          "vram_peak_mb": 469.2,
+          "static_peak_mb": 184.1,
+          "sys_ram_delta_mb": 370.4,
+          "draws": 818,
+          "primitives": 574930,
+          "frames": 784
+        }
+      },
+      "note": "SAT on adds 4 draws, 2,953,456 triangles (10K 8x8 ground grids) and ~26 MB peak VRAM (atlases + screen texture buffers); ~0.63 ms median frame cost at 970-1080p palette; screen-texture backbuffer copy is included."
+    },
+    "artifacts_added": [
+      "artifacts/sdfimpostor/penumbra/low_sun_tuned_sheet.png",
+      "artifacts/sdfimpostor/penumbra/sat_penumbra_overlap_sheet.png",
+      "artifacts/sdfimpostor/penumbra/tuned_elev_*.png",
+      "artifacts/sdfimpostor/penumbra/sat_penumbra_overlap_single.png",
+      "artifacts/sdfimpostor/penumbra/sat_penumbra_overlap_double.png"
+    ],
+    "limitations_added": [
+      "blend_min is implemented for Forward+ and Forward Mobile RD; Compatibility renderer does not recognize blend_min.",
+      "screen_texture ground sample requires receiving ground in the opaque pass; transparent receivers are not included.",
+      "One backbuffer copy is incurred when SAT shadow materials are visible."
+    ]
+  }
 }

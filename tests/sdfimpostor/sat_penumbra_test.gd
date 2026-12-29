@@ -11,6 +11,7 @@ var _camera: Camera3D
 var _sun: DirectionalLight3D
 var _mma: MultiMeshAnimator3D
 var _id := 0
+var _rig: MultiMeshAnimatorRig
 var _failed := 0
 var _passed := 0
 var _background: Image
@@ -105,6 +106,7 @@ func _build_population() -> void:
 	await _wait_frames(2)
 	var rig := MultiMeshAnimatorRig.new()
 	rig.set_profile_id("sat_penumbra_probe")
+	_rig = rig
 	_id = _mma.add_entity(Transform3D(Basis.IDENTITY, Vector3.ZERO), rig, -1)
 	if _id <= 0:
 		push_error("SAT_PENUMBRA_TEST_FAIL add_entity id=%d" % _id)
@@ -117,7 +119,7 @@ func _build_population() -> void:
 
 func _run_math_checks() -> void:
 	_expect(_mma.get_sat_penumbra_mode() == MultiMeshAnimator3D.SAT_PENUMBRA_PHYSICAL, "default_penumbra_mode_physical")
-	_expect(_mma.is_sat_penumbra_height_gradient_enabled(), "default_height_gradient_enabled")
+	_expect(not _mma.is_sat_penumbra_height_gradient_enabled(), "default_height_gradient_disabled")
 	_expect(is_equal_approx(_mma.get_sat_sun_angular_diameter(), SUN_ANGULAR_DIAMETER), "default_sun_angular_diameter")
 	_expect(is_equal_approx(_mma.get_sat_penumbra_caster_height(), 1.8), "default_caster_height")
 	_expect(is_equal_approx(_mma.get_sat_max_penumbra_world_width(), 2.0), "default_max_penumbra_width")
@@ -192,6 +194,26 @@ func _run_visual_checks() -> void:
 	var no_sat := await _capture("sat_penumbra_background.png")
 	_mma.set_sat_shadows_enabled(true)
 	await _wait_frames(2)
+
+	# Overlapping shadow sheets must keep the darkest single layer (MIN blend).
+	_set_sun_elevation_degrees(15.0)
+	await _wait_frames(4)
+	var single_shadow := await _capture("sat_penumbra_overlap_single.png")
+	var single_stats := _shadow_stats(single_shadow, no_sat)
+	var overlap_id := _mma.add_entity(Transform3D(Basis.IDENTITY, Vector3.ZERO), _rig, -1)
+	_mma.stop(overlap_id)
+	_mma.set_animation_phase(overlap_id, 0.0)
+	_mma.set_entity_sat_shadow(overlap_id, SAT_ATLAS_PATH)
+	await _wait_frames(4)
+	var overlap_shadow := await _capture("sat_penumbra_overlap_double.png")
+	var overlap_stats := _shadow_stats(overlap_shadow, no_sat)
+	var overlap_diff := _diff_count(single_shadow, overlap_shadow)
+	print("SAT_PENUMBRA_OVERLAP single_max=%.3f overlap_max=%.3f diff=%d" % [float(single_stats["max_diff"]), float(overlap_stats["max_diff"]), overlap_diff])
+	_expect(overlap_diff < 20, "overlap_identical_shadow_no_stacking", "diff=%d" % overlap_diff)
+	_expect(float(overlap_stats["max_diff"]) <= float(single_stats["max_diff"]) * 1.02, "overlap_darkness_not_increased", "single=%.4f overlap=%.4f" % [float(single_stats["max_diff"]), float(overlap_stats["max_diff"])])
+	_mma.clear_entity_sat_shadow(overlap_id)
+	_mma.remove_entity(overlap_id)
+	await _wait_frames(3)
 
 	var elevations := [90.0, 60.0, 45.0, 30.0, 20.0, 15.0, 10.0]
 	var soft_by_elev := {}

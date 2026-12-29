@@ -364,9 +364,13 @@ unchanged vs predecessor pin. See `benchmarks.md` and
   disables Physical SAT shadows. Properties:
   `sat_sun_angular_diameter` (0.0093 rad), `sat_min_elevation_squared` (0.0019),
   `sat_max_penumbra_world_width` (2.0 m), `sat_penumbra_caster_height` (1.8 m),
-  `sat_penumbra_height_gradient_enabled` (default true; per-fragment caster
-  height proxy from shadow ground offset in `INSTANCE_CUSTOM.w` for sharp
-  contact/feet). Getters: `get_shadow_penumbra_world_width()`,
+  `sat_penumbra_height_gradient_enabled` (default **false** = uniform caster
+  height, broad diffuse low-sun shadows; opt-in per-fragment caster height
+  proxy from shadow ground offset in `INSTANCE_CUSTOM.w` for sharper
+  contact/feet). SAT shadow sheets use the engine `blend_min` spatial render
+  mode plus a `screen_texture` ground sample so overlapping shadows keep the
+  darkest single layer instead of alpha-stacking to black (Forward+/Forward
+  Mobile RD; requires opaque receiving ground). Getters: `get_shadow_penumbra_world_width()`,
   `get_shadow_solar_softness_scale()`, `get_shadow_light_info()` fields,
   `get_sat_shadow_info()` fields.
 - **SDF impostor shading:** `impostor_light_orientation_strength` (default

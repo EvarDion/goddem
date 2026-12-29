@@ -620,7 +620,7 @@ is opt-in and disabled in production.
 
 ## Physical solar SAT penumbra and impostor orientation shading (2026-12-30)
 
-- Scripts: `sat_penumbra_test.gd/.tscn` (74 checks) and
+- Scripts: `sat_penumbra_test.gd/.tscn` (76 checks) and
   `impostor_orientation_test.gd/.tscn` (9 checks); source copies live in
   `animation-bench-webgpu/`.
 - Run from `animation-bench-webgpu` with the built console engine under
@@ -628,10 +628,13 @@ is opt-in and disabled in production.
   - `res://sat_penumbra_test.tscn --rendering-method forward_plus --rendering-driver vulkan --resolution 512x512 --audio-driver Dummy -- --out=W:/Work/Godot/.tmp/sat_penumbra`
   - `res://impostor_orientation_test.tscn --rendering-method forward_plus --rendering-driver vulkan --resolution 512x512 --audio-driver Dummy -- --out=W:/Work/Godot/.tmp/impostor_orientation`
 - Validated: elevation formula and limits at 90/60/45/30/20/15/10 deg,
-  physical vs hard/legacy modes, height-gradient contact softness, below-horizon
-  disable, 80->10 deg sun sweep, impostor facing shading strength 0.75 vs 0,
+  physical vs hard/legacy modes, height-gradient toggle softness (default now
+  disabled for diffuse low-sun shadows), below-horizon disable, 80->10 deg sun
+  sweep, identical overlapping shadow sheet no-stacking (`diff=0`, same
+  max_diff) via `blend_min`, impostor facing shading strength 0.75 vs 0,
   deterministic/no-light paths; existing `sat_engine_test` 22/22 and
   `shadow_env_test` 27/27 pass. Evidence: `results_sat_penumbra.json`; captures
-  and review sheets under `artifacts/sdfimpostor/penumbra/`.
+  and review sheets under `artifacts/sdfimpostor/penumbra/` (including
+  `low_sun_tuned_sheet.png`, `sat_penumbra_overlap_sheet.png`).
 - Harness: `--sat_penumbra=hard|legacy|physical` (default physical); logs
   `ANIM_BENCH_SAT_PENUMBRA` and penumbra fields in `ANIM_BENCH_SHADOW_ENV`.
