@@ -1016,7 +1016,8 @@ void MultiMeshAnimator3D::_push_impostor_lighting() {
 			(!want_enabled || (direction.is_equal_approx(applied_light_direction) &&
 									  color.is_equal_approx(applied_light_color) &&
 									  Math::is_equal_approx(energy, applied_light_energy)))) {
-		if (Math::is_equal_approx(impostor_light_ambient, applied_light_ambient)) {
+		if (Math::is_equal_approx(impostor_light_ambient, applied_light_ambient) &&
+				Math::is_equal_approx(impostor_light_orientation_strength, applied_light_orientation_strength)) {
 			return;
 		}
 	}
@@ -1027,8 +1028,9 @@ void MultiMeshAnimator3D::_push_impostor_lighting() {
 	}
 	applied_impostor_lighting_enabled = want_enabled;
 	applied_light_ambient = impostor_light_ambient;
+	applied_light_orientation_strength = impostor_light_orientation_strength;
 	impostor_renderer->set_lighting_state(want_enabled, direction, color, energy, impostor_light_ambient,
-			impostor_light_wrap, impostor_light_vertical_strength);
+			impostor_light_wrap, impostor_light_vertical_strength, impostor_light_orientation_strength);
 }
 
 void MultiMeshAnimator3D::_update_shadow_context() {
@@ -1050,6 +1052,14 @@ void MultiMeshAnimator3D::_update_sat_shadow_context() {
 	const Vector3 direction = light_ok ? shadow_light_context->get_direction() : Vector3(0.0f, -1.0f, 0.0f);
 	const float softness = light_ok ? shadow_light_context->get_softness_texels() : SatShadowRenderer::DEFAULT_SOFTNESS_TEXELS;
 	sat_shadow_renderer->set_light_state(light_ok, direction, softness);
+	const float solar_scale = shadow_light_context != nullptr ? shadow_light_context->get_solar_softness_scale() : SatShadowRenderer::DEFAULT_SOLAR_SOFTNESS_SCALE;
+	const float caster_height = shadow_light_context != nullptr ? shadow_light_context->get_penumbra_caster_height() : SatShadowRenderer::DEFAULT_PENUMBRA_CASTER_HEIGHT;
+	const float max_world_width = shadow_light_context != nullptr ? shadow_light_context->get_max_penumbra_world_width() : SatShadowRenderer::DEFAULT_MAX_PENUMBRA_WORLD_WIDTH;
+	const float tan_elevation = shadow_light_context != nullptr ? shadow_light_context->get_elevation_tangent() : 0.0f;
+	const Vector2 travel_horizontal = shadow_light_context != nullptr ? shadow_light_context->get_travel_horizontal() : Vector2();
+	const bool sun_above_horizon = shadow_light_context != nullptr ? shadow_light_context->is_sun_above_horizon() : true;
+	sat_shadow_renderer->set_solar_penumbra_state(sat_penumbra_mode, solar_scale, caster_height, max_world_width,
+			tan_elevation, travel_horizontal, sat_penumbra_height_gradient_enabled, sun_above_horizon);
 	if (terrain_heightfield != nullptr && terrain_heightfield->is_valid() && terrain_heightfield->get_height_texture().is_valid()) {
 		sat_shadow_renderer->set_terrain_state(terrain_heightfield->get_height_texture(), terrain_heightfield->get_min_xz(),
 				terrain_heightfield->get_size_xz(), terrain_heightfield->get_cell_size(), terrain_heightfield->get_cells_x(),
@@ -1124,6 +1134,80 @@ void MultiMeshAnimator3D::set_impostor_light_vertical_strength(float p_strength)
 	impostor_light_vertical_strength = CLAMP(p_strength, 0.0f, 1.0f);
 	applied_light_energy = -1.0f;
 	_push_impostor_lighting();
+}
+
+void MultiMeshAnimator3D::set_impostor_light_orientation_strength(float p_strength) {
+	if (!std::isfinite(p_strength)) {
+		return;
+	}
+	impostor_light_orientation_strength = CLAMP(p_strength, 0.0f, 1.0f);
+	_push_impostor_lighting();
+}
+
+void MultiMeshAnimator3D::set_sat_penumbra_mode(int p_mode) {
+	sat_penumbra_mode = CLAMP(p_mode, int(SAT_PENUMBRA_HARD), int(SAT_PENUMBRA_PHYSICAL));
+	_update_sat_shadow_context();
+}
+
+void MultiMeshAnimator3D::set_sat_penumbra_height_gradient_enabled(bool p_enabled) {
+	sat_penumbra_height_gradient_enabled = p_enabled;
+	_update_sat_shadow_context();
+}
+
+void MultiMeshAnimator3D::set_sat_sun_angular_diameter(float p_radians) {
+	if (shadow_light_context == nullptr) {
+		return;
+	}
+	shadow_light_context->set_sun_angular_diameter(p_radians);
+	_update_sat_shadow_context();
+}
+
+float MultiMeshAnimator3D::get_sat_sun_angular_diameter() const {
+	return shadow_light_context != nullptr ? shadow_light_context->get_sun_angular_diameter() : ShadowLightContext::DEFAULT_SUN_ANGULAR_DIAMETER;
+}
+
+void MultiMeshAnimator3D::set_sat_min_elevation_squared(float p_value) {
+	if (shadow_light_context == nullptr) {
+		return;
+	}
+	shadow_light_context->set_min_elevation_squared(p_value);
+	_update_sat_shadow_context();
+}
+
+float MultiMeshAnimator3D::get_sat_min_elevation_squared() const {
+	return shadow_light_context != nullptr ? shadow_light_context->get_min_elevation_squared() : ShadowLightContext::DEFAULT_MIN_ELEVATION_SQUARED;
+}
+
+void MultiMeshAnimator3D::set_sat_max_penumbra_world_width(float p_width) {
+	if (shadow_light_context == nullptr) {
+		return;
+	}
+	shadow_light_context->set_max_penumbra_world_width(p_width);
+	_update_sat_shadow_context();
+}
+
+float MultiMeshAnimator3D::get_sat_max_penumbra_world_width() const {
+	return shadow_light_context != nullptr ? shadow_light_context->get_max_penumbra_world_width() : ShadowLightContext::DEFAULT_MAX_PENUMBRA_WORLD_WIDTH;
+}
+
+void MultiMeshAnimator3D::set_sat_penumbra_caster_height(float p_height) {
+	if (shadow_light_context == nullptr) {
+		return;
+	}
+	shadow_light_context->set_penumbra_caster_height(p_height);
+	_update_sat_shadow_context();
+}
+
+float MultiMeshAnimator3D::get_sat_penumbra_caster_height() const {
+	return shadow_light_context != nullptr ? shadow_light_context->get_penumbra_caster_height() : ShadowLightContext::DEFAULT_PENUMBRA_CASTER_HEIGHT;
+}
+
+float MultiMeshAnimator3D::get_shadow_penumbra_world_width() const {
+	return shadow_light_context != nullptr ? shadow_light_context->get_penumbra_world_width() : 0.0f;
+}
+
+float MultiMeshAnimator3D::get_shadow_solar_softness_scale() const {
+	return shadow_light_context != nullptr ? shadow_light_context->get_solar_softness_scale() : ShadowLightContext::DEFAULT_SUN_ANGULAR_DIAMETER;
 }
 
 void MultiMeshAnimator3D::set_sat_low_sun_elevation_degrees(float p_degrees) {
@@ -3215,6 +3299,22 @@ void MultiMeshAnimator3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_impostor_light_wrap"), &MultiMeshAnimator3D::get_impostor_light_wrap);
 	ClassDB::bind_method(D_METHOD("set_impostor_light_vertical_strength", "strength"), &MultiMeshAnimator3D::set_impostor_light_vertical_strength);
 	ClassDB::bind_method(D_METHOD("get_impostor_light_vertical_strength"), &MultiMeshAnimator3D::get_impostor_light_vertical_strength);
+	ClassDB::bind_method(D_METHOD("set_impostor_light_orientation_strength", "strength"), &MultiMeshAnimator3D::set_impostor_light_orientation_strength);
+	ClassDB::bind_method(D_METHOD("get_impostor_light_orientation_strength"), &MultiMeshAnimator3D::get_impostor_light_orientation_strength);
+	ClassDB::bind_method(D_METHOD("set_sat_penumbra_mode", "mode"), &MultiMeshAnimator3D::set_sat_penumbra_mode);
+	ClassDB::bind_method(D_METHOD("get_sat_penumbra_mode"), &MultiMeshAnimator3D::get_sat_penumbra_mode);
+	ClassDB::bind_method(D_METHOD("set_sat_penumbra_height_gradient_enabled", "enabled"), &MultiMeshAnimator3D::set_sat_penumbra_height_gradient_enabled);
+	ClassDB::bind_method(D_METHOD("is_sat_penumbra_height_gradient_enabled"), &MultiMeshAnimator3D::is_sat_penumbra_height_gradient_enabled);
+	ClassDB::bind_method(D_METHOD("set_sat_sun_angular_diameter", "radians"), &MultiMeshAnimator3D::set_sat_sun_angular_diameter);
+	ClassDB::bind_method(D_METHOD("get_sat_sun_angular_diameter"), &MultiMeshAnimator3D::get_sat_sun_angular_diameter);
+	ClassDB::bind_method(D_METHOD("set_sat_min_elevation_squared", "value"), &MultiMeshAnimator3D::set_sat_min_elevation_squared);
+	ClassDB::bind_method(D_METHOD("get_sat_min_elevation_squared"), &MultiMeshAnimator3D::get_sat_min_elevation_squared);
+	ClassDB::bind_method(D_METHOD("set_sat_max_penumbra_world_width", "width"), &MultiMeshAnimator3D::set_sat_max_penumbra_world_width);
+	ClassDB::bind_method(D_METHOD("get_sat_max_penumbra_world_width"), &MultiMeshAnimator3D::get_sat_max_penumbra_world_width);
+	ClassDB::bind_method(D_METHOD("set_sat_penumbra_caster_height", "height"), &MultiMeshAnimator3D::set_sat_penumbra_caster_height);
+	ClassDB::bind_method(D_METHOD("get_sat_penumbra_caster_height"), &MultiMeshAnimator3D::get_sat_penumbra_caster_height);
+	ClassDB::bind_method(D_METHOD("get_shadow_penumbra_world_width"), &MultiMeshAnimator3D::get_shadow_penumbra_world_width);
+	ClassDB::bind_method(D_METHOD("get_shadow_solar_softness_scale"), &MultiMeshAnimator3D::get_shadow_solar_softness_scale);
 	ClassDB::bind_method(D_METHOD("set_sat_low_sun_elevation_degrees", "degrees"), &MultiMeshAnimator3D::set_sat_low_sun_elevation_degrees);
 	ClassDB::bind_method(D_METHOD("get_sat_low_sun_elevation_degrees"), &MultiMeshAnimator3D::get_sat_low_sun_elevation_degrees);
 	ClassDB::bind_method(D_METHOD("set_sat_high_sun_elevation_degrees", "degrees"), &MultiMeshAnimator3D::set_sat_high_sun_elevation_degrees);
@@ -3291,6 +3391,13 @@ void MultiMeshAnimator3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "impostor_light_ambient", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_impostor_light_ambient", "get_impostor_light_ambient");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "impostor_light_wrap", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_impostor_light_wrap", "get_impostor_light_wrap");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "impostor_light_vertical_strength", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_impostor_light_vertical_strength", "get_impostor_light_vertical_strength");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "impostor_light_orientation_strength", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_impostor_light_orientation_strength", "get_impostor_light_orientation_strength");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "sat_penumbra_mode", PROPERTY_HINT_ENUM, "Hard,Legacy,Physical Solar"), "set_sat_penumbra_mode", "get_sat_penumbra_mode");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "sat_penumbra_height_gradient_enabled"), "set_sat_penumbra_height_gradient_enabled", "is_sat_penumbra_height_gradient_enabled");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "sat_sun_angular_diameter", PROPERTY_HINT_RANGE, "0,0.1,0.0001"), "set_sat_sun_angular_diameter", "get_sat_sun_angular_diameter");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "sat_min_elevation_squared", PROPERTY_HINT_RANGE, "0.0001,1,0.0001"), "set_sat_min_elevation_squared", "get_sat_min_elevation_squared");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "sat_max_penumbra_world_width", PROPERTY_HINT_RANGE, "0,20,0.01"), "set_sat_max_penumbra_world_width", "get_sat_max_penumbra_world_width");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "sat_penumbra_caster_height", PROPERTY_HINT_RANGE, "0,10,0.01"), "set_sat_penumbra_caster_height", "get_sat_penumbra_caster_height");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "sat_low_sun_elevation_degrees", PROPERTY_HINT_RANGE, "0,89,0.5"), "set_sat_low_sun_elevation_degrees", "get_sat_low_sun_elevation_degrees");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "sat_high_sun_elevation_degrees", PROPERTY_HINT_RANGE, "1,90,0.5"), "set_sat_high_sun_elevation_degrees", "get_sat_high_sun_elevation_degrees");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "sat_low_sun_softness", PROPERTY_HINT_RANGE, "0,16,0.05"), "set_sat_low_sun_softness", "get_sat_low_sun_softness");
@@ -3330,6 +3437,10 @@ void MultiMeshAnimator3D::_bind_methods() {
 	BIND_ENUM_CONSTANT(SHADOW_MODE_FULL_GEOMETRY);
 	BIND_ENUM_CONSTANT(SHADOW_MODE_SAT);
 	BIND_ENUM_CONSTANT(SHADOW_MODE_NONE);
+
+	BIND_ENUM_CONSTANT(SAT_PENUMBRA_HARD);
+	BIND_ENUM_CONSTANT(SAT_PENUMBRA_LEGACY);
+	BIND_ENUM_CONSTANT(SAT_PENUMBRA_PHYSICAL);
 
 	BIND_BITFIELD_FLAG(PROMOTION_GAMEPLAY_QUERY);
 	BIND_BITFIELD_FLAG(PROMOTION_PROCEDURAL);

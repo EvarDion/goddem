@@ -314,6 +314,14 @@ bool SatShadowRenderer::_create_material(AtlasState *p_state, String &r_error) {
 	p_state->material->set_shader_parameter("opacity", config_cache_opacity);
 	p_state->material->set_shader_parameter("tier_tints", tier_tint_texture);
 	p_state->material->set_shader_parameter("softness_texels", softness_texels * float(p_state->tile) / 128.0f);
+	p_state->material->set_shader_parameter("penumbra_mode", penumbra_mode);
+	p_state->material->set_shader_parameter("penumbra_solar_scale", solar_softness_scale);
+	p_state->material->set_shader_parameter("penumbra_max_world_width", max_penumbra_world_width);
+	p_state->material->set_shader_parameter("penumbra_caster_height", penumbra_caster_height);
+	p_state->material->set_shader_parameter("penumbra_tan_elevation", penumbra_tan_elevation);
+	p_state->material->set_shader_parameter("penumbra_travel_xz", penumbra_travel_xz);
+	p_state->material->set_shader_parameter("penumbra_height_gradient", penumbra_height_gradient ? 1 : 0);
+	p_state->material->set_shader_parameter("penumbra_sun_above_horizon", penumbra_sun_above_horizon ? 1 : 0);
 	p_state->material->set_shader_parameter("has_terrain", 0);
 	p_state->material->set_shader_parameter("terrain_min", Vector2());
 	p_state->material->set_shader_parameter("terrain_size", Vector2(1.0f, 1.0f));
@@ -450,6 +458,14 @@ void SatShadowRenderer::_apply_light_to_material(AtlasState *p_state) {
 	}
 	const float base_softness = light_valid ? softness_texels : DEFAULT_SOFTNESS_TEXELS;
 	p_state->material->set_shader_parameter("softness_texels", base_softness * float(p_state->tile) / 128.0f);
+	p_state->material->set_shader_parameter("penumbra_mode", penumbra_mode);
+	p_state->material->set_shader_parameter("penumbra_solar_scale", solar_softness_scale);
+	p_state->material->set_shader_parameter("penumbra_max_world_width", max_penumbra_world_width);
+	p_state->material->set_shader_parameter("penumbra_caster_height", penumbra_caster_height);
+	p_state->material->set_shader_parameter("penumbra_tan_elevation", penumbra_tan_elevation);
+	p_state->material->set_shader_parameter("penumbra_travel_xz", penumbra_travel_xz);
+	p_state->material->set_shader_parameter("penumbra_height_gradient", penumbra_height_gradient ? 1 : 0);
+	p_state->material->set_shader_parameter("penumbra_sun_above_horizon", penumbra_sun_above_horizon ? 1 : 0);
 }
 
 void SatShadowRenderer::_apply_terrain_to_material(AtlasState *p_state) {
@@ -696,6 +712,58 @@ void SatShadowRenderer::set_light_state(bool p_valid, const Vector3 &p_world_dir
 	}
 }
 
+float SatShadowRenderer::_get_penumbra_world_width() const {
+	if (!penumbra_sun_above_horizon) {
+		return 0.0f;
+	}
+	return MIN(penumbra_caster_height * solar_softness_scale, max_penumbra_world_width);
+}
+
+void SatShadowRenderer::set_solar_penumbra_state(int p_mode, float p_solar_scale, float p_caster_height,
+		float p_max_world_width, float p_tan_elevation, const Vector2 &p_travel_horizontal,
+		bool p_height_gradient, bool p_sun_above_horizon) {
+	const int mode = CLAMP(p_mode, int(PENUMBRA_HARD), int(PENUMBRA_PHYSICAL));
+	const float scale = std::isfinite(p_solar_scale) ? MAX(p_solar_scale, 0.0f) : DEFAULT_SOLAR_SOFTNESS_SCALE;
+	const float caster_height = std::isfinite(p_caster_height) ? CLAMP(p_caster_height, 0.0f, 1000.0f) : DEFAULT_PENUMBRA_CASTER_HEIGHT;
+	const float max_width = std::isfinite(p_max_world_width) ? CLAMP(p_max_world_width, 0.0f, 1000.0f) : DEFAULT_MAX_PENUMBRA_WORLD_WIDTH;
+	const float tangent = std::isfinite(p_tan_elevation) ? MAX(p_tan_elevation, 0.0f) : 0.0f;
+	Vector2 travel = p_travel_horizontal;
+	if (!std::isfinite(travel.x) || !std::isfinite(travel.y) || travel.length_squared() <= 1e-12f) {
+		travel = Vector2();
+	} else {
+		travel.normalize();
+	}
+	const bool changed = penumbra_mode != mode ||
+			!Math::is_equal_approx(solar_softness_scale, scale) ||
+			!Math::is_equal_approx(penumbra_caster_height, caster_height) ||
+			!Math::is_equal_approx(max_penumbra_world_width, max_width) ||
+			!Math::is_equal_approx(penumbra_tan_elevation, tangent) ||
+			penumbra_height_gradient != p_height_gradient ||
+			penumbra_sun_above_horizon != p_sun_above_horizon ||
+			!penumbra_travel_xz.is_equal_approx(travel);
+	if (!changed) {
+		return;
+	}
+	const bool travel_changed = !penumbra_travel_xz.is_equal_approx(travel);
+	penumbra_mode = mode;
+	solar_softness_scale = scale;
+	penumbra_caster_height = caster_height;
+	max_penumbra_world_width = max_width;
+	penumbra_tan_elevation = tangent;
+	penumbra_travel_xz = travel;
+	penumbra_height_gradient = p_height_gradient;
+	penumbra_sun_above_horizon = p_sun_above_horizon;
+	penumbra_state_dirty = true;
+	if (!travel_changed) {
+		return;
+	}
+	for (uint32_t i = 0; i < archetypes.size(); i++) {
+		if (archetypes[i]->loaded) {
+			archetypes[i]->buffer_dirty = true;
+		}
+	}
+}
+
 void SatShadowRenderer::set_terrain_state(const Ref<Texture2D> &p_height_texture, const Vector2 &p_min_xz,
 		const Vector2 &p_size_xz, float p_cell_size, int p_res_x, int p_res_z, float p_bias) {
 	const bool next_valid = p_height_texture.is_valid() && p_res_x > 0 && p_res_z > 0 && p_cell_size > 0.0f;
@@ -753,7 +821,12 @@ void SatShadowRenderer::_write_entry_buffer(const AtlasState *p_state, const Ent
 	r_dst[12] = p_entry.phase_offset;
 	r_dst[13] = float(p_entry.row) + float(CLAMP(p_entry.tier, 0, 8)) * 256.0f;
 	r_dst[14] = p_entry.phase_rate;
-	r_dst[15] = 0.0f;
+	// Per-instance origin offset along the horizontal light travel direction so
+	// the fragment shader can estimate caster height from shadow ground offset.
+	const Vector3 entity_origin = p_entry.entity_transform.origin;
+	const float origin_rel = (entity_origin.x - t.origin.x) * penumbra_travel_xz.x +
+			(entity_origin.z - t.origin.z) * penumbra_travel_xz.y;
+	r_dst[15] = origin_rel;
 }
 
 void SatShadowRenderer::_flush_state(AtlasState *p_state, double p_timeline_time) {
@@ -861,13 +934,14 @@ void SatShadowRenderer::flush(double p_timeline_time) {
 		return;
 	}
 	_refresh_config();
-	if (light_state_dirty) {
+	if (light_state_dirty || penumbra_state_dirty) {
 		for (uint32_t i = 0; i < archetypes.size(); i++) {
 			if (archetypes[i]->loaded) {
 				_apply_light_to_material(archetypes[i]);
 			}
 		}
 		light_state_dirty = false;
+		penumbra_state_dirty = false;
 	}
 	if (terrain_state_dirty) {
 		for (uint32_t i = 0; i < archetypes.size(); i++) {
@@ -925,6 +999,15 @@ Dictionary SatShadowRenderer::get_statistics() const {
 	stats["atlas_bytes"] = atlas_bytes;
 	stats["light_valid"] = light_valid;
 	stats["softness_texels"] = softness_texels;
+	stats["penumbra_mode"] = penumbra_mode;
+	stats["penumbra_world_width"] = _get_penumbra_world_width();
+	stats["solar_softness_scale"] = solar_softness_scale;
+	stats["penumbra_caster_height"] = penumbra_caster_height;
+	stats["max_penumbra_world_width"] = max_penumbra_world_width;
+	stats["penumbra_height_gradient"] = penumbra_height_gradient;
+	stats["penumbra_sun_above_horizon"] = penumbra_sun_above_horizon;
+	stats["penumbra_tan_elevation"] = penumbra_tan_elevation;
+	stats["penumbra_travel_xz"] = penumbra_travel_xz;
 	stats["terrain_valid"] = terrain_valid;
 	return stats;
 }

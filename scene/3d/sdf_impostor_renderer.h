@@ -114,9 +114,12 @@ public:
 	 * Applies linked-light shading parameters to every loaded material.
 	 * Purpose: Lets MultiMeshAnimator3D shade unlit impostors from its linked
 	 * Light3D while keeping the no-light path (p_enabled=false) unchanged.
+	 * The orientation strength blends the legacy flat-billboard N.L term
+	 * (0) toward a 2.5D sprite-normal plus character-facing estimate (1).
 	 */
 	void set_lighting_state(bool p_enabled, const Vector3 &p_direction, const Color &p_color,
-			float p_energy, float p_ambient, float p_wrap, float p_vertical_strength);
+			float p_energy, float p_ambient, float p_wrap, float p_vertical_strength,
+			float p_orientation_strength = 0.75f);
 	bool is_lighting_enabled() const { return lighting_enabled; }
 	void set_spatial_shard_cell_size(float p_cell_size);
 	float get_spatial_shard_cell_size() const { return spatial_shard_cell_size; }
@@ -210,6 +213,7 @@ private:
 	float lighting_ambient = 0.45f;
 	float lighting_wrap = 0.35f;
 	float lighting_vertical_strength = 0.25f;
+	float lighting_orientation_strength = 0.75f;
 
 	void _apply_lighting_to_material(const Ref<ShaderMaterial> &p_material) const;
 

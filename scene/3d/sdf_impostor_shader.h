@@ -16,6 +16,9 @@
  * a crossfade partitions screen pixels between the two representations without
  * changing depth or cutout semantics. SAT shadow darkening/tinting reuses the
  * engine SAT opacity and per-tier display tint palette via per-entity coverage.
+ * Linked-light shading uses a sprite-space 2.5D normal in camera view axes plus
+ * a character-local facing term; light_orientation_strength=0 recovers the
+ * previous flat-billboard N.L term.
  */
 static const char *SDF_IMPOSTOR_SHADER = R"(
 shader_type spatial;
@@ -56,6 +59,7 @@ uniform float light_energy = 1.0;
 uniform float light_ambient = 0.45;
 uniform float light_wrap = 0.35;
 uniform float light_vertical_strength = 0.25;
+uniform float light_orientation_strength = 0.75;
 uniform sampler2D shadow_tints : filter_nearest, repeat_disable;
 uniform float shadow_opacity = 0.8;
 uniform float shadow_coverage = 0.0;
@@ -76,7 +80,10 @@ varying float v_transition_alpha;
 varying float v_shadow_coverage;
 varying float v_shadow_tier;
 varying float v_debug_level;
-varying vec3 v_light_tint;
+varying vec2 v_sprite_uv;
+varying vec3 v_to_sun_view;
+varying float v_facing;
+varying float v_flat_ndl;
 
 vec3 lod_debug_pick(float p_level) {
 	int level = clamp(int(floor(p_level + 0.5)), 0, 8);
@@ -172,19 +179,22 @@ void vertex() {
 	vec3 cam_right = normalize(INV_VIEW_MATRIX[0].xyz);
 	vec3 cam_up = normalize(INV_VIEW_MATRIX[1].xyz);
 	vec3 cam_back = normalize(INV_VIEW_MATRIX[2].xyz);
+	v_sprite_uv = UV;
 	if (lighting_enabled > 0.5) {
-		// Camera-facing billboard normal is cam_back; -light_direction points to the light.
-		vec3 travel = normalize(light_direction);
-		float ndl = dot(cam_back, -travel);
-		float wrapped = clamp((ndl + light_wrap) / (1.0 + light_wrap), 0.0, 1.0);
-		float up = clamp(-travel.y, 0.0, 1.0);
-		float top = 1.0 - UV.y;
-		float vertical = 1.0 + light_vertical_strength * up * (top - 0.5) * 2.0;
-		float energy_scale = clamp(light_energy, 0.0, 2.0);
-		float diffuse = light_ambient + (1.0 - light_ambient) * wrapped * energy_scale;
-		v_light_tint = light_color * clamp(diffuse * vertical, 0.0, 2.0);
+		// Sun vector in camera view axes and in character-local axes. The
+		// fragment uses the view-space vector for sprite-normal shading and the
+		// local facing term so rotating the character changes lit/shaded side.
+		vec3 to_sun = -normalize(light_direction);
+		v_to_sun_view = vec3(dot(to_sun, cam_right), dot(to_sun, cam_up), dot(to_sun, cam_back));
+		v_flat_ndl = dot(cam_back, to_sun);
+		vec3 local_to_sun = vec3(dot(to_sun, local_x), dot(to_sun, local_y), dot(to_sun, local_z));
+		vec2 local_horizontal = local_to_sun.xz;
+		float local_length = length(local_horizontal);
+		v_facing = local_length > 1e-4 ? local_horizontal.y / local_length : 0.0;
 	} else {
-		v_light_tint = vec3(1.0);
+		v_to_sun_view = vec3(0.0, 0.0, 1.0);
+		v_facing = 0.0;
+		v_flat_ndl = 1.0;
 	}
 	float quad_width = world_size.x * instance_scale.x;
 	float quad_height = world_size.y * instance_scale.y;
@@ -221,7 +231,25 @@ void fragment() {
 			color = texture(palette_tex, palette_uv).rgb;
 		}
 	}
-	color *= clamp(impostor_shade, 0.0, 2.0) * v_light_tint;
+	vec3 light_tint = vec3(1.0);
+	if (lighting_enabled > 0.5) {
+		vec2 centered = v_sprite_uv * 2.0 - 1.0;
+		float nx = clamp(centered.x * 0.85, -1.0, 1.0);
+		float ny = clamp(-centered.y * 0.65, -1.0, 1.0);
+		float nz = sqrt(max(1.0 - nx * nx - ny * ny, 0.05));
+		vec3 sprite_normal = normalize(vec3(nx, ny, nz));
+		float oriented_ndl = clamp(dot(sprite_normal, normalize(v_to_sun_view)) + v_facing * 0.35, -1.0, 1.0);
+		float ndl = mix(v_flat_ndl, oriented_ndl, clamp(light_orientation_strength, 0.0, 1.0));
+		float wrapped = clamp((ndl + light_wrap) / (1.0 + light_wrap), 0.0, 1.0);
+		vec3 travel = normalize(light_direction);
+		float up = clamp(-travel.y, 0.0, 1.0);
+		float top = 1.0 - v_sprite_uv.y;
+		float vertical = 1.0 + light_vertical_strength * up * (top - 0.5) * 2.0;
+		float energy_scale = clamp(light_energy, 0.0, 2.0);
+		float diffuse = light_ambient + (1.0 - light_ambient) * wrapped * energy_scale;
+		light_tint = light_color * clamp(diffuse * vertical, 0.0, 2.0);
+	}
+	color *= clamp(impostor_shade, 0.0, 2.0) * light_tint;
 	if (v_shadow_coverage > 0.001 && shadow_opacity > 0.001) {
 		int tier = clamp(int(floor(v_shadow_tier + 0.5)), 0, 8);
 		vec3 shadow_tint = texelFetch(shadow_tints, ivec2(tier, 0), 0).rgb;

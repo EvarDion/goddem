@@ -35,8 +35,21 @@ uniform vec2 terrain_size = vec2(1.0, 1.0);
 uniform vec2 terrain_res = vec2(1.0, 1.0);
 uniform float terrain_cell = 1.0;
 uniform float terrain_bias = 0.04;
+// SAT penumbra reconstruction: 0 hard edge, 1 legacy elevation softness curve,
+// 2 physical solar penumbra (world-space width derived from solar elevation).
+uniform int penumbra_mode = 2;
+uniform float penumbra_solar_scale = 0.0093;
+uniform float penumbra_max_world_width = 2.0;
+uniform float penumbra_caster_height = 1.8;
+uniform float penumbra_tan_elevation = 0.0;
+uniform vec2 penumbra_travel_xz = vec2(0.0, 0.0);
+uniform int penumbra_height_gradient = 1;
+uniform int penumbra_sun_above_horizon = 1;
 
 varying vec2 v_world_xz;
+varying vec2 v_quad_size;
+varying vec2 v_quad_offset_xz;
+varying float v_origin_rel;
 varying float v_terrain_mask;
 varying vec2 v_sat_meta;
 varying float v_phase_rate;
@@ -81,6 +94,9 @@ void vertex() {
 	// Instance basis Y is unit (0,1,0), so local Y directly offsets world Y.
 	VERTEX.y = target_y + terrain_bias - MODEL_MATRIX[3].y;
 	v_world_xz = xz;
+	v_quad_size = vec2(length(MODEL_MATRIX[0].xyz), length(MODEL_MATRIX[2].xyz));
+	v_quad_offset_xz = xz - MODEL_MATRIX[3].xz;
+	v_origin_rel = INSTANCE_CUSTOM.w;
 	v_terrain_mask = mask;
 	v_sat_meta = vec2(INSTANCE_CUSTOM.x, INSTANCE_CUSTOM.y);
 	v_phase_rate = INSTANCE_CUSTOM.z;
@@ -96,6 +112,9 @@ void fragment() {
 		if (v_terrain_mask < 0.5) {
 			discard;
 		}
+	}
+	if (penumbra_mode == 2 && penumbra_sun_above_horizon < 1) {
+		discard;
 	}
 	float phase = fract(v_sat_meta.x + timeline_time * v_phase_rate);
 	float frame = min(floor(phase * sat_frames), sat_frames - 1.0);
@@ -113,13 +132,31 @@ void fragment() {
 	float screen_per_texel = max(dot(screen_per_texel_vec, vec2(1.0)), 1e-6);
 	float screen_per_range = dot(vec2(pixel_range) / atlas_size, vec2(1.0) / uv_per_px);
 	float coverage;
-	if (softness_texels <= 0.001) {
+	bool hard_edge = true;
+	float soft_half_width = 0.0;
+	if (penumbra_mode == 2) {
+		float caster_height = penumbra_caster_height;
+		if (penumbra_height_gradient != 0) {
+			float along_shadow = dot(v_quad_offset_xz, penumbra_travel_xz) + v_origin_rel;
+			caster_height = clamp(along_shadow * penumbra_tan_elevation, 0.0, penumbra_caster_height);
+		}
+		float width_world = min(caster_height * penumbra_solar_scale, penumbra_max_world_width);
+		if (width_world > 0.0001) {
+			hard_edge = false;
+			vec2 world_per_texel = vec2(v_quad_size.x / max(cell.x, 1.0), v_quad_size.y / max(cell.y, 1.0));
+			float texel_world = max(0.5 * (world_per_texel.x + world_per_texel.y), 1e-6);
+			soft_half_width = max(0.5 * width_world / texel_world, 0.5 / screen_per_texel);
+		}
+	} else if (penumbra_mode == 1 && softness_texels > 0.001) {
+		hard_edge = false;
+		soft_half_width = max(softness_texels, 0.5 / screen_per_texel);
+	}
+	if (hard_edge) {
 		float px_size = max(0.5 * screen_per_range, 1.0);
 		coverage = clamp((field - 0.5) * px_size + 0.5, 0.0, 1.0);
 	} else {
 		float sd_texels = (field - 0.5) * pixel_range;
-		float half_width = max(softness_texels, 0.5 / screen_per_texel);
-		half_width = clamp(half_width, 0.0001, pixel_range * 0.5);
+		float half_width = clamp(soft_half_width, 0.0001, pixel_range * 0.5);
 		float x = clamp(sd_texels / half_width, -1.0, 1.0);
 		coverage = clamp(0.5 + x * (1.5 - 0.5 * x * x), 0.0, 1.0);
 	}

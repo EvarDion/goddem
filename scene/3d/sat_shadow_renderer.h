@@ -36,16 +36,30 @@
  * Performance: Per-archetype instanced subdivided ground grids; animation
  * frame selection happens in the vertex/fragment shader from shared timeline
  * uniforms; per-entity row/transform updates mark only that archetype buffer
- * dirty, and light-direction changes recompute rows once per flush.
+ * dirty, and light-direction changes recompute rows once per flush. SAT edge
+ * reconstruction supports a physical solar penumbra (world-space width from
+ * sun elevation and caster height, converted to row texels using the existing
+ * quad footprint; optional height gradient from the shadow's ground offset),
+ * legacy texel softness and a preserved hard edge.
  * Limitations: Official SDF packed_v1 atlases only (BC4 DDS or grayscale PNG,
  * single-channel SDF, uniform orientation/elevation bands); terrain receiver is
- * heightfield-only; no per-entity shadow atlas LOD selection yet.
+ * heightfield-only; no per-entity shadow atlas LOD selection yet; one primary
+ * shadow light; height gradient is an offset proxy, not per-pixel caster height.
  */
 class SatShadowRenderer {
 public:
 	static constexpr float DEFAULT_SOFTNESS_TEXELS = 2.3f;
 	static constexpr float DEFAULT_TERRAIN_BIAS = 0.06f;
 	static constexpr int GRID_RESOLUTION = 8;
+	static constexpr float DEFAULT_SOLAR_SOFTNESS_SCALE = 0.0093f;
+	static constexpr float DEFAULT_PENUMBRA_CASTER_HEIGHT = 1.8f;
+	static constexpr float DEFAULT_MAX_PENUMBRA_WORLD_WIDTH = 2.0f;
+
+	enum PenumbraMode {
+		PENUMBRA_HARD = 0,
+		PENUMBRA_LEGACY = 1,
+		PENUMBRA_PHYSICAL = 2,
+	};
 
 	SatShadowRenderer();
 	~SatShadowRenderer();
@@ -66,6 +80,15 @@ public:
 	void set_scenario(RID p_scenario);
 	void set_active(bool p_active);
 	void set_light_state(bool p_valid, const Vector3 &p_world_direction, float p_softness_texels);
+	/**
+	 * Updates physical solar penumbra parameters from the linked light context.
+	 * Purpose: Computes sun-elevation penumbra width in world space once per
+	 * frame and passes shared scalars to atlas materials (no per-instance
+	 * trig, extra textures or draw calls).
+	 */
+	void set_solar_penumbra_state(int p_mode, float p_solar_scale, float p_caster_height,
+			float p_max_world_width, float p_tan_elevation, const Vector2 &p_travel_horizontal,
+			bool p_height_gradient, bool p_sun_above_horizon);
 	void set_terrain_state(const Ref<Texture2D> &p_height_texture, const Vector2 &p_min_xz,
 			const Vector2 &p_size_xz, float p_cell_size, int p_res_x, int p_res_z, float p_bias);
 	void clear_terrain_state();
@@ -147,6 +170,14 @@ private:
 	bool light_valid = false;
 	Vector3 light_direction = Vector3(0.0f, -1.0f, 0.0f);
 	float softness_texels = DEFAULT_SOFTNESS_TEXELS;
+	int penumbra_mode = PENUMBRA_PHYSICAL;
+	float solar_softness_scale = DEFAULT_SOLAR_SOFTNESS_SCALE;
+	float penumbra_caster_height = DEFAULT_PENUMBRA_CASTER_HEIGHT;
+	float max_penumbra_world_width = DEFAULT_MAX_PENUMBRA_WORLD_WIDTH;
+	float penumbra_tan_elevation = 0.0f;
+	Vector2 penumbra_travel_xz;
+	bool penumbra_height_gradient = true;
+	bool penumbra_sun_above_horizon = true;
 
 	bool terrain_valid = false;
 	Ref<Texture2D> terrain_texture;
@@ -158,8 +189,10 @@ private:
 	float terrain_bias = DEFAULT_TERRAIN_BIAS;
 
 	bool light_state_dirty = true;
+	bool penumbra_state_dirty = true;
 	bool terrain_state_dirty = true;
 
+	float _get_penumbra_world_width() const;
 	AtlasState *_get_state(uint32_t p_index) const;
 	Ref<Mesh> _create_grid_mesh() const;
 	Ref<Shader> _create_shader() const;

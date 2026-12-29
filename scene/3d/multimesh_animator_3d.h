@@ -71,6 +71,13 @@ public:
 		SHADOW_MODE_NONE = 2,
 	};
 
+	/** SAT shadow SDF edge reconstruction mode. */
+	enum SatPenumbraMode {
+		SAT_PENUMBRA_HARD = 0,
+		SAT_PENUMBRA_LEGACY = 1,
+		SAT_PENUMBRA_PHYSICAL = 2,
+	};
+
 	/** Independent capability bits; callers may combine reasons. */
 	enum PromotionReason {
 		PROMOTION_GAMEPLAY_QUERY = 1 << 0,
@@ -139,6 +146,8 @@ private:
 	SatShadowRenderer *sat_shadow_renderer = nullptr;
 	bool sat_shadows_enabled = true;
 	float sat_shadow_terrain_bias = 0.06f;
+	int sat_penumbra_mode = SAT_PENUMBRA_PHYSICAL;
+	bool sat_penumbra_height_gradient_enabled = true;
 	double batch_timeline_time = 0.0;
 	float lod_hysteresis = 0.15f;
 	float lod_transition_duration = 0.0f;
@@ -151,11 +160,13 @@ private:
 	float impostor_light_ambient = 0.45f;
 	float impostor_light_wrap = 0.35f;
 	float impostor_light_vertical_strength = 0.25f;
+	float impostor_light_orientation_strength = 0.75f;
 	bool applied_impostor_lighting_enabled = false;
 	Vector3 applied_light_direction = Vector3(0.0f, -1.0f, 0.0f);
 	Color applied_light_color = Color(1.0f, 1.0f, 1.0f, 1.0f);
 	float applied_light_energy = -1.0f;
 	float applied_light_ambient = -1.0f;
+	float applied_light_orientation_strength = -1.0f;
 
 	Ref<SdfLodSettings> lod_settings;
 	Callable lod_terrain_height_callable;
@@ -429,6 +440,25 @@ public:
 	float get_sat_shadow_terrain_bias() const { return sat_shadow_terrain_bias; }
 	Dictionary get_sat_shadow_info() const;
 
+	/**
+	 * Selects SAT SDF edge reconstruction: preserved hard edge, legacy
+	 * elevation softness curve, or physical solar penumbra.
+	 */
+	void set_sat_penumbra_mode(int p_mode);
+	int get_sat_penumbra_mode() const { return sat_penumbra_mode; }
+	void set_sat_penumbra_height_gradient_enabled(bool p_enabled);
+	bool is_sat_penumbra_height_gradient_enabled() const { return sat_penumbra_height_gradient_enabled; }
+	void set_sat_sun_angular_diameter(float p_radians);
+	float get_sat_sun_angular_diameter() const;
+	void set_sat_min_elevation_squared(float p_value);
+	float get_sat_min_elevation_squared() const;
+	void set_sat_max_penumbra_world_width(float p_width);
+	float get_sat_max_penumbra_world_width() const;
+	void set_sat_penumbra_caster_height(float p_height);
+	float get_sat_penumbra_caster_height() const;
+	float get_shadow_penumbra_world_width() const;
+	float get_shadow_solar_softness_scale() const;
+
 	void set_impostor_lighting_enabled(bool p_enabled);
 	bool is_impostor_lighting_enabled() const { return impostor_lighting_enabled; }
 	void set_impostor_light_ambient(float p_ambient);
@@ -437,6 +467,8 @@ public:
 	float get_impostor_light_wrap() const { return impostor_light_wrap; }
 	void set_impostor_light_vertical_strength(float p_strength);
 	float get_impostor_light_vertical_strength() const { return impostor_light_vertical_strength; }
+	void set_impostor_light_orientation_strength(float p_strength);
+	float get_impostor_light_orientation_strength() const { return impostor_light_orientation_strength; }
 
 	void set_sat_low_sun_elevation_degrees(float p_degrees);
 	float get_sat_low_sun_elevation_degrees() const;
@@ -626,4 +658,5 @@ public:
 
 VARIANT_ENUM_CAST(MultiMeshAnimator3D::Representation)
 VARIANT_ENUM_CAST(MultiMeshAnimator3D::ShadowMode)
+VARIANT_ENUM_CAST(MultiMeshAnimator3D::SatPenumbraMode)
 VARIANT_BITFIELD_CAST(MultiMeshAnimator3D::PromotionReason)

@@ -1058,10 +1058,12 @@ void SdfImpostorRenderer::_apply_lighting_to_material(const Ref<ShaderMaterial> 
 	p_material->set_shader_parameter("light_ambient", lighting_ambient);
 	p_material->set_shader_parameter("light_wrap", lighting_wrap);
 	p_material->set_shader_parameter("light_vertical_strength", lighting_vertical_strength);
+	p_material->set_shader_parameter("light_orientation_strength", lighting_orientation_strength);
 }
 
 void SdfImpostorRenderer::set_lighting_state(bool p_enabled, const Vector3 &p_direction, const Color &p_color,
-		float p_energy, float p_ambient, float p_wrap, float p_vertical_strength) {
+		float p_energy, float p_ambient, float p_wrap, float p_vertical_strength,
+		float p_orientation_strength) {
 	lighting_enabled = p_enabled;
 	lighting_direction = p_direction;
 	lighting_color = p_color;
@@ -1069,6 +1071,7 @@ void SdfImpostorRenderer::set_lighting_state(bool p_enabled, const Vector3 &p_di
 	lighting_ambient = CLAMP(p_ambient, 0.0f, 1.0f);
 	lighting_wrap = CLAMP(p_wrap, 0.0f, 1.0f);
 	lighting_vertical_strength = CLAMP(p_vertical_strength, 0.0f, 1.0f);
+	lighting_orientation_strength = CLAMP(p_orientation_strength, 0.0f, 1.0f);
 	for (uint32_t i = 0; i < archetypes.size(); i++) {
 		ArchetypeState *state = archetypes[i];
 		if (state != nullptr && state->material.is_valid()) {
