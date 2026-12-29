@@ -16,6 +16,7 @@
 #include "scene/3d/sdf_lod_selector.h"
 #include "scene/3d/sdf_lod_settings.h"
 #include "scene/resources/3d/multimesh_animator_rig.h"
+#include "scene/resources/texture.h"
 
 /**
  * MultiMeshAnimator3D population manager.
@@ -38,8 +39,12 @@
  * later plan stages.
  */
 class Camera3D;
+class Light3D;
+class MeshInstance3D;
 class MultiMeshAnimatorRenderer;
 class SdfImpostorRenderer;
+class ShadowLightContext;
+class TerrainHeightfield;
 class Viewport;
 
 class MultiMeshAnimator3D : public Node3D {
@@ -134,6 +139,18 @@ private:
 	float impostor_shade = 1.0f;
 	int active_lod_transition_count = 0;
 
+	ShadowLightContext *shadow_light_context = nullptr;
+	TerrainHeightfield *terrain_heightfield = nullptr;
+	bool impostor_lighting_enabled = true;
+	float impostor_light_ambient = 0.45f;
+	float impostor_light_wrap = 0.35f;
+	float impostor_light_vertical_strength = 0.25f;
+	bool applied_impostor_lighting_enabled = false;
+	Vector3 applied_light_direction = Vector3(0.0f, -1.0f, 0.0f);
+	Color applied_light_color = Color(1.0f, 1.0f, 1.0f, 1.0f);
+	float applied_light_energy = -1.0f;
+	float applied_light_ambient = -1.0f;
+
 	Ref<SdfLodSettings> lod_settings;
 	Callable lod_terrain_height_callable;
 	Callable lod_terrain_focus_callable;
@@ -182,6 +199,8 @@ private:
 	bool _build_lod_camera_context(Camera3D *p_camera, Viewport *p_viewport);
 	float _query_lod_terrain_height(float p_x, float p_z);
 	bool _resolve_lod_ground_focus(const Vector3 &p_ray_origin, const Vector3 &p_ray_direction);
+	void _update_shadow_context();
+	void _push_impostor_lighting();
 	void _update_automatic_lod();
 	void _classify_lod_entities(const SdfLodCameraContext &p_context);
 	void _apply_lod_batch();
@@ -340,6 +359,75 @@ public:
 	Callable get_lod_terrain_height_callable() const { return lod_terrain_height_callable; }
 	void set_lod_terrain_focus_callable(const Callable &p_callable);
 	Callable get_lod_terrain_focus_callable() const { return lod_terrain_focus_callable; }
+
+	/**
+	 * Links the scene light that drives impostor shading and SAT shadow context.
+	 * Purpose: Lets a developer drop their sun DirectionalLight3D (or another
+	 * Light3D) into the population instead of hardcoding light direction,
+	 * elevation and softness in gameplay code. Suitable for the Inspector node
+	 * picker, which accepts drag-and-drop from the Scene dock.
+	 * Parameters: p_light - any Light3D in the scene, or null to unlink.
+	 * Returns: Nothing.
+	 * Side effects: Stores a weak ObjectID; the context is refreshed each
+	 * process tick and immediately applies impostor lighting uniforms.
+	 * Thread safety: Main thread only.
+	 * Limitations: SAT row classification and softness use directional travel
+	 * direction (-basis.z); positional lights are shading/position inputs only.
+	 */
+	void set_shadow_light(Light3D *p_light);
+	Light3D *get_shadow_light() const;
+
+	/**
+	 * Links a terrain mesh whose contours SAT shadows conform to.
+	 * Purpose: Builds a world-space heightfield/coverage grid from a dropped
+	 * MeshInstance3D and exposes it as an RGBAF height texture (height, mask)
+	 * plus height/focus queries for LOD and SAT terrain shaders.
+	 * Parameters: p_receiver - terrain MeshInstance3D, or null to unlink.
+	 * Returns: Nothing.
+	 * Side effects: Rebuilds the heightfield synchronously when the mesh or
+	 * transform changes; also feeds LOD ground queries when no explicit
+	 * terrain callable is set.
+	 * Thread safety: Main thread only.
+	 * Limitations: Heightfield topology only (highest surface per XZ sample).
+	 */
+	void set_terrain_receiver(MeshInstance3D *p_receiver);
+	MeshInstance3D *get_terrain_receiver() const;
+	void refresh_shadow_terrain();
+
+	void set_impostor_lighting_enabled(bool p_enabled);
+	bool is_impostor_lighting_enabled() const { return impostor_lighting_enabled; }
+	void set_impostor_light_ambient(float p_ambient);
+	float get_impostor_light_ambient() const { return impostor_light_ambient; }
+	void set_impostor_light_wrap(float p_wrap);
+	float get_impostor_light_wrap() const { return impostor_light_wrap; }
+	void set_impostor_light_vertical_strength(float p_strength);
+	float get_impostor_light_vertical_strength() const { return impostor_light_vertical_strength; }
+
+	void set_sat_low_sun_elevation_degrees(float p_degrees);
+	float get_sat_low_sun_elevation_degrees() const;
+	void set_sat_high_sun_elevation_degrees(float p_degrees);
+	float get_sat_high_sun_elevation_degrees() const;
+	void set_sat_low_sun_softness(float p_softness);
+	float get_sat_low_sun_softness() const;
+	void set_sat_high_sun_softness(float p_softness);
+	float get_sat_high_sun_softness() const;
+	float get_shadow_softness_for_elevation(float p_elevation_degrees) const;
+	float get_shadow_softness_texels() const;
+
+	void set_terrain_target_cell_size(float p_cell_size);
+	float get_terrain_target_cell_size() const;
+	void set_terrain_heightfield_resolution(int p_resolution);
+	int get_terrain_heightfield_resolution() const;
+
+	bool is_shadow_light_valid() const;
+	Vector3 get_shadow_light_direction() const;
+	Dictionary get_shadow_light_info() const;
+	bool is_shadow_terrain_valid() const;
+	float sample_shadow_terrain_height(float p_x, float p_z) const;
+	bool is_shadow_terrain_height_valid(float p_x, float p_z) const;
+	Variant raycast_shadow_terrain(const Vector3 &p_ray_origin, const Vector3 &p_ray_direction) const;
+	Ref<Texture2D> get_shadow_terrain_height_texture() const;
+	Dictionary get_shadow_terrain_info() const;
 
 	/** Returns the most recent logical LOD tier (0/1/2) for an entity, or -1. */
 	int get_entity_lod_tier(EntityID p_entity) const;

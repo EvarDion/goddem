@@ -109,6 +109,15 @@ public:
 	void set_active(bool p_active);
 	void set_impostor_shade(float p_shade);
 	float get_impostor_shade() const { return impostor_shade; }
+
+	/**
+	 * Applies linked-light shading parameters to every loaded material.
+	 * Purpose: Lets MultiMeshAnimator3D shade unlit impostors from its linked
+	 * Light3D while keeping the no-light path (p_enabled=false) unchanged.
+	 */
+	void set_lighting_state(bool p_enabled, const Vector3 &p_direction, const Color &p_color,
+			float p_energy, float p_ambient, float p_wrap, float p_vertical_strength);
+	bool is_lighting_enabled() const { return lighting_enabled; }
 	void set_spatial_shard_cell_size(float p_cell_size);
 	float get_spatial_shard_cell_size() const { return spatial_shard_cell_size; }
 	void flush(double p_timeline_time);
@@ -194,6 +203,15 @@ private:
 	bool shutdown_done = false;
 	float spatial_shard_cell_size = DEFAULT_SPATIAL_SHARD_CELL_SIZE;
 	float impostor_shade = 1.0f;
+	bool lighting_enabled = false;
+	Vector3 lighting_direction = Vector3(0.0f, -1.0f, 0.0f);
+	Color lighting_color = Color(1.0f, 1.0f, 1.0f, 1.0f);
+	float lighting_energy = 1.0f;
+	float lighting_ambient = 0.45f;
+	float lighting_wrap = 0.35f;
+	float lighting_vertical_strength = 0.25f;
+
+	void _apply_lighting_to_material(const Ref<ShaderMaterial> &p_material) const;
 
 	bool _load_manifest(ArchetypeState *p_state, String &r_error);
 	Ref<Mesh> _create_quad_mesh() const;

@@ -49,6 +49,13 @@ uniform int view_override = -1;
 uniform int band_override = -1;
 uniform float transition_alpha = 1.0;
 uniform float impostor_shade = 1.0;
+uniform float lighting_enabled = 0.0;
+uniform vec3 light_direction = vec3(0.0, -1.0, 0.0);
+uniform vec3 light_color = vec3(1.0, 1.0, 1.0);
+uniform float light_energy = 1.0;
+uniform float light_ambient = 0.45;
+uniform float light_wrap = 0.35;
+uniform float light_vertical_strength = 0.25;
 uniform sampler2D shadow_tints : filter_nearest, repeat_disable;
 uniform float shadow_opacity = 0.8;
 uniform float shadow_coverage = 0.0;
@@ -69,6 +76,7 @@ varying float v_transition_alpha;
 varying float v_shadow_coverage;
 varying float v_shadow_tier;
 varying float v_debug_level;
+varying vec3 v_light_tint;
 
 vec3 lod_debug_pick(float p_level) {
 	int level = clamp(int(floor(p_level + 0.5)), 0, 8);
@@ -164,6 +172,20 @@ void vertex() {
 	vec3 cam_right = normalize(INV_VIEW_MATRIX[0].xyz);
 	vec3 cam_up = normalize(INV_VIEW_MATRIX[1].xyz);
 	vec3 cam_back = normalize(INV_VIEW_MATRIX[2].xyz);
+	if (lighting_enabled > 0.5) {
+		// Camera-facing billboard normal is cam_back; -light_direction points to the light.
+		vec3 travel = normalize(light_direction);
+		float ndl = dot(cam_back, -travel);
+		float wrapped = clamp((ndl + light_wrap) / (1.0 + light_wrap), 0.0, 1.0);
+		float up = clamp(-travel.y, 0.0, 1.0);
+		float top = 1.0 - UV.y;
+		float vertical = 1.0 + light_vertical_strength * up * (top - 0.5) * 2.0;
+		float energy_scale = clamp(light_energy, 0.0, 2.0);
+		float diffuse = light_ambient + (1.0 - light_ambient) * wrapped * energy_scale;
+		v_light_tint = light_color * clamp(diffuse * vertical, 0.0, 2.0);
+	} else {
+		v_light_tint = vec3(1.0);
+	}
 	float quad_width = world_size.x * instance_scale.x;
 	float quad_height = world_size.y * instance_scale.y;
 	mat4 billboard = mat4(
@@ -199,7 +221,7 @@ void fragment() {
 			color = texture(palette_tex, palette_uv).rgb;
 		}
 	}
-	color *= clamp(impostor_shade, 0.0, 2.0);
+	color *= clamp(impostor_shade, 0.0, 2.0) * v_light_tint;
 	if (v_shadow_coverage > 0.001 && shadow_opacity > 0.001) {
 		int tier = clamp(int(floor(v_shadow_tier + 0.5)), 0, 8);
 		vec3 shadow_tint = texelFetch(shadow_tints, ivec2(tier, 0), 0).rgb;

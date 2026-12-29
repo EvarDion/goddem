@@ -193,6 +193,7 @@ bool SdfImpostorRenderer::_create_material(ArchetypeState *p_state, String &r_er
 	p_state->material->set_shader_parameter("use_instance_data", 1);
 	p_state->material->set_shader_parameter("transition_alpha", 1.0f);
 	p_state->material->set_shader_parameter("impostor_shade", impostor_shade);
+	_apply_lighting_to_material(p_state->material);
 	p_state->material->set_shader_parameter("shadow_coverage", 0.0f);
 	p_state->material->set_shader_parameter("shadow_tier", 0);
 	p_state->material->set_shader_parameter("lod_debug_tint_enabled", lod_debug_enabled);
@@ -1042,6 +1043,36 @@ void SdfImpostorRenderer::set_impostor_shade(float p_shade) {
 		ArchetypeState *state = archetypes[i];
 		if (state != nullptr && state->material.is_valid()) {
 			state->material->set_shader_parameter("impostor_shade", impostor_shade);
+		}
+	}
+}
+
+void SdfImpostorRenderer::_apply_lighting_to_material(const Ref<ShaderMaterial> &p_material) const {
+	if (p_material.is_null()) {
+		return;
+	}
+	p_material->set_shader_parameter("lighting_enabled", lighting_enabled ? 1.0f : 0.0f);
+	p_material->set_shader_parameter("light_direction", lighting_direction);
+	p_material->set_shader_parameter("light_color", Color(lighting_color.r, lighting_color.g, lighting_color.b, 1.0f));
+	p_material->set_shader_parameter("light_energy", lighting_energy);
+	p_material->set_shader_parameter("light_ambient", lighting_ambient);
+	p_material->set_shader_parameter("light_wrap", lighting_wrap);
+	p_material->set_shader_parameter("light_vertical_strength", lighting_vertical_strength);
+}
+
+void SdfImpostorRenderer::set_lighting_state(bool p_enabled, const Vector3 &p_direction, const Color &p_color,
+		float p_energy, float p_ambient, float p_wrap, float p_vertical_strength) {
+	lighting_enabled = p_enabled;
+	lighting_direction = p_direction;
+	lighting_color = p_color;
+	lighting_energy = MAX(p_energy, 0.0f);
+	lighting_ambient = CLAMP(p_ambient, 0.0f, 1.0f);
+	lighting_wrap = CLAMP(p_wrap, 0.0f, 1.0f);
+	lighting_vertical_strength = CLAMP(p_vertical_strength, 0.0f, 1.0f);
+	for (uint32_t i = 0; i < archetypes.size(); i++) {
+		ArchetypeState *state = archetypes[i];
+		if (state != nullptr && state->material.is_valid()) {
+			_apply_lighting_to_material(state->material);
 		}
 	}
 }

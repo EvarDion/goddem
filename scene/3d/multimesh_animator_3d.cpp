@@ -14,8 +14,12 @@
 #include "core/os/os.h"
 #include "core/goddem/sat/sat_shadow_config.h"
 #include "scene/3d/camera_3d.h"
+#include "scene/3d/light_3d.h"
+#include "scene/3d/mesh_instance_3d.h"
 #include "scene/3d/multimesh_animator_renderer.h"
 #include "scene/3d/sdf_impostor_renderer.h"
+#include "scene/3d/shadow_light_context.h"
+#include "scene/3d/terrain_heightfield.h"
 #include "scene/main/viewport.h"
 #include "scene/resources/3d/world_3d.h"
 
@@ -328,6 +332,8 @@ MultiMeshAnimator3D::MultiMeshAnimator3D() {
 	renderer = memnew(MultiMeshAnimatorRenderer);
 	impostor_renderer = memnew(SdfImpostorRenderer);
 	impostor_renderer->set_impostor_shade(impostor_shade);
+	shadow_light_context = memnew(ShadowLightContext);
+	terrain_heightfield = memnew(TerrainHeightfield);
 	lod_settings = Ref<SdfLodSettings>(memnew(SdfLodSettings));
 	set_process_internal(false);
 }
@@ -341,6 +347,14 @@ MultiMeshAnimator3D::~MultiMeshAnimator3D() {
 		impostor_renderer->shutdown();
 		memdelete(impostor_renderer);
 		impostor_renderer = nullptr;
+	}
+	if (shadow_light_context != nullptr) {
+		memdelete(shadow_light_context);
+		shadow_light_context = nullptr;
+	}
+	if (terrain_heightfield != nullptr) {
+		memdelete(terrain_heightfield);
+		terrain_heightfield = nullptr;
 	}
 }
 
@@ -579,6 +593,7 @@ uint32_t MultiMeshAnimator3D::_add_impostor_render_entry(uint32_t p_slot, String
 void MultiMeshAnimator3D::_notification(int p_what) {
 	switch (p_what) {
 		case NOTIFICATION_ENTER_TREE: {
+			_update_shadow_context();
 			const Ref<World3D> world = get_world_3d();
 			const RID world_scenario = world.is_valid() ? world->get_scenario() : RID();
 			if (renderer != nullptr) {
@@ -606,6 +621,7 @@ void MultiMeshAnimator3D::_notification(int p_what) {
 		} break;
 		case NOTIFICATION_INTERNAL_PROCESS: {
 			const double delta = get_process_delta_time();
+			_update_shadow_context();
 			_update_lod_transitions(delta);
 			_update_automatic_lod();
 			_advance_population(delta);
@@ -909,6 +925,14 @@ void MultiMeshAnimator3D::_update_lod_transitions(double p_delta) {
 float MultiMeshAnimator3D::_query_lod_terrain_height(float p_x, float p_z) {
 	const float fallback = lod_settings.is_valid() ? lod_settings->get_reference_ground_height() : 0.0f;
 	if (!lod_terrain_height_callable.is_valid()) {
+		if (terrain_heightfield != nullptr && terrain_heightfield->is_valid()) {
+			lod_total_terrain_height_queries++;
+			bool sample_valid = false;
+			const float height_value = terrain_heightfield->sample_height(p_x, p_z, &sample_valid);
+			if (sample_valid) {
+				return height_value;
+			}
+		}
 		return fallback;
 	}
 	lod_total_terrain_height_queries++;
@@ -934,6 +958,15 @@ bool MultiMeshAnimator3D::_resolve_lod_ground_focus(const Vector3 &p_ray_origin,
 		lod_has_cached_focus = true;
 		return true;
 	}
+	if (terrain_heightfield != nullptr && terrain_heightfield->is_valid()) {
+		lod_total_terrain_focus_queries++;
+		Vector3 hit;
+		if (terrain_heightfield->raycast_focus(p_ray_origin, p_ray_direction, hit)) {
+			lod_cached_focus_point = hit;
+			lod_has_cached_focus = true;
+			return true;
+		}
+	}
 	const float ground_height = lod_settings.is_valid() ? lod_settings->get_reference_ground_height() : 0.0f;
 	if (std::fabs(p_ray_direction.y) <= 1e-6f) {
 		return false;
@@ -945,6 +978,229 @@ bool MultiMeshAnimator3D::_resolve_lod_ground_focus(const Vector3 &p_ray_origin,
 	lod_cached_focus_point = p_ray_origin + p_ray_direction * distance;
 	lod_has_cached_focus = true;
 	return true;
+}
+
+void MultiMeshAnimator3D::_push_impostor_lighting() {
+	if (impostor_renderer == nullptr) {
+		return;
+	}
+	bool want_enabled = impostor_lighting_enabled && shadow_light_context != nullptr && shadow_light_context->is_valid();
+	Vector3 direction = want_enabled ? shadow_light_context->get_direction() : Vector3(0.0f, -1.0f, 0.0f);
+	Color color = want_enabled ? shadow_light_context->get_color() : Color(1.0f, 1.0f, 1.0f, 1.0f);
+	float energy = want_enabled ? shadow_light_context->get_energy() : 1.0f;
+	if (want_enabled == applied_impostor_lighting_enabled &&
+			(!want_enabled || (direction.is_equal_approx(applied_light_direction) &&
+									  color.is_equal_approx(applied_light_color) &&
+									  Math::is_equal_approx(energy, applied_light_energy)))) {
+		if (Math::is_equal_approx(impostor_light_ambient, applied_light_ambient)) {
+			return;
+		}
+	}
+	if (want_enabled) {
+		applied_light_direction = direction;
+		applied_light_color = color;
+		applied_light_energy = energy;
+	}
+	applied_impostor_lighting_enabled = want_enabled;
+	applied_light_ambient = impostor_light_ambient;
+	impostor_renderer->set_lighting_state(want_enabled, direction, color, energy, impostor_light_ambient,
+			impostor_light_wrap, impostor_light_vertical_strength);
+}
+
+void MultiMeshAnimator3D::_update_shadow_context() {
+	if (shadow_light_context != nullptr) {
+		shadow_light_context->update();
+	}
+	if (terrain_heightfield != nullptr) {
+		terrain_heightfield->update_if_needed();
+	}
+	_push_impostor_lighting();
+}
+
+void MultiMeshAnimator3D::set_shadow_light(Light3D *p_light) {
+	if (shadow_light_context == nullptr) {
+		return;
+	}
+	shadow_light_context->set_light(p_light);
+	shadow_light_context->update();
+	_push_impostor_lighting();
+}
+
+Light3D *MultiMeshAnimator3D::get_shadow_light() const {
+	return shadow_light_context != nullptr ? shadow_light_context->get_light() : nullptr;
+}
+
+void MultiMeshAnimator3D::set_terrain_receiver(MeshInstance3D *p_receiver) {
+	if (terrain_heightfield == nullptr) {
+		return;
+	}
+	terrain_heightfield->set_receiver(p_receiver);
+	terrain_heightfield->update_if_needed();
+}
+
+MeshInstance3D *MultiMeshAnimator3D::get_terrain_receiver() const {
+	return terrain_heightfield != nullptr ? terrain_heightfield->get_receiver() : nullptr;
+}
+
+void MultiMeshAnimator3D::refresh_shadow_terrain() {
+	if (terrain_heightfield == nullptr) {
+		return;
+	}
+	terrain_heightfield->mark_dirty();
+	terrain_heightfield->update_if_needed();
+}
+
+void MultiMeshAnimator3D::set_impostor_lighting_enabled(bool p_enabled) {
+	impostor_lighting_enabled = p_enabled;
+	_push_impostor_lighting();
+}
+
+void MultiMeshAnimator3D::set_impostor_light_ambient(float p_ambient) {
+	if (!std::isfinite(p_ambient)) {
+		return;
+	}
+	impostor_light_ambient = CLAMP(p_ambient, 0.0f, 1.0f);
+	_push_impostor_lighting();
+}
+
+void MultiMeshAnimator3D::set_impostor_light_wrap(float p_wrap) {
+	if (!std::isfinite(p_wrap)) {
+		return;
+	}
+	impostor_light_wrap = CLAMP(p_wrap, 0.0f, 1.0f);
+	applied_light_energy = -1.0f;
+	_push_impostor_lighting();
+}
+
+void MultiMeshAnimator3D::set_impostor_light_vertical_strength(float p_strength) {
+	if (!std::isfinite(p_strength)) {
+		return;
+	}
+	impostor_light_vertical_strength = CLAMP(p_strength, 0.0f, 1.0f);
+	applied_light_energy = -1.0f;
+	_push_impostor_lighting();
+}
+
+void MultiMeshAnimator3D::set_sat_low_sun_elevation_degrees(float p_degrees) {
+	if (shadow_light_context != nullptr) {
+		shadow_light_context->set_low_sun_elevation_degrees(p_degrees);
+	}
+}
+
+float MultiMeshAnimator3D::get_sat_low_sun_elevation_degrees() const {
+	return shadow_light_context != nullptr ? shadow_light_context->get_low_sun_elevation_degrees() : ShadowLightContext::DEFAULT_LOW_SUN_ELEVATION_DEGREES;
+}
+
+void MultiMeshAnimator3D::set_sat_high_sun_elevation_degrees(float p_degrees) {
+	if (shadow_light_context != nullptr) {
+		shadow_light_context->set_high_sun_elevation_degrees(p_degrees);
+	}
+}
+
+float MultiMeshAnimator3D::get_sat_high_sun_elevation_degrees() const {
+	return shadow_light_context != nullptr ? shadow_light_context->get_high_sun_elevation_degrees() : ShadowLightContext::DEFAULT_HIGH_SUN_ELEVATION_DEGREES;
+}
+
+void MultiMeshAnimator3D::set_sat_low_sun_softness(float p_softness) {
+	if (shadow_light_context != nullptr) {
+		shadow_light_context->set_low_sun_softness(p_softness);
+	}
+}
+
+float MultiMeshAnimator3D::get_sat_low_sun_softness() const {
+	return shadow_light_context != nullptr ? shadow_light_context->get_low_sun_softness() : ShadowLightContext::DEFAULT_LOW_SUN_SOFTNESS;
+}
+
+void MultiMeshAnimator3D::set_sat_high_sun_softness(float p_softness) {
+	if (shadow_light_context != nullptr) {
+		shadow_light_context->set_high_sun_softness(p_softness);
+	}
+}
+
+float MultiMeshAnimator3D::get_sat_high_sun_softness() const {
+	return shadow_light_context != nullptr ? shadow_light_context->get_high_sun_softness() : ShadowLightContext::DEFAULT_HIGH_SUN_SOFTNESS;
+}
+
+float MultiMeshAnimator3D::get_shadow_softness_for_elevation(float p_elevation_degrees) const {
+	return shadow_light_context != nullptr ? shadow_light_context->get_softness_for_elevation(p_elevation_degrees) : 0.0f;
+}
+
+float MultiMeshAnimator3D::get_shadow_softness_texels() const {
+	if (shadow_light_context == nullptr || !shadow_light_context->is_valid()) {
+		return 0.0f;
+	}
+	return shadow_light_context->get_softness_texels();
+}
+
+void MultiMeshAnimator3D::set_terrain_target_cell_size(float p_cell_size) {
+	if (terrain_heightfield != nullptr) {
+		terrain_heightfield->set_target_cell_size(p_cell_size);
+	}
+}
+
+float MultiMeshAnimator3D::get_terrain_target_cell_size() const {
+	return terrain_heightfield != nullptr ? terrain_heightfield->get_target_cell_size() : TerrainHeightfield::DEFAULT_TARGET_CELL_SIZE;
+}
+
+void MultiMeshAnimator3D::set_terrain_heightfield_resolution(int p_resolution) {
+	if (terrain_heightfield != nullptr) {
+		terrain_heightfield->set_requested_resolution(p_resolution);
+	}
+}
+
+int MultiMeshAnimator3D::get_terrain_heightfield_resolution() const {
+	return terrain_heightfield != nullptr ? terrain_heightfield->get_requested_resolution() : 0;
+}
+
+bool MultiMeshAnimator3D::is_shadow_light_valid() const {
+	return shadow_light_context != nullptr && shadow_light_context->is_valid();
+}
+
+Vector3 MultiMeshAnimator3D::get_shadow_light_direction() const {
+	return shadow_light_context != nullptr ? shadow_light_context->get_direction() : Vector3(0.0f, -1.0f, 0.0f);
+}
+
+Dictionary MultiMeshAnimator3D::get_shadow_light_info() const {
+	return shadow_light_context != nullptr ? shadow_light_context->get_info() : Dictionary();
+}
+
+bool MultiMeshAnimator3D::is_shadow_terrain_valid() const {
+	return terrain_heightfield != nullptr && terrain_heightfield->is_valid();
+}
+
+float MultiMeshAnimator3D::sample_shadow_terrain_height(float p_x, float p_z) const {
+	if (terrain_heightfield == nullptr) {
+		return 0.0f;
+	}
+	return terrain_heightfield->sample_height(p_x, p_z);
+}
+
+bool MultiMeshAnimator3D::is_shadow_terrain_height_valid(float p_x, float p_z) const {
+	if (terrain_heightfield == nullptr || !terrain_heightfield->is_valid()) {
+		return false;
+	}
+	bool sample_valid = false;
+	terrain_heightfield->sample_height(p_x, p_z, &sample_valid);
+	return sample_valid;
+}
+
+Variant MultiMeshAnimator3D::raycast_shadow_terrain(const Vector3 &p_ray_origin, const Vector3 &p_ray_direction) const {
+	if (terrain_heightfield == nullptr || !terrain_heightfield->is_valid()) {
+		return Variant();
+	}
+	Vector3 hit;
+	if (!terrain_heightfield->raycast_focus(p_ray_origin, p_ray_direction, hit)) {
+		return Variant();
+	}
+	return hit;
+}
+
+Ref<Texture2D> MultiMeshAnimator3D::get_shadow_terrain_height_texture() const {
+	return terrain_heightfield != nullptr ? terrain_heightfield->get_height_texture() : Ref<Texture2D>();
+}
+
+Dictionary MultiMeshAnimator3D::get_shadow_terrain_info() const {
+	return terrain_heightfield != nullptr ? terrain_heightfield->get_info() : Dictionary();
 }
 
 bool MultiMeshAnimator3D::_build_lod_camera_context(Camera3D *p_camera, Viewport *p_viewport) {
@@ -2729,6 +2985,42 @@ void MultiMeshAnimator3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_lod_terrain_height_callable"), &MultiMeshAnimator3D::get_lod_terrain_height_callable);
 	ClassDB::bind_method(D_METHOD("set_lod_terrain_focus_callable", "callable"), &MultiMeshAnimator3D::set_lod_terrain_focus_callable);
 	ClassDB::bind_method(D_METHOD("get_lod_terrain_focus_callable"), &MultiMeshAnimator3D::get_lod_terrain_focus_callable);
+	ClassDB::bind_method(D_METHOD("set_shadow_light", "light"), &MultiMeshAnimator3D::set_shadow_light);
+	ClassDB::bind_method(D_METHOD("get_shadow_light"), &MultiMeshAnimator3D::get_shadow_light);
+	ClassDB::bind_method(D_METHOD("set_terrain_receiver", "receiver"), &MultiMeshAnimator3D::set_terrain_receiver);
+	ClassDB::bind_method(D_METHOD("get_terrain_receiver"), &MultiMeshAnimator3D::get_terrain_receiver);
+	ClassDB::bind_method(D_METHOD("refresh_shadow_terrain"), &MultiMeshAnimator3D::refresh_shadow_terrain);
+	ClassDB::bind_method(D_METHOD("set_impostor_lighting_enabled", "enabled"), &MultiMeshAnimator3D::set_impostor_lighting_enabled);
+	ClassDB::bind_method(D_METHOD("is_impostor_lighting_enabled"), &MultiMeshAnimator3D::is_impostor_lighting_enabled);
+	ClassDB::bind_method(D_METHOD("set_impostor_light_ambient", "ambient"), &MultiMeshAnimator3D::set_impostor_light_ambient);
+	ClassDB::bind_method(D_METHOD("get_impostor_light_ambient"), &MultiMeshAnimator3D::get_impostor_light_ambient);
+	ClassDB::bind_method(D_METHOD("set_impostor_light_wrap", "wrap"), &MultiMeshAnimator3D::set_impostor_light_wrap);
+	ClassDB::bind_method(D_METHOD("get_impostor_light_wrap"), &MultiMeshAnimator3D::get_impostor_light_wrap);
+	ClassDB::bind_method(D_METHOD("set_impostor_light_vertical_strength", "strength"), &MultiMeshAnimator3D::set_impostor_light_vertical_strength);
+	ClassDB::bind_method(D_METHOD("get_impostor_light_vertical_strength"), &MultiMeshAnimator3D::get_impostor_light_vertical_strength);
+	ClassDB::bind_method(D_METHOD("set_sat_low_sun_elevation_degrees", "degrees"), &MultiMeshAnimator3D::set_sat_low_sun_elevation_degrees);
+	ClassDB::bind_method(D_METHOD("get_sat_low_sun_elevation_degrees"), &MultiMeshAnimator3D::get_sat_low_sun_elevation_degrees);
+	ClassDB::bind_method(D_METHOD("set_sat_high_sun_elevation_degrees", "degrees"), &MultiMeshAnimator3D::set_sat_high_sun_elevation_degrees);
+	ClassDB::bind_method(D_METHOD("get_sat_high_sun_elevation_degrees"), &MultiMeshAnimator3D::get_sat_high_sun_elevation_degrees);
+	ClassDB::bind_method(D_METHOD("set_sat_low_sun_softness", "softness"), &MultiMeshAnimator3D::set_sat_low_sun_softness);
+	ClassDB::bind_method(D_METHOD("get_sat_low_sun_softness"), &MultiMeshAnimator3D::get_sat_low_sun_softness);
+	ClassDB::bind_method(D_METHOD("set_sat_high_sun_softness", "softness"), &MultiMeshAnimator3D::set_sat_high_sun_softness);
+	ClassDB::bind_method(D_METHOD("get_sat_high_sun_softness"), &MultiMeshAnimator3D::get_sat_high_sun_softness);
+	ClassDB::bind_method(D_METHOD("get_shadow_softness_for_elevation", "elevation_degrees"), &MultiMeshAnimator3D::get_shadow_softness_for_elevation);
+	ClassDB::bind_method(D_METHOD("get_shadow_softness_texels"), &MultiMeshAnimator3D::get_shadow_softness_texels);
+	ClassDB::bind_method(D_METHOD("set_terrain_target_cell_size", "cell_size"), &MultiMeshAnimator3D::set_terrain_target_cell_size);
+	ClassDB::bind_method(D_METHOD("get_terrain_target_cell_size"), &MultiMeshAnimator3D::get_terrain_target_cell_size);
+	ClassDB::bind_method(D_METHOD("set_terrain_heightfield_resolution", "resolution"), &MultiMeshAnimator3D::set_terrain_heightfield_resolution);
+	ClassDB::bind_method(D_METHOD("get_terrain_heightfield_resolution"), &MultiMeshAnimator3D::get_terrain_heightfield_resolution);
+	ClassDB::bind_method(D_METHOD("is_shadow_light_valid"), &MultiMeshAnimator3D::is_shadow_light_valid);
+	ClassDB::bind_method(D_METHOD("get_shadow_light_direction"), &MultiMeshAnimator3D::get_shadow_light_direction);
+	ClassDB::bind_method(D_METHOD("get_shadow_light_info"), &MultiMeshAnimator3D::get_shadow_light_info);
+	ClassDB::bind_method(D_METHOD("is_shadow_terrain_valid"), &MultiMeshAnimator3D::is_shadow_terrain_valid);
+	ClassDB::bind_method(D_METHOD("sample_shadow_terrain_height", "x", "z"), &MultiMeshAnimator3D::sample_shadow_terrain_height);
+	ClassDB::bind_method(D_METHOD("is_shadow_terrain_height_valid", "x", "z"), &MultiMeshAnimator3D::is_shadow_terrain_height_valid);
+	ClassDB::bind_method(D_METHOD("raycast_shadow_terrain", "ray_origin", "ray_direction"), &MultiMeshAnimator3D::raycast_shadow_terrain);
+	ClassDB::bind_method(D_METHOD("get_shadow_terrain_height_texture"), &MultiMeshAnimator3D::get_shadow_terrain_height_texture);
+	ClassDB::bind_method(D_METHOD("get_shadow_terrain_info"), &MultiMeshAnimator3D::get_shadow_terrain_info);
 	ClassDB::bind_method(D_METHOD("get_entity_lod_tier", "entity"), &MultiMeshAnimator3D::get_entity_lod_tier);
 	ClassDB::bind_method(D_METHOD("get_entity_lod_shadow_level", "entity"), &MultiMeshAnimator3D::get_entity_lod_shadow_level);
 	ClassDB::bind_method(D_METHOD("get_entity_lod_animation_level", "entity"), &MultiMeshAnimator3D::get_entity_lod_animation_level);
@@ -2768,6 +3060,18 @@ void MultiMeshAnimator3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "lod_hysteresis", PROPERTY_HINT_RANGE, "0,0.5,0.01"), "set_lod_hysteresis", "get_lod_hysteresis");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "lod_transition_duration", PROPERTY_HINT_RANGE, "0,2,0.01"), "set_lod_transition_duration", "get_lod_transition_duration");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "impostor_shade", PROPERTY_HINT_RANGE, "0,2,0.01"), "set_impostor_shade", "get_impostor_shade");
+	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "shadow_light", PROPERTY_HINT_NODE_TYPE, "Light3D"), "set_shadow_light", "get_shadow_light");
+	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "terrain_receiver", PROPERTY_HINT_NODE_TYPE, "MeshInstance3D"), "set_terrain_receiver", "get_terrain_receiver");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "impostor_lighting_enabled"), "set_impostor_lighting_enabled", "is_impostor_lighting_enabled");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "impostor_light_ambient", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_impostor_light_ambient", "get_impostor_light_ambient");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "impostor_light_wrap", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_impostor_light_wrap", "get_impostor_light_wrap");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "impostor_light_vertical_strength", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_impostor_light_vertical_strength", "get_impostor_light_vertical_strength");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "sat_low_sun_elevation_degrees", PROPERTY_HINT_RANGE, "0,89,0.5"), "set_sat_low_sun_elevation_degrees", "get_sat_low_sun_elevation_degrees");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "sat_high_sun_elevation_degrees", PROPERTY_HINT_RANGE, "1,90,0.5"), "set_sat_high_sun_elevation_degrees", "get_sat_high_sun_elevation_degrees");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "sat_low_sun_softness", PROPERTY_HINT_RANGE, "0,16,0.05"), "set_sat_low_sun_softness", "get_sat_low_sun_softness");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "sat_high_sun_softness", PROPERTY_HINT_RANGE, "0,16,0.05"), "set_sat_high_sun_softness", "get_sat_high_sun_softness");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "terrain_target_cell_size", PROPERTY_HINT_RANGE, "0.05,64,0.05"), "set_terrain_target_cell_size", "get_terrain_target_cell_size");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "terrain_heightfield_resolution", PROPERTY_HINT_RANGE, "0,512,1"), "set_terrain_heightfield_resolution", "get_terrain_heightfield_resolution");
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "lod_settings", PROPERTY_HINT_RESOURCE_TYPE, "SdfLodSettings"), "set_lod_settings", "get_lod_settings");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "lod_selection_mode", PROPERTY_HINT_ENUM,
 					 "Camera Distance,Screen Eccentricity,Ground Focus,Adaptive Hybrid"),
