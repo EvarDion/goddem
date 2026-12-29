@@ -1,0 +1,930 @@
+﻿/**************************************************************************/
+/*  sat_shadow_renderer.cpp                                               */
+/**************************************************************************/
+/* Project Goddem - engine SAT (Shadow Animation Texture) ground shadows. */
+/* MIT licensed, see LICENSE.txt.                                         */
+/**************************************************************************/
+
+#include "scene/3d/sat_shadow_renderer.h"
+#include "scene/3d/sat_shadow_shader.h"
+
+#include "core/goddem/sat/sat_shadow_config.h"
+#include "core/io/file_access.h"
+#include "core/io/image.h"
+#include "core/io/json.h"
+#include "scene/resources/image_texture.h"
+
+#include <cmath>
+
+namespace {
+
+bool _read_text(const String &p_path, String &r_text, String &r_error) {
+	Ref<FileAccess> file = FileAccess::open(p_path, FileAccess::READ);
+	if (file.is_null()) {
+		r_error = vformat("cannot open SAT atlas metadata '%s'", p_path);
+		return false;
+	}
+	r_text = file->get_as_text();
+	return true;
+}
+
+bool _color_parts_equal(const Color &p_a, const Color &p_b) {
+	return Math::is_equal_approx(p_a.r, p_b.r) && Math::is_equal_approx(p_a.g, p_b.g) && Math::is_equal_approx(p_a.b, p_b.b);
+}
+
+bool _read_rects(const Dictionary &p_root, const char *p_key, int p_rows, LocalVector<Vector4> &r_rects, String &r_error) {
+	const Variant value = p_root.get(p_key, Variant());
+	if (value.get_type() != Variant::ARRAY) {
+		r_error = vformat("SAT atlas metadata field '%s' must be an array", p_key);
+		return false;
+	}
+	const Array array = value;
+	if (array.is_empty()) {
+		r_error = vformat("SAT atlas metadata field '%s' is empty", p_key);
+		return false;
+	}
+	r_rects.clear();
+	r_rects.resize(p_rows);
+	for (int i = 0; i < p_rows; i++) {
+		Vector4 rect = p_key == String("rects") ? Vector4(0.0f, 0.0f, 1.0f, 1.0f) : Vector4(0.0f, 0.0f, 1.0f, 1.0f);
+		if (i < array.size()) {
+			const Array item = array[i];
+			if (item.size() != 4) {
+				r_error = vformat("SAT atlas metadata '%s' row %d must contain four numbers", p_key, i);
+				return false;
+			}
+			rect = Vector4(float(item[0]), float(item[1]), float(item[2]), float(item[3]));
+		}
+		r_rects[i] = rect;
+	}
+	return true;
+}
+
+} // namespace
+
+SatShadowRenderer::SatShadowRenderer() {
+	for (int i = 0; i < 16; i++) {
+		config_cache_tints[i] = Color(0.0f, 0.0f, 0.0f, 1.0f);
+	}
+	grid_mesh = _create_grid_mesh();
+	_refresh_config();
+}
+
+SatShadowRenderer::~SatShadowRenderer() {
+	shutdown();
+}
+
+Ref<Mesh> SatShadowRenderer::_create_grid_mesh() const {
+	const int cells = GRID_RESOLUTION;
+	const int side = cells + 1;
+	PackedVector3Array vertices;
+	PackedVector2Array uvs;
+	PackedInt32Array indices;
+	vertices.resize(side * side);
+	uvs.resize(side * side);
+	for (int iz = 0; iz < side; iz++) {
+		const float v = float(iz) / float(cells);
+		for (int ix = 0; ix < side; ix++) {
+			const float u = float(ix) / float(cells);
+			const int index = iz * side + ix;
+			vertices.set(index, Vector3(u - 0.5f, 0.0f, v - 0.5f));
+			uvs.set(index, Vector2(u, v));
+		}
+	}
+	indices.resize(cells * cells * 6);
+	int write = 0;
+	for (int iz = 0; iz < cells; iz++) {
+		for (int ix = 0; ix < cells; ix++) {
+			const int v00 = iz * side + ix;
+			const int v10 = v00 + 1;
+			const int v01 = v00 + side;
+			const int v11 = v01 + 1;
+			indices.set(write++, v00);
+			indices.set(write++, v01);
+			indices.set(write++, v11);
+			indices.set(write++, v00);
+			indices.set(write++, v11);
+			indices.set(write++, v10);
+		}
+	}
+	Array arrays;
+	arrays.resize(Mesh::ARRAY_MAX);
+	arrays[Mesh::ARRAY_VERTEX] = vertices;
+	arrays[Mesh::ARRAY_TEX_UV] = uvs;
+	arrays[Mesh::ARRAY_INDEX] = indices;
+	Ref<ArrayMesh> mesh;
+	mesh.instantiate();
+	mesh->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays);
+	return mesh;
+}
+
+Ref<Shader> SatShadowRenderer::_create_shader() const {
+	Ref<Shader> shader;
+	shader.instantiate();
+	shader->set_code(SAT_SHADOW_SHADER);
+	return shader;
+}
+
+SatShadowRenderer::AtlasState *SatShadowRenderer::_get_state(uint32_t p_index) const {
+	if (p_index >= archetypes.size()) {
+		return nullptr;
+	}
+	return archetypes[p_index];
+}
+
+String SatShadowRenderer::get_atlas_path(uint32_t p_index) const {
+	const AtlasState *state = _get_state(p_index);
+	return state != nullptr ? state->json_path : String();
+}
+
+bool SatShadowRenderer::_load_atlas_texture(const String &p_json_path, const String &p_stem, Ref<Texture2D> &r_texture, String &r_error) const {
+	const String base = p_json_path.get_basename();
+	String path = base + ".dds";
+	bool use_dds = FileAccess::exists(path);
+	if (!use_dds) {
+		path = base + ".png";
+		if (!FileAccess::exists(path)) {
+			r_error = vformat("SAT atlas texture missing for '%s' (looked for %s.dds/.png)", p_json_path, base);
+			return false;
+		}
+	}
+	Ref<FileAccess> file = FileAccess::open(path, FileAccess::READ);
+	if (file.is_null()) {
+		r_error = vformat("cannot open SAT atlas texture '%s'", path);
+		return false;
+	}
+	Vector<uint8_t> bytes;
+	const uint64_t length = file->get_length();
+	bytes.resize(int(length));
+	if (length > 0) {
+		file->get_buffer(bytes.ptrw(), length);
+	}
+	Ref<Image> image;
+	image.instantiate();
+	const Error load_error = use_dds ? image->load_dds_from_buffer(bytes) : image->load_png_from_buffer(bytes);
+	if (load_error != OK) {
+		r_error = vformat("failed to decode SAT atlas texture '%s'", path);
+		return false;
+	}
+	r_texture = ImageTexture::create_from_image(image);
+	if (r_texture.is_null()) {
+		r_error = vformat("failed to create SAT atlas texture '%s'", path);
+		return false;
+	}
+	return true;
+}
+
+bool SatShadowRenderer::_load_atlas(AtlasState *p_state, String &r_error) {
+	String text;
+	if (!_read_text(p_state->json_path, text, r_error)) {
+		return false;
+	}
+	JSON json;
+	if (json.parse(text) != OK) {
+		r_error = vformat("invalid SAT atlas JSON '%s': %s", p_state->json_path, json.get_error_message());
+		return false;
+	}
+	const Dictionary root = json.get_data();
+	if (root.is_empty()) {
+		r_error = vformat("empty SAT atlas JSON '%s'", p_state->json_path);
+		return false;
+	}
+	const String layout = root.get("layout", "packed_v1");
+	if (layout != "packed_v1") {
+		r_error = vformat("unsupported SAT atlas layout '%s' (expected packed_v1)", layout);
+		return false;
+	}
+	const int orientations = int(root.get("orientations", 0));
+	const int frames = int(root.get("frames", 0));
+	const int tile = int(root.get("tile", 128));
+	const int atlas_width = int(root.get("atlas_w", 0));
+	const int atlas_height = int(root.get("atlas_h", 0));
+	const float duration = float(root.get("duration", 1.0));
+	const float pixel_range = float(root.get("pixel_range", 8.0));
+	if (orientations <= 0 || frames <= 0 || tile <= 0 || atlas_width <= 0 || atlas_height <= 0 || !(duration > 0.0f) || !(pixel_range > 0.0f)) {
+		r_error = vformat("SAT atlas metadata in '%s' has invalid dimensions/timing", p_state->json_path);
+		return false;
+	}
+	const Array band_array = root.get("bands", Array());
+	if (band_array.is_empty()) {
+		r_error = vformat("SAT atlas metadata in '%s' has no elevation bands", p_state->json_path);
+		return false;
+	}
+	p_state->bands.clear();
+	for (int i = 0; i < band_array.size(); i++) {
+		const Dictionary band_dict = band_array[i];
+		Band band;
+		band.lo = float(band_dict.get("lo", 0.0));
+		band.hi = float(band_dict.get("hi", 90.0));
+		band.rep = float(band_dict.get("rep", 45.0));
+		band.radius = float(band_dict.get("radius", 0.0));
+		if (!(band.radius > 0.0f) || !(band.hi >= band.lo)) {
+			r_error = vformat("SAT atlas band %d in '%s' has invalid radius/range", i, p_state->json_path);
+			return false;
+		}
+		p_state->bands.push_back(band);
+	}
+	int rows = int(root.get("rows", 0));
+	const int expected_rows = int(p_state->bands.size()) * orientations;
+	if (rows <= 0) {
+		rows = expected_rows;
+	}
+	if (rows < expected_rows) {
+		r_error = vformat("SAT atlas rows %d in '%s' are fewer than bands*orientations (%d)", rows, p_state->json_path, expected_rows);
+		return false;
+	}
+	if (!_read_rects(root, "rects", rows, p_state->rects, r_error) ||
+			!_read_rects(root, "atlas_rects", rows, p_state->atlas_rects, r_error)) {
+		return false;
+	}
+	Ref<Texture2D> atlas_texture;
+	if (!_load_atlas_texture(p_state->json_path, root.get("stem", ""), atlas_texture, r_error)) {
+		return false;
+	}
+	if (atlas_texture->get_width() != atlas_width || atlas_texture->get_height() != atlas_height) {
+		r_error = vformat("SAT atlas texture dimensions differ from metadata in '%s'", p_state->json_path);
+		return false;
+	}
+	Ref<Image> rect_image = Image::create_empty(rows, 1, false, Image::FORMAT_RGBAF);
+	if (rect_image.is_null()) {
+		r_error = "failed to allocate SAT rect map image";
+		return false;
+	}
+	for (int row = 0; row < rows; row++) {
+		const Vector4 rect = p_state->atlas_rects[row];
+		if (rect.z <= 0.0f || rect.w <= 0.0f || rect.x < 0.0f || rect.y < 0.0f ||
+				rect.x + rect.z > float(atlas_width) || rect.y + rect.w > float(atlas_height)) {
+			r_error = vformat("SAT atlas_rects row %d in '%s' lies outside the atlas", row, p_state->json_path);
+			return false;
+		}
+		rect_image->set_pixel(row, 0, Color(rect.x, rect.y, rect.z, rect.w));
+	}
+	p_state->atlas_texture = atlas_texture;
+	p_state->rect_map_texture = ImageTexture::create_from_image(rect_image);
+	p_state->shader = _create_shader();
+	p_state->orientations = orientations;
+	p_state->frames = frames;
+	p_state->rows = rows;
+	p_state->tile = tile;
+	p_state->atlas_width = atlas_width;
+	p_state->atlas_height = atlas_height;
+	p_state->duration = duration;
+	p_state->pixel_range = pixel_range;
+	p_state->atlas_bytes = int64_t(atlas_width) * int64_t(atlas_height) / 2;
+
+	RenderingServer *rs = RenderingServer::get_singleton();
+	if (rs == nullptr) {
+		r_error = "RenderingServer unavailable";
+		return false;
+	}
+	p_state->multimesh = rs->multimesh_create();
+	p_state->instance = rs->instance_create2(p_state->multimesh, scenario);
+	if (!p_state->multimesh.is_valid() || !p_state->instance.is_valid()) {
+		if (p_state->multimesh.is_valid()) {
+			rs->free_rid(p_state->multimesh);
+		}
+		p_state->multimesh = RID();
+		p_state->instance = RID();
+		r_error = "failed to create SAT shadow MultiMesh instance";
+		return false;
+	}
+	p_state->capacity = 0;
+	p_state->applied_visible_count = -1;
+	p_state->topology_dirty = true;
+	p_state->buffer_dirty = true;
+	p_state->bounds_dirty = true;
+	p_state->row_dirty = true;
+	p_state->entries.clear();
+	p_state->active_entries.clear();
+	p_state->local_to_dense.clear();
+	p_state->free_local_indices.clear();
+	p_state->loaded = true;
+	return _create_material(p_state, r_error);
+}
+
+bool SatShadowRenderer::_create_material(AtlasState *p_state, String &r_error) {
+	p_state->material.instantiate();
+	p_state->material->set_shader(p_state->shader);
+	p_state->material->set_shader_parameter("atlas", p_state->atlas_texture);
+	p_state->material->set_shader_parameter("rect_map", p_state->rect_map_texture);
+	p_state->material->set_shader_parameter("atlas_size", Vector2(float(p_state->atlas_width), float(p_state->atlas_height)));
+	p_state->material->set_shader_parameter("sat_frames", float(p_state->frames));
+	p_state->material->set_shader_parameter("timeline_time", 0.0f);
+	p_state->material->set_shader_parameter("pixel_range", p_state->pixel_range);
+	p_state->material->set_shader_parameter("opacity", config_cache_opacity);
+	p_state->material->set_shader_parameter("tier_tints", tier_tint_texture);
+	p_state->material->set_shader_parameter("softness_texels", softness_texels * float(p_state->tile) / 128.0f);
+	p_state->material->set_shader_parameter("has_terrain", 0);
+	p_state->material->set_shader_parameter("terrain_min", Vector2());
+	p_state->material->set_shader_parameter("terrain_size", Vector2(1.0f, 1.0f));
+	p_state->material->set_shader_parameter("terrain_res", Vector2(1.0f, 1.0f));
+	p_state->material->set_shader_parameter("terrain_cell", 1.0f);
+	p_state->material->set_shader_parameter("terrain_bias", terrain_bias);
+	return p_state->material.is_valid();
+}
+
+void SatShadowRenderer::_free_state(AtlasState *p_state) {
+	if (p_state == nullptr) {
+		return;
+	}
+	RenderingServer *rs = RenderingServer::get_singleton();
+	if (rs != nullptr) {
+		if (p_state->instance.is_valid()) {
+			rs->free_rid(p_state->instance);
+		}
+		if (p_state->multimesh.is_valid()) {
+			rs->free_rid(p_state->multimesh);
+		}
+	}
+	p_state->instance = RID();
+	p_state->multimesh = RID();
+	p_state->capacity = 0;
+	p_state->applied_visible_count = -1;
+	p_state->topology_dirty = true;
+	p_state->buffer_dirty = true;
+	p_state->bounds_dirty = true;
+	p_state->row_dirty = true;
+	p_state->entries.clear();
+	p_state->active_entries.clear();
+	p_state->local_to_dense.clear();
+	p_state->free_local_indices.clear();
+	p_state->buffer.clear();
+	p_state->bands.clear();
+	p_state->rects.clear();
+	p_state->atlas_rects.clear();
+	p_state->material.unref();
+	p_state->shader.unref();
+	p_state->atlas_texture.unref();
+	p_state->rect_map_texture.unref();
+	p_state->loaded = false;
+}
+
+bool SatShadowRenderer::acquire_atlas(const String &p_json_path, uint32_t &r_index, String &r_error) {
+	if (p_json_path.is_empty()) {
+		r_error = "SAT atlas path is empty";
+		return false;
+	}
+	if (uint32_t *found = archetype_lookup.getptr(p_json_path)) {
+		AtlasState *state = archetypes[*found];
+		if (!state->loaded && !_load_atlas(state, r_error)) {
+			return false;
+		}
+		state->ref_count++;
+		r_index = *found;
+		return true;
+	}
+	AtlasState *state = memnew(AtlasState);
+	state->json_path = p_json_path;
+	if (!_load_atlas(state, r_error)) {
+		_free_state(state);
+		memdelete(state);
+		return false;
+	}
+	state->ref_count = 1;
+	const uint32_t index = archetypes.size();
+	archetypes.push_back(state);
+	archetype_lookup[p_json_path] = index;
+	r_index = index;
+	return true;
+}
+
+void SatShadowRenderer::release_atlas(uint32_t p_index) {
+	AtlasState *state = _get_state(p_index);
+	if (state == nullptr || state->ref_count == 0) {
+		return;
+	}
+	state->ref_count--;
+	if (state->ref_count == 0) {
+		_free_state(state);
+	}
+}
+
+void SatShadowRenderer::_refresh_config() {
+	const SAT::ShadowLodConfig config = SAT::get_config();
+	Color tints[16];
+	for (int i = 0; i < 16; i++) {
+		tints[i] = Color(0.0f, 0.0f, 0.0f, 1.0f);
+	}
+	for (int i = 0; i < 9 && i < config.lod_tints.size(); i++) {
+		if (config.tint_enabled) {
+			tints[i] = config.lod_tints[i];
+		}
+	}
+	const float opacity = CLAMP(config.opacity, 0.0f, 1.0f);
+	bool changed = !config_cache_valid || !Math::is_equal_approx(config_cache_opacity, opacity);
+	if (!changed) {
+		for (int i = 0; i < 16; i++) {
+			if (!_color_parts_equal(tints[i], config_cache_tints[i])) {
+				changed = true;
+				break;
+			}
+		}
+	}
+	if (!changed) {
+		return;
+	}
+	Ref<Image> image = Image::create_empty(16, 1, false, Image::FORMAT_RGBA8);
+	if (image.is_valid()) {
+		for (int i = 0; i < 16; i++) {
+			image->set_pixel(i, 0, tints[i]);
+		}
+		tier_tint_texture = ImageTexture::create_from_image(image);
+	}
+	config_cache_opacity = opacity;
+	for (int i = 0; i < 16; i++) {
+		config_cache_tints[i] = tints[i];
+	}
+	config_cache_valid = true;
+	for (uint32_t i = 0; i < archetypes.size(); i++) {
+		AtlasState *state = archetypes[i];
+		if (state != nullptr && state->material.is_valid()) {
+			state->material->set_shader_parameter("tier_tints", tier_tint_texture);
+			state->material->set_shader_parameter("opacity", config_cache_opacity);
+		}
+	}
+}
+
+void SatShadowRenderer::_apply_light_to_material(AtlasState *p_state) {
+	if (p_state == nullptr || p_state->material.is_null()) {
+		return;
+	}
+	const float base_softness = light_valid ? softness_texels : DEFAULT_SOFTNESS_TEXELS;
+	p_state->material->set_shader_parameter("softness_texels", base_softness * float(p_state->tile) / 128.0f);
+}
+
+void SatShadowRenderer::_apply_terrain_to_material(AtlasState *p_state) {
+	if (p_state == nullptr || p_state->material.is_null()) {
+		return;
+	}
+	p_state->material->set_shader_parameter("has_terrain", terrain_valid ? 1 : 0);
+	if (terrain_texture.is_valid()) {
+		p_state->material->set_shader_parameter("heightmap", terrain_texture);
+	}
+	p_state->material->set_shader_parameter("terrain_min", terrain_min);
+	p_state->material->set_shader_parameter("terrain_size", terrain_size);
+	p_state->material->set_shader_parameter("terrain_res", Vector2(float(MAX(terrain_res_x, 1)), float(MAX(terrain_res_z, 1))));
+	p_state->material->set_shader_parameter("terrain_cell", terrain_cell);
+	p_state->material->set_shader_parameter("terrain_bias", terrain_bias);
+}
+
+int SatShadowRenderer::_classify_row(const AtlasState *p_state, const Transform3D &p_entity_transform) const {
+	if (p_state == nullptr || p_state->orientations <= 0 || p_state->bands.is_empty()) {
+		return 0;
+	}
+	const Basis inverse_basis = p_entity_transform.basis.inverse();
+	Vector3 local_dir = inverse_basis.xform(light_direction);
+	const float length_squared = local_dir.length_squared();
+	if (!(length_squared > 1e-12f) || !std::isfinite(length_squared)) {
+		local_dir = Vector3(0.0f, -1.0f, 0.0f);
+	} else {
+		local_dir /= std::sqrt(length_squared);
+	}
+	const float elevation = Math::rad_to_deg(std::asin(CLAMP(-local_dir.y, -1.0f, 1.0f)));
+	int band_index = int(p_state->bands.size()) - 1;
+	for (int i = 0; i < int(p_state->bands.size()); i++) {
+		if (elevation < p_state->bands[i].hi) {
+			band_index = i;
+			break;
+		}
+	}
+	const float orientation_step = Math::TAU / float(p_state->orientations);
+	int orientation = int(std::round(std::atan2(local_dir.x, local_dir.z) / orientation_step));
+	orientation = Math::posmod(orientation, p_state->orientations);
+	const int row = CLAMP(band_index * p_state->orientations + orientation, 0, MAX(p_state->rows - 1, 0));
+	return row;
+}
+
+Transform3D SatShadowRenderer::_make_shadow_transform(const AtlasState *p_state, const Transform3D &p_entity_transform, int p_row) const {
+	if (p_state == nullptr || p_state->bands.is_empty()) {
+		return p_entity_transform;
+	}
+	const int band_index = CLAMP(p_row / MAX(p_state->orientations, 1), 0, int(p_state->bands.size()) - 1);
+	const float radius = p_state->bands[band_index].radius;
+	const Vector4 rect = p_row < int(p_state->rects.size()) ? p_state->rects[p_row] : Vector4(0.0f, 0.0f, 1.0f, 1.0f);
+	const float x0 = (2.0f * rect.x - 1.0f) * radius;
+	const float x1 = (2.0f * (rect.x + rect.z) - 1.0f) * radius;
+	const float z0 = (2.0f * rect.y - 1.0f) * radius;
+	const float z1 = (2.0f * (rect.y + rect.w) - 1.0f) * radius;
+	Vector3 ax = p_entity_transform.basis.get_column(0);
+	Vector3 az = p_entity_transform.basis.get_column(2);
+	ax = ax.length_squared() > 1e-12f ? ax.normalized() : Vector3(1.0f, 0.0f, 0.0f);
+	az = az.length_squared() > 1e-12f ? az.normalized() : Vector3(0.0f, 0.0f, 1.0f);
+	const Vector3 center = p_entity_transform.origin + ax * ((x0 + x1) * 0.5f) + az * ((z0 + z1) * 0.5f);
+	const Basis shadow_basis(ax * (x1 - x0), Vector3(0.0f, 1.0f, 0.0f), az * (z1 - z0));
+	return Transform3D(shadow_basis, center);
+}
+
+void SatShadowRenderer::_update_entry_row_and_transform(AtlasState *p_state, Entry &r_entry) const {
+	r_entry.row = _classify_row(p_state, r_entry.entity_transform);
+	r_entry.shadow_transform = _make_shadow_transform(p_state, r_entry.entity_transform, r_entry.row);
+}
+
+uint32_t SatShadowRenderer::_allocate_local_index(AtlasState *p_state) {
+	if (!p_state->free_local_indices.is_empty()) {
+		const uint32_t local = p_state->free_local_indices[p_state->free_local_indices.size() - 1];
+		p_state->free_local_indices.resize(p_state->free_local_indices.size() - 1);
+		return local;
+	}
+	const uint32_t local = p_state->entries.size();
+	Entry entry;
+	p_state->entries.push_back(entry);
+	p_state->local_to_dense.push_back(-1);
+	return local;
+}
+
+uint32_t SatShadowRenderer::add_entity(uint32_t p_atlas_index, const Transform3D &p_transform, float p_phase_offset,
+		float p_phase_rate, int p_tier, bool p_visible, String &r_error) {
+	AtlasState *state = _get_state(p_atlas_index);
+	if (state == nullptr || !state->loaded) {
+		r_error = "SAT shadow atlas is not acquired";
+		return UINT32_MAX;
+	}
+	const uint32_t local = _allocate_local_index(state);
+	Entry &entry = state->entries[local];
+	entry.entity_transform = p_transform;
+	entry.phase_offset = p_phase_offset;
+	entry.phase_rate = p_phase_rate;
+	entry.tier = CLAMP(p_tier, 0, 8);
+	entry.visible = p_visible;
+	entry.active = true;
+	_update_entry_row_and_transform(state, entry);
+	const int32_t dense = int32_t(state->active_entries.size());
+	state->active_entries.push_back(local);
+	state->local_to_dense[local] = dense;
+	state->buffer_dirty = true;
+	state->bounds_dirty = true;
+	return local;
+}
+
+void SatShadowRenderer::remove_entity(uint32_t p_atlas_index, uint32_t p_local_index) {
+	AtlasState *state = _get_state(p_atlas_index);
+	if (state == nullptr || !state->loaded || p_local_index >= uint32_t(state->local_to_dense.size())) {
+		return;
+	}
+	const int32_t dense = state->local_to_dense[p_local_index];
+	if (dense < 0 || dense >= int32_t(state->active_entries.size())) {
+		return;
+	}
+	const uint32_t last_local = state->active_entries[state->active_entries.size() - 1];
+	if (dense != int32_t(state->active_entries.size() - 1)) {
+		state->active_entries[dense] = last_local;
+		state->local_to_dense[last_local] = dense;
+	}
+	state->active_entries.resize(state->active_entries.size() - 1);
+	state->local_to_dense[p_local_index] = -1;
+	state->entries[p_local_index].active = false;
+	state->free_local_indices.push_back(p_local_index);
+	state->buffer_dirty = true;
+	state->bounds_dirty = true;
+}
+
+void SatShadowRenderer::set_entity_transform(uint32_t p_atlas_index, uint32_t p_local_index, const Transform3D &p_transform) {
+	AtlasState *state = _get_state(p_atlas_index);
+	if (state == nullptr || !state->loaded || p_local_index >= uint32_t(state->entries.size())) {
+		return;
+	}
+	Entry &entry = state->entries[p_local_index];
+	if (!entry.active) {
+		return;
+	}
+	entry.entity_transform = p_transform;
+	_update_entry_row_and_transform(state, entry);
+	state->buffer_dirty = true;
+	state->bounds_dirty = true;
+}
+
+void SatShadowRenderer::set_entity_visibility(uint32_t p_atlas_index, uint32_t p_local_index, bool p_visible) {
+	AtlasState *state = _get_state(p_atlas_index);
+	if (state == nullptr || !state->loaded || p_local_index >= uint32_t(state->entries.size())) {
+		return;
+	}
+	Entry &entry = state->entries[p_local_index];
+	if (!entry.active || entry.visible == p_visible) {
+		return;
+	}
+	entry.visible = p_visible;
+	state->buffer_dirty = true;
+	state->bounds_dirty = true;
+}
+
+void SatShadowRenderer::set_entity_animation(uint32_t p_atlas_index, uint32_t p_local_index, float p_phase_offset, float p_phase_rate) {
+	AtlasState *state = _get_state(p_atlas_index);
+	if (state == nullptr || !state->loaded || p_local_index >= uint32_t(state->entries.size())) {
+		return;
+	}
+	Entry &entry = state->entries[p_local_index];
+	if (!entry.active) {
+		return;
+	}
+	if (Math::is_equal_approx(entry.phase_offset, p_phase_offset) && Math::is_equal_approx(entry.phase_rate, p_phase_rate)) {
+		return;
+	}
+	entry.phase_offset = p_phase_offset;
+	entry.phase_rate = p_phase_rate;
+	state->buffer_dirty = true;
+}
+
+void SatShadowRenderer::set_entity_tier(uint32_t p_atlas_index, uint32_t p_local_index, int p_tier) {
+	AtlasState *state = _get_state(p_atlas_index);
+	if (state == nullptr || !state->loaded || p_local_index >= uint32_t(state->entries.size())) {
+		return;
+	}
+	Entry &entry = state->entries[p_local_index];
+	const int clamped = CLAMP(p_tier, 0, 8);
+	if (!entry.active || entry.tier == clamped) {
+		return;
+	}
+	entry.tier = clamped;
+	state->buffer_dirty = true;
+}
+
+void SatShadowRenderer::set_scenario(RID p_scenario) {
+	scenario = p_scenario;
+	RenderingServer *rs = RenderingServer::get_singleton();
+	if (rs == nullptr) {
+		return;
+	}
+	for (uint32_t i = 0; i < archetypes.size(); i++) {
+		AtlasState *state = archetypes[i];
+		if (state->loaded && state->instance.is_valid()) {
+			rs->instance_set_scenario(state->instance, scenario);
+		}
+	}
+}
+
+void SatShadowRenderer::set_active(bool p_active) {
+	active = p_active;
+	RenderingServer *rs = RenderingServer::get_singleton();
+	if (rs == nullptr) {
+		return;
+	}
+	for (uint32_t i = 0; i < archetypes.size(); i++) {
+		AtlasState *state = archetypes[i];
+		if (state->loaded && state->instance.is_valid()) {
+			rs->instance_set_visible(state->instance, active);
+		}
+	}
+}
+
+void SatShadowRenderer::set_light_state(bool p_valid, const Vector3 &p_world_direction, float p_softness_texels) {
+	Vector3 direction = p_world_direction;
+	const float direction_length = direction.length();
+	if (!(direction_length > 1e-6f) || !std::isfinite(direction_length)) {
+		direction = Vector3(0.0f, -1.0f, 0.0f);
+	} else {
+		direction /= direction_length;
+	}
+	const float effective_softness = p_valid ? MAX(p_softness_texels, 0.0f) : DEFAULT_SOFTNESS_TEXELS;
+	const bool valid_changed = light_valid != p_valid;
+	const bool direction_changed = light_direction.dot(direction) < 1.0f - 1e-7f;
+	const bool softness_changed = !Math::is_equal_approx(softness_texels, effective_softness);
+	if (valid_changed || direction_changed) {
+		light_valid = p_valid;
+		light_direction = direction;
+		for (uint32_t i = 0; i < archetypes.size(); i++) {
+			if (archetypes[i]->loaded) {
+				archetypes[i]->row_dirty = true;
+			}
+		}
+	}
+	if (softness_changed) {
+		softness_texels = effective_softness;
+		light_state_dirty = true;
+	}
+	if (valid_changed) {
+		light_state_dirty = true;
+	}
+}
+
+void SatShadowRenderer::set_terrain_state(const Ref<Texture2D> &p_height_texture, const Vector2 &p_min_xz,
+		const Vector2 &p_size_xz, float p_cell_size, int p_res_x, int p_res_z, float p_bias) {
+	const bool next_valid = p_height_texture.is_valid() && p_res_x > 0 && p_res_z > 0 && p_cell_size > 0.0f;
+	const bool changed = next_valid != terrain_valid ||
+			(next_valid && (terrain_texture.ptr() != p_height_texture.ptr() ||
+								   !terrain_min.is_equal_approx(p_min_xz) || !terrain_size.is_equal_approx(p_size_xz) ||
+								   !Math::is_equal_approx(terrain_cell, p_cell_size) || terrain_res_x != p_res_x ||
+								   terrain_res_z != p_res_z)) ||
+			!Math::is_equal_approx(terrain_bias, p_bias);
+	if (!changed) {
+		return;
+	}
+	terrain_valid = next_valid;
+	terrain_texture = next_valid ? p_height_texture : Ref<Texture2D>();
+	if (next_valid) {
+		terrain_min = p_min_xz;
+		terrain_size = p_size_xz;
+		terrain_cell = p_cell_size;
+		terrain_res_x = p_res_x;
+		terrain_res_z = p_res_z;
+	}
+	terrain_bias = p_bias;
+	terrain_state_dirty = true;
+}
+
+void SatShadowRenderer::clear_terrain_state() {
+	if (!terrain_valid && terrain_texture.is_null()) {
+		return;
+	}
+	terrain_valid = false;
+	terrain_texture.unref();
+	terrain_state_dirty = true;
+}
+
+void SatShadowRenderer::_write_entry_buffer(const AtlasState *p_state, const Entry &p_entry, float *r_dst) const {
+	if (!p_entry.visible) {
+		for (int j = 0; j < 16; j++) {
+			r_dst[j] = 0.0f;
+		}
+		return;
+	}
+	const Transform3D &t = p_entry.shadow_transform;
+	r_dst[0] = t.basis.rows[0][0];
+	r_dst[1] = t.basis.rows[0][1];
+	r_dst[2] = t.basis.rows[0][2];
+	r_dst[3] = t.origin.x;
+	r_dst[4] = t.basis.rows[1][0];
+	r_dst[5] = t.basis.rows[1][1];
+	r_dst[6] = t.basis.rows[1][2];
+	r_dst[7] = t.origin.y;
+	r_dst[8] = t.basis.rows[2][0];
+	r_dst[9] = t.basis.rows[2][1];
+	r_dst[10] = t.basis.rows[2][2];
+	r_dst[11] = t.origin.z;
+	r_dst[12] = p_entry.phase_offset;
+	r_dst[13] = float(p_entry.row) + float(CLAMP(p_entry.tier, 0, 8)) * 256.0f;
+	r_dst[14] = p_entry.phase_rate;
+	r_dst[15] = 0.0f;
+}
+
+void SatShadowRenderer::_flush_state(AtlasState *p_state, double p_timeline_time) {
+	RenderingServer *rs = RenderingServer::get_singleton();
+	if (rs == nullptr || p_state == nullptr || !p_state->loaded || !p_state->instance.is_valid() || !p_state->multimesh.is_valid()) {
+		return;
+	}
+	if (p_state->topology_dirty) {
+		rs->multimesh_set_mesh(p_state->multimesh, grid_mesh->get_rid());
+		if (p_state->material.is_valid()) {
+			rs->instance_geometry_set_material_override(p_state->instance, p_state->material->get_rid());
+		}
+		rs->instance_geometry_set_cast_shadows_setting(p_state->instance, RSE::SHADOW_CASTING_SETTING_OFF);
+		rs->instance_set_visible(p_state->instance, active);
+		p_state->topology_dirty = false;
+	}
+	const int active_count = int(p_state->active_entries.size());
+	if (active_count > p_state->capacity) {
+		int new_capacity = MAX(p_state->capacity, 4);
+		while (new_capacity < active_count) {
+			new_capacity *= 2;
+		}
+		rs->multimesh_allocate_data(p_state->multimesh, new_capacity, RSE::MULTIMESH_TRANSFORM_3D, false, true);
+		rs->multimesh_set_mesh(p_state->multimesh, grid_mesh->get_rid());
+		p_state->capacity = new_capacity;
+		p_state->buffer_dirty = true;
+		p_state->bounds_dirty = true;
+		p_state->applied_visible_count = -1;
+	}
+	if (active_count != p_state->applied_visible_count) {
+		rs->multimesh_set_visible_instances(p_state->multimesh, active_count);
+		p_state->applied_visible_count = active_count;
+	}
+	if (p_state->row_dirty) {
+		for (uint32_t i = 0; i < p_state->active_entries.size(); i++) {
+			const uint32_t local = p_state->active_entries[i];
+			_update_entry_row_and_transform(p_state, p_state->entries[local]);
+		}
+		p_state->row_dirty = false;
+		p_state->buffer_dirty = true;
+		p_state->bounds_dirty = true;
+	}
+	if (p_state->buffer_dirty) {
+		const int capacity = p_state->capacity;
+		p_state->buffer.resize(capacity * 16);
+		float *out = p_state->buffer.ptrw();
+		for (int i = 0; i < active_count; i++) {
+			const Entry &entry = p_state->entries[p_state->active_entries[i]];
+			_write_entry_buffer(p_state, entry, out + i * 16);
+		}
+		for (int i = active_count; i < capacity; i++) {
+			float *dst = out + i * 16;
+			for (int j = 0; j < 16; j++) {
+				dst[j] = 0.0f;
+			}
+		}
+		if (capacity > 0) {
+			rs->multimesh_set_buffer(p_state->multimesh, p_state->buffer);
+		}
+		p_state->buffer_dirty = false;
+	}
+	if (p_state->bounds_dirty) {
+		bool has_bounds = false;
+		AABB bounds;
+		const Vector3 corners[4] = {
+			Vector3(-0.5f, 0.0f, -0.5f),
+			Vector3(0.5f, 0.0f, -0.5f),
+			Vector3(-0.5f, 0.0f, 0.5f),
+			Vector3(0.5f, 0.0f, 0.5f),
+		};
+		for (int i = 0; i < active_count; i++) {
+			const Entry &entry = p_state->entries[p_state->active_entries[i]];
+			if (!entry.visible) {
+				continue;
+			}
+			for (int c = 0; c < 4; c++) {
+				const Vector3 world = entry.shadow_transform.xform(corners[c]);
+				const AABB corner_box(world, Vector3());
+				if (!has_bounds) {
+					bounds = corner_box;
+					has_bounds = true;
+				} else {
+					bounds.merge_with(corner_box);
+				}
+			}
+		}
+		if (has_bounds) {
+			bounds.position.y = -1024.0f;
+			bounds.size.y = 2048.0f;
+			rs->multimesh_set_custom_aabb(p_state->multimesh, bounds);
+			rs->instance_set_custom_aabb(p_state->instance, bounds);
+		} else {
+			rs->multimesh_set_custom_aabb(p_state->multimesh, AABB());
+			rs->instance_set_custom_aabb(p_state->instance, AABB());
+		}
+		p_state->bounds_dirty = false;
+	}
+	if (p_state->material.is_valid()) {
+		p_state->material->set_shader_parameter("timeline_time", float(p_timeline_time));
+	}
+}
+
+void SatShadowRenderer::flush(double p_timeline_time) {
+	if (archetypes.is_empty()) {
+		return;
+	}
+	_refresh_config();
+	if (light_state_dirty) {
+		for (uint32_t i = 0; i < archetypes.size(); i++) {
+			if (archetypes[i]->loaded) {
+				_apply_light_to_material(archetypes[i]);
+			}
+		}
+		light_state_dirty = false;
+	}
+	if (terrain_state_dirty) {
+		for (uint32_t i = 0; i < archetypes.size(); i++) {
+			if (archetypes[i]->loaded) {
+				_apply_terrain_to_material(archetypes[i]);
+			}
+		}
+		terrain_state_dirty = false;
+	}
+	for (uint32_t i = 0; i < archetypes.size(); i++) {
+		_flush_state(archetypes[i], p_timeline_time);
+	}
+}
+
+void SatShadowRenderer::shutdown() {
+	if (shutdown_done) {
+		return;
+	}
+	shutdown_done = true;
+	for (uint32_t i = 0; i < archetypes.size(); i++) {
+		AtlasState *state = archetypes[i];
+		_free_state(state);
+		memdelete(state);
+	}
+	archetypes.clear();
+	archetype_lookup.clear();
+	grid_mesh.unref();
+	tier_tint_texture.unref();
+}
+
+Dictionary SatShadowRenderer::get_statistics() const {
+	Dictionary stats;
+	int loaded_atlas_count = 0;
+	int entity_count = 0;
+	int visible_count = 0;
+	int64_t atlas_bytes = 0;
+	for (uint32_t i = 0; i < archetypes.size(); i++) {
+		const AtlasState *state = archetypes[i];
+		if (state->loaded) {
+			loaded_atlas_count++;
+			atlas_bytes += state->atlas_bytes;
+		}
+		for (uint32_t e = 0; e < state->active_entries.size(); e++) {
+			const Entry &entry = state->entries[state->active_entries[e]];
+			entity_count++;
+			if (entry.visible) {
+				visible_count++;
+			}
+		}
+	}
+	stats["atlas_count"] = int(archetypes.size());
+	stats["loaded_atlas_count"] = loaded_atlas_count;
+	stats["entity_count"] = entity_count;
+	stats["visible_entity_count"] = visible_count;
+	stats["atlas_bytes"] = atlas_bytes;
+	stats["light_valid"] = light_valid;
+	stats["softness_texels"] = softness_texels;
+	stats["terrain_valid"] = terrain_valid;
+	return stats;
+}

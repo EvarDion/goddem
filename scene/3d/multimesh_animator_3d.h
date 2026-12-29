@@ -42,6 +42,7 @@ class Camera3D;
 class Light3D;
 class MeshInstance3D;
 class MultiMeshAnimatorRenderer;
+class SatShadowRenderer;
 class SdfImpostorRenderer;
 class ShadowLightContext;
 class TerrainHeightfield;
@@ -96,6 +97,8 @@ private:
 	LocalVector<int32_t> entity_animation_ids;
 	LocalVector<uint32_t> entity_rig_indices;
 	LocalVector<uint32_t> entity_impostor_indices;
+	LocalVector<uint32_t> entity_sat_shadow_atlases;
+	LocalVector<uint32_t> entity_sat_shadow_locals;
 	LocalVector<int32_t> entity_impostor_clips;
 	LocalVector<int32_t> entity_palette_ids;
 	LocalVector<float> entity_shadow_coverages;
@@ -133,6 +136,9 @@ private:
 	int entity_count = 0;
 	MultiMeshAnimatorRenderer *renderer = nullptr;
 	SdfImpostorRenderer *impostor_renderer = nullptr;
+	SatShadowRenderer *sat_shadow_renderer = nullptr;
+	bool sat_shadows_enabled = true;
+	float sat_shadow_terrain_bias = 0.06f;
 	double batch_timeline_time = 0.0;
 	float lod_hysteresis = 0.15f;
 	float lod_transition_duration = 0.0f;
@@ -192,6 +198,13 @@ private:
 	void _sync_entity_transition_transform(uint32_t p_slot, const Transform3D &p_transform);
 	void _sync_entity_transition_visibility(uint32_t p_slot, bool p_visible);
 	void _sync_entity_shadow_to_renderer(uint32_t p_slot);
+	void _add_sat_shadow_entry(uint32_t p_slot);
+	void _remove_sat_shadow_entry(uint32_t p_slot);
+	void _sync_entity_sat_shadow_transform(uint32_t p_slot);
+	void _sync_entity_sat_shadow_visibility(uint32_t p_slot);
+	void _sync_entity_sat_shadow_animation(uint32_t p_slot);
+	void _sync_entity_sat_shadow_tier(uint32_t p_slot);
+	void _update_sat_shadow_context();
 	void _update_lod_transitions(double p_delta);
 
 	bool _evaluate_entity_pose(uint32_t p_slot, Vector<float> &r_local_pose,
@@ -393,6 +406,28 @@ public:
 	void set_terrain_receiver(MeshInstance3D *p_receiver);
 	MeshInstance3D *get_terrain_receiver() const;
 	void refresh_shadow_terrain();
+
+	/**
+	 * Binds a packed_v1 SAT SDF shadow atlas JSON to an entity.
+	 * Purpose: Lets MultiMeshAnimator3D render an engine SAT ground shadow for
+	 * this entity using the linked shadow_light and terrain_receiver.
+	 * Parameters: p_entity - existing entity; p_atlas_json_path - SAT metadata
+	 * path (e.g. res://sat/single96/human-priest_Walk_sdf.json); empty or null
+	 * clears the binding.
+	 * Returns: Nothing; invalid/stale entities or unreadable atlases are rejected
+	 * with errors.
+	 * Thread safety: Main thread only.
+	 * Limitations: Official single-channel SDF packed_v1 atlases only; one
+	 * primary shadow light; per-entity LOD atlas selection is caller-managed.
+	 */
+	void set_entity_sat_shadow(EntityID p_entity, const String &p_atlas_json_path);
+	void clear_entity_sat_shadow(EntityID p_entity);
+	String get_entity_sat_shadow(EntityID p_entity) const;
+	void set_sat_shadows_enabled(bool p_enabled);
+	bool are_sat_shadows_enabled() const { return sat_shadows_enabled; }
+	void set_sat_shadow_terrain_bias(float p_bias);
+	float get_sat_shadow_terrain_bias() const { return sat_shadow_terrain_bias; }
+	Dictionary get_sat_shadow_info() const;
 
 	void set_impostor_lighting_enabled(bool p_enabled);
 	bool is_impostor_lighting_enabled() const { return impostor_lighting_enabled; }

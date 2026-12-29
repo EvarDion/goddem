@@ -17,6 +17,7 @@
 #include "scene/3d/light_3d.h"
 #include "scene/3d/mesh_instance_3d.h"
 #include "scene/3d/multimesh_animator_renderer.h"
+#include "scene/3d/sat_shadow_renderer.h"
 #include "scene/3d/sdf_impostor_renderer.h"
 #include "scene/3d/shadow_light_context.h"
 #include "scene/3d/terrain_heightfield.h"
@@ -332,6 +333,7 @@ MultiMeshAnimator3D::MultiMeshAnimator3D() {
 	renderer = memnew(MultiMeshAnimatorRenderer);
 	impostor_renderer = memnew(SdfImpostorRenderer);
 	impostor_renderer->set_impostor_shade(impostor_shade);
+	sat_shadow_renderer = memnew(SatShadowRenderer);
 	shadow_light_context = memnew(ShadowLightContext);
 	terrain_heightfield = memnew(TerrainHeightfield);
 	lod_settings = Ref<SdfLodSettings>(memnew(SdfLodSettings));
@@ -347,6 +349,11 @@ MultiMeshAnimator3D::~MultiMeshAnimator3D() {
 		impostor_renderer->shutdown();
 		memdelete(impostor_renderer);
 		impostor_renderer = nullptr;
+	}
+	if (sat_shadow_renderer != nullptr) {
+		sat_shadow_renderer->shutdown();
+		memdelete(sat_shadow_renderer);
+		sat_shadow_renderer = nullptr;
 	}
 	if (shadow_light_context != nullptr) {
 		memdelete(shadow_light_context);
@@ -387,6 +394,8 @@ void MultiMeshAnimator3D::_initialize_entity_slot(uint32_t p_slot) {
 	entity_animation_ids[p_slot] = -1;
 	entity_rig_indices[p_slot] = UINT32_MAX;
 	entity_impostor_indices[p_slot] = UINT32_MAX;
+	entity_sat_shadow_atlases[p_slot] = UINT32_MAX;
+	entity_sat_shadow_locals[p_slot] = UINT32_MAX;
 	entity_impostor_clips[p_slot] = 0;
 	entity_palette_ids[p_slot] = 0;
 	entity_shadow_coverages[p_slot] = 0.0f;
@@ -425,6 +434,8 @@ void MultiMeshAnimator3D::_resize_entity_arrays(uint32_t p_new_size) {
 	entity_animation_ids.resize(p_new_size);
 	entity_rig_indices.resize(p_new_size);
 	entity_impostor_indices.resize(p_new_size);
+	entity_sat_shadow_atlases.resize(p_new_size);
+	entity_sat_shadow_locals.resize(p_new_size);
 	entity_impostor_clips.resize(p_new_size);
 	entity_palette_ids.resize(p_new_size);
 	entity_shadow_coverages.resize(p_new_size);
@@ -606,6 +617,11 @@ void MultiMeshAnimator3D::_notification(int p_what) {
 				impostor_renderer->set_active(true);
 				impostor_renderer->flush(batch_timeline_time);
 			}
+			if (sat_shadow_renderer != nullptr) {
+				sat_shadow_renderer->set_scenario(world_scenario);
+				sat_shadow_renderer->set_active(sat_shadows_enabled);
+				sat_shadow_renderer->flush(batch_timeline_time);
+			}
 			set_process_internal(true);
 		} break;
 		case NOTIFICATION_EXIT_TREE: {
@@ -617,6 +633,10 @@ void MultiMeshAnimator3D::_notification(int p_what) {
 			if (impostor_renderer != nullptr) {
 				impostor_renderer->set_active(false);
 				impostor_renderer->set_scenario(RID());
+			}
+			if (sat_shadow_renderer != nullptr) {
+				sat_shadow_renderer->set_active(false);
+				sat_shadow_renderer->set_scenario(RID());
 			}
 		} break;
 		case NOTIFICATION_INTERNAL_PROCESS: {
@@ -630,6 +650,9 @@ void MultiMeshAnimator3D::_notification(int p_what) {
 			}
 			if (impostor_renderer != nullptr) {
 				impostor_renderer->flush(batch_timeline_time);
+			}
+			if (sat_shadow_renderer != nullptr) {
+				sat_shadow_renderer->flush(batch_timeline_time);
 			}
 		} break;
 	}
@@ -656,6 +679,7 @@ float MultiMeshAnimator3D::_entity_phase_offset(uint32_t p_slot, float p_phase_r
 }
 
 void MultiMeshAnimator3D::_sync_entity_animation_to_renderer(uint32_t p_slot) {
+	_sync_entity_sat_shadow_animation(p_slot);
 	if (entity_render_indices[p_slot] == UINT32_MAX) {
 		return;
 	}
@@ -1015,6 +1039,24 @@ void MultiMeshAnimator3D::_update_shadow_context() {
 		terrain_heightfield->update_if_needed();
 	}
 	_push_impostor_lighting();
+	_update_sat_shadow_context();
+}
+
+void MultiMeshAnimator3D::_update_sat_shadow_context() {
+	if (sat_shadow_renderer == nullptr) {
+		return;
+	}
+	const bool light_ok = shadow_light_context != nullptr && shadow_light_context->is_valid();
+	const Vector3 direction = light_ok ? shadow_light_context->get_direction() : Vector3(0.0f, -1.0f, 0.0f);
+	const float softness = light_ok ? shadow_light_context->get_softness_texels() : SatShadowRenderer::DEFAULT_SOFTNESS_TEXELS;
+	sat_shadow_renderer->set_light_state(light_ok, direction, softness);
+	if (terrain_heightfield != nullptr && terrain_heightfield->is_valid() && terrain_heightfield->get_height_texture().is_valid()) {
+		sat_shadow_renderer->set_terrain_state(terrain_heightfield->get_height_texture(), terrain_heightfield->get_min_xz(),
+				terrain_heightfield->get_size_xz(), terrain_heightfield->get_cell_size(), terrain_heightfield->get_cells_x(),
+				terrain_heightfield->get_cells_z(), sat_shadow_terrain_bias);
+	} else {
+		sat_shadow_renderer->clear_terrain_state();
+	}
 }
 
 void MultiMeshAnimator3D::set_shadow_light(Light3D *p_light) {
@@ -1024,6 +1066,7 @@ void MultiMeshAnimator3D::set_shadow_light(Light3D *p_light) {
 	shadow_light_context->set_light(p_light);
 	shadow_light_context->update();
 	_push_impostor_lighting();
+	_update_sat_shadow_context();
 }
 
 Light3D *MultiMeshAnimator3D::get_shadow_light() const {
@@ -1036,6 +1079,7 @@ void MultiMeshAnimator3D::set_terrain_receiver(MeshInstance3D *p_receiver) {
 	}
 	terrain_heightfield->set_receiver(p_receiver);
 	terrain_heightfield->update_if_needed();
+	_update_sat_shadow_context();
 }
 
 MeshInstance3D *MultiMeshAnimator3D::get_terrain_receiver() const {
@@ -1048,6 +1092,7 @@ void MultiMeshAnimator3D::refresh_shadow_terrain() {
 	}
 	terrain_heightfield->mark_dirty();
 	terrain_heightfield->update_if_needed();
+	_update_sat_shadow_context();
 }
 
 void MultiMeshAnimator3D::set_impostor_lighting_enabled(bool p_enabled) {
@@ -1201,6 +1246,164 @@ Ref<Texture2D> MultiMeshAnimator3D::get_shadow_terrain_height_texture() const {
 
 Dictionary MultiMeshAnimator3D::get_shadow_terrain_info() const {
 	return terrain_heightfield != nullptr ? terrain_heightfield->get_info() : Dictionary();
+}
+
+void MultiMeshAnimator3D::_add_sat_shadow_entry(uint32_t p_slot) {
+	if (sat_shadow_renderer == nullptr) {
+		return;
+	}
+	const uint32_t atlas_index = entity_sat_shadow_atlases[p_slot];
+	if (atlas_index == UINT32_MAX) {
+		entity_sat_shadow_locals[p_slot] = UINT32_MAX;
+		return;
+	}
+	const float rate = _entity_phase_rate(p_slot);
+	const float offset = _entity_phase_offset(p_slot, rate);
+	const int tier = entity_lod_shadow_levels[p_slot] == 255 ? 0 : CLAMP(int(entity_lod_shadow_levels[p_slot]), 0, 8);
+	const bool visible = entity_visible[p_slot] != 0;
+	String error;
+	const uint32_t local_index = sat_shadow_renderer->add_entity(atlas_index, entity_transforms[p_slot], offset, rate, tier, visible, error);
+	if (local_index == UINT32_MAX) {
+		ERR_PRINT(vformat("MultiMeshAnimator3D: failed to add SAT shadow entry: %s", error));
+		entity_sat_shadow_locals[p_slot] = UINT32_MAX;
+		return;
+	}
+	entity_sat_shadow_locals[p_slot] = local_index;
+}
+
+void MultiMeshAnimator3D::_remove_sat_shadow_entry(uint32_t p_slot) {
+	if (sat_shadow_renderer == nullptr) {
+		return;
+	}
+	const uint32_t atlas_index = entity_sat_shadow_atlases[p_slot];
+	const uint32_t local_index = entity_sat_shadow_locals[p_slot];
+	if (atlas_index != UINT32_MAX && local_index != UINT32_MAX) {
+		sat_shadow_renderer->remove_entity(atlas_index, local_index);
+	}
+	entity_sat_shadow_locals[p_slot] = UINT32_MAX;
+}
+
+void MultiMeshAnimator3D::_sync_entity_sat_shadow_transform(uint32_t p_slot) {
+	if (sat_shadow_renderer == nullptr) {
+		return;
+	}
+	const uint32_t atlas_index = entity_sat_shadow_atlases[p_slot];
+	const uint32_t local_index = entity_sat_shadow_locals[p_slot];
+	if (atlas_index != UINT32_MAX && local_index != UINT32_MAX) {
+		sat_shadow_renderer->set_entity_transform(atlas_index, local_index, entity_transforms[p_slot]);
+	}
+}
+
+void MultiMeshAnimator3D::_sync_entity_sat_shadow_visibility(uint32_t p_slot) {
+	if (sat_shadow_renderer == nullptr) {
+		return;
+	}
+	const uint32_t atlas_index = entity_sat_shadow_atlases[p_slot];
+	const uint32_t local_index = entity_sat_shadow_locals[p_slot];
+	if (atlas_index != UINT32_MAX && local_index != UINT32_MAX) {
+		sat_shadow_renderer->set_entity_visibility(atlas_index, local_index, entity_visible[p_slot] != 0);
+	}
+}
+
+void MultiMeshAnimator3D::_sync_entity_sat_shadow_animation(uint32_t p_slot) {
+	if (sat_shadow_renderer == nullptr) {
+		return;
+	}
+	const uint32_t atlas_index = entity_sat_shadow_atlases[p_slot];
+	const uint32_t local_index = entity_sat_shadow_locals[p_slot];
+	if (atlas_index == UINT32_MAX || local_index == UINT32_MAX) {
+		return;
+	}
+	const float rate = _entity_phase_rate(p_slot);
+	const float offset = _entity_phase_offset(p_slot, rate);
+	sat_shadow_renderer->set_entity_animation(atlas_index, local_index, offset, rate);
+}
+
+void MultiMeshAnimator3D::_sync_entity_sat_shadow_tier(uint32_t p_slot) {
+	if (sat_shadow_renderer == nullptr) {
+		return;
+	}
+	const uint32_t atlas_index = entity_sat_shadow_atlases[p_slot];
+	const uint32_t local_index = entity_sat_shadow_locals[p_slot];
+	if (atlas_index == UINT32_MAX || local_index == UINT32_MAX) {
+		return;
+	}
+	const int tier = entity_lod_shadow_levels[p_slot] == 255 ? 0 : CLAMP(int(entity_lod_shadow_levels[p_slot]), 0, 8);
+	sat_shadow_renderer->set_entity_tier(atlas_index, local_index, tier);
+}
+
+void MultiMeshAnimator3D::set_entity_sat_shadow(EntityID p_entity, const String &p_atlas_json_path) {
+	uint32_t slot;
+	if (!_decode_entity(p_entity, slot)) {
+		ERR_PRINT("MultiMeshAnimator3D: set_entity_sat_shadow received an invalid or stale EntityID.");
+		return;
+	}
+	if (p_atlas_json_path.is_empty()) {
+		clear_entity_sat_shadow(p_entity);
+		return;
+	}
+	if (sat_shadow_renderer == nullptr) {
+		ERR_PRINT("MultiMeshAnimator3D: SAT shadow renderer unavailable.");
+		return;
+	}
+	String error;
+	uint32_t new_atlas_index = UINT32_MAX;
+	if (!sat_shadow_renderer->acquire_atlas(p_atlas_json_path, new_atlas_index, error)) {
+		ERR_PRINT(vformat("MultiMeshAnimator3D: could not acquire SAT shadow atlas '%s': %s", p_atlas_json_path, error));
+		return;
+	}
+	const uint32_t old_atlas_index = entity_sat_shadow_atlases[slot];
+	_remove_sat_shadow_entry(slot);
+	if (old_atlas_index != UINT32_MAX && sat_shadow_renderer != nullptr) {
+		sat_shadow_renderer->release_atlas(old_atlas_index);
+	}
+	entity_sat_shadow_atlases[slot] = new_atlas_index;
+	_add_sat_shadow_entry(slot);
+}
+
+void MultiMeshAnimator3D::clear_entity_sat_shadow(EntityID p_entity) {
+	uint32_t slot;
+	if (!_decode_entity(p_entity, slot)) {
+		ERR_PRINT("MultiMeshAnimator3D: clear_entity_sat_shadow received an invalid or stale EntityID.");
+		return;
+	}
+	const uint32_t old_atlas_index = entity_sat_shadow_atlases[slot];
+	_remove_sat_shadow_entry(slot);
+	entity_sat_shadow_atlases[slot] = UINT32_MAX;
+	if (old_atlas_index != UINT32_MAX && sat_shadow_renderer != nullptr) {
+		sat_shadow_renderer->release_atlas(old_atlas_index);
+	}
+}
+
+String MultiMeshAnimator3D::get_entity_sat_shadow(EntityID p_entity) const {
+	uint32_t slot;
+	if (!_decode_entity(p_entity, slot)) {
+		return String();
+	}
+	const uint32_t atlas_index = entity_sat_shadow_atlases[slot];
+	if (atlas_index == UINT32_MAX || sat_shadow_renderer == nullptr) {
+		return String();
+	}
+	return sat_shadow_renderer->get_atlas_path(atlas_index);
+}
+
+void MultiMeshAnimator3D::set_sat_shadows_enabled(bool p_enabled) {
+	sat_shadows_enabled = p_enabled;
+	if (sat_shadow_renderer != nullptr) {
+		sat_shadow_renderer->set_active(sat_shadows_enabled && is_inside_tree());
+	}
+}
+
+void MultiMeshAnimator3D::set_sat_shadow_terrain_bias(float p_bias) {
+	if (!std::isfinite(p_bias)) {
+		return;
+	}
+	sat_shadow_terrain_bias = CLAMP(p_bias, 0.0f, 5.0f);
+	_update_sat_shadow_context();
+}
+
+Dictionary MultiMeshAnimator3D::get_sat_shadow_info() const {
+	return sat_shadow_renderer != nullptr ? sat_shadow_renderer->get_statistics() : Dictionary();
 }
 
 bool MultiMeshAnimator3D::_build_lod_camera_context(Camera3D *p_camera, Viewport *p_viewport) {
@@ -1514,6 +1717,7 @@ void MultiMeshAnimator3D::_apply_lod_system_levels() {
 		const uint8_t new_shadow = lod_batch_shadow_levels[i];
 		if (new_shadow != 255 && new_shadow != entity_lod_shadow_levels[i]) {
 			entity_lod_shadow_levels[i] = new_shadow;
+			_sync_entity_sat_shadow_tier(i);
 		}
 		const uint8_t new_animation = lod_batch_animation_levels[i];
 		if (new_animation != 255 && new_animation != entity_lod_animation_levels[i]) {
@@ -2155,7 +2359,13 @@ void MultiMeshAnimator3D::remove_entity(EntityID p_entity) {
 	}
 	const uint32_t rig_index = entity_rig_indices[slot];
 	const uint32_t impostor_index = entity_impostor_indices[slot];
+	const uint32_t sat_atlas_index = entity_sat_shadow_atlases[slot];
 	_remove_entity_from_renderer(slot);
+	_remove_sat_shadow_entry(slot);
+	entity_sat_shadow_atlases[slot] = UINT32_MAX;
+	if (sat_atlas_index != UINT32_MAX && sat_shadow_renderer != nullptr) {
+		sat_shadow_renderer->release_atlas(sat_atlas_index);
+	}
 	entity_alive[slot] = 0;
 	entity_count--;
 	free_slots.push_back(slot);
@@ -2195,6 +2405,7 @@ void MultiMeshAnimator3D::set_entity_transform(EntityID p_entity, const Transfor
 		}
 	}
 	_sync_entity_transition_transform(slot, p_transform);
+	_sync_entity_sat_shadow_transform(slot);
 }
 
 int MultiMeshAnimator3D::set_entity_transforms(const PackedInt64Array &p_entities, const PackedFloat32Array &p_transforms) {
@@ -2227,6 +2438,7 @@ int MultiMeshAnimator3D::set_entity_transforms(const PackedInt64Array &p_entitie
 		const Transform3D transform = _transform_from_row_floats(rows + i * 12);
 		entity_transforms[slot] = transform;
 		applied++;
+		_sync_entity_sat_shadow_transform(slot);
 		if (active_lod_transition_count > 0 && entity_transition_render_indices[slot] != UINT32_MAX) {
 			_sync_entity_transition_transform(slot, transform);
 		}
@@ -2528,6 +2740,7 @@ void MultiMeshAnimator3D::set_entity_visible(EntityID p_entity, bool p_visible) 
 		}
 	}
 	_sync_entity_transition_visibility(slot, p_visible);
+	_sync_entity_sat_shadow_visibility(slot);
 }
 
 bool MultiMeshAnimator3D::is_entity_visible(EntityID p_entity) const {
@@ -2642,6 +2855,7 @@ void MultiMeshAnimator3D::set_entity_shadow_mode(EntityID p_entity, ShadowMode p
 		return;
 	}
 	entity_shadow_modes[slot] = uint8_t(p_mode);
+	_sync_entity_sat_shadow_visibility(slot);
 }
 
 MultiMeshAnimator3D::ShadowMode MultiMeshAnimator3D::get_entity_shadow_mode(EntityID p_entity) const {
@@ -2961,6 +3175,9 @@ Dictionary MultiMeshAnimator3D::get_population_statistics() const {
 	if (impostor_renderer != nullptr) {
 		stats["impostor"] = impostor_renderer->get_statistics();
 	}
+	if (sat_shadow_renderer != nullptr) {
+		stats["sat_shadow"] = sat_shadow_renderer->get_statistics();
+	}
 	return stats;
 }
 
@@ -3021,6 +3238,14 @@ void MultiMeshAnimator3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("raycast_shadow_terrain", "ray_origin", "ray_direction"), &MultiMeshAnimator3D::raycast_shadow_terrain);
 	ClassDB::bind_method(D_METHOD("get_shadow_terrain_height_texture"), &MultiMeshAnimator3D::get_shadow_terrain_height_texture);
 	ClassDB::bind_method(D_METHOD("get_shadow_terrain_info"), &MultiMeshAnimator3D::get_shadow_terrain_info);
+	ClassDB::bind_method(D_METHOD("set_entity_sat_shadow", "entity", "atlas_json_path"), &MultiMeshAnimator3D::set_entity_sat_shadow);
+	ClassDB::bind_method(D_METHOD("clear_entity_sat_shadow", "entity"), &MultiMeshAnimator3D::clear_entity_sat_shadow);
+	ClassDB::bind_method(D_METHOD("get_entity_sat_shadow", "entity"), &MultiMeshAnimator3D::get_entity_sat_shadow);
+	ClassDB::bind_method(D_METHOD("set_sat_shadows_enabled", "enabled"), &MultiMeshAnimator3D::set_sat_shadows_enabled);
+	ClassDB::bind_method(D_METHOD("are_sat_shadows_enabled"), &MultiMeshAnimator3D::are_sat_shadows_enabled);
+	ClassDB::bind_method(D_METHOD("set_sat_shadow_terrain_bias", "bias"), &MultiMeshAnimator3D::set_sat_shadow_terrain_bias);
+	ClassDB::bind_method(D_METHOD("get_sat_shadow_terrain_bias"), &MultiMeshAnimator3D::get_sat_shadow_terrain_bias);
+	ClassDB::bind_method(D_METHOD("get_sat_shadow_info"), &MultiMeshAnimator3D::get_sat_shadow_info);
 	ClassDB::bind_method(D_METHOD("get_entity_lod_tier", "entity"), &MultiMeshAnimator3D::get_entity_lod_tier);
 	ClassDB::bind_method(D_METHOD("get_entity_lod_shadow_level", "entity"), &MultiMeshAnimator3D::get_entity_lod_shadow_level);
 	ClassDB::bind_method(D_METHOD("get_entity_lod_animation_level", "entity"), &MultiMeshAnimator3D::get_entity_lod_animation_level);
@@ -3072,6 +3297,8 @@ void MultiMeshAnimator3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "sat_high_sun_softness", PROPERTY_HINT_RANGE, "0,16,0.05"), "set_sat_high_sun_softness", "get_sat_high_sun_softness");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "terrain_target_cell_size", PROPERTY_HINT_RANGE, "0.05,64,0.05"), "set_terrain_target_cell_size", "get_terrain_target_cell_size");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "terrain_heightfield_resolution", PROPERTY_HINT_RANGE, "0,512,1"), "set_terrain_heightfield_resolution", "get_terrain_heightfield_resolution");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "sat_shadows_enabled"), "set_sat_shadows_enabled", "are_sat_shadows_enabled");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "sat_shadow_terrain_bias", PROPERTY_HINT_RANGE, "0,5,0.005"), "set_sat_shadow_terrain_bias", "get_sat_shadow_terrain_bias");
 	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "lod_settings", PROPERTY_HINT_RESOURCE_TYPE, "SdfLodSettings"), "set_lod_settings", "get_lod_settings");
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "lod_selection_mode", PROPERTY_HINT_ENUM,
 					 "Camera Distance,Screen Eccentricity,Ground Focus,Adaptive Hybrid"),

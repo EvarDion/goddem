@@ -1,0 +1,129 @@
+﻿/**************************************************************************/
+/*  sat_shadow_shader.h                                                   */
+/**************************************************************************/
+/* Project Goddem - engine SAT ground-shadow spatial shader source.       */
+/* MIT licensed, see LICENSE.txt.                                         */
+/**************************************************************************/
+
+#pragma once
+
+/**
+ * Shared spatial shader for engine SAT (Shadow Animation Texture) ground
+ * shadows. Each MultiMesh instance is a subdivided ground grid whose world XZ
+ * footprint is the packed atlas row's tight rect; terrain mode snaps vertices
+ * onto the linked TerrainHeightfield RGBAF texture (R height, G coverage).
+ * INSTANCE_CUSTOM carries phase offset (x), row + tier*256 (y) and phase rate
+ * (z); the atlas row/frame are selected on the GPU like the harness prototype.
+ */
+static const char *SAT_SHADOW_SHADER = R"(
+shader_type spatial;
+render_mode unshaded, depth_draw_never, cull_disabled, blend_mix;
+
+uniform sampler2D atlas : filter_linear, repeat_disable;
+uniform sampler2D rect_map : filter_nearest, repeat_disable;
+uniform sampler2D heightmap : filter_nearest, repeat_disable;
+uniform sampler2D tier_tints : filter_nearest, repeat_disable;
+uniform vec2 atlas_size = vec2(1.0, 1.0);
+uniform float sat_frames = 16.0;
+uniform float timeline_time = 0.0;
+uniform float pixel_range = 8.0;
+uniform float softness_texels = 2.3;
+uniform float opacity = 0.8;
+uniform int has_terrain = 0;
+uniform vec2 terrain_min = vec2(0.0, 0.0);
+uniform vec2 terrain_size = vec2(1.0, 1.0);
+uniform vec2 terrain_res = vec2(1.0, 1.0);
+uniform float terrain_cell = 1.0;
+uniform float terrain_bias = 0.04;
+
+varying vec2 v_world_xz;
+varying float v_terrain_mask;
+varying vec2 v_sat_meta;
+varying float v_phase_rate;
+
+// Returns (height, coverage mask) at world XZ from the RGBAF terrain heightfield.
+vec2 sat_terrain_sample(vec2 xz) {
+	int rx = int(terrain_res.x + 0.5);
+	int rz = int(terrain_res.y + 0.5);
+	vec2 grid = clamp((xz - terrain_min) / terrain_cell, vec2(0.0), vec2(float(rx), float(rz)));
+	float gx = floor(grid.x);
+	float gz = floor(grid.y);
+	int x0 = min(int(gx), rx - 1);
+	int z0 = min(int(gz), rz - 1);
+	float tx = clamp(grid.x - float(x0), 0.0, 1.0);
+	float tz = clamp(grid.y - float(z0), 0.0, 1.0);
+	int x1 = min(x0 + 1, rx);
+	int z1 = min(z0 + 1, rz);
+	vec4 c00 = texelFetch(heightmap, ivec2(x0, z0), 0);
+	vec4 c10 = texelFetch(heightmap, ivec2(x1, z0), 0);
+	vec4 c01 = texelFetch(heightmap, ivec2(x0, z1), 0);
+	vec4 c11 = texelFetch(heightmap, ivec2(x1, z1), 0);
+	float mask = mix(mix(c00.g, c10.g, tx), mix(c01.g, c11.g, tx), tz);
+	float height;
+	if (tx >= tz) {
+		height = c00.r + tx * (c10.r - c00.r) + tz * (c11.r - c10.r);
+	} else {
+		height = c00.r + tx * (c11.r - c01.r) + tz * (c01.r - c00.r);
+	}
+	return vec2(height, mask);
+}
+
+void vertex() {
+	vec4 world_pos = MODEL_MATRIX * vec4(VERTEX, 1.0);
+	vec2 xz = world_pos.xz;
+	float target_y = MODEL_MATRIX[3].y;
+	float mask = 1.0;
+	if (has_terrain > 0) {
+		vec2 sample_height = sat_terrain_sample(xz);
+		target_y = sample_height.x;
+		mask = sample_height.y;
+	}
+	// Instance basis Y is unit (0,1,0), so local Y directly offsets world Y.
+	VERTEX.y = target_y + terrain_bias - MODEL_MATRIX[3].y;
+	v_world_xz = xz;
+	v_terrain_mask = mask;
+	v_sat_meta = vec2(INSTANCE_CUSTOM.x, INSTANCE_CUSTOM.y);
+	v_phase_rate = INSTANCE_CUSTOM.z;
+}
+
+void fragment() {
+	if (has_terrain > 0) {
+		if (v_world_xz.x < terrain_min.x || v_world_xz.y < terrain_min.y
+				|| v_world_xz.x > terrain_min.x + terrain_size.x
+				|| v_world_xz.y > terrain_min.y + terrain_size.y) {
+			discard;
+		}
+		if (v_terrain_mask < 0.5) {
+			discard;
+		}
+	}
+	float phase = fract(v_sat_meta.x + timeline_time * v_phase_rate);
+	float frame = min(floor(phase * sat_frames), sat_frames - 1.0);
+	float row_raw = v_sat_meta.y;
+	int tier = clamp(int(floor(row_raw / 256.0 + 0.0001)), 0, 15);
+	int row = int(floor(row_raw - float(tier) * 256.0 + 0.5));
+	vec3 tint = texelFetch(tier_tints, ivec2(tier, 0), 0).rgb;
+	vec4 cell_rect = texelFetch(rect_map, ivec2(max(row, 0), 0), 0);
+	vec2 cell = cell_rect.zw;
+	vec2 local_px = clamp(UV * cell, vec2(0.5), max(cell - vec2(0.5), vec2(0.5)));
+	vec2 uv = (cell_rect.xy + vec2(frame * cell.x, 0.0) + local_px) / atlas_size;
+	float field = texture(atlas, uv).r;
+	vec2 uv_per_px = max(fwidth(uv), vec2(1e-7));
+	vec2 screen_per_texel_vec = vec2(1.0) / atlas_size / uv_per_px;
+	float screen_per_texel = max(dot(screen_per_texel_vec, vec2(1.0)), 1e-6);
+	float screen_per_range = dot(vec2(pixel_range) / atlas_size, vec2(1.0) / uv_per_px);
+	float coverage;
+	if (softness_texels <= 0.001) {
+		float px_size = max(0.5 * screen_per_range, 1.0);
+		coverage = clamp((field - 0.5) * px_size + 0.5, 0.0, 1.0);
+	} else {
+		float sd_texels = (field - 0.5) * pixel_range;
+		float half_width = max(softness_texels, 0.5 / screen_per_texel);
+		half_width = clamp(half_width, 0.0001, pixel_range * 0.5);
+		float x = clamp(sd_texels / half_width, -1.0, 1.0);
+		coverage = clamp(0.5 + x * (1.5 - 0.5 * x * x), 0.0, 1.0);
+	}
+	ALBEDO = tint;
+	ALPHA = clamp(coverage * opacity, 0.0, 1.0);
+}
+)";
