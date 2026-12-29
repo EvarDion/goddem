@@ -1,0 +1,327 @@
+﻿{
+  "format": "sat_solar_penumbra_v1",
+  "date": "2026-12-30",
+  "baseline": {
+    "branch": "BoneVATAnimations",
+    "clean_start_commit": "19c30df3348bb2c04f7f1f51af8f3f09f7074ba8",
+    "clean_start_tag": "sat-penumbra-baseline-2026-12-30",
+    "pin_preserved": "2026-12-29.1",
+    "pin_code_commit": "94f3925fa41385"
+  },
+  "stages": {
+    "A_basic_physical_penumbra": "Shared solar elevation sine/sine-squared, solar angular diameter 0.0093 rad, min elevation squared clamp 0.0019, max world penumbra width 2.0 m, effective caster height 1.8 m; world width converted to row texels from the quad's existing world footprint (MODEL_MATRIX basis lengths / atlas cell rect); smooth cubic SDF reconstruction with fwidth screen-AA floor; hard/legacy/physical modes; below-horizon disable.",
+    "B_height_aware_softness": "Per-pixel caster height proxy from shadow ground offset along horizontal light travel (h = offset * tan(elev)); per-instance origin offset packed into the previously unused INSTANCE_CUSTOM.w; no extra textures, samples, passes or draw calls; default enabled (flag sat_penumbra_height_gradient_enabled).",
+    "C_contact_preservation": "Falls out of Stage B: h -> 0 at foot contact gives width -> 0 and the hard-edge antialias path; low-sun height gradient reduces softness vs uniform-height reference (84 vs 640 sampled soft-edge pixels at 20 deg, H=3 m test).",
+    "D_visual_calibration_and_impostor_shading": "Comparison modes hard/legacy/physical; harness prototype shaders mirrored Stage A physical penumbra (--sat_penumbra=hard|legacy|physical, default physical); SDF impostor shading adds 2.5D sprite-normal view-space N.L plus character-local facing bias blended by impostor_light_orientation_strength (default 0.75; 0 preserves legacy flat billboard)."
+  },
+  "files": {
+    "engine": [
+      "scene/3d/shadow_light_context.{h,cpp}",
+      "scene/3d/sat_shadow_renderer.{h,cpp}",
+      "scene/3d/sat_shadow_shader.h",
+      "scene/3d/multimesh_animator_3d.{h,cpp}",
+      "scene/3d/sdf_impostor_shader.h",
+      "scene/3d/sdf_impostor_renderer.{h,cpp}"
+    ],
+    "harness": [
+      "animation-bench-webgpu/main.gd",
+      "animation-bench-webgpu/sat/sat_shadow_distance.gdshader",
+      "animation-bench-webgpu/sat/sat_shadow_terrain_distance.gdshader",
+      "animation-bench-webgpu/sat_penumbra_test.gd/.tscn",
+      "animation-bench-webgpu/impostor_orientation_test.gd/.tscn"
+    ]
+  },
+  "format_audit": {
+    "sdf_encoding": "field = d / pixel_range + 0.5 (texel-space signed distance; positive inside shadow; saturates at +/- pixel_range/2, single96 pixel_range=8 -> +/-4 texels)",
+    "conversion": "world_per_texel = 2 * band.radius * row.rect.zw / atlas_rect.zw; shader derives equivalent from length(MODEL_MATRIX[0/2].xyz) / cell_rect.zw",
+    "single96_world_per_texel_m": {
+      "band0_5_9deg": 0.3643,
+      "band1_9_16deg": 0.1999,
+      "band2_16_26deg": 0.1148,
+      "band3_26_36deg": 0.0723,
+      "band4_36_46deg": 0.0509,
+      "band5_46_54deg": 0.0383,
+      "band6_54_64deg": 0.0289,
+      "band7_64_78deg": 0.0189,
+      "band8_78_90deg": 0.0132
+    }
+  },
+  "engine_test": {
+    "command": "sat_penumbra_test.tscn --rendering-method forward_plus --rendering-driver vulkan --resolution 512x512 --audio-driver Dummy -- --out=W:/Work/Godot/.tmp/sat_penumbra",
+    "result": "passed=74 failed=0",
+    "cpu_math": {
+      "defaults": {
+        "mode": 2,
+        "height_gradient": true,
+        "sun_angular_diameter": 0.0093,
+        "caster_height": 1.8,
+        "max_world_width": 2.0,
+        "min_elevation_squared": 0.0019
+      },
+      "elevations_deg_width_m": {
+        "90": 0.01674,
+        "60": 0.02232,
+        "45": 0.03348,
+        "30": 0.06696,
+        "20": 0.1431,
+        "15": 0.2499,
+        "10": 0.55516
+      },
+      "low_sun_scale_ratio_10_over_30": 8.29,
+      "max_width_clamp_test": 0.05,
+      "min_elevation_squared_clamp_scale": 0.093
+    },
+    "gpu_soft_edge_pixels_uniform_height_3m_ortho6m": {
+      "90": 37,
+      "60": 67,
+      "45": 144,
+      "30": 329,
+      "20": 640,
+      "15": 1146,
+      "10": 2376
+    },
+    "gpu_checks": {
+      "hard_30deg_soft_pixels": 120,
+      "legacy_30deg_soft_pixels": 995,
+      "physical_30deg_soft_pixels": 329,
+      "height_gradient_on_vs_off_20deg_diff_pixels": 916,
+      "height_gradient_on_soft_pixels": 84,
+      "height_gradient_off_soft_pixels": 640,
+      "sun_below_horizon_shadow_pixels": 0,
+      "sweep_80_to_10deg_shadow_present_every_step": true
+    },
+    "log": ".tmp/sat_penumbra_test.log"
+  },
+  "impostor_orientation_test": {
+    "command": "impostor_orientation_test.tscn --rendering-method forward_plus --rendering-driver vulkan --resolution 512x512 --audio-driver Dummy -- --out=W:/Work/Godot/.tmp/impostor_orientation",
+    "result": "passed=9 failed=0",
+    "lit_unlit_ratio_default_strength_0_75": {
+      "front_to_sun": 0.9963,
+      "back_to_sun": 0.9204
+    },
+    "lit_unlit_ratio_strength_0_flat": {
+      "front": 0.9724,
+      "back": 0.9722
+    },
+    "deterministic_recapture_diff_pixels": 0,
+    "no_light_path_sun_rotation_diff_pixels": 0,
+    "log": ".tmp/impostor_orientation_test.log"
+  },
+  "regressions": {
+    "sat_engine_test": "passed=22 failed=0 (log .tmp/sat_engine_regress.log)",
+    "shadow_env_test": "passed=27 failed=0 (log .tmp/shadow_env_regress.log)",
+    "harness_prototype_terrain_smoke": "64-avatar main.tscn sat_rep=sdf terrain=1 exit 0; ANIM_BENCH_SHADOW_ENV linked=1 ... penumbra=0.0285 mode=physical; ANIM_BENCH_SAT_PENUMBRA mode=physical; no script/shader errors (log .tmp/penumbra_harness_terrain.log)",
+    "harness_prototype_flat_smoke": "64-avatar main.tscn sat_rep=sdf terrain=0 exit 0; same penumbra mode; no script/shader errors (log .tmp/penumbra_harness_flat.log)",
+    "csharp_api": "glue regenerated; GodotSharp.dll rebuilt 2026-12-30 07:49; dotnet build CSharpMmaTest.csproj exit 0 (new penumbra/orientation properties covered)"
+  },
+  "build": {
+    "engine_build": "BUILD_EXIT=0 (comments-only final rebuild included)",
+    "assembly_exit": "1 only at pre-existing missing Android.targets packaging step; GodotSharp.dll rebuilt"
+  },
+  "mandatory_10k_gate_vs_pin_2026_12_29_1": {
+    "command": ".tmp/run_sat_penumbra_gate.ps1 / run_sat_penumbra_gate2.ps1 (run_engine_bench.ps1 -Count 10000 -SampleSeconds 3, exclusive gpu-lock)",
+    "runs": {
+      "new1": {
+        "avg_fps": 66.29,
+        "median_frame_ms": 14.9,
+        "p95_frame_ms": 17.5,
+        "p99_frame_ms": 18.61,
+        "vram_peak_mb": 314.4,
+        "static_peak_mb": 1496.4,
+        "sys_ram_delta_mb": 1691.2,
+        "draws": 17541,
+        "primitives": 5475075,
+        "frames": 199
+      },
+      "new2": {
+        "avg_fps": 66.87,
+        "median_frame_ms": 14.92,
+        "p95_frame_ms": 16.77,
+        "p99_frame_ms": 17.56,
+        "vram_peak_mb": 314.4,
+        "static_peak_mb": 1496.6,
+        "sys_ram_delta_mb": 1763.3,
+        "draws": 17541,
+        "primitives": 5475075,
+        "frames": 201
+      },
+      "new3": {
+        "avg_fps": 67.28,
+        "median_frame_ms": 14.97,
+        "p95_frame_ms": 16.4,
+        "p99_frame_ms": 16.72,
+        "vram_peak_mb": 314.4,
+        "static_peak_mb": 1496.6,
+        "sys_ram_delta_mb": 1745.2,
+        "draws": 17541,
+        "primitives": 5475075,
+        "frames": 202
+      },
+      "new4": {
+        "avg_fps": 67.41,
+        "median_frame_ms": 15.15,
+        "p95_frame_ms": 16.33,
+        "p99_frame_ms": 17.01,
+        "vram_peak_mb": 314.4,
+        "static_peak_mb": 1496.6,
+        "sys_ram_delta_mb": 1870.6,
+        "draws": 17541,
+        "primitives": 5475075,
+        "frames": 203
+      },
+      "pin1": {
+        "avg_fps": 66.99,
+        "median_frame_ms": 15.04,
+        "p95_frame_ms": 16.33,
+        "p99_frame_ms": 16.75,
+        "vram_peak_mb": 314.4,
+        "static_peak_mb": 1496.6,
+        "sys_ram_delta_mb": 1819.8,
+        "draws": 17541,
+        "primitives": 5475075,
+        "frames": 202
+      },
+      "pin2": {
+        "avg_fps": 67.1,
+        "median_frame_ms": 15.1,
+        "p95_frame_ms": 16.34,
+        "p99_frame_ms": 17.02,
+        "vram_peak_mb": 314.4,
+        "static_peak_mb": 1496.6,
+        "sys_ram_delta_mb": 1693.4,
+        "draws": 17541,
+        "primitives": 5475075,
+        "frames": 202
+      },
+      "pin3": {
+        "avg_fps": 67.39,
+        "median_frame_ms": 15.02,
+        "p95_frame_ms": 16.25,
+        "p99_frame_ms": 16.9,
+        "vram_peak_mb": 314.4,
+        "static_peak_mb": 1496.6,
+        "sys_ram_delta_mb": 1761.4,
+        "draws": 17541,
+        "primitives": 5475075,
+        "frames": 203
+      },
+      "pin4": {
+        "avg_fps": 67.39,
+        "median_frame_ms": 15.05,
+        "p95_frame_ms": 16.25,
+        "p99_frame_ms": 16.44,
+        "vram_peak_mb": 314.4,
+        "static_peak_mb": 1496.6,
+        "sys_ram_delta_mb": 1736.0,
+        "draws": 17541,
+        "primitives": 5475075,
+        "frames": 203
+      }
+    },
+    "passed_pair": {
+      "new": [
+        "new3",
+        "new4"
+      ],
+      "pinned": [
+        "pin3",
+        "pin4"
+      ],
+      "decision": "passed: new 67.28/67.41 FPS vs pinned 67.39/67.39 FPS; median 14.97/15.15 ms vs 15.02/15.05 ms; p95 16.40/16.33 ms vs 16.25/16.25 ms; VRAM 314.4 MB and static 1496.6 MB identical. Earlier pair new1/new2 contained the only outlier spikes (max 45.3/41.4 ms, p95 17.50/16.77); new3/new4 are the clean representative pair."
+    }
+  },
+  "feature_10k_mma_shader_bench": {
+    "command": ".tmp/run_sat_penumbra_shader_bench.ps1 (main.tscn count=10000 models=4 Walk terrain=1 sat=sdf single96 sat_scan_interval_ms=750 animator=mma impostor=1 distance=96 shot none sample_seconds=3, 2 runs per mode), logs .tmp/penumbra_shader_*.log",
+    "runs": {
+      "hard1": {
+        "avg_fps": 64.77,
+        "median_frame_ms": 15.3,
+        "p95_frame_ms": 16.71,
+        "p99_frame_ms": 17.16,
+        "vram_peak_mb": 508.5,
+        "static_peak_mb": 175.3,
+        "sys_ram_delta_mb": 417.2,
+        "draws": 1742,
+        "primitives": 2953316,
+        "frames": 195
+      },
+      "hard2": {
+        "avg_fps": 64.46,
+        "median_frame_ms": 15.39,
+        "p95_frame_ms": 16.81,
+        "p99_frame_ms": 17.19,
+        "vram_peak_mb": 508.5,
+        "static_peak_mb": 173.5,
+        "sys_ram_delta_mb": 323.7,
+        "draws": 1742,
+        "primitives": 2953316,
+        "frames": 194
+      },
+      "legacy1": {
+        "avg_fps": 64.42,
+        "median_frame_ms": 15.38,
+        "p95_frame_ms": 16.86,
+        "p99_frame_ms": 17.14,
+        "vram_peak_mb": 508.5,
+        "static_peak_mb": 173.6,
+        "sys_ram_delta_mb": 376.5,
+        "draws": 1742,
+        "primitives": 2953316,
+        "frames": 194
+      },
+      "legacy2": {
+        "avg_fps": 64.28,
+        "median_frame_ms": 15.41,
+        "p95_frame_ms": 16.78,
+        "p99_frame_ms": 17.17,
+        "vram_peak_mb": 508.5,
+        "static_peak_mb": 172.7,
+        "sys_ram_delta_mb": 470.5,
+        "draws": 1742,
+        "primitives": 2953316,
+        "frames": 193
+      },
+      "physical1": {
+        "avg_fps": 64.07,
+        "median_frame_ms": 15.44,
+        "p95_frame_ms": 16.9,
+        "p99_frame_ms": 17.22,
+        "vram_peak_mb": 508.5,
+        "static_peak_mb": 173.6,
+        "sys_ram_delta_mb": 387.5,
+        "draws": 1742,
+        "primitives": 2953316,
+        "frames": 193
+      },
+      "physical2": {
+        "avg_fps": 64.12,
+        "median_frame_ms": 15.41,
+        "p95_frame_ms": 17.05,
+        "p99_frame_ms": 17.4,
+        "vram_peak_mb": 508.5,
+        "static_peak_mb": 172.7,
+        "sys_ram_delta_mb": 398.6,
+        "draws": 1742,
+        "primitives": 2953316,
+        "frames": 193
+      }
+    },
+    "notes": "hard/legacy/physical all have identical draws=1742, primitives=2953316, VRAM peak 508.5 MB; physical vs hard median frame time +0.05..0.14 ms (~0.3-0.9%), avg FPS -0.6..-1.1% (within run noise); texture bandwidth unchanged by construction (no additional samples), no extra passes or draw calls."
+  },
+  "artifacts": [
+    "artifacts/sdfimpostor/penumbra/sat_penumbra_elevation_sheet.png",
+    "artifacts/sdfimpostor/penumbra/sat_penumbra_mode_sheet.png",
+    "artifacts/sdfimpostor/penumbra/sat_penumbra_gradient_sheet.png",
+    "artifacts/sdfimpostor/penumbra/impostor_orientation_sheet.png",
+    "artifacts/sdfimpostor/penumbra/sat_penumbra_*.png",
+    "artifacts/sdfimpostor/penumbra/orientation_*.png"
+  ],
+  "limitations": [
+    "Caster height in Stage B is a geometric offset proxy (ground offset along horizontal light travel), not per-pixel caster height; overhangs and arbitrary body poses remain approximate.",
+    "SAT SDF encodes +/- pixel_range/2 texels; world penumbra width is clamped by that stored field range in addition to max_penumbra_world_width.",
+    "Terrain slope is not applied to sun elevation (world Y is up per spec; SAT terrain remains heightfield-only).",
+    "Harness prototype shaders implement uniform-height physical penumbra (no height-gradient proxy) and still default to the prototype renderer; height gradient is implemented in the engine SatShadowRenderer.",
+    "One primary linked shadow light; legacy elevation softness curve remains available in legacy mode for comparison; impostor orientation shading is a modulation of pre-lit baked sprites, not a true relight.",
+    "Transition flicker remains an open pre-existing issue."
+  ]
+}

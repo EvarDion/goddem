@@ -1690,3 +1690,80 @@ Validation so far:
   `.tmp/sat_engine_*`. Open: harness not switched to engine renderer by default;
   one primary shadow light; SDF packed_v1 only; heightfield terrain only;
   full-buffer rebuild per changed atlas.
+
+## 12.18 Physical solar penumbra and orientation-aware SDF impostor shading (2026-12-30)
+
+- Baseline marker before work: clean `BoneVATAnimations` at
+  `19c30df3348bb2c04f7f1f51af8f3f09f7074ba8`, tagged locally
+  `sat-penumbra-baseline-2026-12-30`; pin `2026-12-29.1` preserved unchanged.
+- Shader/format audit: SAT SDF field = `d / pixel_range + 0.5` in atlas-cell
+  texels, positive inside shadow, saturated at `+/- pixel_range/2` (single96
+  pixel_range 8 = +/-4 texels). World size per texel = `2 * band.radius *
+  row.rect.zw / atlas_rect.zw` (single96: 0.0132 m at 78-90 deg to 0.3643 m at
+  5-9 deg); the engine shader derives it from `length(MODEL_MATRIX[0/2].xyz) /
+  cell_rect.zw` with no extra lookup. Legacy `softness_texels` was texel-space
+  and therefore inconsistent in world units across bands.
+- Stage A (basic physical penumbra): `ShadowLightContext` computes elevation
+  sine/squared (no extra trig), solar angular diameter scale `0.0093 /
+  max(sin^2, min_elevation_squared)` (default min 0.0019), world width
+  `min(caster_height * scale, max_world_width)` (default caster 1.8 m, max
+  2.0 m), elevation tangent and horizontal travel direction once per frame.
+  `SatShadowRenderer` pushes shared uniforms to atlas materials; shader converts
+  world width to per-row texel half-width with the existing quad/cell footprint,
+  keeps the `fwidth` screen-AA floor and `pixel_range * 0.5` clamp, and uses the
+  existing smooth cubic transition (no blur pass/texture sample/draw call).
+  `sat_penumbra_mode`: 0 Hard, 1 Legacy curve, 2 Physical (default). Below
+  horizon disables Physical direct shadows. API/properties:
+  `set_sat_penumbra_mode/get_sat_penumbra_mode`, height-gradient toggle,
+  `sat_penumbra_caster_height`, `sat_max_penumbra_world_width`,
+  `sat_sun_angular_diameter`, `sat_min_elevation_squared`,
+  `get_shadow_penumbra_world_width()`, `get_shadow_solar_softness_scale()`.
+- Stage B/C (height-aware softness + contact preservation): no caster height is
+  stored in SAT atlases. Renderer packs `dot(origin_xz - quad_center_xz,
+  travel_xz)` into the previously unused `INSTANCE_CUSTOM.w`; fragment derives
+  `h = clamp(dot(world_xz - origin_xz, travel_xz) * tan(elevation), 0,
+  caster_height)` (ground shadow offset maps to caster height). Width scales
+  with `h`, so feet/contact approach zero width and fall back to the hard-edge
+  AA path while torso/head soften. No extra texture samples/lookups/passes;
+  controlled by `sat_penumbra_height_gradient_enabled` (default true).
+- Stage D (comparison + harness mirror + calibration): harness
+  `--sat_penumbra=hard|legacy|physical` (default physical) mirrors Stage A in
+  `sat/sat_shadow_distance.gdshader` and
+  `sat/sat_shadow_terrain_distance.gdshader` (uniform height only; prototype
+  logs `ANIM_BENCH_SAT_PENUMBRA`, `ANIM_BENCH_SHADOW_ENV` includes penumbra
+  width/mode).
+- Impostor orientation shading: `sdf_impostor_shader.h` adds a 2.5D sprite
+  normal in camera view axes (from sprite UV) plus character-local facing bias
+  toward the sun, blended with the legacy flat billboard N.L term by
+  `impostor_light_orientation_strength` (default 0.75, 0..1; 0 = legacy).
+  `SdfImpostorRenderer::set_lighting_state` takes the strength; no-light path
+  unchanged; baked sprites stay pre-lit so this is a calibrated modulation.
+- Validation: new `sat_penumbra_test.tscn` 74/74 checks (formula at
+  90/60/45/30/20/15/10 deg: 0.0167/0.0223/0.0335/0.0670/0.1431/0.2499/0.5552 m
+  for H=1.8 m; GPU soft-edge sampled pixels with H=3 m, ortho 6 m: 37/67/144/
+  329/640/1146/2376; hard 120 vs physical 329 at 30 deg; legacy 995; gradient
+  on/off diff 916, soft 84 vs 640; below-horizon 0 shadow pixels; 80->10 deg
+  sweep always shadowed). New `impostor_orientation_test.tscn` 9/9: lit/unlit
+  ratio front 0.9963 vs back 0.9204 at strength 0.75; strength 0 gives 0.9724
+  vs 0.9722; deterministic/no-light diffs 0. Regressions: `sat_engine_test`
+  22/22, `shadow_env_test` 27/27, harness prototype terrain/flat 64-avatar
+  smokes exit 0, C# glue regenerated + `CSharpMmaTest` build exit 0.
+- Performance: existing 10K MMA SAT scene, 2 runs/mode: hard 64.77/64.46 FPS
+  median 15.30/15.39 ms; legacy 64.42/64.28 median 15.38/15.41; physical
+  64.07/64.12 median 15.44/15.41; draws 1742, primitives 2,953,316, VRAM
+  508.5 MB identical all modes (within ~1% / run noise, no extra samples/passes/
+  draws). Mandatory 10K gate vs pin `2026-12-29.1` clean pair: new 67.28/67.41
+  FPS, median 14.97/15.15 ms, p95 16.40/16.33 ms; pinned 67.39/67.39 FPS,
+  median 15.02/15.05 ms, p95 16.25/16.25 ms; VRAM 314.4 MB, static 1496.6 MB
+  identical; passed. Earlier pair new1/new2 had outlier spikes (max 45.3/41.4
+  ms) but medians equal/better and VRAM/static identical.
+- Evidence: `tests/sdfimpostor/results_sat_penumbra.json`, archived
+  `sat_penumbra_test.gd/.tscn`, `impostor_orientation_test.gd/.tscn`; captures
+  and review sheets `artifacts/sdfimpostor/penumbra/`; logs
+  `.tmp/penumbra_gate_*`, `.tmp/penumbra_shader_*`, `.tmp/sat_penumbra_test.log`,
+  `.tmp/impostor_orientation_test.log`.
+- Open/limits: height is an offset proxy (no per-pixel caster height/overhang
+  support); world penumbra clamped by atlas `pixel_range/2`; terrain slope not
+  applied to sun elevation; harness prototype lacks height gradient and still
+  defaults to prototype renderer; one primary shadow light; transition flicker
+  remains open.

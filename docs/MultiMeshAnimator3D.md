@@ -348,6 +348,43 @@ closeup GPU / 476.8 MB VRAM / 589.5 MB static. Full-detail 10K legacy gate remai
 unchanged vs predecessor pin. See `benchmarks.md` and
 `tests/bonevat/engine_vat/results_multimesh_animator_bulk_cell_tuning.json`.
 
+### 6.1 Linked shadow light, terrain, SAT penumbra and SDF impostor shading
+
+- **Node properties:** `shadow_light: Light3D` and `terrain_receiver: MeshInstance3D`
+  (Inspector node pickers, drag-and-drop from the Scene dock). The light drives SAT
+  rows, solar penumbra and impostor shading; the terrain mesh builds the SAT/LOD
+  heightfield (`RGBAF`: height, coverage).
+- **SAT solar penumbra** (engine `SatShadowRenderer` and harness prototype SDF
+  shaders): `sat_penumbra_mode` = 0 Hard, 1 Legacy (elevation `softness_texels`
+  curve), 2 Physical (default). Physical computes world width
+  `min(caster_height * 0.0093 / max(sin^2(elevation), min_elevation_squared),
+  max_penumbra_world_width)` once per frame, converts to row texels with the
+  existing quad/cell footprint, and uses the existing smooth SDF transition
+  (no blur pass, extra samples, draw calls or textures). Below-horizon sun
+  disables Physical SAT shadows. Properties:
+  `sat_sun_angular_diameter` (0.0093 rad), `sat_min_elevation_squared` (0.0019),
+  `sat_max_penumbra_world_width` (2.0 m), `sat_penumbra_caster_height` (1.8 m),
+  `sat_penumbra_height_gradient_enabled` (default true; per-fragment caster
+  height proxy from shadow ground offset in `INSTANCE_CUSTOM.w` for sharp
+  contact/feet). Getters: `get_shadow_penumbra_world_width()`,
+  `get_shadow_solar_softness_scale()`, `get_shadow_light_info()` fields,
+  `get_sat_shadow_info()` fields.
+- **SDF impostor shading:** `impostor_light_orientation_strength` (default
+  0.75, range 0..1) blends a 2.5D view-space sprite-normal wrapped-Lambert
+  term plus character-local facing bias into the linked-light tint; 0 preserves
+  the legacy flat billboard term. No-light path is unchanged.
+- **SAT entity binding (engine):** `set_entity_sat_shadow(entity, json_path)`,
+  `clear_entity_sat_shadow(entity)`, `get_entity_sat_shadow(entity)`,
+  `sat_shadows_enabled` (true), `sat_shadow_terrain_bias` (0.06 m),
+  `get_sat_shadow_info()`; opt-in per entity.
+- **C# enum note:** the penumbra enum is exposed as
+  `MultiMeshAnimator3D.SatPenumbraModeEnum` (`Hard`, `Legacy`, `Physical`) and
+  the property `SatPenumbraMode` is an `int` (cast the enum).
+- **Evidence and limits:** `docs/SDFImpostorImplementationGuide.md` section 8.5,
+  `tests/sdfimpostor/results_sat_penumbra.json`; height is an offset proxy,
+  terrain slope is not applied to sun elevation, penumbra width is clamped by
+  atlas `pixel_range/2`, one primary shadow light.
+
 ---
 
 ## 7. Troubleshooting
