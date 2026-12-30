@@ -1987,3 +1987,67 @@ Validation so far:
   a larger bias or explicit resolution. The GDR regression test verifies
   immediate visible-count grow/shrink rendering; the interactive 500K demo is
   the visual transition reproduction target.
+
+
+## 12.24 Full-screen mesh/impostor transition flash: GDR spatial AABB invalidation (2026-12-30, commit c899e07fae36bc)
+
+- **User video evidence:** `W:	emp\goddembug6-12-30 13-36-03.mp4` (1280x720,
+  60 fps, 30.15 s). The flash is frames 812-814 at 13.533-13.567 s (one
+  rendered application frame held for three 60 fps video frames); frame 811 is
+  normal and frame 815 returns normal. During the flash the entire avatar crowd
+  (VAT meshes and SDF impostors) is gone while terrain, SAT ground shadows and
+  the HUD remain visible. HUD transition total jumps by 667 at ~13.3 s
+  (`620228 -> 620895`), and the flash occurs ~0.23 s later at transition
+  completion (transition duration 0.25 s).
+- **Root cause:** `_gdr_collect_dirty_instances` writes dirty instance metadata
+  with zero `world_aabb` whenever the spatial stage is ready and relies on the
+  opaque spatial compute pass (`instance_prep` mode 3/4) to derive correct world
+  AABBs. `_gdr_dispatch_prep_compute` previously guarded that pass with
+  `gdr_gpu_culling_scene_active`. During mesh/impostor switches and transition
+  completion the GDR layout/state generations change on consecutive frames, so
+  GPU culling is temporarily inactive while dirty instances (notably the
+  overflow spatial shard `0` instances shared across VAT batches and SDF
+  archetypes, which contain most visible avatars) and dirty bounds are still
+  produced. Those updates were skipped and cleared, leaving their GPU world
+  AABBs zero/off-frustum. When GPU culling reactivated via the cached GPU-LOD
+  layout / persistent render-list reuse, the culling shader rejected those
+  avatar draws for one frame until the following spatial-bounds tracking seed
+  recomputed all bounds.
+- **Fix:** `RenderForwardClustered::_gdr_dispatch_prep_compute` now runs the
+  opaque spatial world-AABB pass whenever the spatial stage is ready and dirty
+  instance metadata or bounds exist, independent of
+  `gdr_gpu_culling_scene_active`. Running it only while active or while
+  `gdr_spatial_bounds_tracking` was true is insufficient: consecutive
+  generation changes can leave both flags false on the dirty frame. Also
+  `_compute_draw_instance_count` returns 0 for an empty MultiMesh owner (rather
+  than the element repeat count 1), preventing a stray draw for a zero-visible
+  shard.
+- **Reproduction harness:** diagnostic `animation-bench-webgpu/flash_capture.*`
+  runs 500K, 4 models, Walk, terrain, engine SAT physical, GDR enabled at
+  camera `(200,13.1,57.1)` looking at `(200,0.8,0)`, pans 27 m once
+  (~964 switches), and captures frames / image mean. Before the fix this
+  intermittently reproduced the exact all-avatar disappearance (image mean
+  0.213 vs baseline 0.309; one frame; terrain and shadows intact); debug logs
+  showed `GDRDBG_SPATIAL_PREP` skipped on dirty frames (dirty_inst 281/45) and
+  `DESC_REUSE` activating GPU culling with zero world AABBs. After the fix two
+  verification runs had 0 flashes and stable image mean at the same step.
+- **Regression test:** `tests/gdr/gdr_multimesh_visible_count_test.gd` is now
+  6 checks, adding offscreen custom-AABB cull, restored-bounds and
+  `dirty_instance_world_bounds_not_culled` (visible count + material override /
+  dirty instance on a layout-unstable frame, then culling resumes). The new
+  check fails on pin binary `2026-12-29.1` with `f2=0` and passes on the fix
+  (`6/6`, pixels `2220 -> 4418 -> 2220`).
+- **Validation:** `shadow_env_test` 30/30, `sat_engine_test` 22/22,
+  `sat_penumbra_test` 107/107, `gdr_multimesh_visible_count_test` 6/6.
+  Mandatory 10K gate vs pin `2026-12-29.1` clean pair: new
+  `67.70 / 66.94 FPS` (mean 67.32), median `15.10 / 15.18 ms`, p95
+  `16.10 / 16.28 ms`; pin `67.26 / 67.38 FPS` (mean 67.32), median
+  `15.11 / 15.14 ms`, p95 `16.19 / 16.36 ms`; VRAM `314.4 MB` and static peak
+  `1497.2 MB` identical; sys RAM delta 1694.0-1724.5 MB vs pin 1673.5-1684.3 MB
+  (run-to-run working-set noise, static peak unchanged); passed. Logs
+  `.tmp/flash_fix_gate_*`; test logs `.tmp/gdr_mm_visible_count_final.log`,
+  `.tmp/shadow_env_regress.log`, `.tmp/sat_engine_regress.log`,
+  `.tmp/sat_penumbra_test.log`; regression failure on pin
+  `.tmp/gdr_mm_visible_count_pin.log`; repro verification
+  `.tmp/flash_fix_verify1/2`; evidence JSON
+  `tests/sdfimpostor/results_transition_flash_gdr.json`.

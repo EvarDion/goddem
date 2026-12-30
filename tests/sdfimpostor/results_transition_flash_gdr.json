@@ -1,0 +1,107 @@
+﻿{
+  "task": "mesh/impostor transition one-frame full crowd disappearance",
+  "date": "2026-12-30",
+  "engine_commit": "c899e07fae36bc",
+  "baseline_pin": "2026-12-29.1",
+  "video_analysis": {
+    "path": "W:/temp/goddembug/2026-12-30 13-36-03.mp4",
+    "resolution": "1280x720",
+    "fps": 60,
+    "duration_s": 30.15,
+    "flash_frames": [
+      812,
+      813,
+      814
+    ],
+    "flash_time_s": [
+      13.533,
+      13.55,
+      13.567
+    ],
+    "normal_before_frame": 811,
+    "normal_after_frame": 815,
+    "summary": "terrain, SAT shadows and HUD visible; all VAT and SDF impostor avatars missing for one rendered frame"
+  },
+  "root_cause": "GDR dirty instance uploads store zero world_aabb when spatial stage ready; _gdr_dispatch_prep_compute gated spatial modes 3/4 on gdr_gpu_culling_scene_active. During mesh/impostor transition layout/state rebuilds GPU culling is inactive while dirty instances/bounds are produced; skipped pass left zero/stale world AABBs, and cached GPU-LOD/persistent-layout culling reactivated on the next frame and rejected avatar draws until the following all-bounds seed healed them.",
+  "fix": [
+    "Run opaque spatial prep modes 3/4 whenever spatial stage ready and dirty bounds/instances exist, independent of gdr_gpu_culling_scene_active.",
+    "Return 0 draw instances for empty MultiMesh owners in _compute_draw_instance_count."
+  ],
+  "reproducer": {
+    "harness": "animation-bench-webgpu/flash_capture.gd/.tscn",
+    "config": "500000 entities, 4 models, Walk, terrain, engine SAT physical, GDR enabled, camera (200,13.1,57.1) target (200,0.8,0), 27 m pan step",
+    "pre_fix_evidence": "image mean 0.213 vs baseline 0.309 (one frame); debug showed spatial prep skipped on dirty frame dirty_inst 281/45 and DESC_REUSE culling active with zero world AABBs; logs .tmp/flash_fix_run.log, .tmp/flash_test_run.log, captured frame_00012.png 719 KB vs normal 1374 KB",
+    "post_fix_evidence": "2/2 verification runs 0 IMG_FLASH, stable image mean ~0.31; logs .tmp/flash_fix_verify1.log, .tmp/flash_fix_verify2.log, frame logs .tmp/flash_fix_verify1/frames.log, .tmp/flash_fix_verify2/frames.log"
+  },
+  "validation": {
+    "gdr_multimesh_visible_count_test": {
+      "fixed": "6/6 passed (pixels 2220 -> 4418 -> 2220)",
+      "pin_failure": "dirty_instance_world_bounds_not_culled failed f2=0 on pin 2026-12-29.1",
+      "logs": [
+        ".tmp/gdr_mm_visible_count_final.log",
+        ".tmp/gdr_mm_visible_count_pin.log"
+      ]
+    },
+    "shadow_env_test": "30/30",
+    "sat_engine_test": "22/22",
+    "sat_penumbra_test": "107/107",
+    "logs": [
+      ".tmp/shadow_env_regress.log",
+      ".tmp/sat_engine_regress.log",
+      ".tmp/sat_penumbra_test.log"
+    ]
+  },
+  "gate_10k": {
+    "config": "run_engine_bench.ps1 count=10000 sample_seconds=3 forbidden_cache_off",
+    "new_runs": [
+      {
+        "log": ".tmp/flash_fix_gate_new1.log",
+        "avg_fps": 67.7,
+        "median_frame_ms": 15.1,
+        "p95_frame_ms": 16.1,
+        "vram_peak_mb": 314.4,
+        "vram_delta_mb": 314.4,
+        "static_peak_mb": 1497.2,
+        "static_delta_mb": 1391.8,
+        "sys_ram_delta_mb": 1724.5
+      },
+      {
+        "log": ".tmp/flash_fix_gate_new2.log",
+        "avg_fps": 66.94,
+        "median_frame_ms": 15.18,
+        "p95_frame_ms": 16.28,
+        "vram_peak_mb": 314.4,
+        "vram_delta_mb": 314.4,
+        "static_peak_mb": 1497.2,
+        "static_delta_mb": 1391.8,
+        "sys_ram_delta_mb": 1694.0
+      }
+    ],
+    "pin_runs": [
+      {
+        "log": ".tmp/flash_fix_gate_pin1.log",
+        "avg_fps": 67.26,
+        "median_frame_ms": 15.11,
+        "p95_frame_ms": 16.19,
+        "vram_peak_mb": 314.4,
+        "vram_delta_mb": 314.4,
+        "static_peak_mb": 1497.2,
+        "static_delta_mb": 1391.8,
+        "sys_ram_delta_mb": 1673.5
+      },
+      {
+        "log": ".tmp/flash_fix_gate_pin2.log",
+        "avg_fps": 67.38,
+        "median_frame_ms": 15.14,
+        "p95_frame_ms": 16.36,
+        "vram_peak_mb": 314.4,
+        "vram_delta_mb": 314.4,
+        "static_peak_mb": 1497.2,
+        "static_delta_mb": 1391.8,
+        "sys_ram_delta_mb": 1684.3
+      }
+    ],
+    "decision": "passed within run-to-run noise; median/p95, VRAM and static RAM unchanged"
+  },
+  "interactive_demo": "500K fullscreen relaunched with fixed binary via .tmp/run_penumbra_interactive_500k.ps1 and left open"
+}
