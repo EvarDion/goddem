@@ -1,0 +1,400 @@
+﻿{
+  "format": "goddem_sat_shadow_shard_eval_v1",
+  "date": "2026-12-30",
+  "engine_base": "aea055355473c0 (pin 2026-12-30, code c899e07fae36bc)",
+  "status": "evaluated_and_reverted: SAT shadow spatial sharding implemented in a working tree, benchmarked, then reverted and saved as .tmp/sat_shadow_sharding_experiment.patch because it did not justify its complexity/memory cost and regressed 100K GDR scenes",
+  "implementation_summary": {
+    "files": [
+      "scene/3d/sat_shadow_renderer.h",
+      "scene/3d/sat_shadow_renderer.cpp",
+      "scene/3d/multimesh_animator_3d.cpp"
+    ],
+    "design": "Per-atlas centered XZ spatial shard grid in SatShadowRenderer (default 38 m propagated from MMA spatial_shard_cell_size, max 4096 shards/atlas) with per-shard MultiMesh/instance, dense visible-local list, per-shard cached AABB/buffer uploads, cell migration, visibility activation, empty-shard reuse, live cell-size re-bin and stats shard_count/populated_shard_count/spatial_shard_cell_size",
+    "reverted": true,
+    "patch": "W:/Work/Godot/.tmp/sat_shadow_sharding_experiment.patch"
+  },
+  "validation_sharded_working_tree": {
+    "sat_shadow_shards_test": {
+      "passed": 42,
+      "failed": 0,
+      "new_test_archived": "W:/Work/Godot/.tmp/sat_shadow_shards_test_experiment.gd/.tscn"
+    },
+    "sat_engine_test": {
+      "passed": 22,
+      "failed": 0
+    },
+    "shadow_env_test": {
+      "passed": 30,
+      "failed": 0
+    },
+    "sat_penumbra_test": {
+      "passed": 107,
+      "failed": 0
+    }
+  },
+  "benchmarks_sharded_vs_pin": {
+    "config": "main.tscn, 4 models, Walk, terrain, SAT sdf single96 physical, 1280x720, --disable-vsync, 3 s sample, --quit=1, GDR enabled unless noted; 100K uses impostor_distance=48/cam_scale=0.25/sun -25/-40, 500K uses the interactive 500K config impostor_distance=96/cam_scale=0.04; RTX 3060; gpu-lock exclusive",
+    "100k_gdr_enabled_default38": {
+      "sharded": {
+        "avg_fps": 179.17,
+        "median_frame_ms": 5.26,
+        "p95_frame_ms": 6.39,
+        "draws": 11252,
+        "primitives": 14874271,
+        "vram_peak_mb": 720.5,
+        "static_peak_mb": 727.4,
+        "frames": 220
+      },
+      "pin": {
+        "avg_fps": 186.1,
+        "median_frame_ms": 4.91,
+        "p95_frame_ms": 6.71,
+        "draws": 10356,
+        "primitives": 14874271,
+        "vram_peak_mb": 721.6,
+        "static_peak_mb": 725.3,
+        "frames": 245
+      },
+      "delta_fps_percent": -3.72,
+      "note": "all shadow shards in view; +896 shard draws"
+    },
+    "100k_gdr_disabled_default38": {
+      "sharded": {
+        "avg_fps": 129.82,
+        "median_frame_ms": 6.99,
+        "p95_frame_ms": 10.71,
+        "draws": 6522,
+        "primitives": 13856165,
+        "frames": 182
+      },
+      "pin": {
+        "avg_fps": 157.92,
+        "median_frame_ms": 5.47,
+        "p95_frame_ms": 8.68,
+        "draws": 5626,
+        "primitives": 13856165,
+        "frames": 198
+      },
+      "delta_fps_percent": -17.79
+    },
+    "100k_gdr_enabled_cell128": {
+      "sharded": {
+        "avg_fps": 190.46,
+        "median_frame_ms": 4.84,
+        "p95_frame_ms": 6.53,
+        "draws": 1387,
+        "primitives": 13315088,
+        "vram_peak_mb": 737.0,
+        "static_peak_mb": 712.6
+      },
+      "pin": {
+        "avg_fps": 199.18,
+        "median_frame_ms": 4.75,
+        "p95_frame_ms": 6.13,
+        "draws": 1291,
+        "primitives": 13315088,
+        "vram_peak_mb": 736.4,
+        "static_peak_mb": 707.1
+      },
+      "sat_shards": 100,
+      "delta_fps_percent": -4.38
+    },
+    "100k_gdr_enabled_cell256": {
+      "sharded": {
+        "avg_fps": 195.32,
+        "median_frame_ms": 4.81,
+        "p95_frame_ms": 6.46,
+        "draws": 556,
+        "primitives": 13169454,
+        "vram_peak_mb": 727.4,
+        "static_peak_mb": 678.6
+      },
+      "pin": {
+        "avg_fps": 201.91,
+        "median_frame_ms": 4.7,
+        "p95_frame_ms": 6.12,
+        "draws": 524,
+        "primitives": 13169454,
+        "vram_peak_mb": 727.4,
+        "static_peak_mb": 677.2
+      },
+      "sat_shards": 36,
+      "delta_fps_percent": -3.26
+    },
+    "500k_gdr_enabled_interactive_default38": {
+      "sharded_run1": {
+        "avg_fps": 11.2,
+        "median_frame_ms": 74.31,
+        "p95_frame_ms": 178.8,
+        "vram_peak_mb": 1270.8,
+        "static_peak_mb": 3434.1,
+        "frames": 34
+      },
+      "sharded_run2": {
+        "avg_fps": 12.4,
+        "median_frame_ms": 68.57,
+        "p95_frame_ms": 166.22,
+        "vram_peak_mb": 1270.8,
+        "static_peak_mb": 3437.1,
+        "frames": 24
+      },
+      "pin_run1": {
+        "avg_fps": 12.51,
+        "median_frame_ms": 71.67,
+        "p95_frame_ms": 155.78,
+        "vram_peak_mb": 1257.3,
+        "static_peak_mb": 3364.1,
+        "frames": 24
+      },
+      "pin_run2": {
+        "avg_fps": 12.18,
+        "median_frame_ms": 71.06,
+        "p95_frame_ms": 150.25,
+        "vram_peak_mb": 1257.3,
+        "static_peak_mb": 3365.8,
+        "frames": 21
+      },
+      "sharded_sat_shards": 4900,
+      "sharded_vat_shards": 20992,
+      "primitives_both": 75919454,
+      "draws_sharded": 28622,
+      "draws_pin": 23726,
+      "delta_avg_fps_percent": -4.45,
+      "delta_vram_mb": 13.5,
+      "delta_static_mb": 70.0
+    },
+    "500k_gdr_disabled_default38": {
+      "sharded": {
+        "avg_fps": 13.29,
+        "median_frame_ms": 67.81,
+        "p95_frame_ms": 124.44,
+        "draws": 6810,
+        "primitives": 56695960,
+        "vram_peak_mb": 1203.3,
+        "static_peak_mb": 3392.3,
+        "frames": 21
+      },
+      "pin": {
+        "avg_fps": 13.08,
+        "median_frame_ms": 70.19,
+        "p95_frame_ms": 124.44,
+        "draws": 3305,
+        "primitives": 73427480,
+        "vram_peak_mb": 1197.7,
+        "static_peak_mb": 3328.3,
+        "frames": 25
+      },
+      "delta_avg_fps_percent": 1.61,
+      "note": "CPU shard frustum culling drops reported shadow primitives ~16.7M, but average FPS gain only 1.6% with +6MB VRAM/+64MB static"
+    },
+    "500k_gdr_enabled_cell128": {
+      "sharded": {
+        "avg_fps": 17.63,
+        "median_frame_ms": 43.83,
+        "p95_frame_ms": 180.98,
+        "draws": 6357,
+        "primitives": 71230882,
+        "vram_peak_mb": 1265.9,
+        "static_peak_mb": 3438.1
+      },
+      "pin": {
+        "avg_fps": 18.41,
+        "median_frame_ms": 45.62,
+        "p95_frame_ms": 140.61,
+        "draws": 5877,
+        "primitives": 71230882,
+        "vram_peak_mb": 1243.4,
+        "static_peak_mb": 3338.7
+      },
+      "sat_shards": 484,
+      "delta_fps_percent": -4.24
+    },
+    "500k_gdr_enabled_cell256": {
+      "sharded": {
+        "avg_fps": 13.1,
+        "median_frame_ms": 70.48,
+        "p95_frame_ms": 119.02,
+        "draws": 1457,
+        "primitives": 73415887,
+        "vram_peak_mb": 1254.1,
+        "static_peak_mb": 3321.7
+      },
+      "pin": {
+        "avg_fps": 13.2,
+        "median_frame_ms": 69.85,
+        "p95_frame_ms": 117.52,
+        "draws": 1361,
+        "primitives": 73415887,
+        "vram_peak_mb": 1231.6,
+        "static_peak_mb": 3223.9
+      },
+      "sat_shards": 100,
+      "delta_fps_percent": -0.76
+    }
+  },
+  "shard_cap_and_cell_size_evaluation_pin_binary": {
+    "finding": "At 500K the default 38 m in-memory shard cap (512 cells per rig/archetype) saturates exactly (VAT spatial_shards=20992 = 41 batches x 512), pushing extra cells into uncullable shard 0; larger configured cells avoid saturation and cut draw/template/buffer overhead. Historical 50K/100K moving spiral sweep had chosen 38 m as default; cell choice is workload-dependent, so default 38 was NOT changed in this pass. Use MultiMeshAnimator3D.spatial_shard_cell_size / --mma_shard_cell_size per workload; 96 m is the measured 500K static sweet spot.",
+    "500k_gdr_enabled_cell_sweep": {
+      "38m_default": {
+        "avg_fps_runs": [
+          12.51,
+          12.18
+        ],
+        "median_frame_ms_runs": [
+          71.67,
+          71.06
+        ],
+        "draws": 23726,
+        "primitives": 75919454,
+        "vram_peak_mb": 1257.3,
+        "static_peak_mb": [
+          3364.1,
+          3365.8
+        ],
+        "vat_spatial_shards": 20992
+      },
+      "64m": {
+        "avg_fps": 18.91,
+        "median_frame_ms": 46.23,
+        "p95_frame_ms": 122.05,
+        "draws": 21127,
+        "primitives": 72795335,
+        "vram_peak_mb": 1283.0,
+        "static_peak_mb": 3447.1,
+        "vat_spatial_shards": 18081
+      },
+      "96m": {
+        "avg_fps": 23.13,
+        "median_frame_ms": 36.89,
+        "p95_frame_ms": 119.64,
+        "draws": 10814,
+        "primitives": 70470033,
+        "vram_peak_mb": 1187.0,
+        "static_peak_mb": 3064.3,
+        "vat_spatial_shards": 9225
+      },
+      "128m": {
+        "avg_fps": 18.41,
+        "median_frame_ms": 45.62,
+        "p95_frame_ms": 140.61,
+        "draws": 5877,
+        "primitives": 71230882,
+        "vram_peak_mb": 1243.4,
+        "static_peak_mb": 3338.7,
+        "vat_spatial_shards": 4961
+      },
+      "256m": {
+        "avg_fps": 13.2,
+        "median_frame_ms": 69.85,
+        "p95_frame_ms": 117.52,
+        "draws": 1361,
+        "primitives": 73415987,
+        "vram_peak_mb": 1231.6,
+        "static_peak_mb": 3223.9,
+        "vat_spatial_shards": 1025
+      },
+      "96m_vs_38m_delta_fps_percent": 87.29,
+      "96m_vs_38m_vram_mb": -70.3,
+      "96m_vs_38m_static_mb": -299.8
+    },
+    "100k_gdr_enabled_cell_sweep": {
+      "38m_default": {
+        "avg_fps": 186.1,
+        "median_frame_ms": 4.91,
+        "p95_frame_ms": 6.71,
+        "draws": 10356,
+        "primitives": 14874271,
+        "vram_peak_mb": 721.6,
+        "static_peak_mb": 725.3
+      },
+      "64m": {
+        "avg_fps": 202.18,
+        "median_frame_ms": 4.74,
+        "p95_frame_ms": 5.4,
+        "draws": 4081,
+        "primitives": 13833989,
+        "vram_peak_mb": 756.1,
+        "static_peak_mb": 791.7,
+        "vat_spatial_shards": 3321
+      },
+      "96m": {
+        "avg_fps": 196.36,
+        "median_frame_ms": 4.72,
+        "p95_frame_ms": 6.33,
+        "draws": 2450,
+        "primitives": 13508955,
+        "vram_peak_mb": 746.0,
+        "static_peak_mb": 747.5,
+        "vat_spatial_shards": 2009
+      },
+      "128m": {
+        "avg_fps": 199.18,
+        "median_frame_ms": 4.75,
+        "p95_frame_ms": 6.13,
+        "draws": 1291,
+        "primitives": 13315088,
+        "vram_peak_mb": 736.4,
+        "static_peak_mb": 707.1,
+        "vat_spatial_shards": 1025
+      },
+      "256m": {
+        "avg_fps": 201.91,
+        "median_frame_ms": 4.7,
+        "p95_frame_ms": 6.12,
+        "draws": 524,
+        "primitives": 13169454,
+        "vram_peak_mb": 727.4,
+        "static_peak_mb": 677.2,
+        "vat_spatial_shards": 369
+      }
+    }
+  },
+  "mandatory_10k_gate_clean_reverted_tree": {
+    "new_runs": [
+      {
+        "avg_fps": 67.24,
+        "median_frame_ms": 15.22,
+        "p95_frame_ms": 16.18,
+        "vram_peak_mb": 314.4,
+        "static_peak_mb": 1497.2
+      },
+      {
+        "avg_fps": 67.31,
+        "median_frame_ms": 15.2,
+        "p95_frame_ms": 16.14,
+        "vram_peak_mb": 314.4,
+        "static_peak_mb": 1497.2
+      }
+    ],
+    "pin_runs": [
+      {
+        "avg_fps": 67.29,
+        "median_frame_ms": 15.22,
+        "p95_frame_ms": 16.24,
+        "vram_peak_mb": 314.4,
+        "static_peak_mb": 1497.2
+      },
+      {
+        "avg_fps": 66.85,
+        "median_frame_ms": 15.29,
+        "p95_frame_ms": 16.23,
+        "vram_peak_mb": 314.4,
+        "static_peak_mb": 1497.2
+      }
+    ],
+    "pass": true
+  },
+  "decision": {
+    "sat_shadow_sharding": "Reverted; do not retain. It adds ~4900 per-cell draws/buffers and ~70 MB static/+13.5 MB VRAM at 500K, is neutral-to-negative with GDR enabled (alpha list overhead) and regresses 100K even when shard count is reduced to 36; GDR-disabled CPU culling saves primitives but only +1.6% FPS at 500K.",
+    "follow_up": "Low-hanging perf win is workload-specific spatial_shard_cell_size (96 m for the 500K static demo: 23.13 vs 12.35 FPS average, -70 MB VRAM/-300 MB static; 64-256 m for 100K static: ~196-202 vs 186 FPS). Next robust step: adaptive cell sizing/re-bin when populated cells approach the 512 cap, preserving 38 m for moving spiral workloads; or expose/select 96 m in the 500K interactive launcher."
+  },
+  "logs": {
+    "sharded_500k": "W:/Work/Godot/.tmp/sat_shard_500k_new1/2.log, sat_shard_500k_pin1/2.log",
+    "sharded_500k_gdr_off": "W:/Work/Godot/.tmp/sat_shard_500k_new_gdr_off.log, sat_shard_500k_pin_gdr_off.log",
+    "sharded_100k": "W:/Work/Godot/.tmp/sat_shard_100k_new/pin_enabled/disabled.log",
+    "cell128": "W:/Work/Godot/.tmp/sat_shard_*_cell128.log",
+    "cell256": "W:/Work/Godot/.tmp/sat_shard_*_cell256.log",
+    "cell_screen_64_96": "W:/Work/Godot/.tmp/shard_cell_*_pin_cell*.log",
+    "gate": "W:/Work/Godot/.tmp/sat_shard_eval_gate_new1/2.log, sat_shard_eval_gate_pin1/2.log"
+  }
+}

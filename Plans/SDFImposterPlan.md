@@ -2051,3 +2051,81 @@ Validation so far:
   `.tmp/gdr_mm_visible_count_pin.log`; repro verification
   `.tmp/flash_fix_verify1/2`; evidence JSON
   `tests/sdfimpostor/results_transition_flash_gdr.json`.
+
+## 12.25 SAT shadow spatial shard evaluation and 512-cell cap cell-size finding (2026-12-30)
+
+- **Scope:** evaluate whether the spatial sharding technique (already used by
+  `MultiMeshAnimatorRenderer` and `SdfImpostorRenderer`) is low-hanging fruit
+  for the engine `SatShadowRenderer`; also evaluate the existing 512-cell shard
+  cap and cell-size choice for VAT/impostor at 500K. Evidence JSON:
+  `tests/sdfimpostor/results_sat_shadow_shard_eval.json`; raw logs in `.tmp`.
+- **SAT shadow shard experiment (implemented, measured, reverted):**
+  - Working-tree implementation added centered XZ spatial shards per SAT atlas
+    in `scene/3d/sat_shadow_renderer.h/.cpp` (default 38 m propagated from
+    `MultiMeshAnimator3D::set_spatial_shard_cell_size`, max 4096 shards/atlas,
+    per-shard MultiMesh/instance, dense visible-local list, cached AABB,
+    migration/visibility/re-bin, stats `shard_count`/`populated_shard_count`/
+    `spatial_shard_cell_size`). Working patch saved at
+    `.tmp/sat_shadow_sharding_experiment.patch`; experiment test archived at
+    `.tmp/sat_shadow_shards_test_experiment.gd/.tscn` (copied out of the
+    harness after evaluation).
+  - Validation on the sharded working tree: new `sat_shadow_shards_test` **42/42**
+    (cell split, move migration, empty-shard reuse, hide/show, overlap MIN blend
+    across shards, live cell-size re-bin, far-cell cull), `sat_engine_test`
+    **22/22**, `shadow_env_test` **30/30**, `sat_penumbra_test` **107/107**.
+  - Benchmarks vs pin `2026-12-30` (RTX 3060, 1280x720, 3 s, GDR enabled unless
+    noted):
+    - 100K mixed engine SAT default 38 m: sharded 179.17 FPS / 4.91 px pin
+      186.10 FPS (median 5.26 vs 4.91 ms; draws 11252 vs 10356; primitives
+      identical 14874271; -3.7% avg); GDR disabled 129.82 vs 157.92 FPS.
+    - 100K at cell 128/256: sharded 190.46/195.32 vs pin 199.18/201.91 FPS
+      (-4.4%/-3.3%) even with only 100/36 shadow shards.
+    - 500K interactive static default 38 m: sharded runs 11.20/12.40 FPS
+      (median 74.31/68.57 ms, p95 178.80/166.22 ms) vs pin 12.51/12.18 FPS
+      (median 71.67/71.06, p95 155.75/150.25); +13.5 MB VRAM, +70 MB static,
+      draws 28622 vs 23726, primitives identical 75919454; -4.5% avg.
+    - 500K GDR disabled: sharded 13.29 vs pin 13.08 FPS (+1.6% avg, median
+      67.81 vs 70.19 ms, p95 133.31 vs 124.44 ms); CPU shard culling reduced
+      reported primitives 73.43M -> 56.70M but gains stayed modest with +6 MB
+      VRAM/+64 MB static.
+    - 500K at cell 128/256: sharded 17.63/13.10 vs pin 18.41/13.20 FPS
+      (-4.2%/-0.8%).
+  - **Decision: reverted; do not retain.** Per the performance standard, SAT
+    shadow sharding did not justify its memory/complexity cost: it adds
+    per-cell draw/template overhead in the alpha list, regresses 100K scenes
+    even when shard count is small, and is neutral-to-negative with GDR enabled
+    at 500K; GDR-disabled culling gain is only ~1.6% at 500K. Engine tree
+    returned clean to pin base `aea055355473c0`.
+- **512-cell cap / cell-size evaluation (pin binary, no code change):**
+  - At 500K static, default 38 m saturates the 512-cell/rig/archetype cap
+    exactly: VAT `spatial_shards=20992` = 41 batches x 512, so additional cells
+    overflow into uncullable shard 0. Larger cells avoid saturation and cut
+    draw/buffer overhead; cell choice is workload-dependent (historical
+    50K/100K moving spiral sweep chose 38 m; not changed here).
+  - 500K GDR enabled sweep (max 1280x720, 3 s): 38 m 12.51/12.18 FPS, draws
+    23726, primitives 75.92M, VRAM 1257.3 MB, static 3364.1/3365.8 MB, VAT
+    shards 20992; **64 m** 18.91 FPS, median 46.23 ms, p95 122.05, draws 21127,
+    primitives 72.80M, VRAM 1283.0, static 3447.1, shards 18081; **96 m**
+    **23.13 FPS**, median 36.89 ms, p95 119.64, draws 10814, primitives
+    70.47M, VRAM 1187.0, static 3064.3, shards 9225 (**+87.3% avg FPS, -70 MB
+    VRAM, -300 MB static vs 38 m**); 128 m 18.41 FPS / 45.62 / 140.61, draws
+    5877, VRAM 1243.3, static 3338.7, shards 4961; 256 m 13.20 FPS, median
+    69.85, p95 117.52, draws 1361, VRAM 1231.6, static 3223.9, shards 1025.
+  - 100K GDR enabled sweep: 38 m 186.10 FPS, median 4.91 ms, p95 6.71, draws
+    10356, VRAM 721.6, static 725.3; 64 m 202.18 FPS / 4.74 / 5.40, draws 4081,
+    VRAM 756.1, static 791.7, shards 3321; 96 m 196.36 FPS / 4.72 / 6.33, draws
+    2450, VRAM 746.0, static 747.5, shards 2009; 128 m 199.18 / 4.75 / 6.13,
+    draws 1291, VRAM 736.4, static 707.1, shards 1025; 256 m 201.91 / 4.70 /
+    6.12, draws 524, VRAM 727.4, static 677.2, shards 369.
+  - **Recommendation:** use `MultiMeshAnimator3D.spatial_shard_cell_size` /
+    `--mma_shard_cell_size=96` for the 500K static demo (or 64-256 m for 100K);
+    keep default 38 m for moving/spiral workloads until adaptive cell selection
+    is implemented. Follow-up candidate: automatic coarsening/re-bin when
+    populated cells approach the 512 cap (preserves 38 m on compact/moving
+    scenes while fixing 500K overflow), or select 96 m in the 500K interactive
+    launcher.
+- **10K gate on clean reverted tree (vs pin `2026-12-30`):** new 67.24 /
+  67.31 FPS (median 15.22 / 15.20 ms, p95 16.18 / 16.14 ms) vs pin 67.29 /
+  66.85 FPS (median 15.22 / 15.29 ms, p95 16.24 / 16.23 ms); VRAM 314.4 MB and
+  static 1497.2 MB identical; passed. Logs `.tmp/sat_shard_eval_gate_new1/2.log`,
+  `.tmp/sat_shard_eval_gate_pin1/2.log`.
