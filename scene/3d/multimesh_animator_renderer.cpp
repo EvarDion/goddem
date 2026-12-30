@@ -23,6 +23,7 @@ constexpr int PALETTE_SKIN_TEXEL_OFFSET = 3;
 constexpr int SKIN_CACHE_TEXELS_PER_VERTEX = 2;
 constexpr int SKIN_CACHE_MAX_TEXTURE_WIDTH = 16384;
 constexpr int SPATIAL_SHARD_MAX_COUNT = 512;
+constexpr int SPATIAL_SHARD_AUTO_TARGET_AXIS_CELLS = 14;
 // Spatial shard cell size is configurable through MultiMeshAnimator3D::spatial_shard_cell_size.
 
 uint64_t _spatial_shard_cell_key(const Transform3D &p_transform, float p_cell_size) {
@@ -1360,6 +1361,7 @@ int MultiMeshAnimatorRenderer::_resolve_spatial_shard(RigState *p_state, uint64_
 		return *existing;
 	}
 	if (int(p_state->spatial_shard_lookup.size()) >= SPATIAL_SHARD_MAX_COUNT) {
+		p_state->spatial_shard_overflowed = true;
 		return p_state->spatial_shard_lookup.is_empty() ? -1 : 0;
 	}
 	if (!p_state->free_shard_indices.is_empty()) {
@@ -1721,6 +1723,68 @@ void MultiMeshAnimatorRenderer::_apply_entity_transform(RigState *p_state, uint3
 	_release_shard_if_empty(p_state, old_shard_index, old_cell_key);
 }
 
+void MultiMeshAnimatorRenderer::_maybe_auto_coarsen_spatial_shards() {
+	bool overflowed = false;
+	for (uint32_t i = 0; i < rig_state_list.size(); i++) {
+		if (rig_state_list[i]->spatial_shard_overflowed) {
+			overflowed = true;
+			break;
+		}
+	}
+	if (!overflowed) {
+		return;
+	}
+	float max_span = 0.0f;
+	for (uint32_t i = 0; i < rig_state_list.size(); i++) {
+		RigState *state = rig_state_list[i];
+		state->spatial_shard_overflowed = false;
+		bool any = false;
+		int32_t min_cx = 0;
+		int32_t max_cx = 0;
+		int32_t min_cz = 0;
+		int32_t max_cz = 0;
+		const uint32_t count = uint32_t(state->entity_shard_indices.size());
+		for (uint32_t e = 0; e < count; e++) {
+			if (state->entity_shard_indices[e] < 0) {
+				continue;
+			}
+			const uint64_t key = state->entity_cell_keys[e];
+			const int32_t cx = int32_t(uint32_t(key >> 32));
+			const int32_t cz = int32_t(uint32_t(key & 0xffffffffu));
+			if (!any) {
+				min_cx = max_cx = cx;
+				min_cz = max_cz = cz;
+				any = true;
+			} else {
+				min_cx = MIN(min_cx, cx);
+				max_cx = MAX(max_cx, cx);
+				min_cz = MIN(min_cz, cz);
+				max_cz = MAX(max_cz, cz);
+			}
+		}
+		if (!any) {
+			continue;
+		}
+		const float span_x = float(max_cx - min_cx + 1) * spatial_shard_cell_size;
+		const float span_z = float(max_cz - min_cz + 1) * spatial_shard_cell_size;
+		max_span = MAX(max_span, MAX(span_x, span_z));
+	}
+	if (!(max_span > 0.0f)) {
+		return;
+	}
+	float candidate = max_span / float(SPATIAL_SHARD_AUTO_TARGET_AXIS_CELLS);
+	candidate = Math::ceil(candidate / 4.0f) * 4.0f;
+	candidate = MIN(candidate, MAX_SPATIAL_SHARD_CELL_SIZE);
+	if (candidate <= spatial_shard_cell_size + 0.01f) {
+		return;
+	}
+	spatial_shard_cell_size = candidate;
+	spatial_shard_auto_coarsen_count++;
+	for (uint32_t i = 0; i < rig_state_list.size(); i++) {
+		_rebin_rig_spatial_shards(rig_state_list[i]);
+	}
+}
+
 void MultiMeshAnimatorRenderer::_rebin_rig_spatial_shards(RigState *p_state) {
 	if (p_state == nullptr || p_state->batches.is_empty()) {
 		return;
@@ -1812,7 +1876,9 @@ void MultiMeshAnimatorRenderer::set_spatial_shard_cell_size(float p_cell_size) {
 		return;
 	}
 	spatial_shard_cell_size = p_cell_size;
+	spatial_shard_auto_coarsen_count = 0;
 	for (uint32_t i = 0; i < rig_state_list.size(); i++) {
+		rig_state_list[i]->spatial_shard_overflowed = false;
 		_rebin_rig_spatial_shards(rig_state_list[i]);
 	}
 }
@@ -2207,6 +2273,7 @@ void MultiMeshAnimatorRenderer::_flush_batch(Batch &r_batch, double p_timeline_t
 }
 
 void MultiMeshAnimatorRenderer::flush(double p_timeline_time) {
+	_maybe_auto_coarsen_spatial_shards();
 	for (uint32_t i = 0; i < rig_state_list.size(); i++) {
 		RigState *state = rig_state_list[i];
 		for (uint32_t b = 0; b < state->batches.size(); b++) {
@@ -2279,6 +2346,7 @@ Dictionary MultiMeshAnimatorRenderer::get_statistics() const {
 	stats["attachment_batches"] = attachment_batch_count;
 	stats["spatial_shards"] = spatial_shards;
 	stats["spatial_shard_cell_size"] = spatial_shard_cell_size;
+	stats["spatial_shard_auto_coarsen_count"] = spatial_shard_auto_coarsen_count;
 	stats["batch_entries"] = entry_count;
 	stats["active_batch_entries"] = active_entry_count;
 	stats["attachment_batch_entries"] = attachment_entry_count;

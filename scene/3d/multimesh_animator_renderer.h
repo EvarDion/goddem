@@ -170,6 +170,7 @@ private:
 		LocalVector<int> entity_shard_indices; ///< Entity local index -> spatial shard index.
 		LocalVector<uint64_t> entity_cell_keys; ///< Entity local index -> last spatial cell key for fast move checks.
 		LocalVector<int32_t> entity_dense_slots; ///< Entity local index -> dense entry slot in its shard; entry layouts stay aligned across a rig's batches.
+		bool spatial_shard_overflowed = false; ///< Set when a new cell arrives past the 512-cell cap; consumed by flush auto-coarsening.
 		float max_bone_origin = 0.0f;
 		float max_bone_scale = 1.0f;
 		LocalVector<Batch> batches;
@@ -187,6 +188,7 @@ private:
 	Color lod_debug_colors[9];
 	void _apply_lod_debug_material(const Ref<ShaderMaterial> &p_material) const;
 	float spatial_shard_cell_size = DEFAULT_SPATIAL_SHARD_CELL_SIZE;
+	int spatial_shard_auto_coarsen_count = 0;
 
 	int _batch_shadow_setting(const Batch &p_batch) const;
 	Ref<Shader> _get_shader_variant(bool p_attachment, int p_cull_mode, bool p_unshaded, int p_alpha_mode, bool p_normal_map,
@@ -208,6 +210,7 @@ private:
 	void _remove_entry_dense(SpatialShard &r_shard, LocalVector<int32_t> &r_dense_slots, int32_t p_dense, uint32_t p_local_index);
 	void _apply_entity_transform(RigState *p_state, uint32_t p_local_index, const Transform3D &p_transform);
 	void _rebin_rig_spatial_shards(RigState *p_state);
+	void _maybe_auto_coarsen_spatial_shards();
 	void _apply_shard_bounds(SpatialShard &r_shard, bool p_has_bounds, const AABB &p_bounds);
 	void _flush_batch(Batch &r_batch, double p_timeline_time);
 	void _flush_shard(const Batch &p_batch, SpatialShard &r_shard);

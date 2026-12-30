@@ -19,6 +19,9 @@
 
 namespace {
 
+constexpr int IMPOSTOR_SHARD_MAX_COUNT = 512;
+constexpr int IMPOSTOR_SHARD_AUTO_TARGET_AXIS_CELLS = 14;
+
 bool _read_text(const String &p_path, String &r_text, String &r_error) {
 	Ref<FileAccess> file = FileAccess::open(p_path, FileAccess::READ);
 	if (file.is_null()) {
@@ -569,7 +572,8 @@ int SdfImpostorRenderer::_resolve_shard(ArchetypeState *p_state, uint64_t p_cell
 		return *found;
 	}
 	uint64_t effective_key = p_cell_key;
-	if (p_state->shards.size() >= 512) {
+	if (int(p_state->shards.size()) >= IMPOSTOR_SHARD_MAX_COUNT) {
+		p_state->shard_overflowed = true;
 		if (int *overflow = p_state->shard_lookup.getptr(0)) {
 			return *overflow;
 		}
@@ -657,6 +661,131 @@ void SdfImpostorRenderer::_remove_shard_entry(ArchetypeState *p_state, int p_sha
 	shard.buffer_dirty = true;
 	shard.visible_count_dirty = true;
 	shard.bounds_dirty = true;
+}
+
+void SdfImpostorRenderer::_rebin_archetype_shards(ArchetypeState *p_state) {
+	if (p_state == nullptr || p_state->shards.is_empty()) {
+		return;
+	}
+	struct SavedEntry {
+		uint32_t local_index = 0;
+		Transform3D transform;
+		ImpostorEntry entry;
+		bool active = false;
+	};
+	LocalVector<SavedEntry> saved;
+	for (uint32_t s = 0; s < p_state->shards.size(); s++) {
+		const SpatialShard &old_shard = p_state->shards[s];
+		for (uint32_t e = 0; e < old_shard.entries.size(); e++) {
+			SavedEntry saved_entry;
+			saved_entry.local_index = old_shard.entries[e].local_index;
+			saved_entry.transform = old_shard.entries[e].transform;
+			saved_entry.entry = old_shard.entries[e];
+			saved_entry.active = old_shard.entries[e].active;
+			saved_entry.entry.active = false;
+			saved.push_back(saved_entry);
+		}
+	}
+	for (uint32_t s = 0; s < p_state->shards.size(); s++) {
+		_free_shard(p_state->shards[s]);
+	}
+	p_state->shards.clear();
+	p_state->shard_lookup.clear();
+	for (uint32_t i = 0; i < p_state->entity_shard_indices.size(); i++) {
+		p_state->entity_shard_indices[i] = -1;
+		p_state->entity_dense_slots[i] = -1;
+		p_state->entity_cell_keys[i] = 0;
+	}
+	for (uint32_t i = 0; i < saved.size(); i++) {
+		SavedEntry &saved_entry = saved[i];
+		const uint64_t cell_key = _impostor_shard_cell_key(saved_entry.transform, spatial_shard_cell_size);
+		const int shard_index = _resolve_shard(p_state, cell_key);
+		if (shard_index < 0) {
+			continue;
+		}
+		_ensure_entity_slots(p_state, saved_entry.local_index);
+		SpatialShard &target = p_state->shards[shard_index];
+		const int32_t dense = int32_t(target.entries.size());
+		target.entries.push_back(saved_entry.entry);
+		p_state->entity_shard_indices[saved_entry.local_index] = shard_index;
+		p_state->entity_dense_slots[saved_entry.local_index] = dense;
+		p_state->entity_cell_keys[saved_entry.local_index] = cell_key;
+		target.buffer_dirty = true;
+		target.visible_count_dirty = true;
+		target.bounds_dirty = true;
+		if (saved_entry.active) {
+			_activate_shard_entry(p_state, shard_index, dense);
+		}
+	}
+	saved.clear();
+}
+
+void SdfImpostorRenderer::_maybe_auto_coarsen_spatial_shards() {
+	bool overflowed = false;
+	for (uint32_t i = 0; i < archetypes.size(); i++) {
+		if (archetypes[i] != nullptr && archetypes[i]->loaded && archetypes[i]->shard_overflowed) {
+			overflowed = true;
+			break;
+		}
+	}
+	if (!overflowed) {
+		return;
+	}
+	float max_span = 0.0f;
+	for (uint32_t i = 0; i < archetypes.size(); i++) {
+		ArchetypeState *state = archetypes[i];
+		if (state == nullptr || !state->loaded) {
+			continue;
+		}
+		state->shard_overflowed = false;
+		bool any = false;
+		int32_t min_cx = 0;
+		int32_t max_cx = 0;
+		int32_t min_cz = 0;
+		int32_t max_cz = 0;
+		const uint32_t count = uint32_t(state->entity_shard_indices.size());
+		for (uint32_t e = 0; e < count; e++) {
+			if (state->entity_shard_indices[e] < 0) {
+				continue;
+			}
+			const uint64_t key = state->entity_cell_keys[e];
+			const int32_t cx = int32_t(uint32_t(key >> 32));
+			const int32_t cz = int32_t(uint32_t(key & 0xffffffffu));
+			if (!any) {
+				min_cx = max_cx = cx;
+				min_cz = max_cz = cz;
+				any = true;
+			} else {
+				min_cx = MIN(min_cx, cx);
+				max_cx = MAX(max_cx, cx);
+				min_cz = MIN(min_cz, cz);
+				max_cz = MAX(max_cz, cz);
+			}
+		}
+		if (!any) {
+			continue;
+		}
+		const float span_x = float(max_cx - min_cx + 1) * spatial_shard_cell_size;
+		const float span_z = float(max_cz - min_cz + 1) * spatial_shard_cell_size;
+		max_span = MAX(max_span, MAX(span_x, span_z));
+	}
+	if (!(max_span > 0.0f)) {
+		return;
+	}
+	float candidate = max_span / float(IMPOSTOR_SHARD_AUTO_TARGET_AXIS_CELLS);
+	candidate = Math::ceil(candidate / 4.0f) * 4.0f;
+	candidate = MIN(candidate, 4096.0f);
+	if (candidate <= spatial_shard_cell_size + 0.01f) {
+		return;
+	}
+	spatial_shard_cell_size = candidate;
+	spatial_shard_auto_coarsen_count++;
+	for (uint32_t i = 0; i < archetypes.size(); i++) {
+		ArchetypeState *state = archetypes[i];
+		if (state != nullptr && state->loaded) {
+			_rebin_archetype_shards(state);
+		}
+	}
 }
 
 void SdfImpostorRenderer::_move_entity_to_shard(ArchetypeState *p_state, uint32_t p_local_index, const Transform3D &p_transform, uint64_t p_new_cell_key) {
@@ -1085,13 +1214,26 @@ void SdfImpostorRenderer::set_spatial_shard_cell_size(float p_cell_size) {
 		ERR_PRINT("SdfImpostorRenderer: spatial shard cell size must be in [16, 4096].");
 		return;
 	}
+	if (Math::is_equal_approx(spatial_shard_cell_size, p_cell_size)) {
+		return;
+	}
 	spatial_shard_cell_size = p_cell_size;
+	spatial_shard_auto_coarsen_count = 0;
+	for (uint32_t i = 0; i < archetypes.size(); i++) {
+		ArchetypeState *state = archetypes[i];
+		if (state == nullptr || !state->loaded) {
+			continue;
+		}
+		state->shard_overflowed = false;
+		_rebin_archetype_shards(state);
+	}
 }
 
 void SdfImpostorRenderer::flush(double p_timeline_time) {
 	if (archetypes.is_empty()) {
 		return;
 	}
+	_maybe_auto_coarsen_spatial_shards();
 	_refresh_shadow_lighting();
 	for (uint32_t i = 0; i < archetypes.size(); i++) {
 		_flush_state(archetypes[i], p_timeline_time);
@@ -1126,6 +1268,7 @@ void SdfImpostorRenderer::_free_state(ArchetypeState *p_state) {
 	p_state->entity_cell_keys.clear();
 	p_state->free_local_indices.clear();
 	p_state->next_local_index = 0;
+	p_state->shard_overflowed = false;
 	p_state->loaded = false;
 	p_state->material = Ref<ShaderMaterial>();
 	p_state->shader = Ref<Shader>();
@@ -1197,6 +1340,7 @@ Dictionary SdfImpostorRenderer::get_statistics() const {
 	stats["entity_count"] = entity_count;
 	stats["active_entity_count"] = active_count;
 	stats["spatial_shard_cell_size"] = spatial_shard_cell_size;
+	stats["spatial_shard_auto_coarsen_count"] = spatial_shard_auto_coarsen_count;
 	stats["atlas_texture_count"] = atlas_textures;
 	stats["atlas_bytes"] = atlas_bytes;
 	return stats;

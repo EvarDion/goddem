@@ -190,6 +190,7 @@ private:
 		int64_t palette_bytes = 0;
 		LocalVector<uint32_t> free_local_indices;
 		uint32_t next_local_index = 0;
+		bool shard_overflowed = false; ///< Set when a new cell arrives past the 512-cell cap; consumed by flush auto-coarsening.
 	};
 
 	LocalVector<ArchetypeState *> archetypes;
@@ -205,6 +206,7 @@ private:
 	bool active = true;
 	bool shutdown_done = false;
 	float spatial_shard_cell_size = DEFAULT_SPATIAL_SHARD_CELL_SIZE;
+	int spatial_shard_auto_coarsen_count = 0;
 	float impostor_shade = 1.0f;
 	bool lighting_enabled = false;
 	Vector3 lighting_direction = Vector3(0.0f, -1.0f, 0.0f);
@@ -231,6 +233,8 @@ private:
 	void _deactivate_shard_entry(ArchetypeState *p_state, int p_shard_index, int32_t p_dense);
 	void _remove_shard_entry(ArchetypeState *p_state, int p_shard_index, uint32_t p_local_index);
 	void _move_entity_to_shard(ArchetypeState *p_state, uint32_t p_local_index, const Transform3D &p_transform, uint64_t p_new_cell_key);
+	void _rebin_archetype_shards(ArchetypeState *p_state);
+	void _maybe_auto_coarsen_spatial_shards();
 	uint32_t _allocate_local_index(ArchetypeState *p_state);
 	ArchetypeState *_get_state(uint32_t p_index) const;
 	void _apply_shard_bounds(SpatialShard &r_shard, bool p_has_bounds, const AABB &p_bounds);
