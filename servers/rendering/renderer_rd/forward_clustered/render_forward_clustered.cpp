@@ -1488,7 +1488,10 @@ _FORCE_INLINE_ void RenderForwardClustered::_finalize_push_constant(const SceneS
  * Limitations: Particle trail owners need non-zero trail_steps.
  */
 _FORCE_INLINE_ uint32_t RenderForwardClustered::_compute_draw_instance_count(const GeometryInstanceSurfaceDataCache *p_surf, const RenderElementInfo &p_element_info) const {
-	uint32_t instance_count = p_surf->owner->instance_count > 1 ? p_surf->owner->instance_count : p_element_info.repeat;
+	uint32_t instance_count = p_surf->owner->instance_count;
+	if ((p_surf->owner->base_flags & INSTANCE_DATA_FLAG_MULTIMESH) == 0 && instance_count <= 1) {
+		instance_count = p_element_info.repeat;
+	}
 	if (p_surf->flags & GeometryInstanceSurfaceDataCache::FLAG_USES_PARTICLE_TRAILS) {
 		instance_count /= p_surf->owner->trail_steps;
 	}
@@ -4770,8 +4773,11 @@ void RenderForwardClustered::_gdr_dispatch_prep_compute(RenderListType p_render_
 	// 2. GPU spatial bounds: scatter dirty local AABBs (mode 3) and derive
 	// world AABBs. Mode 4 is only needed when instance metadata (transform or
 	// local AABB) changed; bounds-only animation updates derive world AABBs in
-	// mode 3 and skip the per-frame all-instance pass.
-	if (_gdr_spatial_stage_ready() && gdr_gpu_culling_scene_active && p_render_list == RENDER_LIST_OPAQUE && (has_dirty_bounds || has_dirty_instances)) {
+	// mode 3 and skip the per-frame all-instance pass. Run this pass even while
+	// GPU culling is temporarily inactive (for example during a layout rebuild):
+	// dirty instance uploads store zero world AABBs and rely on this pass, so
+	// skipping it would leave those entries unbounded when GPU culling resumes.
+	if (_gdr_spatial_stage_ready() && p_render_list == RENDER_LIST_OPAQUE && (has_dirty_bounds || has_dirty_instances)) {
 		RD::ComputeListID compute_list = RD::get_singleton()->compute_list_begin();
 		RD::get_singleton()->compute_list_bind_compute_pipeline(compute_list, gdr_prep_pipeline);
 		RD::get_singleton()->compute_list_bind_uniform_set(compute_list, uniform_set, 0);
