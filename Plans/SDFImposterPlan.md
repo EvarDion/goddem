@@ -1928,3 +1928,62 @@ Validation so far:
 - Severity: **minor defect** (subtle shadow-only seam, low visual impact).
   Recorded for a future pass; not blocking current SAT penumbra/orientation
   work.
+
+## 12.23 Terrain shadow zigzag clipping and GDR visible-count invalidation (2026-12-30)
+
+- Follow-up interactive report from the 100K demo: white/light zigzag stripes
+  across the terrain clipped SAT ground shadows, and groups of impostors still
+  occasionally disappeared for a frame at the mesh/impostor boundary.
+- **Terrain zigzag root cause:** the harness terrain mesh is 160x160 cells
+  (`_terrain_resolution` clamped to 160) while `TerrainHeightfield` auto-built
+  a 256x256 grid and the SAT shadow sheet sampled it with `terrain_bias =
+  0.06 m`. Resampling the coarse piecewise-linear terrain onto a mismatched
+  grid produced height errors up to ~0.28 m (RMS 0.046 m); for the 100K terrain
+  config ~11.5% of terrain had heightfield >0.05 m below the mesh and ~8.5% of
+  sampled points placed the shadow sheet below the real terrain beyond bias.
+  The light streaks were unshadowed terrain showing through those clipped
+  seams.
+- **Terrain fix:** `TerrainHeightfield` now detects an axis-aligned uniform
+  regular triangulated grid from the receiver faces and uses the exact source
+  cell resolution (up to 512) and vertex heights, preserving the mesh surface
+  and diagonal winding; non-grid receivers keep the adaptive auto raster
+  (min 8, max 256, or requested 8..512). `sample_height` now uses the same
+  triangle interpolation as the SAT shader over four valid corners (valid-corner
+  bilinear fallback at holes). The harness also sets
+  `terrain_heightfield_resolution = _terrain_resolution` when linking terrain.
+  The 10K/100K/500K terrain logs now report 160x160 cells matching the mesh.
+- **GDR transition fix:** in `RenderForwardClustered`, a MultiMesh
+  `MULTIMESH_VISIBLE_INSTANCES` change now invalidates
+  `gdr_list_input_generation`, `gdr_layout_generation` and
+  `gdr_render_state_generation` when `instance_count` changes, and
+  `fold_layout_hash` includes the owner MultiMesh `instance_count`. Spatial
+  impostor/VAT shard active counts change as LOD transitions add/remove
+  entries; without invalidating the persistent GDR layout/command stream, a
+  cached GPU command template could replay the previous instance count and hide
+  appended impostor entries for a frame.
+- **Validation:** `shadow_env_test` **30/30** (new
+  `terrain_matches_source_grid` 8x8 and coarse 4x4 curved
+  `terrain_triangle_sampling_exact` max error < 0.001); new
+  `gdr_multimesh_visible_count_test.tscn` **3/3** (GDR enabled, 4->8 grow and
+  8->4 shrink render in one frame: pixels 2220 -> 4418 -> 2220);
+  `sat_engine_test` 22/22; `sat_penumbra_test` 107/107.
+- **Performance / mandatory 10K gate vs pin `2026-12-29.1`:** clean second
+  pair (first pair had one p95/FPS outlier run and was rerun): new
+  `67.62 / 67.54 FPS`, median `15.06 / 15.10 ms`, p95 `16.25 / 16.18 ms` vs
+  pinned `67.57 / 67.63 FPS`, median `15.13 / 15.15 ms`, p95 `16.19 / 16.25 ms`;
+  VRAM `314.4 MB` and static `1497.2 MB` identical; passed. Logs
+  `.tmp/terrain_gdr_gate2_*` (first pair `.tmp/terrain_gdr_gate_*`).
+- **Interactive 500K demo:** launched and left open for user inspection of the
+  mesh/impostor transition flicker: 500,000 entities, 4 models, Walk, terrain
+  linked (`ANIM_BENCH_SHADOW_ENV ... terrain=1 cells=160x160` matching the
+  160-cell terrain mesh), engine SAT on (`entities=500000 atlases=4`), VAT +
+  impostor LOD `distance=96`, `transition=0.25`, `hysteresis=0.15`,
+  `cam_scale=0.04`, static default sun, fullscreen HUD, GDR enabled. Launch
+  script `.tmp/run_penumbra_interactive_500k.ps1`; log
+  `.tmp/penumbra_interactive_500k.log`; window PID `40428` (console `10816`,
+  launcher `33608`); startup spawn ~11.8 s, sample start 24.8 s.
+- **Limits:** exact matching applies to axis-aligned regular grid receivers;
+  arbitrary meshes still use rasterized heightfield approximation and may need
+  a larger bias or explicit resolution. The GDR regression test verifies
+  immediate visible-count grow/shrink rendering; the interactive 500K demo is
+  the visual transition reproduction target.

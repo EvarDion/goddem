@@ -387,6 +387,20 @@ unchanged vs predecessor pin. See `benchmarks.md` and
   `clear_entity_sat_shadow(entity)`, `get_entity_sat_shadow(entity)`,
   `sat_shadows_enabled` (true), `sat_shadow_terrain_bias` (0.06 m),
   `get_sat_shadow_info()`; opt-in per entity.
+- **GDR MultiMesh visible-count invalidation:** changing a MultiMesh's
+  `visible_instance_count` / active slice now invalidates GDR persistent
+  render-list layout and command caches, and the layout signature folds the
+  owner `instance_count`. Spatial shard active counts change whenever mesh/
+  impostor LOD transitions add or remove entries; without invalidation the
+  cached GPU command template could replay the previous instance count and hide
+  appended impostor entries for a frame. `gdr_multimesh_visible_count_test.gd`
+  checks immediate grow 4 -> 8 and shrink 8 -> 4 rendering in one frame.
+- **Terrain grid alignment:** `TerrainHeightfield` detects uniform regular
+  receiver grids and uses the source cell resolution, matching the terrain mesh
+  surface and diagonal winding exactly; the harness also sets
+  `terrain_heightfield_resolution` to the generated terrain resolution. This
+  removes the 160-vs-256 resampling error that made the SAT shadow sheet dip
+  below the visible terrain and clip shadows in zigzag seams.
 - **C# enum note:** the penumbra enum is exposed as
   `MultiMeshAnimator3D.SatPenumbraModeEnum` (`Hard`, `Legacy`, `Physical`) and
   the property `SatPenumbraMode` is an `int` (cast the enum).

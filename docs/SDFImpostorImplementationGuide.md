@@ -687,17 +687,30 @@ thresholds, lerping low-sun softness (diffuse) to high-sun softness (sharp). Def
 the default `physical` mode computes world-space solar penumbra widths instead (section 8.5).
 
 **Terrain heightfield** (`scene/3d/terrain_heightfield.*`): collects all mesh triangles via
-`Mesh::get_faces()`, transforms to world space, chooses an auto resolution (`ceil(max_extent / cell_size)`,
-min 8, max 256; or requested 8..512), rasterizes each triangle into a regular XZ grid storing the highest
-surface height and a coverage mask, and uploads an `RGBAF` texture (`R = height`, `G = coverage`). Queries:
-bilinear height sampling over valid corners, grid-marching ground-focus raycast (the same approach as the
-harness callback), info dictionary, world AABB. Rebuilds only when mesh object, transform, cell size or
-resolution changes; `refresh_shadow_terrain()` forces a rebuild. LOD terrain height/focus callables still
-take priority; without them, the linked heightfield feeds LOD queries; otherwise the flat reference ground
-height is used.
+`Mesh::get_faces()`, transforms to world space, and detects whether the receiver is a uniform
+axis-aligned regular triangulated grid. For a regular grid the heightfield uses the source grid cell
+resolution (up to 512) and exact vertex heights so its piecewise-linear surface and diagonal winding
+match the receiver mesh; otherwise it chooses an auto resolution (`ceil(max_extent / cell_size)`, min 8,
+max 256; or requested 8..512). Triangles are rasterized into a regular XZ grid storing the highest surface
+height and a coverage mask, and uploaded as an `RGBAF` texture (`R = height`, `G = coverage`). Queries:
+exact triangle height interpolation over four valid corners (matching the SAT shader diagonal; valid-corner
+bilinear fallback at holes), grid-marching ground-focus raycast, info dictionary, world AABB. Rebuilds only
+when mesh object, transform, cell size or resolution changes; `refresh_shadow_terrain()` forces a rebuild.
+LOD terrain height/focus callables still take priority; without them, the linked heightfield feeds LOD
+queries; otherwise the flat reference ground height is used.
+
+**Terrain shadow zigzag fix (2026-12-30):** the harness terrain mesh is 160x160 cells while the engine
+heightfield previously defaulted to 256x256. Resampling the coarse piecewise-linear terrain mesh onto a
+mismatched finer grid produced height errors up to ~0.28 m (about 8.5% of sampled terrain had the SAT
+shadow sheet more than the 0.06 m bias below the real mesh), so the terrain clipped shadows along thin
+zigzag triangulation seams. Regular-grid detection plus exact triangle sampling removes the mismatch; the
+harness also sets `terrain_heightfield_resolution = _terrain_resolution` explicitly when linking terrain.
+Regression checks in `shadow_env_test` verify `terrain_matches_source_grid` (8x8 source grid remains 8x8)
+and `terrain_triangle_sampling_exact` on a coarse curved ridge mesh.
 
 **Harness integration (`main.gd`)**: `--shadow_env_link=1` (default) links `_sun_light` and
-`_terrain_mesh_node` after creating the MMA node. `_sat_sun_light_dir()` prefers the linked light context;
+`_terrain_mesh_node` after creating the MMA node and sets the heightfield resolution to the generated
+terrain resolution. `_sat_sun_light_dir()` prefers the linked light context;
 `_sat_effective_softness_px()`/`_sat_update_auto_softness()` follow the linked sun elevation unless the HUD
 slider overrides it or `--sat_auto_softness=0`; `_sat_apply_terrain_material()` uses the engine heightmap
 texture and terrain info when valid. Pinned binaries without the new methods skip linking and keep the old
@@ -707,10 +720,11 @@ hardcoded path.
 the harness prototype; there is no engine SAT renderer yet. One primary light drives SAT; multiple
 shadow-casting lights and a multi-light shading list are not implemented. The terrain receiver is
 heightfield-topology only (overhangs, caves, tunnels and multi-layer surfaces collapse to the highest
-surface at each XZ sample). Heightfield sampling approximates the original mesh triangles within a cell, so
-a small `terrain_bias` (harness uses 0.06 m) avoids z-fighting. A linked 10K MMA run costs ~1.4 MB VRAM and
-~8 MB static peak for the 256x256 RGBAF heightfield plus staging in the feature benchmark; the mandatory
-legacy 10K gate is unchanged (62.14/61.82 vs pinned 62.26/62.12 FPS, VRAM/static identical).
+surface at each XZ sample). Regular grids are exact; arbitrary non-grid meshes are still approximated by the
+rasterized heightfield, so a small `terrain_bias` (harness uses 0.06 m) avoids z-fighting. A linked 10K MMA
+run costs ~1.4 MB VRAM and ~8 MB static peak for the 256x256 RGBAF heightfield plus staging in the feature
+benchmark; the mandatory legacy 10K gate is unchanged (62.14/61.82 vs pinned 62.26/62.12 FPS, VRAM/static
+identical).
 
 ### 8.4 Engine SAT shadow renderer (2026-12-30)
 

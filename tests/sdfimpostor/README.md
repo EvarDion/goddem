@@ -534,24 +534,41 @@ is opt-in and disabled in production.
   `impostor_lighting_enabled=false`) keeps the exact old unlit path.
 - **Terrain heightfield:** `TerrainHeightfield` (`scene/3d/terrain_heightfield.*`)
   triangulates the receiver mesh (`Mesh::get_faces()`), transforms to world
-  space and rasterizes a regular XZ grid storing height + coverage mask (auto
-  resolution from `terrain_target_cell_size`, default 0.75 m, max 256; or fixed
-  8..512 via `terrain_heightfield_resolution`). It uploads an RGBAF texture
-  (R = height, G = coverage) and supports `sample_shadow_terrain_height(x,z)`,
-  `is_shadow_terrain_height_valid(x,z)`, `raycast_shadow_terrain(origin,dir)`,
-  `get_shadow_terrain_info()` and `get_shadow_terrain_height_texture()`.
-  LOD ground height/focus queries use this sampler when no explicit terrain
-  callables are set.
+  space and detects an axis-aligned uniform regular grid receiver. Regular
+  grids use the exact source cell resolution (up to 512) and vertex heights so
+  the heightfield surface and diagonal winding match the mesh; non-grid meshes
+  use adaptive raster resolution from `terrain_target_cell_size`, default
+  0.75 m, max 256, or fixed 8..512 via `terrain_heightfield_resolution`.
+  Sampling uses exact triangle interpolation over four valid corners (matching
+  the SAT shader) with a valid-corner bilinear fallback at holes. It uploads an
+  RGBAF texture (R = height, G = coverage) and supports
+  `sample_shadow_terrain_height(x,z)`, `is_shadow_terrain_height_valid(x,z)`,
+  `raycast_shadow_terrain(origin,dir)`, `get_shadow_terrain_info()` and
+  `get_shadow_terrain_height_texture()`. LOD ground height/focus queries use
+  this sampler when no explicit terrain callables are set.
+- **Terrain shadow zigzag fix:** mismatched 160-cell terrain mesh vs 256-cell
+  heightfield previously produced up to ~0.28 m resampling error and clipped SAT
+  shadow sheets in thin zigzag seams. Exact regular-grid detection/sampling plus
+  harness `terrain_heightfield_resolution = _terrain_resolution` removes the
+  error (`ANIM_BENCH_SHADOW_ENV ... terrain=1 cells=160x160` on 10K/100K/500K).
+- **GDR visible-count fix:** `RenderForwardClustered` invalidates persistent
+  render-list layout/command caches when a MultiMesh `instance_count` changes
+  via `MULTIMESH_VISIBLE_INSTANCES`, and folds owner `instance_count` into
+  `fold_layout_hash`, so spatial impostor/VAT shard add/remove during LOD
+  transitions cannot replay a stale command instance count. Regression:
+  `tests/gdr/gdr_multimesh_visible_count_test.gd/.tscn` (3/3 checks).
 - **Harness integration:** `main.gd` links `_sun_light` and `_terrain_mesh_node`
-  (`--shadow_env_link=1` default; `=0` disables). SAT row selection uses the
+  (`--shadow_env_link=1` default; `=0` disables) and sets the heightfield
+  resolution to the generated terrain resolution. SAT row selection uses the
   linked light direction, SAT SDF softness follows the linked sun elevation
   (`--sat_auto_softness=1` default; HUD slider falls back to manual), and the
   SAT terrain shader samples the engine heightfield texture/info instead of the
   harness procedural heightfield. Pinned binaries without these methods skip
   linking automatically.
-- **Validation:** `shadow_env_test.tscn` (27/27 checks: link/unlink,
-  heightfield/texture/sampling/raycast, 10/30/70 deg direction and softness
-  endpoints/curve, configurable settings). Harness 64-avatar run:
+- **Validation:** `shadow_env_test.tscn` (30/30 checks: link/unlink,
+  exact source-grid resolution 8x8, coarse curved ridge 4x4 triangle sampling
+  exact, heightfield/texture/sampling/raycast, 10/30/70 deg direction and
+  softness endpoints/curve, configurable settings). Harness 64-avatar run:
   `ANIM_BENCH_SHADOW_ENV linked=1 light=1 elev=50.00 softness=1.548 terrain=1
   cells=32x32`; SAT atlas rebuild used terrain-conforming shadows via engine
   heightmap. Impostor relight pixel diff vs unlinked: 9,769 pixels changed

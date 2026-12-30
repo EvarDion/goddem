@@ -26,20 +26,23 @@ func _terrain_height(p_x: float, p_z: float) -> float:
 	return 0.1 * p_x + 0.05 * p_z + 1.0
 
 
-func _build_terrain_mesh() -> ArrayMesh:
-	var cells := 8
-	var side := cells + 1
+func _ridge_height(p_x: float, p_z: float) -> float:
+	return 0.8 * sin(p_x * 0.9) * cos(p_z * 1.1) + 0.25 * p_x * p_z
+
+
+func _build_grid_mesh(p_cells: int, p_size: float, p_height: Callable) -> ArrayMesh:
+	var side := p_cells + 1
 	var vertices := PackedVector3Array()
 	var uvs := PackedVector2Array()
 	var indices := PackedInt32Array()
 	for iz in side:
 		for ix in side:
-			var x := -10.0 + 20.0 * float(ix) / float(cells)
-			var z := -10.0 + 20.0 * float(iz) / float(cells)
-			vertices.append(Vector3(x, _terrain_height(x, z), z))
-			uvs.append(Vector2(float(ix) / float(cells), float(iz) / float(cells)))
-	for iz in cells:
-		for ix in cells:
+			var x := -p_size * 0.5 + p_size * float(ix) / float(p_cells)
+			var z := -p_size * 0.5 + p_size * float(iz) / float(p_cells)
+			vertices.append(Vector3(x, float(p_height.call(x, z)), z))
+			uvs.append(Vector2(float(ix) / float(p_cells), float(iz) / float(p_cells)))
+	for iz in p_cells:
+		for ix in p_cells:
 			var v00 := iz * side + ix
 			var v10 := v00 + 1
 			var v01 := v00 + side
@@ -58,6 +61,31 @@ func _build_terrain_mesh() -> ArrayMesh:
 	var mesh := ArrayMesh.new()
 	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
 	return mesh
+
+
+func _build_terrain_mesh() -> ArrayMesh:
+	return _build_grid_mesh(8, 20.0, Callable(self, "_terrain_height"))
+
+
+func _ridge_triangle_height(p_local_x: float, p_local_z: float) -> float:
+	var cells := 4
+	var size := 16.0
+	var cell := size / float(cells)
+	var gx := clampf((p_local_x + size * 0.5) / cell, 0.0, float(cells))
+	var gz := clampf((p_local_z + size * 0.5) / cell, 0.0, float(cells))
+	var x0 := mini(int(floor(gx)), cells - 1)
+	var z0 := mini(int(floor(gz)), cells - 1)
+	var tx := gx - float(x0)
+	var tz := gz - float(z0)
+	var ax := -size * 0.5 + float(x0) * cell
+	var az := -size * 0.5 + float(z0) * cell
+	var h00 := _ridge_height(ax, az)
+	var h10 := _ridge_height(ax + cell, az)
+	var h01 := _ridge_height(ax, az + cell)
+	var h11 := _ridge_height(ax + cell, az + cell)
+	if tx >= tz:
+		return h00 + tx * (h10 - h00) + tz * (h11 - h10)
+	return h00 + tx * (h11 - h01) + tz * (h01 - h00)
 
 
 func _wait_frames(p_count: int) -> void:
@@ -100,6 +128,7 @@ func _run() -> void:
 	var resolution_x := int(terrain_info.get("resolution_x", 0))
 	var resolution_z := int(terrain_info.get("resolution_z", 0))
 	_expect(resolution_x >= 8 and resolution_z >= 8, "terrain_resolution_positive", "rx=%d rz=%d" % [resolution_x, resolution_z])
+	_expect(resolution_x == 8 and resolution_z == 8, "terrain_matches_source_grid", "rx=%d rz=%d" % [resolution_x, resolution_z])
 	_expect(_mma.get_shadow_terrain_height_texture() != null, "terrain_height_texture_exists")
 	_expect(int(terrain_info.get("triangle_count", 0)) == 128, "terrain_triangle_count", "tris=%d" % int(terrain_info.get("triangle_count", 0)))
 
@@ -121,6 +150,34 @@ func _run() -> void:
 	var hit = _mma.raycast_shadow_terrain(Vector3(0.0, 12.0, 0.0), Vector3(0.0, -1.0, 0.0))
 	var hit_ok: bool = hit != null and absf(float(hit.y) - _terrain_height(-2.0, 1.0)) < 0.1
 	_expect(hit_ok, "terrain_raycast_hits", str(hit))
+
+	# Coarse curved grid: exact source-grid resolution and triangle sampling.
+	var ridge := MeshInstance3D.new()
+	ridge.name = "RidgeTerrain"
+	ridge.mesh = _build_grid_mesh(4, 16.0, Callable(self, "_ridge_height"))
+	ridge.position = Vector3(20.0, 0.0, 0.0)
+	add_child(ridge)
+	_mma.set("terrain_receiver", ridge)
+	await _wait_frames(3)
+	var ridge_info: Dictionary = _mma.get_shadow_terrain_info()
+	var ridge_rx := int(ridge_info.get("resolution_x", 0))
+	var ridge_rz := int(ridge_info.get("resolution_z", 0))
+	_expect(ridge_rx == 4 and ridge_rz == 4, "terrain_detects_regular_grid", "rx=%d rz=%d" % [ridge_rx, ridge_rz])
+	var ridge_max_error := 0.0
+	var ridge_samples_ok := true
+	for sample in 12:
+		var local_x := -6.7 + float(sample) * 1.1
+		var local_z := -5.9 + float(sample) * 0.9
+		var expected := _ridge_triangle_height(local_x, local_z)
+		var actual := _mma.sample_shadow_terrain_height(local_x + 20.0, local_z)
+		var valid := _mma.is_shadow_terrain_height_valid(local_x + 20.0, local_z)
+		ridge_max_error = maxf(ridge_max_error, absf(actual - expected))
+		if not valid or absf(actual - expected) > 0.001:
+			ridge_samples_ok = false
+	_expect(ridge_samples_ok, "terrain_triangle_sampling_exact", "max_error=%.5f" % ridge_max_error)
+	_mma.set("terrain_receiver", _terrain)
+	ridge.queue_free()
+	await _wait_frames(2)
 
 	# Sun elevation drives direction and softness.
 	var previous_softness := 100.0

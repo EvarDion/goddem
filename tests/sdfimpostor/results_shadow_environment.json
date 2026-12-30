@@ -10,14 +10,15 @@
   ],
   "engine_test": {
     "command": "shadow_env_test.tscn --rendering-method forward_plus --rendering-driver vulkan --resolution 640x360",
-    "result": "passed=27 failed=0",
+    "result": "passed=30 failed=0",
     "checks": [
-      "unlinked light/terrain invalid and softness zero",
-      "Inspector-style property link/getter round-trip for Light3D and MeshInstance3D",
+      "heightfield 8x8 cells detected from the 8x8 source grid (exact match; no 256 resample), 128 triangles, height/coverage texture, sampled heights max error 0.0000, raycast hit",
+      "coarse curved ridge grid 4x4 detected exactly and triangle-interpolated height sampling matches the source mesh (max error < 0.001)",
       "heightfield 27x27 cells, 128 triangles, height/coverage texture, sampled heights max error 0.0000, raycast hit",
       "sun elevations 10/30/70 deg match Light3D -basis.z direction",
       "softness decreases with elevation: 4.0 at 10 deg, 1.0 at 70 deg (configurable)",
-      "unlink restores invalid state"
+      "unlink restores invalid state",
+      "GDR MultiMesh visible instance count grow 4->8 and shrink 8->4 render immediately (3/3); terrain_shadow_zigzag and GDR stale command count fixed"
     ]
   },
   "harness_integration": {

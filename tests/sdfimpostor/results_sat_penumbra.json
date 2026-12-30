@@ -793,5 +793,128 @@
       "suspected_cause": "Discontinuity between baked SAT ending frame and starting frame or clip-wrap phase mapping.",
       "status": "recorded, not investigated"
     }
-  ]
+  ],
+  "terrain_gdr_fix_2026_12_30": {
+    "root_cause_terrain_zigzag": "Harness terrain mesh is 160x160 cells while TerrainHeightfield auto-built 256x256; resampling coarse piecewise-linear mesh onto mismatched grid had height error up to ~0.28 m (RMS 0.046 m), putting SAT shadow sheet >0.06 m bias below visible terrain at ~8.5% of sampled points and clipping shadows along zigzag seams.",
+    "terrain_fix": [
+      "TerrainHeightfield detects axis-aligned uniform regular grid receivers and uses exact source cell resolution (up to 512) and vertex heights.",
+      "sample_height uses exact triangle interpolation over four valid corners matching the SAT shader, with valid-corner bilinear fallback at holes.",
+      "Harness main.gd sets terrain_heightfield_resolution = _terrain_resolution when linking terrain; 10K/100K/500K logs report 160x160 cells matching mesh."
+    ],
+    "gdr_transition_fix": [
+      "RenderForwardClustered MULTIMESH_VISIBLE_INSTANCES branch bumps gdr_list_input_generation, gdr_layout_generation and gdr_render_state_generation when instance_count changes.",
+      "fold_layout_hash includes owner MultiMesh instance_count."
+    ],
+    "validation": {
+      "shadow_env_test": "30/30 (new terrain_matches_source_grid 8x8, terrain_triangle_sampling_exact coarse curved ridge max_error<0.001)",
+      "gdr_multimesh_visible_count_test": "3/3 (pixels 2220 -> 4418 -> 2220 on immediate 4->8->4 visible count changes)",
+      "sat_engine_test": "22/22",
+      "sat_penumbra_test": "107/107"
+    },
+    "mandatory_10k_gate_vs_pin_2026_12_29_1": {
+      "clean_pair": {
+        "new1": {
+          "avg_fps": 67.62,
+          "median_frame_ms": 15.06,
+          "p95_frame_ms": 16.25,
+          "vram_peak_mb": 314.4,
+          "static_peak_mb": 1497.2,
+          "draws": 17541,
+          "primitives": 5475075,
+          "frames": 203
+        },
+        "new2": {
+          "avg_fps": 67.54,
+          "median_frame_ms": 15.1,
+          "p95_frame_ms": 16.18,
+          "vram_peak_mb": 314.4,
+          "static_peak_mb": 1497.2,
+          "draws": 17541,
+          "primitives": 5475075,
+          "frames": 203
+        },
+        "pin1": {
+          "avg_fps": 67.57,
+          "median_frame_ms": 15.13,
+          "p95_frame_ms": 16.19,
+          "vram_peak_mb": 314.4,
+          "static_peak_mb": 1497.2,
+          "draws": 17541,
+          "primitives": 5475075,
+          "frames": 203
+        },
+        "pin2": {
+          "avg_fps": 67.63,
+          "median_frame_ms": 15.15,
+          "p95_frame_ms": 16.25,
+          "vram_peak_mb": 314.4,
+          "static_peak_mb": 1497.2,
+          "draws": 17541,
+          "primitives": 5475075,
+          "frames": 203
+        }
+      },
+      "first_pair_outlier": {
+        "new1": {
+          "avg_fps": 67.39,
+          "median_frame_ms": 15.17,
+          "p95_frame_ms": 16.34,
+          "vram_peak_mb": 314.4,
+          "static_peak_mb": 1497.2,
+          "draws": 17541,
+          "primitives": 5475075,
+          "frames": 203
+        },
+        "new2": {
+          "avg_fps": 66.51,
+          "median_frame_ms": 15.19,
+          "p95_frame_ms": 18.18,
+          "vram_peak_mb": 314.4,
+          "static_peak_mb": 1497.2,
+          "draws": 17541,
+          "primitives": 5475075,
+          "frames": 200
+        },
+        "pin1": {
+          "avg_fps": 67.04,
+          "median_frame_ms": 15.11,
+          "p95_frame_ms": 16.99,
+          "vram_peak_mb": 314.4,
+          "static_peak_mb": 1497.1,
+          "draws": 17541,
+          "primitives": 5475075,
+          "frames": 202
+        },
+        "pin2": {
+          "avg_fps": 67.43,
+          "median_frame_ms": 15.08,
+          "p95_frame_ms": 16.32,
+          "vram_peak_mb": 314.4,
+          "static_peak_mb": 1497.2,
+          "draws": 17541,
+          "primitives": 5475075,
+          "frames": 203
+        }
+      },
+      "decision": "passed: clean pair new 67.62/67.54 FPS median 15.06/15.10 ms p95 16.25/16.18 ms vs pin 67.57/67.63 FPS median 15.13/15.15 ms p95 16.19/16.25 ms; VRAM 314.4 MB / static 1497.2 MB identical. First pair had one new2 p95 18.18 ms outlier and was rerun.",
+      "logs": [
+        ".tmp/terrain_gdr_gate2_*",
+        ".tmp/terrain_gdr_gate_*"
+      ]
+    },
+    "interactive_500k_demo": {
+      "description": "500000 entities, 4 models, Walk, terrain=1 (cells=160x160), engine SAT on (physical penumbra, 4 atlases), VAT+impostor LOD distance 96, transition 0.25, hysteresis 0.15, cam_scale 0.04, static sun, fullscreen HUD, GDR enabled; left open for user visual inspection.",
+      "script": ".tmp/run_penumbra_interactive_500k.ps1",
+      "log": ".tmp/penumbra_interactive_500k.log",
+      "window_pid": 40428,
+      "console_pid": 10816,
+      "launcher_pid": 33608,
+      "spawn_ms": 11808,
+      "sample_start_usec": 24836723
+    },
+    "limits": [
+      "Exact matching applies to axis-aligned regular grid receivers; arbitrary meshes still use rasterized approximation and may need larger bias or explicit resolution.",
+      "GDR regression test verifies immediate visible-count rendering; interactive 500K demo remains visual transition reproduction target."
+    ]
+  }
 }
