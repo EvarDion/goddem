@@ -16,6 +16,89 @@
 
 #include <cmath>
 
+namespace {
+
+// Detects an axis-aligned regular grid receiver from its world-space face
+// vertices. When the receiver is a uniform triangulated grid, rasterizing it at
+// the exact source vertex resolution preserves its piecewise-linear surface
+// (and diagonal winding) instead of resampling it through a mismatched grid.
+bool _detect_regular_grid_cells(const Vector<Face3> &p_faces, const Transform3D &p_transform,
+		const AABB &p_bounds, int &r_cells_x, int &r_cells_z) {
+	const int face_count = p_faces.size();
+	if (face_count < 2 || (face_count % 2) != 0) {
+		return false;
+	}
+	Vector<float> xs;
+	Vector<float> zs;
+	xs.resize(face_count * 3);
+	zs.resize(face_count * 3);
+	int write = 0;
+	for (int i = 0; i < face_count; i++) {
+		const Face3 &face = p_faces[i];
+		for (int v = 0; v < 3; v++) {
+			const Vector3 world = p_transform.xform(face.vertex[v]);
+			xs.set(write, world.x);
+			zs.set(write, world.z);
+			write++;
+		}
+	}
+	xs.sort();
+	zs.sort();
+	const float max_extent = MAX(p_bounds.size.x, p_bounds.size.z);
+	const float tolerance = MAX(max_extent * 1e-4f, 1e-4f);
+	Vector<float> unique_x;
+	Vector<float> unique_z;
+	float last_x = 0.0f;
+	float last_z = 0.0f;
+	bool has_x = false;
+	bool has_z = false;
+	for (int i = 0; i < xs.size(); i++) {
+		if (!has_x || xs[i] - last_x > tolerance) {
+			unique_x.push_back(xs[i]);
+			last_x = xs[i];
+			has_x = true;
+		}
+	}
+	for (int i = 0; i < zs.size(); i++) {
+		if (!has_z || zs[i] - last_z > tolerance) {
+			unique_z.push_back(zs[i]);
+			last_z = zs[i];
+			has_z = true;
+		}
+	}
+	if (unique_x.size() < 2 || unique_z.size() < 2) {
+		return false;
+	}
+	const int cells_x = unique_x.size() - 1;
+	const int cells_z = unique_z.size() - 1;
+	if (cells_x > TerrainHeightfield::HARD_MAX_RESOLUTION || cells_z > TerrainHeightfield::HARD_MAX_RESOLUTION) {
+		return false;
+	}
+	if (face_count != cells_x * cells_z * 2) {
+		return false;
+	}
+	const float step_x = (unique_x[unique_x.size() - 1] - unique_x[0]) / float(cells_x);
+	const float step_z = (unique_z[unique_z.size() - 1] - unique_z[0]) / float(cells_z);
+	if (step_x <= 0.0f || step_z <= 0.0f || std::fabs(step_x - step_z) > tolerance) {
+		return false;
+	}
+	for (int i = 0; i < cells_x; i++) {
+		if (std::fabs((unique_x[i + 1] - unique_x[i]) - step_x) > tolerance) {
+			return false;
+		}
+	}
+	for (int i = 0; i < cells_z; i++) {
+		if (std::fabs((unique_z[i + 1] - unique_z[i]) - step_z) > tolerance) {
+			return false;
+		}
+	}
+	r_cells_x = cells_x;
+	r_cells_z = cells_z;
+	return true;
+}
+
+} // namespace
+
 void TerrainHeightfield::_invalidate_build() {
 	valid = false;
 	cells_x = 0;
@@ -153,12 +236,25 @@ bool TerrainHeightfield::_rebuild() {
 	}
 
 	const float max_extent = MAX(bounds.size.x, bounds.size.z);
-	const int max_cells = requested_resolution > 0
-			? CLAMP(requested_resolution, MIN_RESOLUTION, HARD_MAX_RESOLUTION)
-			: CLAMP(int(std::ceil(max_extent / target_cell_size)), MIN_RESOLUTION, DEFAULT_MAX_RESOLUTION);
-	cell_size = max_extent / float(max_cells);
-	cells_x = MAX(1, int(std::ceil(bounds.size.x / cell_size)));
-	cells_z = MAX(1, int(std::ceil(bounds.size.z / cell_size)));
+	if (requested_resolution > 0) {
+		const int max_cells = CLAMP(requested_resolution, MIN_RESOLUTION, HARD_MAX_RESOLUTION);
+		cell_size = max_extent / float(max_cells);
+		cells_x = MAX(1, int(std::ceil(bounds.size.x / cell_size)));
+		cells_z = MAX(1, int(std::ceil(bounds.size.z / cell_size)));
+	} else {
+		int detected_cells_x = 0;
+		int detected_cells_z = 0;
+		if (_detect_regular_grid_cells(faces, transform, bounds, detected_cells_x, detected_cells_z)) {
+			cells_x = detected_cells_x;
+			cells_z = detected_cells_z;
+			cell_size = max_extent / float(MAX(cells_x, cells_z));
+		} else {
+			const int max_cells = CLAMP(int(std::ceil(max_extent / target_cell_size)), MIN_RESOLUTION, DEFAULT_MAX_RESOLUTION);
+			cell_size = max_extent / float(max_cells);
+			cells_x = MAX(1, int(std::ceil(bounds.size.x / cell_size)));
+			cells_z = MAX(1, int(std::ceil(bounds.size.z / cell_size)));
+		}
+	}
 	width = cells_x + 1;
 	height = cells_z + 1;
 	min_xz = Vector2(bounds.position.x, bounds.position.z);
@@ -268,6 +364,23 @@ float TerrainHeightfield::sample_height(float p_x, float p_z, bool *r_valid) con
 	const int iz0 = MIN(int(std::floor(gz)), cells_z - 1);
 	const float tx = CLAMP(gx - float(ix0), 0.0f, 1.0f);
 	const float tz = CLAMP(gz - float(iz0), 0.0f, 1.0f);
+	const uint32_t index00 = uint32_t(iz0 * width + ix0);
+	const uint32_t index10 = uint32_t(iz0 * width + ix0 + 1);
+	const uint32_t index01 = uint32_t((iz0 + 1) * width + ix0);
+	const uint32_t index11 = uint32_t((iz0 + 1) * width + ix0 + 1);
+	if (valid_mask[index00] && valid_mask[index10] && valid_mask[index01] && valid_mask[index11]) {
+		const float h00 = heights[index00];
+		const float h10 = heights[index10];
+		const float h01 = heights[index01];
+		const float h11 = heights[index11];
+		if (r_valid != nullptr) {
+			*r_valid = true;
+		}
+		if (tx >= tz) {
+			return h00 + tx * (h10 - h00) + tz * (h11 - h10);
+		}
+		return h00 + tx * (h11 - h01) + tz * (h01 - h00);
+	}
 	const float weights[4] = {
 		(1.0f - tx) * (1.0f - tz),
 		tx * (1.0f - tz),

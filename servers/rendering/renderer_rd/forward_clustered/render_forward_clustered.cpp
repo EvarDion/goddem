@@ -3798,6 +3798,7 @@ void RenderForwardClustered::_gdr_build_element_descriptors(RenderListType p_ren
 		p_sig = (p_sig ^ uint64_t((s->gdr_desc_mirror ? 1u : 0u) | (s->gdr_desc_cant_repeat ? 2u : 0u))) * 1099511628211ULL;
 		p_sig = (p_sig ^ uint64_t(d.instance_id)) * 1099511628211ULL;
 		p_sig = (p_sig ^ uint64_t(d.surface_id)) * 1099511628211ULL;
+		p_sig = (p_sig ^ uint64_t(s->owner != nullptr ? uint32_t(s->owner->instance_count) : 0u)) * 1099511628211ULL;
 		p_sig = (p_sig ^ uint64_t(value)) * 1099511628211ULL;
 		return p_sig;
 	};
@@ -10235,7 +10236,21 @@ void RenderForwardClustered::_geometry_instance_dependency_changed(Dependency::D
 		case Dependency::DEPENDENCY_CHANGED_MULTIMESH_VISIBLE_INSTANCES: {
 			GeometryInstanceForwardClustered *ginstance = static_cast<GeometryInstanceForwardClustered *>(p_tracker->userdata);
 			if (ginstance->data->base_type == RSE::INSTANCE_MULTIMESH) {
-				ginstance->instance_count = RendererRD::MeshStorage::get_singleton()->multimesh_get_instances_to_draw(ginstance->data->base);
+				const int new_instance_count = RendererRD::MeshStorage::get_singleton()->multimesh_get_instances_to_draw(ginstance->data->base);
+				if (new_instance_count != ginstance->instance_count) {
+					// The persistent GDR command stream caches the MultiMesh
+					// draw instance count. Invalidate the layout/command caches
+					// so an active-count change (LOD transition shard growth or
+					// shrink) rebuilds templates instead of drawing the old
+					// active slice (which hides appended instances).
+					ginstance->instance_count = new_instance_count;
+					RenderForwardClustered *renderer = RenderForwardClustered::get_singleton();
+					if (renderer != nullptr) {
+						renderer->gdr_list_input_generation++;
+						renderer->gdr_layout_generation++;
+						renderer->gdr_render_state_generation++;
+					}
+				}
 			}
 		} break;
 		default: {
