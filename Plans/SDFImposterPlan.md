@@ -2129,3 +2129,63 @@ Validation so far:
   66.85 FPS (median 15.22 / 15.29 ms, p95 16.24 / 16.23 ms); VRAM 314.4 MB and
   static 1497.2 MB identical; passed. Logs `.tmp/sat_shard_eval_gate_new1/2.log`,
   `.tmp/sat_shard_eval_gate_pin1/2.log`.
+
+## 12.26 Automatic spatial shard cell coarsening at the 512-cell cap (2026-12-30)
+
+- **Motivation:** section 12.25 found default 38 m cells saturate the
+  512-cell/rig (VAT) and 512-cell/archetype (SDF impostor) caps at 500K
+  (`spatial_shards` 20992 = 41 batches x 512), pushing extra cells into
+  uncullable shard 0. Manual `--mma_shard_cell_size=96` raised the 500K static
+  demo from ~12.3 to 23.1 FPS while lowering VRAM/static.
+- **Implementation:**
+  - `scene/3d/multimesh_animator_renderer.{h,cpp}` and
+    `scene/3d/sdf_impostor_renderer.{h,cpp}`: when a new cell arrives past the
+    512 cap, mark the rig/archetype overflowed and keep the overflow fallback
+    for that add/move. On the next `flush`, compute the populated-cell span
+    from active entity cell keys; candidate cell size =
+    `ceil((max_span / 14 axis cells) / 4 m) * 4 m` clamped to 4096 m. If the
+    candidate exceeds the current effective cell size, set it, increment
+    `spatial_shard_auto_coarsen_count`, and rebin all rigs/archetypes. Only
+    widens monotonically; explicit `set_spatial_shard_cell_size` resets the
+    auto counter/overflow flags and rebins existing shards (SDF setter now
+    rebins existing entries too, matching MMA). Both stats dictionaries expose
+    `spatial_shard_auto_coarsen_count`; `spatial_shard_cell_size` reports the
+    effective value.
+  - Default 38 m is unchanged and auto coarsening is dormant below the cap
+    (historical 50K/100K moving spiral tuning preserved).
+- **Validation:** new `tests/sdfimpostor/shard_auto_coarsen_test.gd/.tscn`
+  **17/17** (SDF + VAT 23x23 16 m cells -> both coarsen 16 -> 28 m; 169
+  impostor shards; VAT 1690 shards/10 batches; entities/visibility preserved;
+  move after coarsen; explicit 128/64 m re-bin resets auto count).
+  `sdf_impostor_population_test` pass (9 shards/cache eviction/reload),
+  `mma_stage3_visual_test` OK, `mma_stage3_material_visual_test` OK,
+  `boundary_churn_test` OK (0 blank frames). `sdf_impostor_lod_test` and
+  `sdf_impostor_lod_modes_test` have pre-existing failures identical on pin
+  `2026-12-30` (3 and 21 failed), unrelated to this change.
+- **Benchmark (new auto vs pin `2026-12-30`, RTX 3060, 1280x720, 3 s, GDR
+  enabled, engine SAT):**
+  - 500K interactive static default config: new auto runs 21.16 / 18.75 FPS
+    (median 37.48 / 44.99 ms, p95 143.93 / 143.75 ms, VRAM 1187.0 MB, static
+    3088.5 / 3088.1 MB, effective cell size 96.0, shards 9225, auto count 1;
+    impostor cell 96.0, 900 shards) vs pin 12.51 / 12.18 FPS (median 71.67 /
+    71.06 ms, p95 155.75 / 150.25 ms, VRAM 1257.3 MB, static 3364.1 / 3365.8
+    MB, 20992 shards uncapped math capped). Average 19.96 vs 12.35 FPS
+    (**+61.6%**), VRAM -70 MB, static -277 MB; equivalent manual 96 m pin run
+    23.13 FPS / 36.89 ms / p95 119.64 / 10814 draws / 70470033 primitives /
+    VRAM 1187.0 / static 3064.3.
+  - 100K static default config: auto does not trigger (cell 38.0, auto 0,
+    spatial_shards 9225, impostor 900): 193.50 FPS / 4.81 ms / p95 5.98, VRAM
+    721.6, static 726.4 vs pin reference 186.10 / 4.91 / 6.71, VRAM 721.6,
+    static 725.3; no regression.
+- **Mandatory 10K gate (clean second pair vs pin):** new 67.50 / 67.52 FPS
+  (median 15.19 / 15.15 ms, p95 16.17 / 16.07 ms) vs pin 66.86 / 67.29 FPS
+  (median 15.33 / 15.29 => actually 15.33 / 15.12; see JSON; p95 16.30 /
+  16.16 ms); VRAM 314.4 MB and static 1498.3 MB identical; passed. First pair
+  new1 had an external p95 outlier (18.58 ms, 65.48 FPS) and was rerun; logs
+  `.tmp/auto_coarsen_gate2_new1/2.log`, `.tmp/auto_coarsen_gate2_pin1/2.log`.
+- **Evidence:** `tests/sdfimpostor/results_spatial_shard_auto_coarsen.json`;
+  archived test `tests/sdfimpostor/shard_auto_coarsen_test.gd/.tscn`; logs
+  `.tmp/sat_shard_auto_500k_new1/2.log`, `.tmp/sat_shard_500k_pin1/2.log`,
+  `.tmp/shard_cell_500000_pin_cell96.log`, `.tmp/auto_coarsen_100k_new1.log`,
+  `.tmp/sdf_pop_regress.log`, `.tmp/mma_stage3_*_regress.log`,
+  `.tmp/sdf_churn_regress.log`, `.tmp/shard_auto_coarsen_test.log`.

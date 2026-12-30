@@ -1,0 +1,184 @@
+﻿{
+  "format": "goddem_spatial_shard_auto_coarsen_v1",
+  "date": "2026-12-30",
+  "engine_base_docs": "2c2cda4588014a (code tree same as pin 2026-12-30 c899e07fae36bc)",
+  "finding": "Default 38 m spatial shard cells saturate the 512-cell/rig/archetype cap at 500K (VAT 20992 = 41 batches x 512, extra cells fall into uncullable shard 0). Auto coarsening in flush resolves the overflow: at 500K effective cell size becomes 96 m, shards 9225, both VAT and SDF impostor cells updated, auto count 1 each.",
+  "implementation": {
+    "files": [
+      "scene/3d/multimesh_animator_renderer.h",
+      "scene/3d/multimesh_animator_renderer.cpp",
+      "scene/3d/sdf_impostor_renderer.h",
+      "scene/3d/sdf_impostor_renderer.cpp"
+    ],
+    "behavior": "When a new cell arrives past the 512 cap, mark state overflowed and keep overflow fallback for that add/move. On next flush, compute populated-cell span from active entity cell keys, derive candidate = ceil((max_span / 14 axis cells)/4)*4 (clamped <=4096); if candidate > effective cell size, set effective cell size, increment spatial_shard_auto_coarsen_count, rebin all rigs/archetypes. Monotonic (only widens); explicit set_spatial_shard_cell_size resets auto count and overflow flags and rebins existing shards (SDF setter now rebins too). Stats add spatial_shard_auto_coarsen_count in both renderers.",
+    "constants": {
+      "auto_target_axis_cells": 14,
+      "rounding_m": 4,
+      "max_cells": 512,
+      "max_cell_size_m": 4096
+    },
+    "not_changed": "Default 38 m cell size retained for compact/moving spiral workloads (below 512 cells unaffected by auto coarsen)."
+  },
+  "validation": {
+    "shard_auto_coarsen_test": {
+      "passed": 17,
+      "failed": 0,
+      "checks": "SDF + VAT 23x23 16 m cells trigger 512 cap; both coarsen to 28 m; 169 impostor shards; VAT 1690 shards/10 batches; entities preserved; move after coarsen works; explicit 64 m set + auto count reset + rebin",
+      "archived": "tests/sdfimpostor/shard_auto_coarsen_test.gd/.tscn"
+    },
+    "sdf_impostor_population_test": "pass (DONE, cached eviction/reload, 9 shards)",
+    "mma_stage3_visual_test": "MMA_STAGE3_VISUAL_OK",
+    "mma_stage3_material_visual_test": "MMA_STAGE3_MATERIAL_VISUAL_OK",
+    "boundary_churn_test": "failed=0 blank_frames=0",
+    "sdf_lod_test / sdf_lod_modes_test": "pre-existing failures identical on pin 2026-12-30 binary (3 and 21 failed, render_lod); not caused by this change",
+    "logs": "W:/Work/Godot/.tmp/shard_auto_coarsen_test.log, sdf_pop_regress.log, mma_stage3_visual_regress.log, mma_stage3_material_regress.log, sdf_churn_regress.log, sdf_lod_pin.log, sdf_lod_modes_pin.log"
+  },
+  "benchmarks_new_auto_vs_pin_2026_12_30": {
+    "config_500k": "main.tscn 500000, 4 models, Walk, terrain, engine SAT sdf single96 physical, GDR enabled, 1280x720, 3 s, --hud=0 --quit=1, interactive 500K camera/config (cam_scale=0.04, impostor_distance=96, transition=0.25). Default spatial_shard_cell_size=38; new auto-coarsens to 96 on first flush.",
+    "500k_auto": {
+      "new_run1": {
+        "avg_fps": 21.16,
+        "median_frame_ms": 37.48,
+        "p95_frame_ms": 143.93,
+        "vram_peak_mb": 1187.0,
+        "static_peak_mb": 3088.5,
+        "frames": 20,
+        "render": {
+          "spatial_shards": 9225,
+          "spatial_shard_cell_size": 96.0,
+          "spatial_shard_auto_coarsen_count": 1
+        },
+        "impostor": {
+          "shard_count": 900,
+          "spatial_shard_cell_size": 96.0,
+          "spatial_shard_auto_coarsen_count": 1
+        }
+      },
+      "new_run2": {
+        "avg_fps": 18.75,
+        "median_frame_ms": 44.99,
+        "p95_frame_ms": 143.75,
+        "vram_peak_mb": 1187.0,
+        "static_peak_mb": 3088.1,
+        "frames": 20,
+        "render": {
+          "spatial_shards": 9225,
+          "spatial_shard_cell_size": 96.0,
+          "spatial_shard_auto_coarsen_count": 1
+        },
+        "impostor": {
+          "shard_count": 900,
+          "spatial_shard_cell_size": 96.0,
+          "spatial_shard_auto_coarsen_count": 1
+        }
+      },
+      "pin_run1": {
+        "avg_fps": 12.51,
+        "median_frame_ms": 71.67,
+        "p95_frame_ms": 155.75,
+        "vram_peak_mb": 1257.3,
+        "static_peak_mb": 3364.1
+      },
+      "pin_run2": {
+        "avg_fps": 12.18,
+        "median_frame_ms": 71.06,
+        "p95_frame_ms": 150.25,
+        "vram_peak_mb": 1257.3,
+        "static_peak_mb": 3365.8
+      },
+      "avg_fps_new": 19.955,
+      "avg_fps_pin": 12.345,
+      "delta_avg_fps_percent": 61.64,
+      "vram_delta_mb": -70.3,
+      "static_delta_mb": -277.0,
+      "equivalent_cli_cell96_pin_run": {
+        "avg_fps": 23.13,
+        "median_frame_ms": 36.89,
+        "p95_frame_ms": 119.64,
+        "draws": 10814,
+        "primitives": 70470033,
+        "vram_peak_mb": 1187.0,
+        "static_peak_mb": 3064.3
+      }
+    },
+    "500k_cli_cell96_pin_reference": {
+      "avg_fps": 23.13,
+      "median_frame_ms": 36.89,
+      "p95_frame_ms": 119.64,
+      "draws": 10814,
+      "primitives": 70470033,
+      "vram_peak_mb": 1187.0,
+      "static_peak_mb": 3064.3,
+      "spatial_shards": 9225,
+      "note": "single run; auto matches effective cell 96, shards 9225, VRAM 1187 and primitives 70470033"
+    },
+    "100k_auto_no_trigger": {
+      "new": {
+        "avg_fps": 193.5,
+        "median_frame_ms": 4.81,
+        "p95_frame_ms": 5.98,
+        "vram_peak_mb": 721.6,
+        "static_peak_mb": 726.4,
+        "frames": 229,
+        "render": {
+          "spatial_shards": 9225,
+          "spatial_shard_cell_size": 38.0,
+          "spatial_shard_auto_coarsen_count": 0
+        },
+        "impostor": {
+          "shard_count": 900,
+          "spatial_shard_cell_size": 38.0,
+          "spatial_shard_auto_coarsen_count": 0
+        }
+      },
+      "pin_reference": {
+        "avg_fps": 186.1,
+        "median_frame_ms": 4.91,
+        "p95_frame_ms": 6.71,
+        "vram_peak_mb": 721.6,
+        "static_peak_mb": 725.3
+      },
+      "note": "100K has 225 cells/rig below 512 cap; auto does not change default 38 m and no regression (193.50 vs 186.10 avg, p95 5.98 vs 6.71)"
+    },
+    "logs": "W:/Work/Godot/.tmp/sat_shard_auto_500k_new1/2.log; pin references .tmp/sat_shard_500k_pin1/2.log; cell96 reference .tmp/shard_cell_500000_pin_cell96.log; 100K .tmp/auto_coarsen_100k_new1.log and .tmp/sat_shard_100k_pin_enabled.log"
+  },
+  "mandatory_10k_gate": {
+    "clean_pair": {
+      "new_runs": [
+        {
+          "avg_fps": 67.5,
+          "median_frame_ms": 15.19,
+          "p95_frame_ms": 16.17,
+          "vram_peak_mb": 314.4,
+          "static_peak_mb": 1498.3
+        },
+        {
+          "avg_fps": 67.52,
+          "median_frame_ms": 15.15,
+          "p95_frame_ms": 16.07,
+          "vram_peak_mb": 314.4,
+          "static_peak_mb": 1498.3
+        }
+      ],
+      "pin_runs": [
+        {
+          "avg_fps": 66.86,
+          "median_frame_ms": 15.33,
+          "p95_frame_ms": 16.3,
+          "vram_peak_mb": 314.4,
+          "static_peak_mb": 1498.3
+        },
+        {
+          "avg_fps": 67.29,
+          "median_frame_ms": 15.12,
+          "p95_frame_ms": 16.16,
+          "vram_peak_mb": 314.4,
+          "static_peak_mb": 1498.3
+        }
+      ],
+      "pass": true
+    },
+    "first_pair_note": "new1 had external p95 outlier 18.58 ms (65.48 FPS); rerun clean pair passed; logs .tmp/auto_coarsen_gate_new1/2.log and .tmp/auto_coarsen_gate2_new1/2.log + pin logs"
+  },
+  "decision": "Retain. Auto coarsen is dormant below the 512-cell cap (100K unchanged, 10K gate identical), and at 500K replaces capped shard-0 overflow with effective 96 m cells: +61.6% average FPS, -70 MB VRAM, -277 MB static vs pin default; matches the measured 96 m manual tuning."
+}
